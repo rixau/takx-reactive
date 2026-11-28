@@ -1,5 +1,5 @@
 {
-  "$comment": "Intentional differences between @takx-reactive/sdk and the pinned @atak-reactive/sdk (devDependency). Checked by `npm run parity` (sdk/scripts/parity.ts); format and rules: docs/decisions/31-sdk-parity-check.md. Categories: android-only and deferred explain an export or member missing here; takx-only explains an addition; signature explains a changed signature and records this SDK's text in \"takx\"; behaviour entries are documentation only (not matched against differences). An entry whose difference no longer exists fails the check.",
+  "$comment": "Intentional differences between @takx-reactive/sdk and the pinned @atak-reactive/sdk (devDependency). Checked by `npm run parity` (sdk/scripts/parity.ts); format and rules: docs/decisions/31-sdk-parity-check.md. Categories: android-only and deferred explain an export or member missing here; takx-only explains an addition; signature explains a changed signature and records both sides' texts in \"atak\" and \"takx\" (either side changing makes it stale); behaviour entries are documentation only (not matched against differences). An entry whose difference no longer exists fails the check.",
   "entries": [
     {
       "export": "registerAction",
@@ -480,6 +480,7 @@
       "category": "signature",
       "reason": "Adds a second overload for names not in AtakEventMap (a plugin's own Java events, e.g. the example's run-checks); atak-reactive's typed overload is unchanged.",
       "decision": "docs/decisions/25-event-map-and-on-off.md",
+      "atak": "function <E extends AtakEventName>(p0: E, p1: (p0: AtakEventMap[E]) => void) => void",
       "takx": "function <E extends AtakEventName>(p0: E, p1: (p0: AtakEventMap[E]) => void) => void; <T = unknown, E extends string = string>(p0: E extends AtakEventName ? never : E, p1: (p0: T) => void) => void"
     },
     {
@@ -487,6 +488,7 @@
       "category": "signature",
       "reason": "Adds a second overload for names not in AtakEventMap (a plugin's own Java events, e.g. the example's run-checks); atak-reactive's typed overload is unchanged.",
       "decision": "docs/decisions/25-event-map-and-on-off.md",
+      "atak": "function <E extends AtakEventName>(p0: E, p1: (p0: AtakEventMap[E]) => void) => void",
       "takx": "function <E extends AtakEventName>(p0: E, p1: (p0: AtakEventMap[E]) => void) => void; <T = unknown, E extends string = string>(p0: E extends AtakEventName ? never : E, p1: (p0: T) => void) => void"
     },
     {

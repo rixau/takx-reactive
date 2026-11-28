@@ -30,7 +30,11 @@ export interface AllowlistEntry {
   reason: string;
   /** Repo-relative path of the decision file that made the difference. */
   decision: string;
-  /** `signature` entries only: this SDK's canonical text, as the check prints it. */
+  /**
+   * `signature` entries only: both sides' canonical texts, as the check prints them. Both must match, so a change
+   * on either side (ours, or the reference's at a version bump) makes the entry stale.
+   */
+  atak?: string;
   takx?: string;
 }
 
@@ -468,10 +472,12 @@ export function check(
     } else if (!fs.existsSync(path.join(opts.repoRoot, e.decision))) {
       problems.push(`decision file ${e.decision} does not exist`);
     }
-    if (e.category === 'signature' && typeof e.takx !== 'string') {
-      problems.push('a "signature" entry needs "takx": this SDK\'s text, as the check prints it');
+    if (e.category === 'signature' && (typeof e.atak !== 'string' || typeof e.takx !== 'string')) {
+      problems.push('a "signature" entry needs "atak" and "takx": both sides\' texts, as the check prints them');
     }
-    if (e.category !== 'signature' && e.takx !== undefined) problems.push('only "signature" entries take "takx"');
+    if (e.category !== 'signature' && (e.atak !== undefined || e.takx !== undefined)) {
+      problems.push('only "signature" entries take "atak" and "takx"');
+    }
     if (e.category && e.category !== 'behaviour') {
       const id = `${e.export}`;
       if (seen.has(id)) problems.push(`more than one checked entry for ${id}`);
@@ -498,7 +504,7 @@ export function check(
       e &&
       e.category !== 'behaviour' &&
       EXPLAINS[e.category] === d.type &&
-      (d.type !== 'changed' || e.takx === d.takx)
+      (d.type !== 'changed' || (e.atak === d.atak && e.takx === d.takx))
     ) {
       used.add(e);
       result.explained.set(e.category, (result.explained.get(e.category) ?? 0) + 1);
@@ -512,8 +518,10 @@ export function check(
     const d = diffs.find((x) => x.key === e.export);
     let why: string;
     if (!d) why = `${e.export} no longer differs`;
-    else if (d.type === 'changed' && e.category === 'signature') why = `${e.export}'s signature changed again`;
-    else
+    else if (d.type === 'changed' && e.category === 'signature') {
+      const sides = [e.atak !== d.atak ? 'the reference' : '', e.takx !== d.takx ? 'this SDK' : ''].filter(Boolean);
+      why = `${e.export}'s signature changed since it was allowlisted (${sides.join(' and ')})`;
+    } else
       why = `${e.export} is now ${d.type === 'missing' ? 'missing here' : d.type === 'extra' ? 'an extra export' : 'a signature difference'}, not ${e.category}`;
     result.stale.push({ entry: e, why });
   }
@@ -542,6 +550,7 @@ export function report(result: CheckResult, ref: string, allowlistPath: string):
       lines.push(`         ${ref}: ${d.atak}`);
       lines.push(`         takx: ${d.takx}`);
       lines.push(`         Fix: match ${ref}, or allowlist it as "signature" with a decision file and`);
+      lines.push(`         "atak": ${JSON.stringify(d.atak)},`);
       lines.push(`         "takx": ${JSON.stringify(d.takx)}`);
     }
   }

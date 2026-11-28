@@ -20,12 +20,12 @@ A difference is `missing` (in atak-reactive, not here), `extra` (here only) or `
 
 What isn't compared: the `declare global` augmentation (`window._atak` vs `window._takx`, an internal transport, `25-sdk-port-scope.md`), and the non-exported `NativeBridge`.
 
-**3. Allowlist: `sdk/parity-allowlist.json`.** `{ "entries": [ { "export", "category", "reason", "decision", "takx"? } ] }`:
+**3. Allowlist: `sdk/parity-allowlist.json`.** `{ "entries": [ { "export", "category", "reason", "decision", "atak"?, "takx"? } ] }`:
 - `export` is a difference key: an export name or `Export.member`.
 - `category` says which difference it explains:
   - `android-only` and `deferred` explain a `missing`;
   - `takx-only` explains an `extra`;
-  - `signature` explains a `changed`, and must carry `takx`, this SDK's canonical text as the check prints it. If our signature drifts again, the entry stops matching. The pinned reference doesn't move, so its side isn't stored.
+  - `signature` explains a `changed`, and must carry **both** sides' canonical texts as the check prints them: `atak` (the reference) and `takx` (this SDK). Both must match exactly. If either side drifts (ours in a PR, or atak-reactive's at a version bump), the entry stops matching: the difference is unexplained and the entry stale. `signature` is the only category that records a signature; `android-only`, `deferred` and `takx-only` explain a one-sided presence, and `behaviour` isn't matched. (Review round 1 on PR #39: the first version stored only `takx`, so a reference bump could change `on` upstream unnoticed.)
   - `behaviour` entries are documentation only, never matched. They must still name an export this SDK has, and their decision file must exist.
 - `decision` must be an existing `docs/decisions/*.md`. `reason` is required.
 - At most one checked entry per key.
@@ -35,7 +35,7 @@ What isn't compared: the `declare global` augmentation (`window._atak` vs `windo
 - any non-`behaviour` entry that matches no difference (**stale**: the difference is gone, it has another type, or a `signature` entry's `takx` no longer matches);
 - any malformed entry.
 
-The output names each one, prints both sides' texts, says how to fix it (port it, or allowlist it with a category and a decision file; for a signature the exact `takx` string to paste), and exits 1. `--list` prints every difference, explained or not.
+The output names each one, prints both sides' texts, says how to fix it (port it, or allowlist it with a category and a decision file; for a signature the exact `atak` and `takx` strings to paste), and exits 1. `--list` prints every difference, explained or not.
 
 **5. Allowlist granularity: members, not whole types.** `AtakEventMap`'s ten dropped events are ten entries (`AtakEventMap.intentReceived` `android-only`, `AtakEventMap.chatMessage` `deferred`, ...), not one `signature` entry for the whole type as `25-event-map-and-on-off.md` planned. Each gets its true category, and a new or retyped member still fails.
 
@@ -60,7 +60,7 @@ The output names each one, prints both sides' texts, says how to fix it (port it
 - *Names only* (atak-reactive's `extract_inventory.py`). Rejected by the ticket: a signature change would pass.
 - *Compare the checker's printed types* (`typeToString`). Rejected: union order follows internal type ids, which differ between programs, and aliases print inconsistently. Syntax plus normalisation is deterministic.
 - *Structural comparison* (mutual assignability in one program). Rejected: a change to one type cascades into every function that uses it, so one decision would need dozens of entries, and generic overloads like `on` don't compare cleanly.
-- *Whole-export allowlist entries only.* Rejected: an allowlisted `AtakEventMap` or `on` could drift further unnoticed. Member keys and the stored `takx` text keep entries exact.
+- *Whole-export allowlist entries only.* Rejected: an allowlisted `AtakEventMap` or `on` could drift further unnoticed. Member keys and the stored `atak`/`takx` texts keep entries exact.
 - *Vendored `index.d.ts` with a hash check.* Rejected: it duplicates what npm's lockfile integrity already does, and a bump would mean copying a file by hand. The devDependency is also what the ticket asks for.
 - *`npm pack` in CI.* Rejected: it needs network access to a moving tag unless pinned, and then it is the devDependency with extra steps.
 - *A separate CI job.* Rejected: it would reinstall and rebuild the SDK that `sdk-tests` already built.

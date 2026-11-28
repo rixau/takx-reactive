@@ -131,7 +131,7 @@ describe('check', () => {
         entries: [
           entry({ export: 'gone', category: 'deferred' }),
           entry({ export: 'mine', category: 'takx-only' }),
-          entry({ export: 'on', category: 'signature', takx: 'function B' }),
+          entry({ export: 'on', category: 'signature', atak: 'function A', takx: 'function B' }),
           entry({ export: 'store', category: 'behaviour' }),
         ],
       },
@@ -149,7 +149,7 @@ describe('check', () => {
       {
         entries: [
           entry({ export: 'gone', category: 'takx-only' }),
-          entry({ export: 'on', category: 'signature', takx: 'function OLD' }),
+          entry({ export: 'on', category: 'signature', atak: 'function A', takx: 'function OLD' }),
           entry({ export: 'fixed', category: 'android-only' }),
         ],
       },
@@ -159,6 +159,45 @@ describe('check', () => {
     expect(r.stale.map((s) => s.entry.export)).toEqual(['gone', 'on', 'fixed']);
   });
 
+  it('fails when the reference side of an allowlisted signature changes (a version bump)', () => {
+    const allowlist = {
+      entries: [entry({ export: 'on', category: 'signature', atak: 'function A', takx: 'function B' })],
+    };
+    const bumped: Difference[] = [{ type: 'changed', key: 'on', atak: 'function A2', takx: 'function B' }];
+    const r = check(bumped, allowlist, opts);
+    expect(r.unexplained.map((d) => d.key)).toEqual(['on']);
+    expect(r.stale).toHaveLength(1);
+    expect(r.stale[0]!.why).toContain('the reference');
+    expect(check([{ ...bumped[0]!, atak: 'function A' } as Difference], allowlist, opts).unexplained).toEqual([]);
+  });
+
+  it('fails end to end when the reference .d.ts changes an allowlisted signature', () => {
+    const atakSrc = BASE;
+    const takxSrc = BASE.replace(
+      'declare function on<',
+      'declare function on(event: string, fn: Listener<unknown>): void;\ndeclare function on<',
+    );
+    const [d] = diff(atakSrc, takxSrc);
+    const allowlist = {
+      entries: [
+        entry({
+          export: 'on',
+          category: 'signature',
+          atak: (d as { atak: string }).atak,
+          takx: (d as { takx: string }).takx,
+        }),
+      ],
+    };
+    expect(check(diff(atakSrc, takxSrc), allowlist, opts).unexplained).toEqual([]);
+    const atakBumped = BASE.replace(
+      'fn: Listener<EventMap[E]>): void',
+      'fn: Listener<EventMap[E]>, once?: boolean): () => void',
+    );
+    const r = check(diff(atakBumped, takxSrc), allowlist, opts);
+    expect(r.unexplained.map((x) => x.key)).toEqual(['on']);
+    expect(r.stale.map((x) => x.entry.export)).toEqual(['on']);
+  });
+
   it('rejects malformed entries', () => {
     const r = check(
       [],
@@ -166,7 +205,7 @@ describe('check', () => {
         entries: [
           { export: 'x', category: 'deferred', reason: 'why', decision: 'docs/decisions/404-nope.md' },
           { export: 'x', category: 'nonsense', reason: '', decision },
-          entry({ export: 'y', category: 'signature' }),
+          entry({ export: 'y', category: 'signature', takx: 'only ours' }),
           entry({ export: 'notours', category: 'behaviour' }),
         ],
       },
