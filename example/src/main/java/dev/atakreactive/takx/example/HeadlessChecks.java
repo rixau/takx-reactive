@@ -28,6 +28,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * instance to show the FX runtime survives an app plugin's stop/start, then runs {@link LifecycleChecks} (#8).
  * {@code lifecycle} skips the single restart; {@code popout} only runs the pop-out diagnosis. #11 extends this into
  * the Phase 1 set.
+ * <p>
+ * In a {@code takx-session.sh --runs N} session (#17) TAKX itself is restarted on the same ProjectData. The first
+ * run also stores a session-specific {@code localStorage} value and waits until WebKit has it on disk; later runs
+ * ({@code TAKX_REACTIVE_RUN} > 1) check that TAKX's saved layout has the panel pinned, that the panel comes back
+ * pinned, and that the value survived the TAKX restart.
  */
 final class HeadlessChecks
 {
@@ -79,11 +84,15 @@ final class HeadlessChecks
                 // Pop-out diagnosis only (#8): docs/decisions/8-popout-snap-back.md.
                 waitFor("the panel", () -> ExamplePlugin.currentPanel, PAGE_DEADLINE_MS);
                 new LifecycleChecks(this, plugin).popoutDiagnosis();
+            } else if (RUN > 1)
+            {
+                afterTakxRestart();
             } else
             {
                 firstStart();
                 if (!"no-restart".equals(set) && !"lifecycle".equals(set)) restart();
                 if (!"no-restart".equals(set)) new LifecycleChecks(this, plugin).run();
+                if (RUNS > 1) prepareTakxRestart();
             }
         } catch (Throwable e)
         {
@@ -132,8 +141,15 @@ final class HeadlessChecks
     /** Asks the page to set or get a localStorage key; returns the page's reply {"key":..,"value":..}. */
     private static String storage(ReactivePanel panel, ExampleBridge bridge, String op, String value) throws Exception
     {
+        return storage(panel, bridge, op, STORAGE_KEY, value);
+    }
+
+    /** {@code key} and {@code value} are [A-Za-z0-9-] only (no JSON escaping needed). */
+    private static String storage(ReactivePanel panel, ExampleBridge bridge, String op, String key, String value)
+            throws Exception
+    {
         final int before = bridge.events.size();
-        panel.emit(op, "{\"key\":\"" + STORAGE_KEY + "\"" + (value == null ? "" : ",\"value\":\"" + value + "\"") + "}");
+        panel.emit(op, "{\"key\":\"" + key + "\"" + (value == null ? "" : ",\"value\":\"" + value + "\"") + "}");
         return waitFor("the page's storage reply", () -> {
             for (int i = before; i < bridge.events.size(); i++)
             {
@@ -488,6 +504,126 @@ final class HeadlessChecks
             return "second JFXPanel created in " + d.lastJfxPanelMillis() + " ms (first: " + d.firstJfxPanelMillis()
                     + " ms), runtime still init 1x, page reloaded";
         });
+    }
+
+    // --- TAKX restart (takx-session.sh --runs, #17)
+
+    private static final int RUN = envInt("TAKX_REACTIVE_RUN");
+    private static final int RUNS = envInt("TAKX_REACTIVE_RUNS");
+    static final String RESTART_KEY = "takx-reactive-takx-restart";
+
+    /** Session-specific, so a value left by anything but this session's earlier run can't match. */
+    private static String restartValue() throws Exception
+    {
+        final byte[] h = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(System.getenv().getOrDefault("TAKX_SESSION_DIR", "").getBytes(StandardCharsets.UTF_8));
+        final StringBuilder b = new StringBuilder("r-");
+        for (int i = 0; i < 8; i++) b.append(String.format("%02x", h[i]));
+        return b.toString();
+    }
+
+    /**
+     * Run 1 of a multi-run session: store the restart value and wait until WebKit has written it to disk. WebKit
+     * flushes localStorage on a ~1 s timer and nothing flushes it at exit (docs/decisions/6-asset-server-per-plugin.md),
+     * so without this wait the session could stop TAKX before the value is saved.
+     */
+    private void prepareTakxRestart()
+    {
+        check("takx-restart-prepared", () -> {
+            final ReactivePanel panel = waitFor("the panel", () -> ExamplePlugin.currentPanel, PAGE_DEADLINE_MS);
+            final ExampleBridge bridge = ExamplePlugin.currentBridge;
+            waitFor("the page", () -> bridge.ready.isEmpty() ? null : true, PAGE_DEADLINE_MS);
+            final String value = restartValue();
+            final String reply = storage(panel, bridge, "storage-set", RESTART_KEY, value);
+            expect(reply.contains(value), "read back " + reply);
+            final Path dir = panel.webViewDataDirectory();
+            final Path file = waitFor("WebKit to write " + RESTART_KEY + " to disk under " + dir,
+                    () -> fileContaining(dir, value), 15_000);
+            return RESTART_KEY + "=" + value + " on " + panel.pageUrl() + ", on disk in " + dir.relativize(file);
+        });
+    }
+
+    /** A regular file under {@code dir} holding {@code value} as UTF-16LE or UTF-8 (WebKit's SQLite store), or null. */
+    private static Path fileContaining(Path dir, String value) throws IOException
+    {
+        final byte[][] needles = {value.getBytes(StandardCharsets.UTF_16LE), value.getBytes(StandardCharsets.UTF_8)};
+        try (var files = Files.walk(dir))
+        {
+            for (Path f : (Iterable<Path>) files.filter(Files::isRegularFile)::iterator)
+            {
+                final byte[] data = Files.readAllBytes(f);
+                for (byte[] n : needles) if (indexOf(data, n) >= 0) return f;
+            }
+        }
+        return null;
+    }
+
+    private static int indexOf(byte[] data, byte[] n)
+    {
+        outer:
+        for (int i = 0; i + n.length <= data.length; i++)
+        {
+            for (int j = 0; j < n.length; j++) if (data[i + j] != n[j]) continue outer;
+            return i;
+        }
+        return -1;
+    }
+
+    /** Later runs of a multi-run session: TAKX was stopped cleanly and started again on the same ProjectData. */
+    private void afterTakxRestart()
+    {
+        // Read the saved layout before anything else; TAKX only rewrites Docking.xml when the project is saved.
+        final String dockableId = "dev.atakreactive.takx.runtime.ReactivePanel:" + ExamplePlugin.TITLE;
+        check("layout-saved-pinned", () -> {
+            final String pd = plugin.projectDataDirectory();
+            expect(pd != null, "no ProjectData directory");
+            final List<String> found = new ArrayList<>();
+            try (var files = Files.walk(Path.of(pd), 3))
+            {
+                for (Path f : (Iterable<Path>) files.filter(f -> f.getFileName().toString().equals("Docking.xml"))::iterator)
+                {
+                    final String xml = Files.readString(f, StandardCharsets.UTF_8);
+                    final int a = xml.indexOf("<pinned>");
+                    final int b = xml.indexOf("</pinned>");
+                    final boolean pinned = a >= 0 && b > a && xml.substring(a, b).contains("\"" + dockableId + "\"");
+                    found.add(Path.of(pd).relativize(f) + (pinned ? " (pinned)" : xml.contains(dockableId) ? " (not pinned)" : " (absent)"));
+                }
+            }
+            expect(found.stream().anyMatch(f -> f.endsWith("(pinned)")),
+                    "no saved Docking.xml lists " + dockableId + " as pinned: " + found);
+            return String.join(", ", found);
+        });
+        final ReactivePanel panel;
+        try
+        {
+            panel = waitFor("the panel", () -> ExamplePlugin.currentPanel, PAGE_DEADLINE_MS);
+        } catch (Exception | AssertionError e)
+        {
+            check("panel-docked-pinned-after-takx-restart", () -> {
+                throw new AssertionError(e.getMessage());
+            });
+            return;
+        }
+        final ExampleBridge bridge = ExamplePlugin.currentBridge;
+        pageChecks("-after-takx-restart", panel, bridge);
+        check("localstorage-survived-takx-restart", () -> {
+            final String value = restartValue();
+            final String reply = storage(panel, bridge, "storage-get", RESTART_KEY, null);
+            expect(reply.contains("\"value\":\"" + value + "\""), "after the TAKX restart the page read " + reply
+                    + ", expected " + value + " (origin " + panel.pageUrl() + ")");
+            return RESTART_KEY + "=" + value + " still there on " + panel.pageUrl();
+        });
+    }
+
+    private static int envInt(String name)
+    {
+        try
+        {
+            return Math.max(1, Integer.parseInt(System.getenv().getOrDefault(name, "1")));
+        } catch (NumberFormatException e)
+        {
+            return 1;
+        }
     }
 
     // --- helpers
