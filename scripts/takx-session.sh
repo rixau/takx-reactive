@@ -1,0 +1,631 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2329 # cleanup/summary/... run from traps, which shellcheck cannot see
+# takx-session.sh: the only way agents (and tests) touch the TAKX install on this machine.
+#
+# One session = take the lock, stop TAKX, reset /opt/TAKX/plugins to the committed baseline plus the
+# jars under test, start TAKX on a fresh, throw-away ProjectData with the named app plugins auto-started
+# (no clicking), run an optional test command, wait for the plugins' headless results JSON, collect logs,
+# then stop TAKX, restore the baseline and restart the owner's TAKX if it was running.
+#
+# Usage, options, exit codes and the results channel: scripts/README.md (or --help).
+set -uo pipefail
+
+readonly EXIT_PASS=0 EXIT_FAIL=1 EXIT_NO_RESULTS=2 EXIT_START=3 EXIT_LOCK=4 EXIT_ENV=5 EXIT_USAGE=64
+readonly EXIT_INTERRUPTED=130
+
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+readonly SCRIPT_DIR
+TAKX_HOME=${TAKX_HOME:-/opt/TAKX}
+PLUGINS_DIR=$TAKX_HOME/plugins
+BASELINE=${TAKX_BASELINE:-$SCRIPT_DIR/takx-baseline.txt}
+LOCK_FILE=${TAKX_LOCK_FILE:-/tmp/takx-reactive.lock}
+STATE_DIR=${TAKX_STATE_DIR:-/tmp/takx-reactive.state}
+SESSION_ROOT=${TAKX_SESSION_ROOT:-/tmp/takx-reactive-sessions}
+QUARANTINE_DIR=${TAKX_QUARANTINE_DIR:-$HOME/.local/state/takx-reactive/quarantine}
+SPIKE_HOME=${TAKX_SPIKE_HOME:-$HOME/dev/takx-spike-atak-reactive}
+readonly SPIKE_JAR=plugin.reactspike-0.1.0.jar
+# A JVM whose command line runs TAKX's main class (TAKX's launcher execs java, so this is the TAKX process).
+readonly TAKX_PATTERN='^[^ ]*/java .*install4j\.org\.jboss\.modules\.Main_TAKX'
+
+# Options
+LOCK_WAIT=${TAKX_LOCK_WAIT:-1800}
+CAP=${TAKX_SESSION_CAP:-600}
+STOP_TIMEOUT=30
+START_TIMEOUT=${TAKX_START_TIMEOUT:-180}
+READY_RE='Loaded core services'
+CHECKS=all
+APP_MODE=start
+CMD=""
+OUT=""
+HOLD=0
+KEEP_DATA=0
+RESTORE=auto
+JARS=()
+APPS=()
+EXPECTS=()
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/takx-session.sh [options]
+       scripts/takx-session.sh --hold
+
+Session options:
+  --jar PATH          Jar under test, copied into /opt/TAKX/plugins for this session (repeatable).
+  --app KEY           App plugin to start without clicking, as "<family>/<type>" (repeatable).
+  --app-mode MODE     start (default) or background (no Plugins panel entry).
+  --expect ID         Wait for <out>/results/ID.json from a plugin (repeatable).
+  --checks NAME       Check set passed to plugins as TAKX_REACTIVE_CHECKS (default: all).
+  --cmd 'COMMAND'     Run COMMAND (bash -c) once TAKX is ready; its output goes to <out>/cmd.out.
+  --cap SECONDS       Session cap, lock acquired to cleanup start (default 600; env TAKX_SESSION_CAP).
+  --lock-wait SECONDS How long to wait for the lock (default 1800; env TAKX_LOCK_WAIT).
+  --ready-pattern RE  takx.log line that means TAKX is ready (default: 'Loaded core services').
+  --out DIR           Output directory (default /tmp/takx-reactive-sessions/<UTC time>-<pid>).
+  --keep-data         Keep the session's throw-away ProjectData in <out>/takx-data.
+  --restore WHEN      Restart the owner's TAKX afterwards: auto (if one was running), always, never.
+
+Hold:
+  --hold              Take the lock, reset plugins to the baseline and start TAKX (the owner's ProjectData)
+                      for manual use, with no cap. Ends when TAKX is closed, Enter/Ctrl-C is pressed in this
+                      terminal, or the script gets SIGTERM; TAKX is left running and the lock released.
+
+Exit codes: 0 all checks passed; 1 a check (or --cmd) failed; 2 results missing or the cap was hit;
+            3 TAKX failed to start; 4 lock wait timed out; 5 TAKX install not in a resettable state;
+            64 usage error; 130 interrupted (Ctrl-C / SIGTERM).
+EOF
+}
+
+# ---------------------------------------------------------------------------------------------- utils
+
+SESSION_LOG=""
+log() {
+  local line
+  line="[takx-session $(date -u +%H:%M:%S)] $*"
+  printf '%s\n' "$line" >&2
+  if [ -n "$SESSION_LOG" ]; then printf '%s\n' "$line" >>"$SESSION_LOG"; fi
+}
+warn() { log "WARNING: $*"; }
+usage_error() { printf 'takx-session: %s\n' "$*" >&2; usage >&2; exit "$EXIT_USAGE"; }
+now() { date +%s; }
+time_left() { echo $((DEADLINE - $(now))); }
+is_int() { [[ $1 =~ ^[0-9]+$ ]]; }
+
+while [ $# -gt 0 ]; do
+  case $1 in
+    --jar) [ $# -ge 2 ] || usage_error "--jar needs a path"; JARS+=("$2"); shift 2 ;;
+    --app) [ $# -ge 2 ] || usage_error "--app needs <family>/<type>"; APPS+=("$2"); shift 2 ;;
+    --app-mode) [ $# -ge 2 ] || usage_error "--app-mode needs a value"; APP_MODE=$2; shift 2 ;;
+    --expect) [ $# -ge 2 ] || usage_error "--expect needs an id"; EXPECTS+=("$2"); shift 2 ;;
+    --checks) [ $# -ge 2 ] || usage_error "--checks needs a name"; CHECKS=$2; shift 2 ;;
+    --cmd) [ $# -ge 2 ] || usage_error "--cmd needs a command"; CMD=$2; shift 2 ;;
+    --cap) [ $# -ge 2 ] || usage_error "--cap needs seconds"; CAP=$2; shift 2 ;;
+    --lock-wait) [ $# -ge 2 ] || usage_error "--lock-wait needs seconds"; LOCK_WAIT=$2; shift 2 ;;
+    --ready-pattern) [ $# -ge 2 ] || usage_error "--ready-pattern needs a regex"; READY_RE=$2; shift 2 ;;
+    --out) [ $# -ge 2 ] || usage_error "--out needs a directory"; OUT=$2; shift 2 ;;
+    --keep-data) KEEP_DATA=1; shift ;;
+    --restore) [ $# -ge 2 ] || usage_error "--restore needs auto|always|never"; RESTORE=$2; shift 2 ;;
+    --hold) HOLD=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage_error "unknown option: $1" ;;
+  esac
+done
+
+is_int "$CAP" && [ "$CAP" -gt 0 ] || usage_error "--cap must be a positive number of seconds"
+is_int "$LOCK_WAIT" || usage_error "--lock-wait must be a number of seconds"
+case $APP_MODE in start|background) ;; *) usage_error "--app-mode must be start or background" ;; esac
+case $RESTORE in auto|always|never) ;; *) usage_error "--restore must be auto, always or never" ;; esac
+for a in "${APPS[@]+"${APPS[@]}"}"; do [[ $a == */* ]] || usage_error "--app '$a' is not <family>/<type>"; done
+for e in "${EXPECTS[@]+"${EXPECTS[@]}"}"; do [[ $e =~ ^[A-Za-z0-9._-]+$ ]] || usage_error "--expect '$e' must match [A-Za-z0-9._-]+"; done
+for j in "${JARS[@]+"${JARS[@]}"}"; do
+  [ -f "$j" ] || usage_error "--jar '$j' does not exist"
+  [[ $(basename "$j") == *.jar ]] || usage_error "--jar '$j' is not a .jar"
+done
+if [ "$HOLD" = 1 ] && { [ ${#JARS[@]} -gt 0 ] || [ ${#APPS[@]} -gt 0 ] || [ -n "$CMD" ] || [ ${#EXPECTS[@]} -gt 0 ]; }; then
+  usage_error "--hold runs the baseline only; it takes no --jar/--app/--cmd/--expect"
+fi
+[ -x "$TAKX_HOME/TAKX" ] || { echo "takx-session: no TAKX launcher at $TAKX_HOME/TAKX" >&2; exit "$EXIT_ENV"; }
+[ -f "$BASELINE" ] || { echo "takx-session: baseline manifest $BASELINE missing" >&2; exit "$EXIT_ENV"; }
+
+# ----------------------------------------------------------------------------------------------- lock
+
+mkdir -p "$STATE_DIR"
+exec 9>>"$LOCK_FILE"
+if ! flock -n 9; then
+  echo "takx-session: waiting up to ${LOCK_WAIT}s for $LOCK_FILE, held by: $(cat "$STATE_DIR/holder" 2>/dev/null || echo unknown)" >&2
+  # Waiters register so the holder can skip restarting the owner's TAKX only to have it stopped again.
+  touch "$STATE_DIR/waiting.$$"
+  trap 'rm -f "$STATE_DIR/waiting.$$"; exit "$EXIT_INTERRUPTED"' INT TERM HUP
+  if ! flock -w "$LOCK_WAIT" 9; then
+    rm -f "$STATE_DIR/waiting.$$"
+    echo "takx-session: LOCK TIMEOUT after ${LOCK_WAIT}s waiting for $LOCK_FILE (held by: $(cat "$STATE_DIR/holder" 2>/dev/null || echo unknown)). TAKX was not touched." >&2
+    exit "$EXIT_LOCK"
+  fi
+  rm -f "$STATE_DIR/waiting.$$"
+  trap - INT TERM HUP
+fi
+# From here on we hold the lock until this process exits. Every child we start gets fd 9 closed, so
+# neither TAKX nor the test command can keep the lock alive after we die.
+
+START_TS=$(now)
+DEADLINE=$((START_TS + CAP))
+[ -n "$OUT" ] || OUT=$SESSION_ROOT/$(date -u +%Y%m%dT%H%M%SZ)-$$
+mkdir -p "$OUT" || { echo "takx-session: cannot create $OUT" >&2; exit "$EXIT_ENV"; }
+OUT=$(cd "$OUT" && pwd)
+SESSION_LOG=$OUT/session.log
+RESULTS_DIR=$OUT/results
+DATA_DIR=$OUT/takx-data
+MODE=session; [ "$HOLD" = 1 ] && MODE=hold
+printf 'pid=%s mode=%s since=%s out=%s\n' "$$" "$MODE" "$(date -u +%FT%TZ)" "$OUT" >"$STATE_DIR/holder"
+log "lock acquired ($LOCK_FILE), mode=$MODE, out=$OUT, cap=$( [ "$HOLD" = 1 ] && echo none || echo "${CAP}s")"
+
+# --------------------------------------------------------------------------------------------- TAKX
+
+TAKX_PID=""           # the TAKX this script started (session or owner)
+OWNER_WAS_RUNNING=0   # a TAKX that was not a leftover session one was running when we started
+# A previous session that skipped restarting the owner's TAKX (because we were waiting) left this marker.
+[ -f "$STATE_DIR/owner-pending" ] && OWNER_WAS_RUNNING=1
+CMD_PID=""
+CAP_HIT=0
+INTERRUPTED=0
+CLEANED=0
+STAGE=init
+FINAL_RC=$EXIT_ENV
+LOG_INODE=""
+LOG_OFFSET=0
+
+takx_pids() { pgrep -f -- "$TAKX_PATTERN" || true; }
+
+record_takx() { printf '%s %s\n' "$1" "$2" >"$STATE_DIR/takx"; }
+
+live_waiters() {
+  local f n=0
+  for f in "$STATE_DIR"/waiting.*; do
+    [ -e "$f" ] || continue
+    if kill -0 "${f##*.}" 2>/dev/null; then n=$((n + 1)); else rm -f "$f"; fi
+  done
+  echo "$n"
+}
+
+# stop_takx: SIGTERM every TAKX JVM, wait up to STOP_TIMEOUT, then SIGKILL.
+stop_takx() {
+  local pids pid kind t0 t_start
+  pids=$(takx_pids)
+  [ -n "$pids" ] || return 0
+  for pid in $pids; do
+    kind=""
+    if [ -f "$STATE_DIR/takx" ] && [ "$(cut -d' ' -f1 "$STATE_DIR/takx")" = "$pid" ]; then
+      kind=$(cut -d' ' -f2 "$STATE_DIR/takx")
+    fi
+    if [ "$pid" = "$TAKX_PID" ]; then
+      log "stopping the session's TAKX (pid $pid)"
+    elif [ "$kind" = session ]; then
+      log "stopping a leftover TAKX from an earlier, crashed session (pid $pid)"
+    else
+      OWNER_WAS_RUNNING=1
+      warn "stopping a TAKX this session did not start (pid $pid, up $(ps -o etime= -p "$pid" | tr -d ' ')). It may be the owner's session."
+    fi
+    kill -TERM "$pid" 2>/dev/null
+  done
+  t0=$(now); t_start=$t0
+  while [ -n "$(takx_pids)" ] && [ $(($(now) - t0)) -lt "$STOP_TIMEOUT" ]; do sleep 0.2; done
+  pids=$(takx_pids)
+  if [ -n "$pids" ]; then
+    warn "TAKX did not stop within ${STOP_TIMEOUT}s; sending SIGKILL to $pids"
+    # shellcheck disable=SC2086 # word splitting of the pid list is intended
+    kill -KILL $pids 2>/dev/null
+    t0=$(now)
+    while [ -n "$(takx_pids)" ] && [ $(($(now) - t0)) -lt 10 ]; do sleep 0.2; done
+  fi
+  if [ -n "$(takx_pids)" ]; then warn "TAKX still running after SIGKILL"; return 1; fi
+  log "TAKX stopped $(($(now) - t_start))s after SIGTERM"
+  rm -f "$STATE_DIR/takx"
+}
+
+# launch_takx session|owner: start TAKX detached from this terminal, with the lock fd closed and the
+# signals reset to default: a JVM started with SIGTERM ignored (as it is while cleanup runs) installs no
+# SIGTERM handler, and then ignores SIGTERM for good, so the next session would have to SIGKILL it.
+launch_takx() {
+  local kind=$1 t0 pid
+  if [ -z "${DISPLAY:-}" ]; then log "DISPLAY is not set; TAKX needs an X display"; return 1; fi
+  if [ "$kind" = session ]; then
+    (cd "$TAKX_HOME" && exec env --default-signal=INT,TERM,HUP TAKX_REACTIVE_RESULTS_DIR="$RESULTS_DIR" TAKX_REACTIVE_CHECKS="$CHECKS" \
+      TAKX_SESSION_DIR="$OUT" setsid ./TAKX "-J-Dprojectdata.dir=$DATA_DIR" \
+      </dev/null >"$OUT/launcher.out" 2>&1 9>&-) &
+  else
+    (cd "$TAKX_HOME" && exec env --default-signal=INT,TERM,HUP -u TAKX_REACTIVE_RESULTS_DIR -u TAKX_REACTIVE_CHECKS -u TAKX_SESSION_DIR \
+      setsid ./TAKX </dev/null >/dev/null 2>&1 9>&-) &
+  fi
+  t0=$(now)
+  while [ $(($(now) - t0)) -lt 30 ]; do
+    pid=$(takx_pids | head -n1)
+    if [ -n "$pid" ]; then TAKX_PID=$pid; record_takx "$pid" "$kind"; log "TAKX started (pid $pid, $kind)"; return 0; fi
+    sleep 0.2
+  done
+  log "no TAKX JVM appeared within 30s of running $TAKX_HOME/TAKX"
+  return 1
+}
+
+inode_of() { stat -c %i "$1" 2>/dev/null; }
+
+mark_log_position() {
+  LOG_INODE=$(inode_of "$TAKX_HOME/takx.log")
+  LOG_OFFSET=$(stat -c %s "$TAKX_HOME/takx.log" 2>/dev/null || echo 0)
+}
+
+# log_slice: everything written to takx.log since mark_log_position, following log4j's size-based
+# rotation (takx.log -> takx.log.1 -> .2 -> .3; renames keep the inode).
+log_slice() {
+  local f found=0
+  for f in "$TAKX_HOME/takx.log.3" "$TAKX_HOME/takx.log.2" "$TAKX_HOME/takx.log.1" "$TAKX_HOME/takx.log"; do
+    [ -f "$f" ] || continue
+    if [ "$found" = 0 ] && [ -n "$LOG_INODE" ] && [ "$(inode_of "$f")" = "$LOG_INODE" ]; then
+      found=1
+      tail -c +"$((LOG_OFFSET + 1))" "$f"
+    elif [ "$found" = 1 ]; then
+      cat "$f"
+    fi
+  done
+  if [ "$found" = 0 ]; then
+    # The file we started in rotated out of retention (or there was none): newest file only.
+    cat "$TAKX_HOME/takx.log" 2>/dev/null
+  fi
+}
+
+wait_ready() {
+  local t0
+  t0=$(now)
+  while :; do
+    if ! kill -0 "$TAKX_PID" 2>/dev/null; then log "TAKX exited during startup"; return 1; fi
+    if log_slice | grep -q -E -- "$READY_RE"; then log "TAKX ready after $(($(now) - t0))s (matched '$READY_RE')"; return 0; fi
+    if [ "$(time_left)" -le 0 ]; then CAP_HIT=1; log "session cap (${CAP}s) hit while waiting for TAKX to start"; return 1; fi
+    if [ $(($(now) - t0)) -ge "$START_TIMEOUT" ]; then log "TAKX not ready after ${START_TIMEOUT}s"; return 1; fi
+    sleep 0.5
+  done
+}
+
+# ---------------------------------------------------------------------------------------- plugins
+
+declare -A BASE_SHA=()
+load_baseline() {
+  local sha name
+  while read -r sha name; do
+    case $sha in ''|'#'*) continue ;; esac
+    BASE_SHA[$name]=$sha
+  done <"$BASELINE"
+}
+
+sha_of() { sha256sum "$1" | cut -d' ' -f1; }
+
+installed_sha() { # sha recorded when a session installed jar $1, or empty
+  [ -f "$STATE_DIR/installed" ] || return 0
+  awk -v n="$1" '$2 == n { s = $1 } END { if (s) print s }' "$STATE_DIR/installed"
+}
+
+# reset_plugins: plugins/ := baseline. Jars a session installed are removed (they are copies); the spike
+# jar is moved to the spike checkout once; any other unknown jar is moved to quarantine, never deleted.
+reset_plugins() {
+  local f name name_sha q dest rc=0
+  for f in "$PLUGINS_DIR"/*.jar; do
+    [ -e "$f" ] || continue
+    name=$(basename "$f")
+    [ -n "${BASE_SHA[$name]:-}" ] && continue
+    name_sha=$(sha_of "$f")
+    if [ -n "$(installed_sha "$name")" ] && [ "$(installed_sha "$name")" = "$name_sha" ]; then
+      rm -f "$f" && log "removed jar under test $name"
+    elif [ "$name" = "$SPIKE_JAR" ] && [ ! -e "$SPIKE_HOME/$SPIKE_JAR" ] && [ -d "$SPIKE_HOME" ]; then
+      mv "$f" "$SPIKE_HOME/$SPIKE_JAR" && log "one-time migration: moved $name to $SPIKE_HOME/"
+    else
+      q=$QUARANTINE_DIR/$(date -u +%Y%m%dT%H%M%SZ)
+      mkdir -p "$q" && mv "$f" "$q/" && warn "unknown jar $name moved to quarantine $q/"
+    fi
+  done
+  : >"$STATE_DIR/installed"
+  for name in "${!BASE_SHA[@]}"; do
+    dest=$PLUGINS_DIR/$name
+    if [ ! -f "$dest" ]; then
+      log "baseline jar missing: $dest (reinstall TAKX 5.8.0 or restore it by hand)"; rc=1
+    elif [ "$(sha_of "$dest")" != "${BASE_SHA[$name]}" ]; then
+      log "baseline jar changed: $dest (sha256 differs from $BASELINE)"; rc=1
+    fi
+  done
+  return $rc
+}
+
+plugins_match_baseline() {
+  local got want
+  got=$(cd "$PLUGINS_DIR" && find . -maxdepth 1 -name '*.jar' -printf '%f\n' | sort)
+  want=$(printf '%s\n' "${!BASE_SHA[@]}" | sort)
+  [ "$got" = "$want" ]
+}
+
+install_jars() {
+  local j name sha
+  for j in "${JARS[@]+"${JARS[@]}"}"; do
+    name=$(basename "$j")
+    if [ -n "${BASE_SHA[$name]:-}" ]; then log "--jar $name has the name of a stock plugin"; return 1; fi
+    sha=$(sha_of "$j")
+    # Record before copying, so a crash mid-copy still lets the next reset recognise the jar as ours.
+    printf '%s %s\n' "$sha" "$name" >>"$STATE_DIR/installed"
+    cp "$j" "$PLUGINS_DIR/$name.tmp-$$" && mv "$PLUGINS_DIR/$name.tmp-$$" "$PLUGINS_DIR/$name" || return 1
+    log "installed $name ($sha)"
+  done
+}
+
+xml_escape() { local s=$1; s=${s//&/&amp;}; s=${s//</&lt;}; s=${s//>/&gt;}; s=${s//\"/&quot;}; printf '%s' "$s"; }
+
+# seed_data: a fresh ProjectData for this session. LocalProgramProperties.xml must exist up front:
+# when TAKX has to create it, it also deletes every ProgramProperties* file (BareProgramEnvironment).
+# The auto-start entries go in the user-changes file ProgramProperties.xml, node rx/program_user_changes/
+# apps/configuration, which TAKX merges over rx/program and CoreAppManager reads at startup.
+seed_data() {
+  local pd=$DATA_DIR/ProjectData a
+  mkdir -p "$pd" "$RESULTS_DIR" || return 1
+  cp "$TAKX_HOME/conf/DefaultProgramProperties.xml" "$pd/LocalProgramProperties.xml" || return 1
+  {
+    printf '%s\n' '<?xml version="1.0" encoding="UTF-8" standalone="no"?>' \
+      '<!DOCTYPE preferences SYSTEM "http://java.sun.com/dtd/preferences.dtd">' \
+      '<preferences EXTERNAL_XML_VERSION="1.0">' '  <root type="user">' '    <map/>' '    <node name="rx">' \
+      '      <map/>' '      <node name="program_user_changes">' '        <map/>' '        <node name="apps">' \
+      '          <map/>' '          <node name="configuration">' '            <map>'
+    for a in "${APPS[@]+"${APPS[@]}"}"; do
+      printf '              <entry key="%s" value="%s"/>\n' "$(xml_escape "$a")" "$APP_MODE"
+    done
+    printf '%s\n' '            </map>' '          </node>' '        </node>' '      </node>' '    </node>' '  </root>' \
+      '</preferences>'
+  } >"$pd/ProgramProperties.xml"
+}
+
+# The owner's preference files are never edited (the session runs on its own ProjectData), but they are
+# backed up and checked, and put back if anything changed them while the session's TAKX was up.
+OWNER_DATA=""
+owner_data_dir() {
+  local d
+  d=$(grep -h -o -- '-Dprojectdata.dir=.*' "$TAKX_HOME/common.vmoptions" "$TAKX_HOME/TAKX.vmoptions" 2>/dev/null | tail -n1 | cut -d= -f2-)
+  echo "${d:-/usr/local/TAKX}/ProjectData"
+}
+backup_owner_prefs() {
+  local f
+  OWNER_DATA=$(owner_data_dir)
+  mkdir -p "$OUT/owner-prefs-backup"
+  for f in ProgramProperties.xml LocalProgramProperties.xml; do
+    [ -f "$OWNER_DATA/$f" ] && cp -p "$OWNER_DATA/$f" "$OUT/owner-prefs-backup/$f"
+  done
+}
+restore_owner_prefs() {
+  local f
+  [ -n "$OWNER_DATA" ] || return 0
+  for f in ProgramProperties.xml LocalProgramProperties.xml; do
+    [ -f "$OUT/owner-prefs-backup/$f" ] || continue
+    if cmp -s "$OUT/owner-prefs-backup/$f" "$OWNER_DATA/$f"; then
+      log "owner preference file unchanged: $OWNER_DATA/$f"
+    else
+      warn "owner preference file changed during the session; restoring $OWNER_DATA/$f"
+      cp -p "$OUT/owner-prefs-backup/$f" "$OWNER_DATA/$f"
+    fi
+  done
+}
+
+# ---------------------------------------------------------------------------------- results & logs
+
+run_cmd() {
+  log "running test command: $CMD"
+  (exec env --default-signal=INT,TERM,HUP TAKX_SESSION_DIR="$OUT" TAKX_REACTIVE_RESULTS_DIR="$RESULTS_DIR" TAKX_REACTIVE_CHECKS="$CHECKS" \
+    TAKX_SESSION_DEADLINE="$DEADLINE" TAKX_PID="$TAKX_PID" setsid bash -c "$CMD" </dev/null >"$OUT/cmd.out" 2>&1 9>&-) &
+  CMD_PID=$!
+  while kill -0 "$CMD_PID" 2>/dev/null; do
+    if [ "$(time_left)" -le 0 ]; then
+      CAP_HIT=1; log "session cap (${CAP}s) hit while the test command was running; killing it"
+      kill_cmd; break
+    fi
+    sleep 0.5
+  done
+  wait "$CMD_PID" 2>/dev/null
+  CMD_RC=$?
+  CMD_PID=""
+  [ "$CAP_HIT" = 1 ] && CMD_RC=124
+  log "test command exited with $CMD_RC"
+}
+
+kill_cmd() {
+  [ -n "$CMD_PID" ] || return 0
+  kill -TERM -- "-$CMD_PID" 2>/dev/null
+  local t0; t0=$(now)
+  while kill -0 "$CMD_PID" 2>/dev/null && [ $(($(now) - t0)) -lt 5 ]; do sleep 0.2; done
+  kill -KILL -- "-$CMD_PID" 2>/dev/null
+}
+
+wait_results() {
+  local e missing
+  [ ${#EXPECTS[@]} -gt 0 ] || return 0
+  log "waiting for results: ${EXPECTS[*]}"
+  while :; do
+    missing=""
+    for e in "${EXPECTS[@]}"; do [ -f "$RESULTS_DIR/$e.json" ] || missing="$missing $e"; done
+    [ -z "$missing" ] && { log "all expected results present"; return 0; }
+    if [ "$(time_left)" -le 0 ]; then CAP_HIT=1; log "session cap (${CAP}s) hit; results missing:$missing"; return 1; fi
+    if ! kill -0 "$TAKX_PID" 2>/dev/null; then log "TAKX exited before all results arrived; missing:$missing"; return 1; fi
+    sleep 0.5
+  done
+}
+
+# evaluate: prints "pass fail skip missing invalid" counts and writes per-check lines to the session log.
+CHECK_PASS=0 CHECK_FAIL=0 CHECK_SKIP=0 RES_MISSING=0 RES_INVALID=0
+evaluate_results() {
+  local f e id counts
+  for e in "${EXPECTS[@]+"${EXPECTS[@]}"}"; do
+    [ -f "$RESULTS_DIR/$e.json" ] || { RES_MISSING=$((RES_MISSING + 1)); log "results missing: $e.json"; }
+  done
+  for f in "$RESULTS_DIR"/*.json; do
+    [ -e "$f" ] || continue
+    id=$(basename "$f" .json)
+    if ! counts=$(jq -r '[.checks[] | .status] | "\(map(select(. == "pass")) | length) \(map(select(. == "fail")) | length) \(map(select(. == "skip")) | length) \(map(select(. != "pass" and . != "fail" and . != "skip")) | length)"' "$f" 2>/dev/null); then
+      RES_INVALID=$((RES_INVALID + 1)); log "results invalid (not the results JSON shape): $f"; continue
+    fi
+    read -r p fl s bad <<<"$counts"
+    if [ $((p + fl + s + bad)) -eq 0 ]; then
+      RES_INVALID=$((RES_INVALID + 1)); log "results invalid (no checks): $f"; continue
+    fi
+    CHECK_PASS=$((CHECK_PASS + p)); CHECK_FAIL=$((CHECK_FAIL + fl + bad)); CHECK_SKIP=$((CHECK_SKIP + s))
+    jq -r --arg id "$id" '.checks[] | "  \($id): \(.status | ascii_upcase) \(.id)\(if .detail then " - " + (.detail | tostring) else "" end)"' "$f" 2>/dev/null |
+      while IFS= read -r line; do log "$line"; done
+  done
+}
+
+collect_logs() {
+  log_slice >"$OUT/takx.log" 2>/dev/null
+  cp "$TAKX_HOME/error.log" "$OUT/error.log" 2>/dev/null
+  cp "$TAKX_HOME/output.log" "$OUT/output.log" 2>/dev/null
+  local p
+  for p in "$DATA_DIR"/ProjectData/Projects/*/takx.log; do
+    [ -f "$p" ] && cp "$p" "$OUT/project-takx.log"
+  done
+}
+
+# -------------------------------------------------------------------------------------- lifecycle
+
+on_signal() {
+  INTERRUPTED=1
+  log "interrupted by SIG$1 during stage '$STAGE'"
+  if [ "$MODE" = hold ]; then FINAL_RC=0; else FINAL_RC=$EXIT_INTERRUPTED; fi
+  exit "$FINAL_RC"
+}
+
+summary() {
+  local verdict
+  case $FINAL_RC in
+    0) verdict=PASS ;; 1) verdict=FAIL ;; 2) verdict=NO-RESULTS ;; 3) verdict=TAKX-START-FAILED ;;
+    5) verdict=ENVIRONMENT-ERROR ;; 130) verdict=INTERRUPTED ;; *) verdict=ERROR ;;
+  esac
+  [ "$MODE" = hold ] && verdict="HOLD-ENDED"
+  jq -n --arg verdict "$verdict" --argjson exit "$FINAL_RC" --arg out "$OUT" --argjson secs "$(($(now) - START_TS))" \
+    --argjson pass "$CHECK_PASS" --argjson fail "$CHECK_FAIL" --argjson skip "$CHECK_SKIP" \
+    --argjson missing "$RES_MISSING" --argjson invalid "$RES_INVALID" --argjson capHit "$CAP_HIT" \
+    --arg cmdRc "${CMD_RC:-}" --argjson baselineRestored "$BASELINE_OK" \
+    '{verdict: $verdict, exit: $exit, out: $out, seconds: $secs, checks: {pass: $pass, fail: $fail, skip: $skip},
+      results: {missing: $missing, invalid: $invalid}, capHit: ($capHit == 1),
+      cmdExit: (if $cmdRc == "" then null else ($cmdRc | tonumber) end), baselineRestored: ($baselineRestored == 1)}' \
+    >"$OUT/summary.json" 2>/dev/null
+  local line="takx-session: $verdict (exit $FINAL_RC) checks pass=$CHECK_PASS fail=$CHECK_FAIL skip=$CHECK_SKIP missing=$RES_MISSING"
+  [ -n "${CMD_RC:-}" ] && line="$line cmd=$CMD_RC"
+  [ "$CAP_HIT" = 1 ] && line="$line cap-hit"
+  line="$line baseline=$([ "$BASELINE_OK" = 1 ] && echo restored || echo NOT-RESTORED) $(($(now) - START_TS))s out=$OUT"
+  echo "$line" >>"$SESSION_LOG"
+  echo "$line"
+}
+
+BASELINE_OK=0
+TOUCHED=0 # set once we start changing TAKX; before that, cleanup has nothing to undo
+cleanup() {
+  local rc=$?
+  [ "$CLEANED" = 1 ] && return
+  CLEANED=1
+  trap '' INT TERM HUP # cleanup is bounded (stop <= 30s + 10s); don't let a second Ctrl-C skip it
+  [ "$INTERRUPTED" = 1 ] || FINAL_RC=$rc
+  if [ "$MODE" = hold ]; then
+    log "hold ended; TAKX left running for the owner, lock released"
+    rm -f "$STATE_DIR/owner-pending"
+    BASELINE_OK=1
+    rm -f "$STATE_DIR/holder"
+    summary
+    exit "$FINAL_RC"
+  fi
+  STAGE=cleanup
+  kill_cmd
+  if [ "$TOUCHED" = 0 ]; then rm -f "$STATE_DIR/holder"; summary; exit "$FINAL_RC"; fi
+  if [ -n "$TAKX_PID" ] || [ -n "$(takx_pids)" ]; then stop_takx; fi
+  collect_logs
+  if reset_plugins && plugins_match_baseline; then
+    BASELINE_OK=1; log "plugins/ matches the baseline (${#BASE_SHA[@]} stock jars)"
+  else
+    warn "plugins/ does NOT match the baseline: $(cd "$PLUGINS_DIR" && echo ./*.jar)"
+    [ "$FINAL_RC" = 0 ] && FINAL_RC=$EXIT_ENV
+  fi
+  (cd "$PLUGINS_DIR" && sha256sum ./*.jar) >"$OUT/plugins-after.txt" 2>/dev/null
+  restore_owner_prefs
+  if [ "$KEEP_DATA" = 0 ] && [ -d "$DATA_DIR" ]; then rm -rf "$DATA_DIR"; fi
+  if [ "$RESTORE" = always ] || { [ "$RESTORE" = auto ] && [ "$OWNER_WAS_RUNNING" = 1 ]; }; then
+    TAKX_PID=""
+    local waiters
+    waiters=$(live_waiters)
+    if [ "$waiters" -gt 0 ]; then
+      touch "$STATE_DIR/owner-pending"
+      log "$waiters session(s) waiting for the lock; leaving the owner's TAKX for the last one to restart"
+    else
+      rm -f "$STATE_DIR/owner-pending"
+      log "restarting the owner's TAKX (baseline plugins, owner's ProjectData)"
+      launch_takx owner || warn "could not restart the owner's TAKX"
+    fi
+  fi
+  rm -f "$STATE_DIR/holder"
+  summary
+  exit "$FINAL_RC"
+}
+
+load_baseline
+[ ${#BASE_SHA[@]} -gt 0 ] || { log "baseline manifest $BASELINE lists no jars"; exit "$EXIT_ENV"; }
+
+trap cleanup EXIT
+trap 'on_signal INT' INT
+trap 'on_signal TERM' TERM
+trap 'on_signal HUP' HUP
+
+# ------------------------------------------------------------------------------------------- hold
+
+if [ "$MODE" = hold ]; then
+  STAGE=stop; stop_takx || exit "$EXIT_ENV"
+  STAGE=reset; reset_plugins || exit "$EXIT_ENV"
+  STAGE=start; launch_takx owner || exit "$EXIT_START"
+  record_takx "$TAKX_PID" owner
+  cat >&2 <<EOF
+
+TAKX is running (pid $TAKX_PID) on the baseline plugins and your own ProjectData. The TAKX lock is held,
+with no time cap, until you end the hold by any of:
+  - closing TAKX,
+  - pressing Enter or Ctrl-C here (TAKX keeps running),
+  - kill $$   (from another terminal).
+Agents that need TAKX wait for the lock meanwhile.
+EOF
+  STAGE=hold
+  while kill -0 "$TAKX_PID" 2>/dev/null; do
+    if [ -t 0 ]; then
+      if read -r -t 1 _; then log "Enter pressed"; break; fi
+    else
+      sleep 1
+    fi
+  done
+  kill -0 "$TAKX_PID" 2>/dev/null || log "TAKX was closed"
+  exit 0
+fi
+
+# ---------------------------------------------------------------------------------------- session
+
+STAGE=stop
+TOUCHED=1
+stop_takx || exit "$EXIT_ENV"
+backup_owner_prefs
+STAGE=reset
+reset_plugins || exit "$EXIT_ENV"
+install_jars || exit "$EXIT_ENV"
+seed_data || { log "could not seed $DATA_DIR"; exit "$EXIT_ENV"; }
+log "apps to start (${APP_MODE}): ${APPS[*]:-none}; expected results: ${EXPECTS[*]:-none}; checks: $CHECKS"
+
+STAGE=start
+mark_log_position
+launch_takx session || exit "$EXIT_START"
+if ! wait_ready; then
+  [ "$CAP_HIT" = 1 ] && exit "$EXIT_NO_RESULTS"
+  exit "$EXIT_START"
+fi
+
+STAGE="test"
+CMD_RC=""
+[ -n "$CMD" ] && run_cmd
+results_ok=1
+[ "$CAP_HIT" = 1 ] || wait_results || results_ok=0
+STAGE=evaluate
+evaluate_results
+if [ "$CHECK_FAIL" -gt 0 ]; then exit "$EXIT_FAIL"; fi
+if [ "$CAP_HIT" = 1 ] || [ "$results_ok" = 0 ] || [ "$RES_MISSING" -gt 0 ] || [ "$RES_INVALID" -gt 0 ]; then
+  exit "$EXIT_NO_RESULTS"
+fi
+if [ -n "$CMD_RC" ] && [ "$CMD_RC" != 0 ]; then exit "$EXIT_FAIL"; fi
+exit "$EXIT_PASS"

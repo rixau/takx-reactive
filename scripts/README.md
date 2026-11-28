@@ -1,0 +1,121 @@
+# scripts/
+
+| File | What |
+|---|---|
+| `takx-session.sh` | The only way agents touch TAKX on this machine (runbook #2, "TAKX lock"). |
+| `takx-baseline.txt` | The stock plugins in `/opt/TAKX/plugins` (`sha256sum` format). Every session resets `plugins/` to exactly this set. |
+| `probe/` | A tiny app plugin that implements the results channel, used to test `takx-session.sh` itself. `probe/build.sh` builds it with plain `javac`; `probe/selftest.sh` runs every scenario below against the real TAKX. |
+
+## takx-session.sh
+
+```sh
+# Run the plugin under test headlessly and get a verdict:
+scripts/takx-session.sh \
+  --jar path/to/plugin.myplugin-0.1.0.jar \
+  --app 'my.plugin.family/My App Plugin' \
+  --expect my-plugin \
+  [--checks all] [--cmd 'extra test command'] [--cap 600]
+
+# Use TAKX by hand without agents interfering (owner):
+scripts/takx-session.sh --hold
+```
+
+A session:
+
+1. Takes `flock -w 1800 /tmp/takx-reactive.lock`. On timeout it exits 4 without touching TAKX. While waiting it prints who holds the lock (`/tmp/takx-reactive.state/holder`).
+2. Stops any running TAKX (the JVM whose command line has `Main_TAKX`): SIGTERM, up to 30 s, then SIGKILL. Stopping a TAKX the session didn't start prints a warning, since it may be the owner's. (A clean stop takes 1–3 s. The script starts TAKX with SIGINT/SIGTERM/SIGHUP reset to their defaults: a JVM started with SIGTERM ignored never installs its SIGTERM handler and can then only be SIGKILLed.)
+3. Resets `/opt/TAKX/plugins` to `takx-baseline.txt`: jars a session installed are removed (they are copies), `plugin.reactspike-0.1.0.jar` is moved once to `~/dev/takx-spike-atak-reactive/`, and any other unknown jar is moved to `~/.local/state/takx-reactive/quarantine/<time>/`, never deleted. A missing or changed stock jar is exit 5.
+4. Copies the `--jar`s in and starts `/opt/TAKX/TAKX` on the current `$DISPLAY`, on a **fresh, throw-away ProjectData** in the output directory (`-J-Dprojectdata.dir=<out>/takx-data`), with the `--app`s set to auto-start (see below). The owner's ProjectData and preference files are not used; they are backed up anyway and put back if anything changed them.
+5. Waits until `takx.log` shows `--ready-pattern` (default `Loaded core services`; app plugins start right after it), runs `--cmd`, then waits for every `--expect`ed results file.
+6. Stops TAKX, collects logs, resets `plugins/` to the baseline, deletes the throw-away ProjectData (`--keep-data` keeps it), and restarts the owner's TAKX if one was running when the session started (`--restore auto|always|never`). If another session is already waiting for the lock, the restart is left to the last waiting session, so TAKX isn't restarted only to be stopped again.
+
+Every session is capped at 10 minutes (`--cap`, env `TAKX_SESSION_CAP`), from taking the lock to the start of cleanup. On the cap, on any error, on Ctrl-C/SIGTERM/SIGHUP (trap) and on normal exit, step 6 runs. If the script itself is killed with SIGKILL, the kernel drops the lock (TAKX and the test command are started with the lock fd closed, so they can't keep it), and the next session stops the leftover TAKX and removes the leftover jars (it recognises them from `/tmp/takx-reactive.state/installed`).
+
+### Output directory
+
+Default `/tmp/takx-reactive-sessions/<UTC time>-<pid>/` (or `--out`). The path and a one-line summary are printed as the last line on stdout:
+
+```
+takx-session: PASS (exit 0) checks pass=3 fail=0 skip=0 missing=0 baseline=restored 24s out=/tmp/takx-reactive-sessions/20261128T143009Z-1234
+```
+
+| File | What |
+|---|---|
+| `summary.json` | `{verdict, exit, out, seconds, checks: {pass, fail, skip}, results: {missing, invalid}, capHit, cmdExit, baselineRestored}` |
+| `results/<id>.json` | What the plugins wrote (see below). |
+| `takx.log` | The part of `/opt/TAKX/takx.log` written during the session (follows log4j's 5 MB rotation by inode). |
+| `project-takx.log` | The session project's own `takx.log`. |
+| `error.log`, `output.log` | TAKX's stderr/stdout files from `/opt/TAKX` (TAKX rewrites them on every start). |
+| `cmd.out` | Output of `--cmd`. |
+| `session.log` | What the script did, including each check's status. |
+| `plugins-after.txt` | `sha256sum` of `plugins/` after the reset. |
+| `owner-prefs-backup/` | The owner's `ProgramProperties.xml` and `LocalProgramProperties.xml` as they were before the session. |
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | All checks passed (and `--cmd`, if given, exited 0). |
+| 1 | A check reported `fail`, or `--cmd` exited non-zero. |
+| 2 | Results missing, invalid, or the session cap was hit. |
+| 3 | TAKX failed to start (no JVM, it exited, no `--ready-pattern` within 180 s, or no `$DISPLAY`). |
+| 4 | Timed out waiting for the lock. TAKX was not touched. |
+| 5 | The TAKX install isn't in a state the script can reset (stock jar missing or changed, can't write). |
+| 64 | Usage error. |
+| 130 | Interrupted (Ctrl-C, SIGTERM, SIGHUP); cleanup still ran. |
+
+A failing check wins over missing results: if one plugin reports `fail` and another never reports, the exit is 1.
+
+### --hold
+
+Takes the lock (waiting like a session), stops TAKX, resets `plugins/` to the baseline and starts TAKX on the owner's own ProjectData, with no cap. It prints how to end it: close TAKX, press Enter or Ctrl-C in its terminal (TAKX keeps running), or `kill <pid>`. Then the lock is released. `--hold` takes no `--jar`/`--app`/`--cmd`.
+
+### Starting app plugins without clicking
+
+App plugins don't auto-start after a TAKX restart (spike FINDINGS, gotcha 10). TAKX 5.8's `CoreAppManager` reads the preference node `rx/program/apps/configuration` at startup: entry key `<family>/<type>` (the app's unique key), value `start`, `background` (started with no Plugins panel entry) or `install`. TAKX builds its preferences from two files in `ProjectData/`:
+
+- `LocalProgramProperties.xml`, copied from `/opt/TAKX/conf/DefaultProgramProperties.xml` ("do not edit") into node `rx/program`;
+- `ProgramProperties.xml`, the user-changes file, node `rx/program_user_changes`, merged over it. This is the file TAKX itself writes.
+
+Both work (checked in TAKX); the script writes the entries into the session's `ProgramProperties.xml`. It also writes `LocalProgramProperties.xml` up front, because when TAKX has to create that file it deletes every `ProgramProperties*` file first.
+
+## Headless results channel
+
+How a plugin reports checks when a session runs it. The JSON is the result; screenshots are evidence only.
+
+**Input (environment variables).** TAKX's launcher passes its environment to the JVM, so a plugin reads these with `System.getenv`:
+
+| Variable | Meaning |
+|---|---|
+| `TAKX_REACTIVE_RESULTS_DIR` | Directory to write results into. **Not set means a normal interactive run: run no checks, write nothing.** |
+| `TAKX_REACTIVE_CHECKS` | Name of the check set to run (`--checks`, default `all`). A plugin may ignore names it doesn't know or treat them as `all`. |
+| `TAKX_SESSION_DIR` | The session's output directory. |
+
+**Output.** One file per plugin, `<results dir>/<id>.json`, where `<id>` is the plugin's results id (`[A-Za-z0-9._-]+`) and is what the session's `--expect` names. Write it to a temporary file in the same directory and rename it into place, so the script never reads a partial file. Shape:
+
+```json
+{
+  "plugin": "takx-probe",
+  "version": "0.1.0",
+  "takxVersion": "5.8.0",
+  "startedAt": "2026-11-28T14:24:53.656Z",
+  "finishedAt": "2026-11-28T14:24:54.056Z",
+  "checks": [
+    { "id": "map-starts-clean", "status": "pass", "detail": "no leftover markers", "ms": 12 }
+  ]
+}
+```
+
+`status` is `pass`, `fail` or `skip`; any other value counts as `fail`. A file that isn't this shape, or has no checks, counts as invalid (exit 2).
+
+**Verdict.** The session waits until every expected file exists, or the cap is hit. It fails if any check is `fail` (exit 1), or if an expected file is missing or invalid (exit 2).
+
+## Probe plugin
+
+`probe/` is an app plugin (`dev.atakreactive.takx.probe/Session Probe`, results id `takx-probe`), built with `probe/build.sh` (`javac --release 17 -proc:none` against `/opt/TAKX`, like the spike). Check sets:
+
+- `all` (any name except the two below): `edt-round-trip`; `map-starts-clean` (no marker named `takx-probe-marker` exists, so map state didn't leak from an earlier session); `map-drop-marker` (drops one).
+- `fail`: the same plus `deliberate-failure`.
+- `hang`: writes nothing, to test the cap.
+
+`probe/selftest.sh` runs the scenarios against the real TAKX through `takx-session.sh`: pass, fail, cap, two concurrent sessions, lock timeout, SIGKILL mid-session, Ctrl-C mid-session, and `--hold`.
