@@ -4,7 +4,8 @@
 # DISPLAY; takes ~5 minutes. Every TAKX start/stop goes through takx-session.sh (and so through the lock).
 # Usage: scripts/probe/selftest.sh [scenario...]   (default: all)
 # Scenarios: pass fail cap concurrent lock-timeout crash interrupt stale-out no-expect skip-only two-docs
-#            crash-owner cmd-skip waiter-dirty hold
+#            crash-owner cmd-skip waiter-dirty hold runs runs-fail runs-cap runs-interrupt runs-usage
+#            runs-sigkill-first runs-takx-dies
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 S=${TAKX_SESSION_SCRIPT:-scripts/takx-session.sh}
@@ -227,10 +228,115 @@ scenario_waiter_dirty() {
   else ok "waiter-dirty: owner's ProjectData has no index for the jar under test"; fi
 }
 
+# --runs N (#17): TAKX restarted inside one session, on the same throw-away ProjectData.
+OWNER_PD=/usr/local/TAKX/ProjectData
+scenario_runs() {
+  note "runs: --runs 2 restarts TAKX on the same throw-away ProjectData, inside the lock, without touching the owner's ProjectData"
+  ensure_owner_takx
+  # Per run, --cmd records the TAKX it sees; run 1 marks the time (the owner's TAKX is already stopped by then),
+  # run 2 checks that the lock is still held and that nothing under the owner's ProjectData was written since.
+  local cmd='echo "run $TAKX_REACTIVE_RUN/$TAKX_REACTIVE_RUNS pid $TAKX_PID results $TAKX_REACTIVE_RESULTS_DIR"
+    tr "\0" " " </proc/$TAKX_PID/cmdline | grep -o -- "-Dprojectdata.dir=[^ ]*"
+    if [ "$TAKX_REACTIVE_RUN" = 1 ]; then touch "$TAKX_SESSION_DIR/owner-mark"; exit 0; fi
+    if flock -n '"$LOCK"' true; then echo "LOCK FREE during run $TAKX_REACTIVE_RUN"; else echo "lock held"; fi
+    [ -f "$TAKX_SESSION_DIR/owner-mark" ] && [ -d '"$OWNER_PD"' ] || { echo "no owner-mark or owner ProjectData"; exit 1; }
+    w=$(find '"$OWNER_PD"' -newer "$TAKX_SESSION_DIR/owner-mark" | head -n5)
+    if [ -z "$w" ]; then echo "owner ProjectData untouched"; else echo "owner ProjectData written: $w"; fi'
+  $S "${PROBE[@]}" --runs 2 --cmd "$cmd" --out "$ROOT/runs"
+  expect_rc runs $? 0
+  local r1 r2 p1 p2
+  r1=$ROOT/runs/results/run1/takx-probe.json; r2=$ROOT/runs/results/run2/takx-probe.json
+  jq -e '.checks[] | select(.id == "session-run") | .detail | startswith("run 1/2")' "$r1" >/dev/null && ok "runs: run 1 results in results/run1" || bad "runs: no run 1 results"
+  jq -e '.checks[] | select(.id == "map-kept-across-restart" and .status == "pass")' "$r2" >/dev/null &&
+    ok "runs: run 2 still sees run 1's map marker (same ProjectData, saved by a clean stop)" || bad "runs: run 2 did not see run 1's marker"
+  p1=$(awk '/^run 1\/2 pid/ {print $4}' "$ROOT/runs/cmd.run1.out"); p2=$(awk '/^run 2\/2 pid/ {print $4}' "$ROOT/runs/cmd.run2.out")
+  [ -n "$p1" ] && [ -n "$p2" ] && [ "$p1" != "$p2" ] && ok "runs: two TAKX processes ($p1, $p2)" || bad "runs: TAKX pids '$p1' '$p2'"
+  # The installed vmoptions' projectdata.dir comes first on TAKX's command line; the session's -J one, last, wins.
+  if [ "$(grep -h -- -Dprojectdata.dir "$ROOT/runs/cmd.run1.out" | tail -n1)" = "-Dprojectdata.dir=$ROOT/runs/takx-data" ] &&
+    [ "$(grep -h -- -Dprojectdata.dir "$ROOT/runs/cmd.run2.out" | tail -n1)" = "-Dprojectdata.dir=$ROOT/runs/takx-data" ]; then
+    ok "runs: both runs on the session's ProjectData"; else bad "runs: a run was not on $ROOT/runs/takx-data"; fi
+  grep -q 'lock held' "$ROOT/runs/cmd.run2.out" && ok "runs: lock held during run 2" || bad "runs: lock not held during run 2"
+  grep -q 'owner ProjectData untouched' "$ROOT/runs/cmd.run2.out" && ok "runs: owner's ProjectData untouched across the restart" ||
+    bad "runs: $(grep 'owner ProjectData' "$ROOT/runs/cmd.run2.out")"
+  grep -q 'stopping the session.s TAKX' "$ROOT/runs/session.log" && ! grep -q 'sending SIGKILL' "$ROOT/runs/session.log" &&
+    ok "runs: TAKX stopped with SIGTERM between runs" || bad "runs: TAKX not stopped cleanly between runs"
+  jq -e '.runs == 2 and .runsCompleted == 2' "$ROOT/runs/summary.json" >/dev/null && ok "runs: summary reports 2/2 runs" || bad "runs: summary runs wrong"
+  baseline_ok runs; no_session_takx runs
+  sleep 2
+  owner_takx_running && ok "runs: owner's TAKX restarted after the session" || bad "runs: owner's TAKX not running after"
+}
+
+scenario_runs_fail() {
+  note "runs-fail: a check failing only in run 2 fails the session"
+  $S "${PROBE[@]}" --runs 2 --checks fail-run2 --out "$ROOT/runs-fail"
+  expect_rc runs-fail $? 1
+  grep -q 'run2/takx-probe: FAIL deliberate-failure' "$ROOT/runs-fail/session.log" && ok "runs-fail: run 2's failure reported" || bad "runs-fail: run 2's failure not in session.log"
+  baseline_ok runs-fail
+}
+
+scenario_runs_cap() {
+  note "runs-cap: the cap covers every run; results that never come in run 2 hit it (exit 2) even though run 1 passed"
+  local t0=$SECONDS
+  $S "${PROBE[@]}" --runs 2 --checks hang-run2 --cap 90 --out "$ROOT/runs-cap"
+  expect_rc runs-cap $? 2
+  [ $((SECONDS - t0)) -lt 140 ] && ok "runs-cap: session ended after $((SECONDS - t0))s" || bad "runs-cap: took $((SECONDS - t0))s"
+  grep -q 'hit (run 2/2); results missing: takx-probe' "$ROOT/runs-cap/session.log" && ok "runs-cap: cap hit in run 2" || bad "runs-cap: cap not hit in run 2"
+  [ -s "$ROOT/runs-cap/results/run1/takx-probe.json" ] && ok "runs-cap: run 1 had passed" || bad "runs-cap: run 1 had no results"
+  baseline_ok runs-cap; no_session_takx runs-cap
+}
+
+scenario_runs_interrupt() {
+  note "runs-interrupt: Ctrl-C during run 2 restores the baseline"
+  setsid "${SIGINT_DFL[@]}" "$S" "${PROBE[@]}" --runs 2 --checks hang-run2 --out "$ROOT/runs-interrupt" >"$ROOT/runs-interrupt.out" 2>&1 & local p=$!
+  wait_for "$ROOT/runs-interrupt/session.log" 'waiting for results \(run 2/2\)' 180 || bad "runs-interrupt: session never got to run 2"
+  kill -INT -- "-$p"
+  wait $p; expect_rc runs-interrupt $? 130
+  baseline_ok runs-interrupt; no_session_takx runs-interrupt
+}
+
+scenario_runs_sigkill_first() {
+  note "runs-sigkill-first: the session's first stop has to SIGKILL a leftover TAKX; a clean stop between runs still passes"
+  # A leaves a TAKX that ignores SIGTERM (SIGSTOPped) and is SIGKILLed itself.
+  $S "${PROBE[@]}" --checks hang --out "$ROOT/runs-sigkill-first-a" --cmd 'kill -STOP $TAKX_PID; exec sleep 202' \
+    >"$ROOT/runs-sigkill-first-a.out" 2>&1 & local a=$!
+  wait_for "$ROOT/runs-sigkill-first-a/session.log" 'running test command' 120 || bad "runs-sigkill-first: holder never ran its command"
+  sleep 1
+  kill -KILL $a; wait $a 2>/dev/null
+  pkill -f 'sleep 202'
+  $S "${PROBE[@]}" --runs 2 --lock-wait 10 --out "$ROOT/runs-sigkill-first-b"
+  expect_rc runs-sigkill-first $? 0
+  grep -q 'leftover TAKX.*' "$ROOT/runs-sigkill-first-b/session.log" && grep -q 'sending SIGKILL' "$ROOT/runs-sigkill-first-b/session.log" &&
+    ok "runs-sigkill-first: first stop needed SIGKILL" || bad "runs-sigkill-first: first stop did not need SIGKILL (scenario didn't set up)"
+  jq -e '.runsCompleted == 2' "$ROOT/runs-sigkill-first-b/summary.json" >/dev/null && ok "runs-sigkill-first: both runs completed" || bad "runs-sigkill-first: not both runs completed"
+  baseline_ok runs-sigkill-first; no_session_takx runs-sigkill-first
+}
+
+scenario_runs_takx_dies() {
+  note "runs-takx-dies: TAKX exits on its own after run 1's results; the session stops with exit 3 instead of starting run 2"
+  local cmd='[ "$TAKX_REACTIVE_RUN" = 1 ] || exit 0
+    until [ -f "$TAKX_REACTIVE_RESULTS_DIR/takx-probe.json" ]; do sleep 0.2; done
+    kill -KILL "$TAKX_PID"; while kill -0 "$TAKX_PID" 2>/dev/null; do sleep 0.2; done; echo "killed TAKX $TAKX_PID"'
+  $S "${PROBE[@]}" --runs 2 --cmd "$cmd" --out "$ROOT/runs-takx-dies"
+  expect_rc runs-takx-dies $? 3
+  grep -q 'exited on its own during run 1' "$ROOT/runs-takx-dies/session.log" && ok "runs-takx-dies: reported TAKX exiting on its own" || bad "runs-takx-dies: no 'exited on its own' message"
+  [ ! -e "$ROOT/runs-takx-dies/results/run2/takx-probe.json" ] && [ "$(grep -c 'TAKX started (pid [0-9]*, session)' "$ROOT/runs-takx-dies/session.log")" = 1 ] &&
+    ok "runs-takx-dies: run 2 never started" || bad "runs-takx-dies: run 2 started"
+  baseline_ok runs-takx-dies; no_session_takx runs-takx-dies
+}
+
+scenario_runs_usage() {
+  note "runs-usage: --runs outside 1-5, or with --hold, is refused"
+  $S "${PROBE[@]}" --runs 0 --out "$ROOT/runs-usage-0"; expect_rc runs-usage-0 $? 64
+  $S "${PROBE[@]}" --runs 6 --out "$ROOT/runs-usage-6"; expect_rc runs-usage-6 $? 64
+  $S --hold --runs 2; expect_rc runs-usage-hold $? 64
+}
+
 SCENARIOS=("$@")
-[ ${#SCENARIOS[@]} -gt 0 ] || SCENARIOS=(pass fail cap concurrent lock-timeout crash interrupt stale-out no-expect skip-only two-docs crash-owner cmd-skip waiter-dirty hold)
+[ ${#SCENARIOS[@]} -gt 0 ] || SCENARIOS=(pass fail cap concurrent lock-timeout crash interrupt stale-out no-expect skip-only two-docs crash-owner cmd-skip waiter-dirty hold
+  runs runs-fail runs-cap runs-interrupt runs-usage runs-sigkill-first runs-takx-dies)
 for s in "${SCENARIOS[@]}"; do "scenario_${s//-/_}"; done
-if grep -l 'sending SIGKILL' "$ROOT"/*/session.log 2>/dev/null; then bad "some session had to SIGKILL TAKX (see files above)"
+# runs-sigkill-first SIGKILLs a stopped TAKX on purpose.
+if grep -l 'sending SIGKILL' "$ROOT"/*/session.log 2>/dev/null | grep -v '/runs-sigkill-first-'; then bad "some session had to SIGKILL TAKX (see files above)"
 else ok "no session needed SIGKILL to stop TAKX"; fi
 printf '\nselftest output: %s\n' "$ROOT"
 if [ ${#FAILED[@]} -gt 0 ]; then printf 'FAILED: %s\n' "${FAILED[@]}"; exit 1; fi

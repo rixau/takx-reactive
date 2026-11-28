@@ -34,7 +34,12 @@ import java.util.concurrent.TimeUnit;
  * TAKX_REACTIVE_CHECKS and writes {@code <results dir>/takx-probe.json} (temp file + rename).
  * With no variable set it only logs that it started.
  * <p>
- * Check sets: {@code pass} (default), {@code fail} (adds one failing check), {@code hang} (never writes results).
+ * Check sets: {@code pass} (default), {@code fail} (adds one failing check), {@code hang} (never writes results),
+ * {@code fail-run2} and {@code hang-run2} (like {@code fail} and {@code hang}, but only from the second TAKX run of
+ * a {@code --runs} session on).
+ * <p>
+ * A session's later runs ({@code TAKX_REACTIVE_RUN} > 1) reuse the first run's ProjectData, so there the map must
+ * still hold the marker the first run dropped ({@code map-kept-across-restart}) instead of starting clean.
  */
 @AppPlugin(
         spec = @PluginSpecification(
@@ -75,17 +80,19 @@ public class ProbeAppPlugin extends AAppPlugin
     {
         final String dir = System.getenv("TAKX_REACTIVE_RESULTS_DIR");
         final String set = System.getenv().getOrDefault("TAKX_REACTIVE_CHECKS", "pass");
-        log.info("[takx-probe] started on {} (results dir: {}, checks: {})", Thread.currentThread().getName(), dir, set);
+        final int run = run();
+        log.info("[takx-probe] started on {} (results dir: {}, checks: {}, run {})", Thread.currentThread().getName(), dir,
+                set, run);
         if (dir == null || dir.isEmpty())
         {
             return; // interactive: nothing to report
         }
-        if ("hang".equals(set))
+        if ("hang".equals(set) || ("hang-run2".equals(set) && run >= 2))
         {
             log.info("[takx-probe] check set 'hang': not writing results");
             return;
         }
-        final Thread t = new Thread(() -> runChecks(Path.of(dir), set), "takx-probe-checks");
+        final Thread t = new Thread(() -> runChecks(Path.of(dir), set, run), "takx-probe-checks");
         t.setDaemon(true);
         t.start();
     }
@@ -141,17 +148,42 @@ public class ProbeAppPlugin extends AAppPlugin
                 .count();
     }
 
-    private void runChecks(Path dir, String set)
+    /** TAKX_REACTIVE_RUN, 1 when unset or not a number. */
+    private static int run()
+    {
+        try
+        {
+            return Integer.parseInt(System.getenv().getOrDefault("TAKX_REACTIVE_RUN", "1"));
+        } catch (NumberFormatException e)
+        {
+            return 1;
+        }
+    }
+
+    private void runChecks(Path dir, String set, int run)
     {
         final String startedAt = Instant.now().toString();
         final List<Check> checks = new ArrayList<>();
         checks.add(check("edt-round-trip", () -> onEdt(() -> "EDT=" + Thread.currentThread().getName())));
-        // Map state must not leak between sessions: a marker dropped by an earlier session must be gone.
-        checks.add(check("map-starts-clean", () -> {
-            final long n = onEdt(this::countMarkers);
-            if (n != 0) throw new AssertionError(n + " '" + MARKER + "' marker(s) left over from an earlier session");
-            return "no leftover markers";
-        }));
+        checks.add(check("session-run", () -> "run " + run + "/" + System.getenv().getOrDefault("TAKX_REACTIVE_RUNS", "1")
+                + ", ProjectData " + programEnvironment.getProjectDataDirectory()));
+        if (run == 1)
+        {
+            // Map state must not leak between sessions: a marker dropped by an earlier session must be gone.
+            checks.add(check("map-starts-clean", () -> {
+                final long n = onEdt(this::countMarkers);
+                if (n != 0) throw new AssertionError(n + " '" + MARKER + "' marker(s) left over from an earlier session");
+                return "no leftover markers";
+            }));
+        } else
+        {
+            // A later run of the same session restarts TAKX on the same ProjectData: run 1's marker is still there.
+            checks.add(check("map-kept-across-restart", () -> {
+                final long n = onEdt(this::countMarkers);
+                if (n < 1) throw new AssertionError("no '" + MARKER + "' marker from the session's earlier run(s)");
+                return n + " marker(s) from the earlier run(s) still on the map";
+            }));
+        }
         checks.add(check("map-drop-marker", () -> {
             final IMapObject mo = onEdt(() -> pointDropperService.dropPoint(
                     PointDropperConfiguration.builder("a-f-G-U-C").nameGenerator(() -> MARKER).build(),
@@ -160,7 +192,7 @@ public class ProbeAppPlugin extends AAppPlugin
             if (n < 1) throw new AssertionError("dropped marker not found on the map");
             return "dropped " + mo.getName() + " (" + mo.getUid() + ")";
         }));
-        if ("fail".equals(set))
+        if ("fail".equals(set) || ("fail-run2".equals(set) && run >= 2))
         {
             checks.add(check("deliberate-failure", () -> {
                 throw new AssertionError("check set 'fail' always fails this check");

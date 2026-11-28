@@ -5,7 +5,8 @@
 # One session = take the lock, stop TAKX, reset /opt/TAKX/plugins to the committed baseline plus the
 # jars under test, start TAKX on a fresh, throw-away ProjectData with the named app plugins auto-started
 # (no clicking), run an optional test command, wait for the plugins' headless results JSON, collect logs,
-# then stop TAKX, restore the baseline and restart the owner's TAKX if it was running.
+# then stop TAKX, restore the baseline and restart the owner's TAKX if it was running. With --runs N, TAKX is
+# stopped cleanly and started again N-1 times on the same throw-away ProjectData, inside the same lock and cap.
 #
 # Usage, options, exit codes and the results channel: scripts/README.md (or --help).
 set -uo pipefail
@@ -40,6 +41,8 @@ OUT=""
 HOLD=0
 KEEP_DATA=0
 RESTORE=auto
+RUNS=1
+readonly MAX_RUNS=5
 JARS=()
 APPS=()
 EXPECTS=()
@@ -61,6 +64,10 @@ Session options:
   --ready-pattern RE  takx.log line that means TAKX is ready (default: 'Loaded core services').
   --out DIR           Output directory (default /tmp/takx-reactive-sessions/<UTC time>-<pid>).
   --keep-data         Keep the session's throw-away ProjectData in <out>/takx-data.
+  --runs N            Start TAKX N times (1-5, default 1) on the same throw-away ProjectData: after each run's
+                      results arrive, TAKX is stopped cleanly (so it saves its layout and preferences) and
+                      started again. Plugins see TAKX_REACTIVE_RUN=1..N; results go to <out>/results/run<k>/,
+                      and every --expect must arrive in every run.
   --restore WHEN      Restart the owner's TAKX afterwards: auto (if one was running), always, never.
 
 Hold:
@@ -102,6 +109,7 @@ while [ $# -gt 0 ]; do
     --ready-pattern) [ $# -ge 2 ] || usage_error "--ready-pattern needs a regex"; READY_RE=$2; shift 2 ;;
     --out) [ $# -ge 2 ] || usage_error "--out needs a directory"; OUT=$2; shift 2 ;;
     --keep-data) KEEP_DATA=1; shift ;;
+    --runs) [ $# -ge 2 ] || usage_error "--runs needs a number"; RUNS=$2; shift 2 ;;
     --restore) [ $# -ge 2 ] || usage_error "--restore needs auto|always|never"; RESTORE=$2; shift 2 ;;
     --hold) HOLD=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -111,6 +119,7 @@ done
 
 is_int "$CAP" && [ "$CAP" -gt 0 ] || usage_error "--cap must be a positive number of seconds"
 is_int "$LOCK_WAIT" || usage_error "--lock-wait must be a number of seconds"
+is_int "$RUNS" && [ "$RUNS" -ge 1 ] && [ "$RUNS" -le "$MAX_RUNS" ] || usage_error "--runs must be 1 to $MAX_RUNS"
 case $APP_MODE in start|background) ;; *) usage_error "--app-mode must be start or background" ;; esac
 case $RESTORE in auto|always|never) ;; *) usage_error "--restore must be auto, always or never" ;; esac
 for a in "${APPS[@]+"${APPS[@]}"}"; do [[ $a == */* ]] || usage_error "--app '$a' is not <family>/<type>"; done
@@ -119,8 +128,8 @@ for j in "${JARS[@]+"${JARS[@]}"}"; do
   [ -f "$j" ] || usage_error "--jar '$j' does not exist"
   [[ $(basename "$j") == *.jar ]] || usage_error "--jar '$j' is not a .jar"
 done
-if [ "$HOLD" = 1 ] && { [ ${#JARS[@]} -gt 0 ] || [ ${#APPS[@]} -gt 0 ] || [ -n "$CMD" ] || [ ${#EXPECTS[@]} -gt 0 ]; }; then
-  usage_error "--hold runs the baseline only; it takes no --jar/--app/--cmd/--expect"
+if [ "$HOLD" = 1 ] && { [ ${#JARS[@]} -gt 0 ] || [ ${#APPS[@]} -gt 0 ] || [ -n "$CMD" ] || [ ${#EXPECTS[@]} -gt 0 ] || [ "$RUNS" != 1 ]; }; then
+  usage_error "--hold runs the baseline only; it takes no --jar/--app/--cmd/--expect/--runs"
 fi
 if [ "$HOLD" = 0 ] && [ ${#EXPECTS[@]} -eq 0 ] && { [ -z "$CMD" ] || [ ${#APPS[@]} -gt 0 ]; }; then
   usage_error "a session needs --expect (a session with only --cmd and no --app may omit it)"
@@ -137,6 +146,9 @@ TAKX_PID=""           # the TAKX this script started (session or owner)
 OWNER_WAS_RUNNING=0   # a TAKX that was not a leftover session one was running when we started
 CMD_PID=""
 CAP_HIT=0
+STOP_KILLED=0         # stop_takx had to SIGKILL
+RUN=0                 # current TAKX run (1..RUNS)
+RUNS_DONE=0           # runs whose results all arrived
 INTERRUPTED=0
 CLEANED=0
 STAGE=init
@@ -183,6 +195,7 @@ stop_takx() {
   pids=$(takx_pids)
   if [ -n "$pids" ]; then
     warn "TAKX did not stop within ${STOP_TIMEOUT}s; sending SIGKILL to $pids"
+    STOP_KILLED=1
     # shellcheck disable=SC2086 # word splitting of the pid list is intended
     kill -KILL $pids 2>/dev/null
     t0=$(now)
@@ -209,12 +222,13 @@ launch_takx() {
     fi
   fi
   if [ "$kind" = session ]; then
+    # Every run of a session uses the session's own ProjectData; nothing else is ever passed here.
     (cd "$TAKX_HOME" && exec env --default-signal=INT,TERM,HUP TAKX_REACTIVE_RESULTS_DIR="$RESULTS_DIR" TAKX_REACTIVE_CHECKS="$CHECKS" \
-      TAKX_SESSION_DIR="$OUT" setsid ./TAKX "-J-Dprojectdata.dir=$DATA_DIR" \
-      </dev/null >"$OUT/launcher.out" 2>&1 9>&-) &
+      TAKX_SESSION_DIR="$OUT" TAKX_REACTIVE_RUN="$RUN" TAKX_REACTIVE_RUNS="$RUNS" setsid ./TAKX "-J-Dprojectdata.dir=$DATA_DIR" \
+      </dev/null >>"$OUT/launcher.out" 2>&1 9>&-) &
   else
     (cd "$TAKX_HOME" && exec env --default-signal=INT,TERM,HUP -u TAKX_REACTIVE_RESULTS_DIR -u TAKX_REACTIVE_CHECKS -u TAKX_SESSION_DIR \
-      setsid ./TAKX </dev/null >/dev/null 2>&1 9>&-) &
+      -u TAKX_REACTIVE_RUN -u TAKX_REACTIVE_RUNS setsid ./TAKX </dev/null >/dev/null 2>&1 9>&-) &
   fi
   t0=$(now)
   while [ $(($(now) - t0)) -lt 30 ]; do
@@ -231,7 +245,10 @@ inode_of() { stat -c %i "$1" 2>/dev/null; }
 mark_log_position() {
   LOG_INODE=$(inode_of "$TAKX_HOME/takx.log")
   LOG_OFFSET=$(stat -c %s "$TAKX_HOME/takx.log" 2>/dev/null || echo 0)
+  # The first mark is where the session's slice starts (collect_logs); later runs move only the ready-wait mark.
+  if [ -z "$FIRST_LOG_SET" ]; then FIRST_LOG_SET=1; FIRST_LOG_INODE=$LOG_INODE; FIRST_LOG_OFFSET=$LOG_OFFSET; fi
 }
+FIRST_LOG_SET="" FIRST_LOG_INODE="" FIRST_LOG_OFFSET=0
 
 # log_slice: everything written to takx.log since mark_log_position, following log4j's size-based
 # rotation (takx.log -> takx.log.1 -> .2 -> .3; renames keep the inode).
@@ -340,8 +357,8 @@ xml_escape() { local s=$1; s=${s//&/&amp;}; s=${s//</&lt;}; s=${s//>/&gt;}; s=${
 # apps/configuration, which TAKX merges over rx/program and CoreAppManager reads at startup.
 seed_data() {
   local pd=$DATA_DIR/ProjectData a
-  rm -rf "$RESULTS_DIR"
-  mkdir -p "$pd" "$RESULTS_DIR" || return 1
+  rm -rf "$RESULTS_ROOT"
+  mkdir -p "$pd" "$RESULTS_ROOT" || return 1
   cp "$TAKX_HOME/conf/DefaultProgramProperties.xml" "$pd/LocalProgramProperties.xml" || return 1
   {
     printf '%s\n' '<?xml version="1.0" encoding="UTF-8" standalone="no"?>' \
@@ -390,9 +407,12 @@ restore_owner_prefs() {
 # ---------------------------------------------------------------------------------- results & logs
 
 run_cmd() {
-  log "running test command: $CMD"
+  local out=$OUT/cmd.out rc
+  [ "$RUNS" -gt 1 ] && out=$OUT/cmd.run$RUN.out
+  log "running test command${RUN_TAG}: $CMD"
   (exec env --default-signal=INT,TERM,HUP TAKX_SESSION_DIR="$OUT" TAKX_REACTIVE_RESULTS_DIR="$RESULTS_DIR" TAKX_REACTIVE_CHECKS="$CHECKS" \
-    TAKX_SESSION_DEADLINE="$DEADLINE" TAKX_PID="$TAKX_PID" setsid bash -c "$CMD" </dev/null >"$OUT/cmd.out" 2>&1 9>&-) &
+    TAKX_REACTIVE_RUN="$RUN" TAKX_REACTIVE_RUNS="$RUNS" TAKX_SESSION_DEADLINE="$DEADLINE" TAKX_PID="$TAKX_PID" \
+    setsid bash -c "$CMD" </dev/null >"$out" 2>&1 9>&-) &
   CMD_PID=$!
   while kill -0 "$CMD_PID" 2>/dev/null; do
     if [ "$(time_left)" -le 0 ]; then
@@ -402,10 +422,12 @@ run_cmd() {
     sleep 0.5
   done
   wait "$CMD_PID" 2>/dev/null
-  CMD_RC=$?
+  rc=$?
   CMD_PID=""
-  [ "$CAP_HIT" = 1 ] && CMD_RC=124
-  log "test command exited with $CMD_RC"
+  [ "$CAP_HIT" = 1 ] && rc=124
+  log "test command${RUN_TAG} exited with $rc"
+  # Over several runs the first non-zero exit is the one reported.
+  if [ -z "$CMD_RC" ] || [ "$CMD_RC" = 0 ]; then CMD_RC=$rc; fi
 }
 
 kill_cmd() {
@@ -419,12 +441,12 @@ kill_cmd() {
 wait_results() {
   local e missing
   [ ${#EXPECTS[@]} -gt 0 ] || return 0
-  log "waiting for results: ${EXPECTS[*]}"
+  log "waiting for results${RUN_TAG}: ${EXPECTS[*]}"
   while :; do
     missing=""
     for e in "${EXPECTS[@]}"; do [ -f "$RESULTS_DIR/$e.json" ] || missing="$missing $e"; done
-    [ -z "$missing" ] && { log "all expected results present"; return 0; }
-    if [ "$(time_left)" -le 0 ]; then CAP_HIT=1; log "session cap (${CAP}s) hit; results missing:$missing"; return 1; fi
+    [ -z "$missing" ] && { log "all expected results present${RUN_TAG}"; return 0; }
+    if [ "$(time_left)" -le 0 ]; then CAP_HIT=1; log "session cap (${CAP}s) hit${RUN_TAG}; results missing:$missing"; return 1; fi
     if ! kill -0 "$TAKX_PID" 2>/dev/null; then log "TAKX exited before all results arrived; missing:$missing"; return 1; fi
     sleep 0.5
   done
@@ -432,15 +454,22 @@ wait_results() {
 
 # evaluate: prints "pass fail skip missing invalid" counts and writes per-check lines to the session log.
 CHECK_PASS=0 CHECK_FAIL=0 CHECK_SKIP=0 RES_MISSING=0 RES_INVALID=0 RES_FILES=0
+# With --runs N, every run's results dir is evaluated the same way, and every --expect counts as missing in
+# each run it didn't arrive in (including runs never reached), so a session passes only if every run delivered.
 evaluate_results() {
-  local f e id counts
+  local k
+  if [ "$RUNS" = 1 ]; then evaluate_dir "$RESULTS_ROOT" ""; return; fi
+  for k in $(seq 1 "$RUNS"); do evaluate_dir "$RESULTS_ROOT/run$k" "run$k/"; done
+}
+evaluate_dir() {
+  local dir=$1 tag=$2 f e id counts
   for e in "${EXPECTS[@]+"${EXPECTS[@]}"}"; do
-    [ -f "$RESULTS_DIR/$e.json" ] || { RES_MISSING=$((RES_MISSING + 1)); log "results missing: $e.json"; }
+    [ -f "$dir/$e.json" ] || { RES_MISSING=$((RES_MISSING + 1)); log "results missing: $tag$e.json"; }
   done
-  for f in "$RESULTS_DIR"/*.json; do
+  for f in "$dir"/*.json; do
     [ -e "$f" ] || continue
     RES_FILES=$((RES_FILES + 1))
-    id=$(basename "$f" .json)
+    id=$tag$(basename "$f" .json)
     if ! jq -se 'length == 1 and (.[0] | type == "object") and (.[0].checks | type == "array")' "$f" >/dev/null 2>&1 ||
       ! counts=$(jq -r '[.checks[] | .status] | "\(map(select(. == "pass")) | length) \(map(select(. == "fail")) | length) \(map(select(. == "skip")) | length) \(map(select(. != "pass" and . != "fail" and . != "skip")) | length)"' "$f" 2>/dev/null); then
       RES_INVALID=$((RES_INVALID + 1)); log "results invalid (not the results JSON shape): $f"; continue
@@ -456,6 +485,7 @@ evaluate_results() {
 }
 
 collect_logs() {
+  if [ -n "$FIRST_LOG_SET" ]; then LOG_INODE=$FIRST_LOG_INODE; LOG_OFFSET=$FIRST_LOG_OFFSET; fi
   log_slice >"$OUT/takx.log" 2>/dev/null
   cp "$TAKX_HOME/error.log" "$OUT/error.log" 2>/dev/null
   cp "$TAKX_HOME/output.log" "$OUT/output.log" 2>/dev/null
@@ -484,13 +514,15 @@ summary() {
   jq -n --arg verdict "$verdict" --argjson exit "$FINAL_RC" --arg out "$OUT" --argjson secs "$(($(now) - START_TS))" \
     --argjson pass "$CHECK_PASS" --argjson fail "$CHECK_FAIL" --argjson skip "$CHECK_SKIP" \
     --argjson missing "$RES_MISSING" --argjson invalid "$RES_INVALID" --argjson capHit "$CAP_HIT" \
-    --arg cmdRc "${CMD_RC:-}" --argjson baselineRestored "$BASELINE_OK" \
+    --arg cmdRc "${CMD_RC:-}" --argjson baselineRestored "$BASELINE_OK" --argjson runs "$RUNS" --argjson runsDone "$RUNS_DONE" \
     '{verdict: $verdict, exit: $exit, out: $out, seconds: $secs, checks: {pass: $pass, fail: $fail, skip: $skip},
       results: {missing: $missing, invalid: $invalid}, capHit: ($capHit == 1),
-      cmdExit: (if $cmdRc == "" then null else ($cmdRc | tonumber) end), baselineRestored: ($baselineRestored == 1)}' \
+      cmdExit: (if $cmdRc == "" then null else ($cmdRc | tonumber) end), baselineRestored: ($baselineRestored == 1),
+      runs: $runs, runsCompleted: $runsDone}' \
     >"$OUT/summary.json" 2>/dev/null
   local line="takx-session: $verdict (exit $FINAL_RC) checks pass=$CHECK_PASS fail=$CHECK_FAIL skip=$CHECK_SKIP missing=$RES_MISSING"
   [ -n "${CMD_RC:-}" ] && line="$line cmd=$CMD_RC"
+  [ "$RUNS" != 1 ] && line="$line runs=$RUNS_DONE/$RUNS"
   [ "$CAP_HIT" = 1 ] && line="$line cap-hit"
   line="$line baseline=$([ "$BASELINE_OK" = 1 ] && echo restored || echo NOT-RESTORED) $(($(now) - START_TS))s out=$OUT"
   echo "$line" >>"$SESSION_LOG"
@@ -583,14 +615,16 @@ DEADLINE=$((START_TS + CAP))
 mkdir -p "$OUT" || { echo "takx-session: cannot create $OUT" >&2; exit "$EXIT_ENV"; }
 OUT=$(cd "$OUT" && pwd)
 SESSION_LOG=$OUT/session.log
-RESULTS_DIR=$OUT/results
+RESULTS_ROOT=$OUT/results
+RESULTS_DIR=$RESULTS_ROOT
+RUN_TAG=""
 DATA_DIR=$OUT/takx-data
 MODE=session; [ "$HOLD" = 1 ] && MODE=hold
 printf 'pid=%s mode=%s since=%s out=%s\n' "$$" "$MODE" "$(date -u +%FT%TZ)" "$OUT" >"$STATE_DIR/holder"
 # Set (by stop_takx) before a session stops a TAKX it didn't start, removed only once the owner's TAKX is
 # restarted, so a session that crashes or a waiter that dies can't leave the owner without TAKX.
 [ -f "$STATE_DIR/owner-pending" ] && OWNER_WAS_RUNNING=1
-log "lock acquired ($LOCK_FILE), mode=$MODE, out=$OUT, cap=$( [ "$HOLD" = 1 ] && echo none || echo "${CAP}s")"
+log "lock acquired ($LOCK_FILE), mode=$MODE, out=$OUT, cap=$( [ "$HOLD" = 1 ] && echo none || echo "${CAP}s")$( [ "$RUNS" != 1 ] && echo ", runs=$RUNS")"
 
 
 trap cleanup EXIT
@@ -639,22 +673,57 @@ install_jars || exit "$EXIT_ENV"
 seed_data || { log "could not seed $DATA_DIR"; exit "$EXIT_ENV"; }
 log "apps to start (${APP_MODE}): ${APPS[*]:-none}; expected results: ${EXPECTS[*]:-none}; checks: $CHECKS"
 
-STAGE=start
-mark_log_position
-launch_takx session || exit "$EXIT_START"
-if ! wait_ready; then
-  [ "$CAP_HIT" = 1 ] && exit "$EXIT_NO_RESULTS"
-  exit "$EXIT_START"
-fi
-
-STAGE="test"
-CMD_RC=""
-[ -n "$CMD" ] && run_cmd
+# One run = start TAKX on the session's ProjectData, run --cmd, wait for the results. Between runs TAKX is
+# stopped with SIGTERM (TAKX saves its project, Docking.xml and preferences on a clean exit) and started again
+# on the same ProjectData. plugins/ is not touched between runs, and the lock is held throughout.
+# A run that can't finish (TAKX fails to start or stop cleanly, the cap) ends the loop with ABORT_RC; results
+# already written are still evaluated, so a failing check from an earlier run still wins (exit 1).
 results_ok=1
-[ "$CAP_HIT" = 1 ] || wait_results || results_ok=0
+CMD_RC=""
+ABORT_RC=""
+for RUN in $(seq 1 "$RUNS"); do
+  if [ "$RUNS" -gt 1 ]; then
+    RUN_TAG=" (run $RUN/$RUNS)"
+    RESULTS_DIR=$RESULTS_ROOT/run$RUN
+    mkdir -p "$RESULTS_DIR" || exit "$EXIT_ENV"
+  fi
+  if [ "$RUN" -gt 1 ]; then
+    STAGE="restart $RUN"
+    # TAKX must still be running: one that exited on its own (crash, kill) may not have saved its state.
+    if [ -z "$TAKX_PID" ] || ! kill -0 "$TAKX_PID" 2>/dev/null; then
+      log "TAKX (pid ${TAKX_PID:-none}) exited on its own during run $((RUN - 1)); it may not have saved its state, so later runs can't be trusted"
+      ABORT_RC=$EXIT_START; break
+    fi
+    log "stopping TAKX cleanly for run $RUN/$RUNS"
+    STOP_KILLED=0 # only this stop counts; the session's first stop may have had to SIGKILL a leftover or owner TAKX
+    stop_takx || exit "$EXIT_ENV"
+    TAKX_PID=""
+    if [ "$STOP_KILLED" = 1 ]; then
+      log "TAKX needed SIGKILL to stop after run $((RUN - 1)); it may not have saved its state, so later runs can't be trusted"
+      ABORT_RC=$EXIT_START; break
+    fi
+    for f in error.log output.log; do cp "$TAKX_HOME/$f" "$OUT/${f%.log}.run$((RUN - 1)).log" 2>/dev/null; done
+    log "ProjectData after run $((RUN - 1)): $(find "$DATA_DIR/ProjectData" -name Docking.xml -printf '%P ' 2>/dev/null)(Docking.xml files)"
+    if [ "$(time_left)" -le 0 ]; then CAP_HIT=1; log "session cap (${CAP}s) hit before run $RUN"; break; fi
+  fi
+  STAGE="start$RUN_TAG"
+  mark_log_position
+  launch_takx session || { ABORT_RC=$EXIT_START; break; }
+  if ! wait_ready; then
+    [ "$CAP_HIT" = 1 ] || ABORT_RC=$EXIT_START
+    break
+  fi
+
+  STAGE="test$RUN_TAG"
+  [ -n "$CMD" ] && run_cmd
+  [ "$CAP_HIT" = 1 ] || wait_results || results_ok=0
+  if [ "$CAP_HIT" = 1 ] || [ "$results_ok" = 0 ]; then break; fi
+  RUNS_DONE=$RUN
+done
 STAGE=evaluate
 evaluate_results
 if [ "$CHECK_FAIL" -gt 0 ]; then exit "$EXIT_FAIL"; fi
+if [ -n "$ABORT_RC" ]; then exit "$ABORT_RC"; fi
 if [ "$CAP_HIT" = 1 ] || [ "$results_ok" = 0 ] || [ "$RES_MISSING" -gt 0 ] || [ "$RES_INVALID" -gt 0 ] ||
   { { [ ${#EXPECTS[@]} -gt 0 ] || [ "$RES_FILES" -gt 0 ]; } && [ "$CHECK_PASS" -eq 0 ]; }; then
   [ "$CHECK_PASS" -eq 0 ] && log "no check passed; a session needs at least one passing check to pass"

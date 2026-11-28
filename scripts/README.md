@@ -14,7 +14,7 @@ scripts/takx-session.sh \
   --jar path/to/plugin.myplugin-0.1.0.jar \
   --app 'my.plugin.family/My App Plugin' \
   --expect my-plugin \
-  [--checks all] [--cmd 'extra test command'] [--cap 600]
+  [--checks all] [--cmd 'extra test command'] [--cap 600] [--runs 2]
 
 # Use TAKX by hand without agents interfering (owner):
 scripts/takx-session.sh --hold
@@ -27,13 +27,32 @@ A session:
 3. Resets `/opt/TAKX/plugins` to `takx-baseline.txt`: jars a session installed are removed (they are copies), `plugin.reactspike-0.1.0.jar` is moved once to `~/dev/takx-spike-atak-reactive/`, and any other unknown jar is moved to `~/.local/state/takx-reactive/quarantine/<time>/`, never deleted. A missing or changed stock jar is exit 5.
 4. Copies the `--jar`s in and starts `/opt/TAKX/TAKX` on the current `$DISPLAY`, on a **fresh, throw-away ProjectData** in the output directory (`-J-Dprojectdata.dir=<out>/takx-data`), with the `--app`s set to auto-start (see below). The owner's ProjectData and preference files are not used; they are backed up anyway and put back if anything changed them.
 5. Waits until `takx.log` shows `--ready-pattern` (default `Loaded core services`; app plugins start right after it), runs `--cmd`, then waits for every `--expect`ed results file.
-6. Stops TAKX, collects logs, resets `plugins/` to the baseline, deletes the throw-away ProjectData (`--keep-data` keeps it), and restarts the owner's TAKX if one was running when the session started (`--restore auto|always|never`). If another session is already waiting for the lock, the restart is left to the last waiting session, so TAKX isn't restarted only to be stopped again.
+6. With `--runs N`, repeats 4–5 N−1 more times on the same ProjectData (see "Several TAKX runs" below).
+7. Stops TAKX, collects logs, resets `plugins/` to the baseline, deletes the throw-away ProjectData (`--keep-data` keeps it), and restarts the owner's TAKX if one was running when the session started (`--restore auto|always|never`). If another session is already waiting for the lock, the restart is left to the last waiting session, so TAKX isn't restarted only to be stopped again.
 
 The "owner's TAKX must be restarted" fact is kept on disk, not only in the script's memory: `/tmp/takx-reactive.state/owner-pending` is created before a session stops a TAKX it didn't start, and removed only after the owner's TAKX has been restarted. Every later session (and `--hold`) honours it, so a session that is SIGKILLed, or a waiting session that dies, can't leave the owner without TAKX for good. A waiter that times out or is interrupted also restarts it itself if the lock happens to be free by then. `--restore never` leaves the marker for a later session. Every start of the owner's TAKX (this restart, `--hold`, a waiter giving up) first resets `plugins/` and is refused unless the folder then matches the baseline exactly and no TAKX is running; a refused restart leaves the marker for the next session.
 
 A session needs at least one `--expect` (only a `--cmd`-only session with no `--app` may omit it), and `--out` must be a new or empty directory; `results/` is emptied before TAKX starts. Both rules stop an old or missing results file from turning into a pass.
 
-Every session is capped at 10 minutes (`--cap`, env `TAKX_SESSION_CAP`), from taking the lock to the start of cleanup. On the cap, on any error, on Ctrl-C/SIGTERM/SIGHUP (trap) and on normal exit, step 6 runs. If the script itself is killed with SIGKILL, the kernel drops the lock (TAKX and the test command are started with the lock fd closed, so they can't keep it), and the next session stops the leftover TAKX and removes the leftover jars (it recognises them from `/tmp/takx-reactive.state/installed`).
+Every session is capped at 10 minutes (`--cap`, env `TAKX_SESSION_CAP`), from taking the lock to the start of cleanup. On the cap, on any error, on Ctrl-C/SIGTERM/SIGHUP (trap) and on normal exit, step 7 runs. If the script itself is killed with SIGKILL, the kernel drops the lock (TAKX and the test command are started with the lock fd closed, so they can't keep it), and the next session stops the leftover TAKX and removes the leftover jars (it recognises them from `/tmp/takx-reactive.state/installed`).
+
+### Several TAKX runs (`--runs N`)
+
+For state that only shows across a TAKX restart (the saved docking layout, `localStorage`, the saved asset-server port), `--runs N` (1–5, default 1) starts TAKX N times in one session:
+
+- Every run uses the session's own throw-away ProjectData (`<out>/takx-data`); TAKX reopens the project the previous run created. The owner's ProjectData is never used, as in a one-run session.
+- Between runs the session's TAKX is stopped with SIGTERM, which TAKX handles as a normal exit and saves its project, `Docking.xml` and preferences (checked: a map marker and the docking layout from run 1 are there in run 2). If TAKX has already exited on its own by then, or this stop needs SIGKILL, later runs can't be trusted: the session stops there with exit 3 (a failing check from an earlier run still gives exit 1). Only the stop between runs counts; a SIGKILL in the session's first stop (of a leftover or the owner's TAKX) doesn't.
+- `plugins/` is not reset between runs, the lock is held throughout, and `--cap` covers all runs together.
+- Each run gets `TAKX_REACTIVE_RUN=<k>` and `TAKX_REACTIVE_RUNS=<N>` (TAKX and `--cmd`), writes its results to `<out>/results/run<k>/`, and runs `--cmd` again (output in `cmd.run<k>.out`).
+- Every `--expect` must arrive in **every** run, judged by the same rules as one run; a run that is never reached counts its results as missing. The next run starts only after all of a run's results are in.
+- `error.log`/`output.log` of earlier runs are kept as `error.run<k>.log`/`output.run<k>.log`; `takx.log` covers all runs. `summary.json` adds `runs` and `runsCompleted`.
+
+```sh
+scripts/takx-session.sh --jar runtime.jar --jar example.jar \
+  --app 'dev.atakreactive.takx.example/takx-reactive Example' --expect takx-reactive-example --runs 2
+```
+
+A plugin with nothing to check after a restart should still write a results file with at least one passing check in every run.
 
 ### Output directory
 
@@ -46,7 +65,7 @@ takx-session: PASS (exit 0) checks pass=3 fail=0 skip=0 missing=0 baseline=resto
 | File | What |
 |---|---|
 | `summary.json` | `{verdict, exit, out, seconds, checks: {pass, fail, skip}, results: {missing, invalid}, capHit, cmdExit, baselineRestored}` |
-| `results/<id>.json` | What the plugins wrote (see below). |
+| `results/<id>.json` | What the plugins wrote (see below). With `--runs N`: `results/run<k>/<id>.json`. |
 | `takx.log` | The part of `/opt/TAKX/takx.log` written during the session (follows log4j's 5 MB rotation by inode). |
 | `project-takx.log` | The session project's own `takx.log`. |
 | `error.log`, `output.log` | TAKX's stderr/stdout files from `/opt/TAKX` (TAKX rewrites them on every start). |
@@ -62,7 +81,7 @@ takx-session: PASS (exit 0) checks pass=3 fail=0 skip=0 missing=0 baseline=resto
 | 0 | Every expected results file is valid, at least one check passed, none failed (and `--cmd`, if given, exited 0). |
 | 1 | A check reported `fail`, or `--cmd` exited non-zero. |
 | 2 | Results missing or invalid, no check passed (for example all `skip`), or the session cap was hit. |
-| 3 | TAKX failed to start (no JVM, it exited, no `--ready-pattern` within 180 s, or no `$DISPLAY`). |
+| 3 | TAKX failed to start (no JVM, it exited, no `--ready-pattern` within 180 s, or no `$DISPLAY`), or, with `--runs`, needed SIGKILL to stop between runs. |
 | 4 | Timed out waiting for the lock. TAKX was not touched. |
 | 5 | The TAKX install isn't in a state the script can reset (stock jar missing or changed, can't write). |
 | 64 | Usage error, including a missing `--expect` or a non-empty `--out`. |
@@ -94,6 +113,7 @@ How a plugin reports checks when a session runs it. The JSON is the result; scre
 | `TAKX_REACTIVE_RESULTS_DIR` | Directory to write results into. **Not set means a normal interactive run: run no checks, write nothing.** |
 | `TAKX_REACTIVE_CHECKS` | Name of the check set to run (`--checks`, default `all`). A plugin may ignore names it doesn't know or treat them as `all`. |
 | `TAKX_SESSION_DIR` | The session's output directory. |
+| `TAKX_REACTIVE_RUN`, `TAKX_REACTIVE_RUNS` | Which TAKX start of the session this is (1-based) and how many there are (`--runs`; 1 and 1 by default). |
 
 **Output.** One file per plugin, `<results dir>/<id>.json`, where `<id>` is the plugin's results id (`[A-Za-z0-9._-]+`) and is what the session's `--expect` names. Write it to a temporary file in the same directory and rename it into place, so the script never reads a partial file. Shape:
 
@@ -121,5 +141,8 @@ How a plugin reports checks when a session runs it. The JSON is the result; scre
 - `all` (any name except the two below): `edt-round-trip`; `map-starts-clean` (no marker named `takx-probe-marker` exists, so map state didn't leak from an earlier session); `map-drop-marker` (drops one).
 - `fail`: the same plus `deliberate-failure`.
 - `hang`: writes nothing, to test the cap.
+- `fail-run2`, `hang-run2`: like `fail` and `hang`, but only in run 2 and later of a `--runs` session.
 
-`probe/selftest.sh` runs the scenarios against the real TAKX through `takx-session.sh`: pass, fail, cap, two concurrent sessions, lock timeout, SIGKILL mid-session, Ctrl-C mid-session, a reused `--out`, a missing `--expect`, skip-only results, two JSON documents in one file, SIGKILL of a session that stopped the owner's TAKX, and `--hold`.
+Every set reports `session-run` (run number and ProjectData). In run 2 and later, `map-starts-clean` is replaced by `map-kept-across-restart`: the marker run 1 dropped must still be on the map, which shows the run reused the ProjectData and TAKX saved it on the clean stop.
+
+`probe/selftest.sh` runs the scenarios against the real TAKX through `takx-session.sh`: pass, fail, cap, two concurrent sessions, lock timeout, SIGKILL mid-session, Ctrl-C mid-session, a reused `--out`, a missing `--expect`, skip-only results, two JSON documents in one file, SIGKILL of a session that stopped the owner's TAKX, `--hold`, and for `--runs 2`: a pass (two TAKX processes on the session's ProjectData, lock held in run 2, nothing under the owner's ProjectData written since run 1 started), a failure only in run 2, the cap hit in run 2, Ctrl-C in run 2, out-of-range `--runs`, a first stop that needs SIGKILL (still passes), and TAKX dying after run 1's results (exit 3).
