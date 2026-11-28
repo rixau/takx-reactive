@@ -59,13 +59,15 @@ public class MyPlugin extends AAppPlugin {
     ReactiveDocking.dock(uiSpaceManager, panel, "My Plugin", iconUrl);   // pinned, on the right
     // stop(), on the EDT
     uiSpaceManager.removeComponent(panel);
-    panel.dispose();
+    panel.destroy();
 }
 ```
 
 The plugin id passed to `builder` keys its origin and its WebView storage (`<ProjectData>/takx-reactive/<id>/`): `localStorage` survives plugin stop/start and TAKX restarts, and plugins never share it.
 
 In Gradle: `compileOnly project(':runtime')` (or the published runtime jar). The page gets `window._takx` after every load, followed by a `takxready` event. A large bundle can run after that event, so pages should also check for `window._takx` at startup.
+
+The panel reports when it goes on or off screen (docs/decisions/8-panel-lifecycle.md): the page gets a `dropDownVisible` event with a boolean, and reads the current value from `window._takxPanel.isVisible()`, injected with `window._takx` (the SDK's `useDropdownVisible()` does both). The host can also hold a panel paused with `panel.pause()` / `panel.resume()` (EDT). `destroy()` is EDT-only and idempotent; `dispose()` is a deprecated alias.
 
 The runtime locks the panel down (docs/decisions/7-*.md):
 - **Build the web bundle with relative URLs (Vite `base: './'`).** Every request must carry the asset server's per-session token as the first path segment, so root-absolute URLs (`/assets/...`, Vite's default) get 403.
