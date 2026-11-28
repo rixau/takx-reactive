@@ -88,7 +88,32 @@ describe('CoT messaging', () => {
       expect(stopFn).toHaveBeenCalledTimes(1);
     });
 
-    it('restarts after a full stop', () => {
+    it('drops the cotReceived subscription when the last subscriber leaves, and subscribes again on the next', () => {
+    const subscribe = vi.fn();
+    const unsubscribe = vi.fn();
+    window._takx = createMockBridge({ subscribe, unsubscribe });
+
+    const stream = renderHook(() => useCotStream());
+    const raw = renderHook(() => useCotEvent(() => {}));
+    expect(subscribe).toHaveBeenCalledWith('cotReceived');
+    expect(subscribe).toHaveBeenCalledTimes(1);
+
+    stream.unmount();
+    expect(unsubscribe).not.toHaveBeenCalled();
+    raw.unmount();
+    expect(unsubscribe).toHaveBeenCalledWith('cotReceived');
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+
+    const callback = vi.fn();
+    renderHook(() => useCotEvent(callback));
+    expect(subscribe).toHaveBeenCalledTimes(2);
+    act(() => {
+      emitFromNative('cotReceived', [makeCotEvent({ uid: 'again' })]);
+    });
+    expect(callback).toHaveBeenCalledTimes(1);
+  });
+
+  it('restarts after a full stop', () => {
       const startFn = vi.fn();
       window._takx = createMockBridge({ startCotStream: startFn });
 
@@ -362,18 +387,39 @@ describe('window._takx arriving after the store started', () => {
     expect(startFn).toHaveBeenCalledTimes(1);
   });
 
-  it('a repeated takxready for the same bridge does not start it again', () => {
-    const startFn = vi.fn();
-    const stopFn = vi.fn();
-    window._takx = createMockBridge({ startCotStream: startFn, stopCotStream: stopFn });
-    const { unmount } = renderHook(() => useCotStream());
+  it('re-injection of the same bridge object: starts the stream again on each takxready, events keep flowing', () => {
+    // The runtime reuses one bridge object per panel and resets the page's CoT stream (pageLoading) before each
+    // injection, so every takxready must start it again.
+    let hostCount = 0;
+    const bridge = createMockBridge({
+      startCotStream: vi.fn(() => {
+        hostCount++;
+      }),
+      stopCotStream: vi.fn(() => {
+        hostCount = Math.max(0, hostCount - 1);
+      }),
+    });
+    window._takx = bridge;
+    const { result, unmount } = renderHook(() => useCotStream());
+    expect(hostCount).toBe(1);
 
-    window.dispatchEvent(new Event('takxready'));
-    window.dispatchEvent(new Event('takxready'));
-    expect(startFn).toHaveBeenCalledTimes(1);
+    for (const uid of ['after-first', 'after-second']) {
+      hostCount = 0; // pageLoading
+      act(() => {
+        window._takx = bridge; // same object
+        window.dispatchEvent(new Event('takxready'));
+      });
+      expect(hostCount).toBe(1);
+      act(() => {
+        emitFromNative('cotReceived', [makeCotEvent({ uid })]);
+      });
+      expect(result.current.map((e) => e.uid)).toContain(uid);
+    }
+    expect(bridge.startCotStream).toHaveBeenCalledTimes(3);
 
     unmount();
-    expect(stopFn).toHaveBeenCalledTimes(1);
+    expect(bridge.stopCotStream).toHaveBeenCalledTimes(1);
+    expect(hostCount).toBe(0);
   });
 
   it('takxready with no subscribers starts nothing', () => {

@@ -2,10 +2,9 @@
 // Rule: never throw a bridge error from a subscription; the native stream starts and stops through callBridgeOr and
 // restarts on takxready (docs/decisions/25-missing-bridge-methods.md). Phase 3 bridge methods: startCotStream,
 // stopCotStream and the `cotReceived` event (bridge/cot.ts).
-import type { CotEventData, NativeBridge } from '../types';
+import type { CotEventData } from '../types';
 import { on, off } from '../events';
 import { callBridgeOr, hasBridgeMethod, onBridgeReady } from '../bridge/native';
-import { mockBridge } from '../mock';
 
 type CotCallback = (items: CotEventData[]) => void;
 type CotRawCallback = (event: CotEventData) => void;
@@ -17,27 +16,23 @@ interface CotSubscriber {
 
 let subIdCounter = 0;
 
-/** The bridge a startCotStream call would reach and run on, or null when it can't (missing method, not injected). */
-function streamBridge(): NativeBridge | null {
-  if (!hasBridgeMethod('startCotStream')) return null;
-  return window._takx ?? mockBridge;
-}
-
 /**
  * Inbound CoT, latest event per uid. Starts the host's CoT stream with its first subscriber (filtered or raw) and
  * stops it after the last one leaves. The cache is never evicted (`stale` isn't honoured), as in atak-reactive.
  *
- * TAKX: the runtime injects `window._takx` after the page's load event, so a subscriber can arrive first. Then
- * nothing is started (one warning), and the stream starts on `takxready`. It starts at most once per bridge, so a
- * repeated `takxready` doesn't raise the host's reference count, and it is stopped only if it was started.
+ * TAKX: the runtime injects `window._takx` after the page's load event, and again on every injection (the same
+ * bridge object each time); just before each one the host resets this page's CoT stream (`pageLoading`). So, as
+ * #9's events do with subscriptions, the store starts the stream again on every `takxready` while it has
+ * subscribers. A subscriber that arrives before injection starts nothing (one warning) and the stream starts on
+ * `takxready`. `stopCotStream` is called only if a start reached a bridge.
  */
 class CotStore {
   private items = new Map<string, CotEventData>();
   private subscribers = new Map<string, CotSubscriber>();
   private rawCallbacks = new Set<CotRawCallback>();
   private streamActive = false;
-  /** The bridge startCotStream was called on, or null when the native stream isn't running. */
-  private startedOn: NativeBridge | null = null;
+  /** startCotStream reached a bridge that has it, so the stream needs a stopCotStream. */
+  private started = false;
   private stopReadyListener: (() => void) | null = null;
 
   subscribe(filter: { type?: string } | undefined, callback: CotCallback): () => void {
@@ -83,22 +78,21 @@ class CotStore {
     this.stopReadyListener = onBridgeReady(this.handleReady);
   }
 
-  /** Starts the native stream on the current bridge unless it already runs there. Never throws a bridge error. */
+  /** Starts the native stream if the bridge can. Never throws a bridge error (one warning; retried on takxready). */
   private startNative(): void {
-    const bridge = streamBridge();
-    if (bridge !== null && bridge === this.startedOn) return;
-    // Warns once when the bridge can't answer; started again on takxready.
+    const supported = hasBridgeMethod('startCotStream');
     callBridgeOr(undefined, 'startCotStream');
-    this.startedOn = bridge;
+    if (supported) this.started = true;
   }
 
+  // The host reset the stream just before this injection (pageLoading), so starting again is what keeps it running.
   private handleReady = (): void => {
     if (this.streamActive) this.startNative();
   };
 
   private stopNative(): void {
-    if (this.startedOn === null) return;
-    this.startedOn = null;
+    if (!this.started) return;
+    this.started = false;
     callBridgeOr(undefined, 'stopCotStream');
   }
 
