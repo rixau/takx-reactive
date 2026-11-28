@@ -1,0 +1,103 @@
+// Shared configuration for lib/, runtime/ and example/.
+//
+// TAKX's own jars are not on Maven Central. They are compile-only: TAKX supplies
+// them at runtime, and they must never end up inside a built jar.
+
+def takxVersion = '5.8.0'
+def openjfxVersion = '21.0.5'
+
+// Versions TAKX 5.8.0 ships under /opt/TAKX/modules. Compile against the same
+// ones so nothing compiles here that fails to link inside TAKX.
+def takxShippedDeps = [
+    'jakarta.inject:jakarta.inject-api:2.0.1',
+    'jakarta.enterprise:jakarta.enterprise.cdi-api:4.0.1',
+    'org.slf4j:slf4j-api:2.0.17',
+]
+
+// version.txt drives lib and runtime (and sdk/cli, which read it in tsup).
+def repoVersion = file('version.txt').text.trim()
+
+// The TAKX jars we compile against. Keep in step with scripts/download-takx-jar.sh.
+// Each: file name, the env var that can point at it, and its path in a TAKX install.
+def kernelDir = '/opt/TAKX/modules/gov/tak/kernel/main'
+def takxJars = [
+    [name: "platform-${takxVersion}.jar", env: 'TAKX_PLATFORM_JAR',
+     install: "/opt/TAKX/load/platform-${takxVersion}.jar"],
+    // Supertypes of ILocation/RaptorLocation (IGeoPoint) and IMapObject
+    // (IPersistable) live here; see docs/decisions/5-ci-takx-jars.md.
+    [name: 'takkernel-engine-9.11.5.jar', env: 'TAKX_KERNEL_ENGINE_JAR',
+     install: "${kernelDir}/takkernel-engine-9.11.5.jar"],
+    [name: 'takkernel-shared-9.11.5.jar', env: 'TAKX_KERNEL_SHARED_JAR',
+     install: "${kernelDir}/takkernel-shared-9.11.5.jar"],
+]
+
+// Finds a TAKX jar: an explicit path from its env var, then the gitignored
+// takx/ folder (filled by scripts/download-takx-jar.sh), then a local install.
+def findTakxJar = { Map jar ->
+    def fromEnv = System.getenv(jar.env)
+    if (fromEnv) {
+        def f = new File(fromEnv)
+        if (!f.isFile()) {
+            throw new GradleException("${jar.env}=${fromEnv} does not point at a file")
+        }
+        return f
+    }
+    def candidates = [rootProject.file("takx/${jar.name}"), new File(jar.install)]
+    def found = candidates.find { it.isFile() }
+    if (found == null) {
+        throw new GradleException(
+            "${jar.name} not found. Looked in \$${jar.env}, " + candidates.join(', ') +
+            ". Run scripts/download-takx-jar.sh (needs GH_TOKEN with access to rixau/atak-ci-resources) " +
+            "or point ${jar.env} at it in a TAKX ${takxVersion} install.")
+    }
+    return found
+}
+
+// Resolved lazily (so `./gradlew tasks` works without the jars) and once.
+def resolvedTakxJars = null
+ext.takxJars = files({
+    if (resolvedTakxJars == null) {
+        resolvedTakxJars = takxJars.collect { findTakxJar(it) }
+        resolvedTakxJars.each { logger.lifecycle("TAKX jar: ${it}") }
+    }
+    resolvedTakxJars
+})
+ext.openjfxModules = ['base', 'graphics', 'controls', 'media', 'web', 'swing']
+ext.openjfxVersion = openjfxVersion
+ext.repoVersion = repoVersion
+
+subprojects {
+    apply plugin: 'java'
+
+    group = 'dev.atakreactive'
+
+    repositories {
+        mavenCentral()
+    }
+
+    dependencies {
+        compileOnly rootProject.takxJars
+        takxShippedDeps.each { compileOnly it }
+    }
+
+    tasks.withType(JavaCompile).configureEach {
+        // TAKX 5.8 runs on Java 17.
+        options.release = 17
+        // FINDINGS gotcha 9: annotation processors on the TAKX classpath break
+        // javac, and TAKX indexes plugins with Jandex at runtime anyway.
+        options.compilerArgs += ['-proc:none']
+        options.encoding = 'UTF-8'
+    }
+
+    tasks.withType(Jar).configureEach {
+        // Guard: a TAKX jar must never be bundled into anything we build.
+        doLast { task ->
+            def jarFile = task.destinationDirectory.get().file(task.archiveFileName.get()).asFile
+            def bad = []
+            project.zipTree(jarFile).visit { d ->
+                if (d.name ==~ /(platform|client|bootstrap|takkernel-.*)-[0-9.]+\.jar/) bad << d.path
+            }
+            if (bad) throw new GradleException("${jarFile.name} contains TAKX jars: ${bad}")
+        }
+    }
+}

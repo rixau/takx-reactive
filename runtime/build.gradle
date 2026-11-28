@@ -1,0 +1,29 @@
+// The shared TAKX plugin that owns OpenJFX (#6 fills it in). JavaFX can only
+// load once per JVM, so app plugins use this runtime instead of bundling it.
+version = rootProject.repoVersion
+
+configurations {
+    // Bundled into the plugin jar under lib/, as in the spike. Not transitive:
+    // OpenJFX's POMs select the platform jar with Maven profiles Gradle ignores,
+    // so each module is listed with its classifier instead.
+    openjfx { transitive = false }
+    compileOnly.extendsFrom openjfx
+}
+
+dependencies {
+    rootProject.openjfxModules.each { m ->
+        openjfx "org.openjfx:javafx-${m}:${rootProject.openjfxVersion}:linux"
+    }
+}
+
+base {
+    archivesName = 'plugin.takx-reactive-runtime'
+}
+
+jar {
+    into('lib') { from configurations.openjfx }
+    manifest {
+        attributes('Implementation-Title': 'takx-reactive runtime',
+                   'Implementation-Version': project.version)
+    }
+}

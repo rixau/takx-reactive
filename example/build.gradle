@@ -1,0 +1,71 @@
+// The example TAKX plugin: plugin classes plus the example/web bundle under web/.
+// It has its own version (example/version.txt) and release cadence.
+version = file('version.txt').text.trim()
+
+base {
+    archivesName = 'plugin.takx-reactive-example'
+}
+
+def webDir = file('web')
+
+// npm ci only when node_modules is missing, so local rebuilds stay fast.
+def webInstall = tasks.register('webInstall', Exec) {
+    workingDir webDir
+    commandLine 'npm', 'ci', '--no-audit', '--no-fund'
+    onlyIf { !new File(webDir, 'node_modules').isDirectory() }
+}
+
+def webBuild = tasks.register('webBuild', Exec) {
+    dependsOn webInstall
+    workingDir webDir
+    commandLine 'npm', 'run', 'build'
+    inputs.dir(new File(webDir, 'src'))
+    inputs.files(new File(webDir, 'index.html'), new File(webDir, 'package.json'),
+                 new File(webDir, 'package-lock.json'), new File(webDir, 'vite.config.ts'))
+    outputs.dir(new File(webDir, 'dist'))
+}
+
+// example/version.txt as a compile-time constant, so the @AppPlugin annotation
+// carries it without a literal in the source.
+def genDir = layout.buildDirectory.dir('generated/sources/buildinfo/java')
+def generateBuildInfo = tasks.register('generateBuildInfo') {
+    def v = project.version.toString()
+    inputs.property('version', v)
+    outputs.dir(genDir)
+    doLast {
+        def f = genDir.get().file('dev/atakreactive/takx/example/ExampleBuildInfo.java').asFile
+        f.parentFile.mkdirs()
+        f.text = """package dev.atakreactive.takx.example;
+
+/** Generated from example/version.txt by example/build.gradle. */
+public final class ExampleBuildInfo
+{
+    public static final String VERSION = "${v}";
+
+    private ExampleBuildInfo()
+    {
+    }
+}
+"""
+    }
+}
+sourceSets.main.java.srcDir(generateBuildInfo)
+
+jar {
+    dependsOn webBuild
+    into('web') { from new File(webDir, 'dist') }
+    manifest {
+        attributes('Implementation-Title': 'takx-reactive example',
+                   'Implementation-Version': project.version)
+    }
+    // A jar without the page would install fine and show a blank panel.
+    doLast { task ->
+        def jarFile = task.destinationDirectory.get().file(task.archiveFileName.get()).asFile
+        def names = project.zipTree(jarFile).collect { it.path }
+        ['web/index.html', 'dev/atakreactive/takx/example/ExamplePlugin.class'].each { req ->
+            if (!names.any { it.endsWith(req) }) {
+                throw new GradleException("${jarFile.name} is missing ${req}")
+            }
+        }
+    }
+}

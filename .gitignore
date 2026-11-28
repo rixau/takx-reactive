@@ -1,0 +1,18 @@
+# TAKX jars: proprietary, never committed (scripts/download-takx-jar.sh fills this)
+/takx/
+
+# Gradle
+.gradle/
+build/
+
+# Node
+node_modules/
+dist/
+*.tsbuildinfo
+
+# IDE / OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
