@@ -31,20 +31,16 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** A bridge whose conversion methods would fail the test if called. */
+/**
+ * A bridge that still carries atak-reactive's conversion methods (NativeBridge no longer has them, #28/#31), each
+ * failing the test if called.
+ */
 function bridgeWithFormat(format: string) {
   const fail = () => {
     throw new Error('conversions must not call the bridge');
   };
-  return createMockBridge({
-    getCoordinateFormat: () => format,
-    toMGRS: fail,
-    toUTM: fail,
-    fromMGRS: fail,
-    fromUTM: fail,
-    formatCoordinate: fail,
-    distanceTo: fail,
-  });
+  const legacy = { toMGRS: fail, toUTM: fail, fromMGRS: fail, fromUTM: fail, formatCoordinate: fail, distanceTo: fail };
+  return { ...createMockBridge({ getCoordinateFormat: () => format }), ...legacy };
 }
 
 describe('coordinate conversions (pure TypeScript)', () => {

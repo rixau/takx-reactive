@@ -1,0 +1,177 @@
+import { describe, it, expect, afterAll } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { check, compare, describeDts, type Difference } from './parity-lib.ts';
+
+/** The parity check's comparison and allowlist rules (#31), on small hand-written declaration files. */
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parity-'));
+afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+let n = 0;
+
+function dts(src: string): string {
+  const file = path.join(dir, `f${n++}.d.ts`);
+  fs.writeFileSync(file, src);
+  return file;
+}
+
+function diff(atak: string, takx: string): Difference[] {
+  return compare(describeDts(dts(atak)), describeDts(dts(takx)));
+}
+
+const BASE = `
+interface GeoPoint { lat: number; lng: number; alt?: number; }
+type Listener<T> = (data: T) => void;
+type EventMap = { a: GeoPoint; b: string | null };
+declare class Store {
+  private items;
+  subscribe(filter: { type?: string } | undefined, cb: Listener<GeoPoint[]>): () => void;
+  reset(): void;
+}
+declare const store: Store;
+declare function on<E extends keyof EventMap>(event: E, fn: Listener<EventMap[E]>): void;
+declare function find(lat: number, lng: number, zoom?: number): GeoPoint | null;
+export { type GeoPoint, type EventMap, store, on, find };
+`;
+
+describe('compare', () => {
+  it('finds no difference between identical files', () => {
+    expect(diff(BASE, BASE)).toEqual([]);
+  });
+
+  it('ignores formatting, comments, parameter names, member and union order, helper aliases and privates', () => {
+    const takx = `
+/** docs */
+interface GeoPoint {
+  alt?: number;
+  lng: number; lat: number
+}
+type EventMap = { b: null | string; a: GeoPoint };
+declare class TheStore {
+  private other;
+  reset(): void;
+  subscribe(f: { type?: string; } | undefined, callback: (items: GeoPoint[]) => void): () => void;
+}
+declare const store: TheStore;
+declare function on<E extends keyof EventMap>(name: E, listener: (data: EventMap[E]) => void): void;
+declare function find(a: number, b: number, c?: number): (null | GeoPoint);
+export { type GeoPoint, type EventMap, store, on, find };
+`;
+    expect(diff(BASE, takx)).toEqual([]);
+  });
+
+  it('reports a changed parameter type, return type, optionality and an added overload', () => {
+    const takx = BASE.replace('zoom?: number): GeoPoint | null', 'zoom: number): GeoPoint').replace(
+      'declare function on<',
+      'declare function on(event: string, fn: Listener<unknown>): void;\ndeclare function on<',
+    );
+    const d = diff(BASE, takx);
+    expect(d.map((x) => [x.type, x.key])).toEqual([
+      ['changed', 'find'],
+      ['changed', 'on'],
+    ]);
+    expect(d[0]).toMatchObject({
+      atak: 'function (p0: number, p1: number, p2?: number) => GeoPoint | null',
+      takx: 'function (p0: number, p1: number, p2: number) => GeoPoint',
+    });
+  });
+
+  it('reports missing and extra exports, members and kind changes', () => {
+    const takx = BASE.replace('alt?: number;', 'alt: number; speed: number;')
+      .replace('b: string | null', 'c: number')
+      .replace('reset(): void;', '')
+      .replace(
+        'export { type GeoPoint, type EventMap, store, on, find };',
+        'declare const extra: number;\nexport { type GeoPoint, type EventMap, store, on, extra };',
+      );
+    expect(diff(BASE, takx).map((x) => [x.type, x.key])).toEqual([
+      ['missing', 'EventMap.b'],
+      ['extra', 'EventMap.c'],
+      ['changed', 'GeoPoint.alt'],
+      ['extra', 'GeoPoint.speed'],
+      ['extra', 'extra'],
+      ['missing', 'find'],
+      ['missing', 'store.reset'],
+    ]);
+    const kind = diff(
+      BASE,
+      BASE.replace('type EventMap = {', 'interface EventMap {').replace('string | null };', 'string | null }'),
+    );
+    // The ticket counts the kind (function, const, type, interface): an object type turned interface is a change.
+    expect(kind).toMatchObject([{ type: 'changed', key: 'EventMap', atak: 'type { a: GeoPoint; b: null | string }' }]);
+    const fn = diff(
+      BASE,
+      BASE.replace(
+        'declare function find(lat: number, lng: number, zoom?: number): GeoPoint | null;',
+        'declare const find: (lat: number, lng: number, zoom?: number) => GeoPoint | null;',
+      ),
+    );
+    expect(fn.map((x) => [x.type, x.key])).toEqual([['changed', 'find']]); // and so is a function turned const
+  });
+});
+
+describe('check', () => {
+  const repoRoot = dir;
+  fs.mkdirSync(path.join(dir, 'docs', 'decisions'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'docs', 'decisions', '1-x.md'), '# x\n');
+  const decision = 'docs/decisions/1-x.md';
+  const opts = { repoRoot, takxExports: new Set(['on', 'store']), atakExports: new Set(['on', 'gone']) };
+  const diffs: Difference[] = [
+    { type: 'missing', key: 'gone', atak: 'function () => void' },
+    { type: 'extra', key: 'mine', takx: 'function () => void' },
+    { type: 'changed', key: 'on', atak: 'function A', takx: 'function B' },
+  ];
+  const entry = (e: object) => ({ reason: 'why', decision, ...e });
+
+  it('passes when every difference is explained', () => {
+    const r = check(
+      diffs,
+      {
+        entries: [
+          entry({ export: 'gone', category: 'deferred' }),
+          entry({ export: 'mine', category: 'takx-only' }),
+          entry({ export: 'on', category: 'signature', takx: 'function B' }),
+          entry({ export: 'store', category: 'behaviour' }),
+        ],
+      },
+      opts,
+    );
+    expect(r.unexplained).toEqual([]);
+    expect(r.stale).toEqual([]);
+    expect(r.invalid).toEqual([]);
+    expect(r.behaviour).toBe(1);
+  });
+
+  it('fails on unexplained differences, stale entries, a changed allowlisted signature and wrong categories', () => {
+    const r = check(
+      diffs,
+      {
+        entries: [
+          entry({ export: 'gone', category: 'takx-only' }),
+          entry({ export: 'on', category: 'signature', takx: 'function OLD' }),
+          entry({ export: 'fixed', category: 'android-only' }),
+        ],
+      },
+      opts,
+    );
+    expect(r.unexplained.map((d) => d.key)).toEqual(['gone', 'mine', 'on']);
+    expect(r.stale.map((s) => s.entry.export)).toEqual(['gone', 'on', 'fixed']);
+  });
+
+  it('rejects malformed entries', () => {
+    const r = check(
+      [],
+      {
+        entries: [
+          { export: 'x', category: 'deferred', reason: 'why', decision: 'docs/decisions/404-nope.md' },
+          { export: 'x', category: 'nonsense', reason: '', decision },
+          entry({ export: 'y', category: 'signature' }),
+          entry({ export: 'notours', category: 'behaviour' }),
+        ],
+      },
+      opts,
+    );
+    expect(r.invalid).toHaveLength(4);
+  });
+});

@@ -51,14 +51,8 @@ export function createMockBridge(overrides?: Partial<NativeBridge>): NativeBridg
     stopCotStream: () => {},
     sendCot: () => 'true',
     sendCotToContacts: () => 'true',
-    // Coordinates
-    toMGRS: () => '18SUJ2337106519',
-    toUTM: () => '18S 323371 4306519',
-    fromMGRS: () => JSON.stringify({ lat: 38.8977, lng: -77.0365 }),
-    fromUTM: () => JSON.stringify({ lat: 38.8977, lng: -77.0365 }),
+    // Coordinate display preference (conversions are pure TypeScript, #28)
     getCoordinateFormat: () => 'dd',
-    formatCoordinate: (lat: number, lng: number) => `${lat.toFixed(6)}, ${lng.toFixed(6)}`,
-    distanceTo: () => JSON.stringify({ distance: 1000, bearing: 45 }),
     // Panel
     closeDropdown: () => {},
     // Host event bus

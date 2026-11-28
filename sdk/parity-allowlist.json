@@ -1,0 +1,649 @@
+{
+  "$comment": "Intentional differences between @takx-reactive/sdk and the pinned @atak-reactive/sdk (devDependency). Checked by `npm run parity` (sdk/scripts/parity.ts); format and rules: docs/decisions/31-sdk-parity-check.md. Categories: android-only and deferred explain an export or member missing here; takx-only explains an addition; signature explains a changed signature and records this SDK's text in \"takx\"; behaviour entries are documentation only (not matched against differences). An entry whose difference no longer exists fails the check.",
+  "entries": [
+    {
+      "export": "registerAction",
+      "category": "android-only",
+      "reason": "Android intents; TAKX has none. Replaced by the host event bus (publishHostEvent/subscribeHostEvent, #30).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "unregisterAction",
+      "category": "android-only",
+      "reason": "Android intents; TAKX has none. Replaced by the host event bus (publishHostEvent/subscribeHostEvent, #30).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "sendBroadcast",
+      "category": "android-only",
+      "reason": "Android intents; TAKX has none. Replaced by the host event bus (publishHostEvent/subscribeHostEvent, #30).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "useIntent",
+      "category": "android-only",
+      "reason": "Android intents; TAKX has none. Replaced by the host event bus (publishHostEvent/subscribeHostEvent, #30).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "useIntentCallback",
+      "category": "android-only",
+      "reason": "Android intents; TAKX has none. Replaced by the host event bus (publishHostEvent/subscribeHostEvent, #30).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "IntentData",
+      "category": "android-only",
+      "reason": "Android intents; TAKX has none. Replaced by the host event bus (publishHostEvent/subscribeHostEvent, #30).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "AtakEventMap.intentReceived",
+      "category": "android-only",
+      "reason": "Android intents; TAKX has none. Replaced by the host event bus (publishHostEvent/subscribeHostEvent, #30). Still compiles through on()'s custom-name overload but never fires.",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "useBackHandler",
+      "category": "android-only",
+      "reason": "Android back button; TAKX has no back button.",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "AtakEventMap.backPressed",
+      "category": "android-only",
+      "reason": "Android back button; TAKX has no back button.",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "setNavVisible",
+      "category": "android-only",
+      "reason": "ATAK's toolbar nav buttons over the drop-down; TAKX has no equivalent.",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "getNavVisible",
+      "category": "android-only",
+      "reason": "ATAK's toolbar nav buttons over the drop-down; TAKX has no equivalent.",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "useNavVisible",
+      "category": "android-only",
+      "reason": "ATAK's toolbar nav buttons over the drop-down; TAKX has no equivalent.",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "AtakEventMap.navVisible",
+      "category": "android-only",
+      "reason": "ATAK's toolbar nav buttons over the drop-down; TAKX has no equivalent.",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "AtakEventMap.dropDownClose",
+      "category": "android-only",
+      "reason": "ATAK's drop-down closing; in TAKX only the host destroys a panel, and leaving the screen is dropDownVisible false (8-panel-lifecycle.md).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "addRoute",
+      "category": "deferred",
+      "reason": "Routes and navigation: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "updateRoute",
+      "category": "deferred",
+      "reason": "Routes and navigation: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "addWaypoint",
+      "category": "deferred",
+      "reason": "Routes and navigation: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "removeWaypoint",
+      "category": "deferred",
+      "reason": "Routes and navigation: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "removeRoute",
+      "category": "deferred",
+      "reason": "Routes and navigation: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "startNavigation",
+      "category": "deferred",
+      "reason": "Routes and navigation: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "stopNavigation",
+      "category": "deferred",
+      "reason": "Routes and navigation: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "getManagedRouteUids",
+      "category": "deferred",
+      "reason": "Routes and navigation: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "getPluginRoutes",
+      "category": "deferred",
+      "reason": "Routes and navigation: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "getNavigationState",
+      "category": "deferred",
+      "reason": "Routes and navigation: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "onNavigationStateChanged",
+      "category": "deferred",
+      "reason": "Routes and navigation: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "useNavigationState",
+      "category": "deferred",
+      "reason": "Routes and navigation: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "RouteOptions",
+      "category": "deferred",
+      "reason": "Routes and navigation: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "RouteUpdateOptions",
+      "category": "deferred",
+      "reason": "Routes and navigation: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "WaypointOptions",
+      "category": "deferred",
+      "reason": "Routes and navigation: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "NavigationState",
+      "category": "deferred",
+      "reason": "Routes and navigation: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "RouteMethod",
+      "category": "deferred",
+      "reason": "Routes and navigation: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "RouteDirection",
+      "category": "deferred",
+      "reason": "Routes and navigation: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "AtakEventMap.navigationStateChanged",
+      "category": "deferred",
+      "reason": "Routes and navigation: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "createGeofence",
+      "category": "deferred",
+      "reason": "Geofences: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "removeGeofence",
+      "category": "deferred",
+      "reason": "Geofences: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "dismissGeofenceAlert",
+      "category": "deferred",
+      "reason": "Geofences: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "useGeofenceAlerts",
+      "category": "deferred",
+      "reason": "Geofences: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "GeofenceAlertData",
+      "category": "deferred",
+      "reason": "Geofences: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "GeofenceOptions",
+      "category": "deferred",
+      "reason": "Geofences: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "AtakEventMap.geofenceAlert",
+      "category": "deferred",
+      "reason": "Geofences: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "sendMessage",
+      "category": "deferred",
+      "reason": "Chat: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "openConversation",
+      "category": "deferred",
+      "reason": "Chat: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "getChatHistory",
+      "category": "deferred",
+      "reason": "Chat: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "getConversations",
+      "category": "deferred",
+      "reason": "Chat: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "chatStore",
+      "category": "deferred",
+      "reason": "Chat: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "useChat",
+      "category": "deferred",
+      "reason": "Chat: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "ChatMessageData",
+      "category": "deferred",
+      "reason": "Chat: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "ConversationInfo",
+      "category": "deferred",
+      "reason": "Chat: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "AtakEventMap.chatMessage",
+      "category": "deferred",
+      "reason": "Chat: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "contactStore",
+      "category": "deferred",
+      "reason": "Contacts: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "matchesContactFilter",
+      "category": "deferred",
+      "reason": "Contacts: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "useContacts",
+      "category": "deferred",
+      "reason": "Contacts: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "useContact",
+      "category": "deferred",
+      "reason": "Contacts: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "ContactData",
+      "category": "deferred",
+      "reason": "Contacts: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "ContactFilter",
+      "category": "deferred",
+      "reason": "Contacts: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "AtakEventMap.contactsChanged",
+      "category": "deferred",
+      "reason": "Contacts: out of MVP (#1).",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "useRadialMenu",
+      "category": "deferred",
+      "reason": "Radial menu: not in #1's MVP list; TAKX mapping (IWidgetLayerManager.addRadialMenuListener) recorded in the decision.",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "RadialMenuEvent",
+      "category": "deferred",
+      "reason": "Radial menu: not in #1's MVP list; TAKX mapping (IWidgetLayerManager.addRadialMenuListener) recorded in the decision.",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "AtakEventMap.radialMenuChanged",
+      "category": "deferred",
+      "reason": "Radial menu: not in #1's MVP list; TAKX mapping (IWidgetLayerManager.addRadialMenuListener) recorded in the decision.",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "setDropdownSize",
+      "category": "deferred",
+      "reason": "Drop-down sizing: not in #1's MVP list; TAKX mapping (IUISpaceManager.setComponentSize) and open questions recorded in the decision.",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "getDropdownSize",
+      "category": "deferred",
+      "reason": "Drop-down sizing: not in #1's MVP list; TAKX mapping (IUISpaceManager.setComponentSize) and open questions recorded in the decision.",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "useDropdownSize",
+      "category": "deferred",
+      "reason": "Drop-down sizing: not in #1's MVP list; TAKX mapping (IUISpaceManager.setComponentSize) and open questions recorded in the decision.",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "DropdownDimension",
+      "category": "deferred",
+      "reason": "Drop-down sizing: not in #1's MVP list; TAKX mapping (IUISpaceManager.setComponentSize) and open questions recorded in the decision.",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "AtakEventMap.dropDownSizeChanged",
+      "category": "deferred",
+      "reason": "Drop-down sizing: not in #1's MVP list; TAKX mapping (IUISpaceManager.setComponentSize) and open questions recorded in the decision.",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
+      "export": "getVersionInfo",
+      "category": "takx-only",
+      "reason": "Reports SDK, bridge, runtime and TAKX versions and any mismatch (Home, #11).",
+      "decision": "docs/decisions/9-bridge-host-versions.md"
+    },
+    {
+      "export": "VersionInfo",
+      "category": "takx-only",
+      "reason": "Return type of getVersionInfo.",
+      "decision": "docs/decisions/9-bridge-host-versions.md"
+    },
+    {
+      "export": "BridgeUnavailableError",
+      "category": "takx-only",
+      "reason": "Base class thrown when the bridge can't answer a call, so a page can tell 'not available here' from a real failure.",
+      "decision": "docs/decisions/25-missing-bridge-methods.md"
+    },
+    {
+      "export": "BridgeNotReadyError",
+      "category": "takx-only",
+      "reason": "Thrown for a call inside TAKX before window._takx is injected (takxready).",
+      "decision": "docs/decisions/25-missing-bridge-methods.md"
+    },
+    {
+      "export": "BridgeMethodMissingError",
+      "category": "takx-only",
+      "reason": "Thrown when the injected bridge lacks the method (every feature method before Phase 3, or an old bridge).",
+      "decision": "docs/decisions/25-missing-bridge-methods.md"
+    },
+    {
+      "export": "isSupported",
+      "category": "takx-only",
+      "reason": "Side-effect-free probe for whether a bridge method is reachable; the Test page's skip rule.",
+      "decision": "docs/decisions/25-missing-bridge-methods.md"
+    },
+    {
+      "export": "publishHostEvent",
+      "category": "takx-only",
+      "reason": "Host event bus, the TAKX replacement for Android intents.",
+      "decision": "docs/decisions/30-host-event-bus.md"
+    },
+    {
+      "export": "subscribeHostEvent",
+      "category": "takx-only",
+      "reason": "Host event bus, the TAKX replacement for Android intents.",
+      "decision": "docs/decisions/30-host-event-bus.md"
+    },
+    {
+      "export": "unsubscribeHostEvent",
+      "category": "takx-only",
+      "reason": "Host event bus, the TAKX replacement for Android intents.",
+      "decision": "docs/decisions/30-host-event-bus.md"
+    },
+    {
+      "export": "useHostEvent",
+      "category": "takx-only",
+      "reason": "Host event bus, the TAKX replacement for Android intents.",
+      "decision": "docs/decisions/30-host-event-bus.md"
+    },
+    {
+      "export": "useHostEventCallback",
+      "category": "takx-only",
+      "reason": "Host event bus, the TAKX replacement for Android intents.",
+      "decision": "docs/decisions/30-host-event-bus.md"
+    },
+    {
+      "export": "HostEvent",
+      "category": "takx-only",
+      "reason": "Host event bus, the TAKX replacement for Android intents.",
+      "decision": "docs/decisions/30-host-event-bus.md"
+    },
+    {
+      "export": "HostEventListener",
+      "category": "takx-only",
+      "reason": "Host event bus, the TAKX replacement for Android intents.",
+      "decision": "docs/decisions/30-host-event-bus.md"
+    },
+    {
+      "export": "HostEventRefusal",
+      "category": "takx-only",
+      "reason": "Host event bus, the TAKX replacement for Android intents.",
+      "decision": "docs/decisions/30-host-event-bus.md"
+    },
+    {
+      "export": "HostEventRefusedError",
+      "category": "takx-only",
+      "reason": "Host event bus, the TAKX replacement for Android intents.",
+      "decision": "docs/decisions/30-host-event-bus.md"
+    },
+    {
+      "export": "on",
+      "category": "signature",
+      "reason": "Adds a second overload for names not in AtakEventMap (a plugin's own Java events, e.g. the example's run-checks); atak-reactive's typed overload is unchanged.",
+      "decision": "docs/decisions/25-event-map-and-on-off.md",
+      "takx": "function <E extends AtakEventName>(p0: E, p1: (p0: AtakEventMap[E]) => void) => void; <T = unknown, E extends string = string>(p0: E extends AtakEventName ? never : E, p1: (p0: T) => void) => void"
+    },
+    {
+      "export": "off",
+      "category": "signature",
+      "reason": "Adds a second overload for names not in AtakEventMap (a plugin's own Java events, e.g. the example's run-checks); atak-reactive's typed overload is unchanged.",
+      "decision": "docs/decisions/25-event-map-and-on-off.md",
+      "takx": "function <E extends AtakEventName>(p0: E, p1: (p0: AtakEventMap[E]) => void) => void; <T = unknown, E extends string = string>(p0: E extends AtakEventName ? never : E, p1: (p0: T) => void) => void"
+    },
+    {
+      "export": "SDK_VERSION",
+      "category": "behaviour",
+      "reason": "Falls back to 'unknown', not atak-reactive's '0.0.0', when the build has no version stamp.",
+      "decision": "docs/decisions/9-bridge-host-versions.md"
+    },
+    {
+      "export": "isNative",
+      "category": "behaviour",
+      "reason": "Inside TAKX (TakxReactive/ or JavaFX/ user agent) the mock is never used: plain functions called before takxready throw BridgeNotReadyError instead of answering from the mock; hooks and stores return their empty value and re-read on takxready instead of throwing.",
+      "decision": "docs/decisions/25-missing-bridge-methods.md"
+    },
+    {
+      "export": "mapItemStore",
+      "category": "behaviour",
+      "reason": "Restarts the stream and re-seeds on every takxready; re-seeds on dropDownVisible true (events are dropped while paused); starts the stream before reading the snapshot.",
+      "decision": "docs/decisions/26-core-mapitems-port.md"
+    },
+    {
+      "export": "useMapItems",
+      "category": "behaviour",
+      "reason": "Follows mapItemStore's re-seed on takxready and dropDownVisible true.",
+      "decision": "docs/decisions/26-core-mapitems-port.md"
+    },
+    {
+      "export": "useMapItem",
+      "category": "behaviour",
+      "reason": "Follows mapItemStore's re-seed on takxready and dropDownVisible true.",
+      "decision": "docs/decisions/26-core-mapitems-port.md"
+    },
+    {
+      "export": "usePluginMarkers",
+      "category": "behaviour",
+      "reason": "Follows mapItemStore's re-seed on takxready and dropDownVisible true.",
+      "decision": "docs/decisions/26-core-mapitems-port.md"
+    },
+    {
+      "export": "useMapGroups",
+      "category": "behaviour",
+      "reason": "Re-reads on takxready and dropDownVisible true.",
+      "decision": "docs/decisions/26-core-mapitems-port.md"
+    },
+    {
+      "export": "usePreference",
+      "category": "behaviour",
+      "reason": "Re-reads on takxready and dropDownVisible true; the setter is optimistic only when setPreference can reach a bridge, otherwise it warns and leaves the value unchanged.",
+      "decision": "docs/decisions/26-core-mapitems-port.md"
+    },
+    {
+      "export": "useSelfLocation",
+      "category": "behaviour",
+      "reason": "Re-reads on takxready and dropDownVisible true.",
+      "decision": "docs/decisions/26-core-mapitems-port.md"
+    },
+    {
+      "export": "removeMarker",
+      "category": "behaviour",
+      "reason": "Calls the bridge before forgetting the uid, so a call that throws BridgeUnavailableError keeps it in getManagedUids().",
+      "decision": "docs/decisions/26-core-mapitems-port.md"
+    },
+    {
+      "export": "sendCot",
+      "category": "behaviour",
+      "reason": "Warns once when stale is above 1e9 (an epoch time, not seconds from now); the host rejects such a stale and sendCot returns false.",
+      "decision": "docs/decisions/27-shapes-and-cot-port.md"
+    },
+    {
+      "export": "sendCotToContacts",
+      "category": "behaviour",
+      "reason": "Warns once when stale is above 1e9; the host rejects such a stale and it returns false.",
+      "decision": "docs/decisions/27-shapes-and-cot-port.md"
+    },
+    {
+      "export": "removeShape",
+      "category": "behaviour",
+      "reason": "Calls the host first, so a throwing call keeps the uid in getManagedShapeUids(); the host removes only this bridge's shapes ('false' for markers, routes, unknown uids).",
+      "decision": "docs/decisions/27-shapes-and-cot-port.md"
+    },
+    {
+      "export": "cotStore",
+      "category": "behaviour",
+      "reason": "Starts the native CoT stream again on every takxready and stops it only if it started it.",
+      "decision": "docs/decisions/27-shapes-and-cot-port.md"
+    },
+    {
+      "export": "useCotEvent",
+      "category": "behaviour",
+      "reason": "Calls the latest render's callback (atak-reactive kept the first one).",
+      "decision": "docs/decisions/27-shapes-and-cot-port.md"
+    },
+    {
+      "export": "toMGRS",
+      "category": "behaviour",
+      "reason": "Computed in TypeScript; returns ATAK's real string (U+200E before each space, ATAK rounding), not atak-reactive's mock string; '' in UPS regions (north of 84N, south of 80S) and for invalid input; 180E is zone 1.",
+      "decision": "docs/decisions/28-coordinates-in-typescript.md"
+    },
+    {
+      "export": "toUTM",
+      "category": "behaviour",
+      "reason": "Computed in TypeScript; ATAK's real string with U+200E marks; '' in UPS regions and for invalid input.",
+      "decision": "docs/decisions/28-coordinates-in-typescript.md"
+    },
+    {
+      "export": "fromMGRS",
+      "category": "behaviour",
+      "reason": "Computed in TypeScript; null for anything that isn't a valid grid reference (ATAK returns arbitrary points); decodes 31V correctly; longitudes wrapped into [-180, 180]; accepts lower case.",
+      "decision": "docs/decisions/28-coordinates-in-typescript.md"
+    },
+    {
+      "export": "fromUTM",
+      "category": "behaviour",
+      "reason": "Computed in TypeScript; null for invalid references; splits on spaces (ATAK splits digits in half); longitudes wrapped into [-180, 180].",
+      "decision": "docs/decisions/28-coordinates-in-typescript.md"
+    },
+    {
+      "export": "formatCoordinate",
+      "category": "behaviour",
+      "reason": "Computed in TypeScript with ATAK's exact DD/DM/DMS/MGRS/UTM strings; falls back to 'dd' (with one warning) when the display preference can't be read.",
+      "decision": "docs/decisions/28-coordinates-in-typescript.md"
+    },
+    {
+      "export": "distanceTo",
+      "category": "behaviour",
+      "reason": "Karney's ellipsoidal geodesic in TypeScript: matches TAKX to 1 mm except near antipodes, where it is right and TAKX's Vincenty is not; bearing in [0, 360).",
+      "decision": "docs/decisions/28-coordinates-in-typescript.md"
+    },
+    {
+      "export": "getCoordinateFormat",
+      "category": "behaviour",
+      "reason": "Any value other than dd/dm/dms/mgrs/utm reads as 'dd' (atak-reactive cast the raw value).",
+      "decision": "docs/decisions/28-coordinates-in-typescript.md"
+    },
+    {
+      "export": "useCoordinateFormat",
+      "category": "behaviour",
+      "reason": "Falls back to 'dd' (one warning) when the bridge can't answer; re-reads on takxready.",
+      "decision": "docs/decisions/28-coordinates-in-typescript.md"
+    },
+    {
+      "export": "useDropdownVisible",
+      "category": "behaviour",
+      "reason": "Starts from window._takxPanel.isVisible() and re-reads after subscribing and on every takxready; true only when _takxPanel is absent (atak-reactive always starts at true).",
+      "decision": "docs/decisions/29-panel-hooks.md"
+    },
+    {
+      "export": "closeDropdown",
+      "category": "behaviour",
+      "reason": "A no-op with one console warning, not an error, when the bridge can't answer.",
+      "decision": "docs/decisions/29-panel-hooks.md"
+    },
+    {
+      "export": "on",
+      "category": "behaviour",
+      "reason": "Listeners for dropped AtakEventMap names (backPressed, intentReceived, ...) compile through the custom-name overload but never fire.",
+      "decision": "docs/decisions/25-event-map-and-on-off.md"
+    }
+  ]
+}
