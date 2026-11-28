@@ -110,6 +110,23 @@ class ReactivePanelFxTest
         assertEquals(panel.pageUrl(), panel.bridgeLocation());
     }
 
+    /** The SDK's host marker: WebKit's default user agent (still naming JavaFX) plus TakxReactive/<runtime version>. */
+    @Test
+    @Order(2)
+    void userAgentCarriesTheRuntimeToken() throws Exception
+    {
+        await("takxready", () -> !bridge.ready.isEmpty(), LOAD);
+        final String[] ua = new String[1];
+        assertTrue(fx(() -> {
+            ua[0] = String.valueOf(panel.webView().getEngine().executeScript("navigator.userAgent"));
+            return true;
+        }));
+        assertTrue(ua[0].endsWith(" TakxReactive/" + ReactiveRuntime.version()), ua[0]);
+        assertTrue(ua[0].contains("JavaFX/"), ua[0]);
+        // Already there when the page's module first ran, before the bridge was injected.
+        assertTrue(bridge.ready.get(0).contains("TakxReactive/" + ReactiveRuntime.version() + "\""), bridge.ready.get(0));
+    }
+
     @Test
     @Order(3)
     void consoleIsTaggedWithTheOwningPlugin() throws Exception

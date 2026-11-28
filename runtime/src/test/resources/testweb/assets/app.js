@@ -1,5 +1,7 @@
 // Loaded as an ES module: proves module scripts load from the loopback origin (they don't from jar: URLs).
 console.log('test page module ran');
+// The user agent as the page's own script first sees it, before any bridge is injected (the SDK's host marker).
+const userAgentAtStart = navigator.userAgent;
 window.__atakBridge = {
   emit(event, data) {
     console.log('event ' + event);
@@ -46,6 +48,7 @@ function onReady() {
     secureContext: window.isSecureContext === true,
     randomUUID: typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function',
     localStorage: storage,
+    userAgentAtStart,
     visible: window._takxPanel ? window._takxPanel.isVisible() : null,
     // A custom bridge named "shared" (#10), if the panel has one: must already be there at takxready.
     // trapweb only (#10): whether window._takx was already set when the runtime tried the page's trapped name.

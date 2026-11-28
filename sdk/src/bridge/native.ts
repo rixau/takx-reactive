@@ -1,5 +1,6 @@
 // Internal: how every SDK function reaches the bridge. Not re-exported from the package (bridge/index.ts doesn't
-// list this module), except the BridgeUnavailableError classes, which core.ts re-exports.
+// list this module), except the BridgeUnavailableError classes and isSupported (hasBridgeMethod), which core.ts
+// re-exports.
 import type { BridgeMethod, NativeBridge } from '../types';
 import { mockBridge } from '../mock';
 import { SDK_VERSION } from '../version';
@@ -28,12 +29,20 @@ export function mismatchMessage(bridge: NativeBridge, bridgeVersion: string): st
   );
 }
 
+/** The token takx-reactive's runtime appends to the WebView's user agent before the first load (`ReactivePanel`). */
+const RUNTIME_UA_TOKEN = /\bTakxReactive\//;
+/** Secondary signal: WebKit's default user agent in a JavaFX WebView. */
+const JAVAFX_UA_TOKEN = /\bJavaFX\//;
+
 /**
- * True when the page runs inside TAKX: a JavaFX WebView, whose user agent names `JavaFX/<version>` (the runtime
- * doesn't change it). takx-reactive's runtime is the only JavaFX host the SDK targets.
+ * True when the page runs inside TAKX. The primary signal is the runtime's own `TakxReactive/<version>` token in
+ * the user agent, which it sets before any page script runs (bundle and dev server alike). A JavaFX WebView without
+ * it (a JavaFX app that isn't takx-reactive's runtime, or a runtime older than the token) also counts: refusing the
+ * mock there fails loudly, while using it would fail silently.
  */
 export function inTakxHost(): boolean {
-  return typeof navigator !== 'undefined' && /\bJavaFX\//.test(navigator.userAgent ?? '');
+  const ua = typeof navigator !== 'undefined' ? (navigator.userAgent ?? '') : '';
+  return RUNTIME_UA_TOKEN.test(ua) || JAVAFX_UA_TOKEN.test(ua);
 }
 
 /**
@@ -43,6 +52,30 @@ export function inTakxHost(): boolean {
 function usingMock(): boolean {
   return !window._takx && !inTakxHost();
 }
+
+/**
+ * Safety net for a host check that misses: feature methods the mock answered. If `takxready` arrives afterwards,
+ * the page was in TAKX after all and those answers were fake, so it says so loudly.
+ */
+const mockAnswered = new Set<string>();
+window.addEventListener('takxready', () => {
+  if (mockAnswered.size === 0) return;
+  console.error(
+    `[takx-reactive] The mock bridge answered ${[...mockAnswered].join(', ')} before TAKX injected window._takx: ` +
+      `those results were fake and any writes were lost. The page didn't recognise TAKX ` +
+      `(user agent: ${navigator.userAgent}). Please report this.`,
+  );
+  mockAnswered.clear();
+});
+
+const CORE_METHODS: ReadonlySet<string> = new Set([
+  'getBridgeVersion',
+  'getBridgeTakxVersion',
+  'getRuntimeVersion',
+  'getTakxVersion',
+  'subscribe',
+  'unsubscribe',
+]);
 
 /**
  * The bridge for version reads only (`getVersionInfo`): the injected one, else the mock's `mock` versions (inside
@@ -134,7 +167,12 @@ export class BridgeMethodMissingError extends BridgeUnavailableError {
   }
 }
 
-/** True when the bridge to call has `method` (false inside TAKX before injection). */
+/**
+ * True when a call to `method` would reach a bridge that implements it: the injected `window._takx` has it, or the
+ * page is outside any host (the mock has every method). False inside TAKX before injection. Never calls the method,
+ * so it has no side effects. Exported as `isSupported`. Test-page and hook checks use it (or the plain function) to
+ * skip instead of passing on a hook's empty value (docs/decisions/25-missing-bridge-methods.md).
+ */
 export function hasBridgeMethod(method: BridgeMethod): boolean {
   if (!window._takx && !usingMock()) return false;
   return typeof (peekBridge() as unknown as Record<string, unknown>)[method] === 'function';
@@ -151,6 +189,7 @@ export function callBridge<K extends BridgeMethod>(
   ...args: Parameters<NativeBridge[K]>
 ): ReturnType<NativeBridge[K]> {
   const bridge = getBridge(method);
+  if (bridge === mockBridge && !CORE_METHODS.has(method)) mockAnswered.add(method);
   const fn = (bridge as unknown as Record<string, unknown>)[method];
   if (typeof fn !== 'function') throw new BridgeMethodMissingError(method, versionOf(bridge));
   return (fn as (...a: unknown[]) => ReturnType<NativeBridge[K]>).apply(bridge, args);

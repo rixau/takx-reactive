@@ -48,7 +48,7 @@ Not exported in 0.1.0; allowlisted as `deferred`. No types, mocks, bridge method
 71 + 11 + 10 + 44 = 136: each export is in exactly one group (checked against `dist/index.d.ts` of 0.5.1 when this file was written; #31's parity check enforces it from then on).
 
 ### TAKX-only additions so far
-`getVersionInfo`, `VersionInfo` (#9), `BridgeUnavailableError`, `BridgeNotReadyError`, `BridgeMethodMissingError` (`25-missing-bridge-methods.md`), the custom-name overloads of `on`/`off` (`25-event-map-and-on-off.md`). #30 adds the host event bus.
+`getVersionInfo`, `VersionInfo` (#9), `BridgeUnavailableError`, `BridgeNotReadyError`, `BridgeMethodMissingError`, `isSupported` (`25-missing-bridge-methods.md`), the custom-name overloads of `on`/`off` (`25-event-map-and-on-off.md`). #30 adds the host event bus.
 
 **Context:** #25; roadmap #1 Phase 2 and "Out of MVP" (routes and navigation, geofences, chat, contacts, groups); `0000-sdk-lives-in-takx-reactive.md` ("Android-only exports are removed, not stubbed").
 

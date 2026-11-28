@@ -6,6 +6,7 @@ import { SDK_VERSION } from '../version';
 
 export { SDK_VERSION };
 export { BridgeUnavailableError, BridgeNotReadyError, BridgeMethodMissingError } from './native';
+export { hasBridgeMethod as isSupported } from './native';
 
 export function isNative(): boolean {
   return typeof window._takx !== 'undefined';

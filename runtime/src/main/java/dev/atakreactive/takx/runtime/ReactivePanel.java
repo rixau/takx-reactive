@@ -167,6 +167,9 @@ public final class ReactivePanel extends JPanel
         // The plugin's own WebKit storage (localStorage, IndexedDB, cookies) under ProjectData, instead of the
         // user's shared ~/.java/webview where every plugin and port would mix. Must be set before the first load.
         eng.setUserDataDirectory(webViewDir.toFile());
+        // Before the first load, so it holds for every script of every page (the bundle and a dev server alike): the
+        // SDK's marker that it runs inside TAKX, where it must never fall back to its mock bridge (PR #33).
+        eng.setUserAgent(userAgent(eng.getUserAgent()));
         ConsoleRouter.instance().register(v, owner, panelName, consoleSink);
         eng.setOnError(ev -> ReactiveRuntime.log.warn("[takx-reactive] {}: WebEngine error: {}", owner,
                 SessionToken.redact(ev.getMessage())));
@@ -196,6 +199,19 @@ public final class ReactivePanel extends JPanel
                 navigationLock.policyClientInstalled() ? "" : ", location guard only");
         // Fails closed: a release build doesn't load the page if the navigation lock isn't fully in place.
         navigationLock.load(eng, pageUrl, DevMode.releaseBuild());
+    }
+
+    /**
+     * The token the runtime appends to the WebView's user agent: {@code TakxReactive/<runtime version>}. The SDK reads
+     * it to know it runs inside TAKX (sdk/src/bridge/native.ts, docs/decisions/25-missing-bridge-methods.md).
+     */
+    public static final String USER_AGENT_TOKEN = "TakxReactive";
+
+    /** {@code base} (WebKit's default user agent) plus {@code TakxReactive/<runtime version>}. */
+    static String userAgent(String base)
+    {
+        final String token = USER_AGENT_TOKEN + "/" + ReactiveRuntime.version();
+        return base == null || base.isEmpty() ? token : base + " " + token;
     }
 
     /** EDT. The bridge/runtime version handshake (docs/decisions/9-runtime-compatibility-rule.md). */

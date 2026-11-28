@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { callBridge, hasBridgeMethod } from '../bridge/native';
-import { BridgeNotReadyError, BridgeUnavailableError, getVersionInfo } from '../index';
+import { BridgeNotReadyError, BridgeUnavailableError, getVersionInfo, isSupported } from '../index';
 import { BridgeMethodMissingError } from '../index';
 import { mockBridge } from '../mock';
 import { createCoreBridge, createMockBridge } from './setup';
@@ -112,5 +112,48 @@ describe('inside TAKX before window._takx is injected', () => {
 
   it('getVersionInfo still answers, reporting native false', () => {
     expect(getVersionInfo()).toMatchObject({ native: false });
+  });
+});
+
+describe('host detection', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("recognises TAKX by the runtime's TakxReactive token, even without JavaFX in the user agent", () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 AppleWebKit/619.1 TakxReactive/0.1.0');
+    expect(() => callBridge('getSelfLocation')).toThrow(BridgeNotReadyError);
+    expect(isSupported('getSelfLocation')).toBe(false);
+  });
+
+  it('errors loudly at takxready when the mock answered feature calls in a page that turned out to be TAKX', () => {
+    // A host check that missed: no token in the user agent, so the mock answered.
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 SomethingElse');
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    window.dispatchEvent(new Event('takxready')); // flush what earlier tests in this module had the mock answer
+    error.mockClear();
+    callBridge('getSelfLocation');
+    callBridge('setPreference', 'k', 'v');
+    callBridge('getBridgeVersion'); // core: not a feature call
+
+    window._takx = createMockBridge();
+    window.dispatchEvent(new Event('takxready'));
+    expect(error).toHaveBeenCalledTimes(1);
+    const msg = String(error.mock.calls[0]![0]);
+    expect(msg).toContain('mock bridge answered getSelfLocation, setPreference before TAKX injected');
+    expect(msg).not.toContain('getBridgeVersion');
+
+    window.dispatchEvent(new Event('takxready')); // reported once
+    expect(error).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('isSupported', () => {
+  it('is exported, probes without calling, and tells a working empty feature from a missing one', () => {
+    const getMapGroups = vi.fn(() => '[]');
+    window._takx = createMockBridge({ getMapGroups });
+    expect(isSupported('getMapGroups')).toBe(true);
+    expect(getMapGroups).not.toHaveBeenCalled();
+
+    window._takx = createCoreBridge();
+    expect(isSupported('getMapGroups')).toBe(false);
   });
 });
