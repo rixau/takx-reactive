@@ -5,6 +5,7 @@
 # Usage: scripts/probe/selftest.sh [scenario...]   (default: all)
 # Scenarios: pass fail cap concurrent lock-timeout crash interrupt stale-out no-expect skip-only two-docs
 #            crash-owner cmd-skip waiter-dirty hold runs runs-fail runs-cap runs-interrupt runs-usage
+#            runs-sigkill-first runs-takx-dies
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 S=${TAKX_SESSION_SCRIPT:-scripts/takx-session.sh}
@@ -293,6 +294,36 @@ scenario_runs_interrupt() {
   baseline_ok runs-interrupt; no_session_takx runs-interrupt
 }
 
+scenario_runs_sigkill_first() {
+  note "runs-sigkill-first: the session's first stop has to SIGKILL a leftover TAKX; a clean stop between runs still passes"
+  # A leaves a TAKX that ignores SIGTERM (SIGSTOPped) and is SIGKILLed itself.
+  $S "${PROBE[@]}" --checks hang --out "$ROOT/runs-sigkill-first-a" --cmd 'kill -STOP $TAKX_PID; exec sleep 202' \
+    >"$ROOT/runs-sigkill-first-a.out" 2>&1 & local a=$!
+  wait_for "$ROOT/runs-sigkill-first-a/session.log" 'running test command' 120 || bad "runs-sigkill-first: holder never ran its command"
+  sleep 1
+  kill -KILL $a; wait $a 2>/dev/null
+  pkill -f 'sleep 202'
+  $S "${PROBE[@]}" --runs 2 --lock-wait 10 --out "$ROOT/runs-sigkill-first-b"
+  expect_rc runs-sigkill-first $? 0
+  grep -q 'leftover TAKX.*' "$ROOT/runs-sigkill-first-b/session.log" && grep -q 'sending SIGKILL' "$ROOT/runs-sigkill-first-b/session.log" &&
+    ok "runs-sigkill-first: first stop needed SIGKILL" || bad "runs-sigkill-first: first stop did not need SIGKILL (scenario didn't set up)"
+  jq -e '.runsCompleted == 2' "$ROOT/runs-sigkill-first-b/summary.json" >/dev/null && ok "runs-sigkill-first: both runs completed" || bad "runs-sigkill-first: not both runs completed"
+  baseline_ok runs-sigkill-first; no_session_takx runs-sigkill-first
+}
+
+scenario_runs_takx_dies() {
+  note "runs-takx-dies: TAKX exits on its own after run 1's results; the session stops with exit 3 instead of starting run 2"
+  local cmd='[ "$TAKX_REACTIVE_RUN" = 1 ] || exit 0
+    until [ -f "$TAKX_REACTIVE_RESULTS_DIR/takx-probe.json" ]; do sleep 0.2; done
+    kill -KILL "$TAKX_PID"; while kill -0 "$TAKX_PID" 2>/dev/null; do sleep 0.2; done; echo "killed TAKX $TAKX_PID"'
+  $S "${PROBE[@]}" --runs 2 --cmd "$cmd" --out "$ROOT/runs-takx-dies"
+  expect_rc runs-takx-dies $? 3
+  grep -q 'exited on its own during run 1' "$ROOT/runs-takx-dies/session.log" && ok "runs-takx-dies: reported TAKX exiting on its own" || bad "runs-takx-dies: no 'exited on its own' message"
+  [ ! -e "$ROOT/runs-takx-dies/results/run2/takx-probe.json" ] && [ "$(grep -c 'TAKX started (pid [0-9]*, session)' "$ROOT/runs-takx-dies/session.log")" = 1 ] &&
+    ok "runs-takx-dies: run 2 never started" || bad "runs-takx-dies: run 2 started"
+  baseline_ok runs-takx-dies; no_session_takx runs-takx-dies
+}
+
 scenario_runs_usage() {
   note "runs-usage: --runs outside 1-5, or with --hold, is refused"
   $S "${PROBE[@]}" --runs 0 --out "$ROOT/runs-usage-0"; expect_rc runs-usage-0 $? 64
@@ -302,9 +333,10 @@ scenario_runs_usage() {
 
 SCENARIOS=("$@")
 [ ${#SCENARIOS[@]} -gt 0 ] || SCENARIOS=(pass fail cap concurrent lock-timeout crash interrupt stale-out no-expect skip-only two-docs crash-owner cmd-skip waiter-dirty hold
-  runs runs-fail runs-cap runs-interrupt runs-usage)
+  runs runs-fail runs-cap runs-interrupt runs-usage runs-sigkill-first runs-takx-dies)
 for s in "${SCENARIOS[@]}"; do "scenario_${s//-/_}"; done
-if grep -l 'sending SIGKILL' "$ROOT"/*/session.log 2>/dev/null; then bad "some session had to SIGKILL TAKX (see files above)"
+# runs-sigkill-first SIGKILLs a stopped TAKX on purpose.
+if grep -l 'sending SIGKILL' "$ROOT"/*/session.log 2>/dev/null | grep -v '/runs-sigkill-first-'; then bad "some session had to SIGKILL TAKX (see files above)"
 else ok "no session needed SIGKILL to stop TAKX"; fi
 printf '\nselftest output: %s\n' "$ROOT"
 if [ ${#FAILED[@]} -gt 0 ]; then printf 'FAILED: %s\n' "${FAILED[@]}"; exit 1; fi

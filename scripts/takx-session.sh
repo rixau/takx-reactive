@@ -689,7 +689,13 @@ for RUN in $(seq 1 "$RUNS"); do
   fi
   if [ "$RUN" -gt 1 ]; then
     STAGE="restart $RUN"
+    # TAKX must still be running: one that exited on its own (crash, kill) may not have saved its state.
+    if [ -z "$TAKX_PID" ] || ! kill -0 "$TAKX_PID" 2>/dev/null; then
+      log "TAKX (pid ${TAKX_PID:-none}) exited on its own during run $((RUN - 1)); it may not have saved its state, so later runs can't be trusted"
+      ABORT_RC=$EXIT_START; break
+    fi
     log "stopping TAKX cleanly for run $RUN/$RUNS"
+    STOP_KILLED=0 # only this stop counts; the session's first stop may have had to SIGKILL a leftover or owner TAKX
     stop_takx || exit "$EXIT_ENV"
     TAKX_PID=""
     if [ "$STOP_KILLED" = 1 ]; then
