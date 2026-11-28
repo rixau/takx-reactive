@@ -276,7 +276,7 @@ final class LifecycleChecks
     private void flap()
     {
         final IUISpaceManager ui = plugin.ui();
-        final ExampleBridge b = new ExampleBridge();
+        final ExampleBridge b = new ExampleBridge(plugin.programEnvironment());
         final ReactivePanel[] fp = new ReactivePanel[1];
         try
         {
@@ -341,7 +341,7 @@ final class LifecycleChecks
     private void loadWhilePaused()
     {
         final IUISpaceManager ui = plugin.ui();
-        final ExampleBridge b = new ExampleBridge();
+        final ExampleBridge b = new ExampleBridge(plugin.programEnvironment());
         final ReactivePanel[] lp = new ReactivePanel[1];
         try
         {
@@ -526,7 +526,7 @@ final class LifecycleChecks
         final ReactivePanel unpinned;
         try
         {
-            unpinned = onEdt(() -> ReactivePanel.builder(FLAP_OWNER, ExamplePlugin.class).bridge(new ExampleBridge())
+            unpinned = onEdt(() -> ReactivePanel.builder(FLAP_OWNER, ExamplePlugin.class).bridge(new ExampleBridge(plugin.programEnvironment()))
                     .build());
         } catch (Exception e)
         {

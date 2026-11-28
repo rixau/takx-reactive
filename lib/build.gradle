@@ -1,4 +1,5 @@
-// The bridge jar: Java side of the JS <-> TAKX bridge. Placeholder until #9.
+// The bridge jar: Java side of the JS <-> TAKX bridge. App plugins compile it into their own jar; the shared
+// runtime plugin (runtime/) injects it into their page as window._takx.
 plugins {
     id 'java-library'
 }
@@ -7,6 +8,58 @@ version = rootProject.repoVersion
 
 base {
     archivesName = 'takx-bridge'
+}
+
+dependencies {
+    // ReactivePanel, PanelBridge and the runtime's version. TAKX loads the runtime from its own plugin jar
+    // (app plugins declare @PluginDependency on it), so nothing of it goes into this jar.
+    compileOnly project(':runtime')
+
+    testImplementation platform('org.junit:junit-bom:5.11.4')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    testImplementation project(':runtime')
+    testImplementation rootProject.takxJars
+    testImplementation 'org.slf4j:slf4j-api:2.0.17'
+    testRuntimeOnly 'org.slf4j:slf4j-simple:2.0.17'
+}
+
+// version.txt and the TAKX version this bridge compiles against, as generated constants. BridgeInfo reads them
+// reflectively, so sources compiled into another build without this step report "unknown" instead of a wrong
+// version (as atak-reactive's bridge does). CI checks what the built jar reports (test.yml).
+def genDir = layout.buildDirectory.dir('generated/sources/buildinfo/java')
+def generateBuildInfo = tasks.register('generateBuildInfo') {
+    def v = project.version.toString()
+    def takx = rootProject.takxVersion.toString()
+    inputs.property('version', v)
+    inputs.property('takxVersion', takx)
+    outputs.dir(genDir)
+    doLast {
+        def f = genDir.get().file('dev/atakreactive/takx/bridge/BridgeBuildInfo.java').asFile
+        f.parentFile.mkdirs()
+        f.text = """package dev.atakreactive.takx.bridge;
+
+/** Generated from version.txt by lib/build.gradle. Read reflectively by BridgeInfo. */
+final class BridgeBuildInfo
+{
+    static final String VERSION = "${v}";
+    static final String TAKX_VERSION = "${takx}";
+
+    private BridgeBuildInfo()
+    {
+    }
+}
+"""
+    }
+}
+sourceSets.main.java.srcDir(generateBuildInfo)
+
+test {
+    useJUnitPlatform()
+    testLogging {
+        events = ['passed', 'skipped', 'failed']
+        exceptionFormat = 'full'
+    }
 }
 
 jar {

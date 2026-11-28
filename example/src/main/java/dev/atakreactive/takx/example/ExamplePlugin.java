@@ -73,7 +73,7 @@ public class ExamplePlugin extends AAppPlugin
     private void showPanel()
     {
         if (panel != null) return;
-        final ExampleBridge bridge = new ExampleBridge();
+        final ExampleBridge bridge = new ExampleBridge(programEnvironment);
         panel = ReactivePanel.builder(OWNER, ExamplePlugin.class).bridge(bridge).build();
         final URL icon = ExamplePlugin.class.getClassLoader().getResource("icons/example.png");
         // Where the panel goes when it is popped out (also what IUISpaceManager.showExternalizedComponent needs).
@@ -117,6 +117,11 @@ public class ExamplePlugin extends AAppPlugin
     IImmutableAppInstance appInstance()
     {
         return delegate == null ? null : delegate.getMyAppInstance();
+    }
+
+    IProgramEnvironment programEnvironment()
+    {
+        return programEnvironment;
     }
 
     String projectDataDirectory()

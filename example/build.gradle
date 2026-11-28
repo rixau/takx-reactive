@@ -11,6 +11,8 @@ base {
 // so example code can't use it by accident.
 dependencies {
     compileOnly project(':runtime')
+    // The bridge (lib/) is compiled into the plugin jar: each app plugin carries its own bridge version.
+    implementation project(':lib')
 }
 
 def webDir = file('web')
@@ -27,6 +29,9 @@ def webBuild = tasks.register('webBuild', Exec) {
     workingDir webDir
     commandLine 'npm', 'run', 'build'
     inputs.dir(new File(webDir, 'src'))
+    // The web app builds the SDK from source and stamps version.txt into it.
+    inputs.dir(rootProject.file('sdk/src'))
+    inputs.file(rootProject.file('version.txt'))
     inputs.files(new File(webDir, 'index.html'), new File(webDir, 'package.json'),
                  new File(webDir, 'package-lock.json'), new File(webDir, 'vite.config.ts'))
     outputs.dir(new File(webDir, 'dist'))
@@ -37,7 +42,9 @@ def webBuild = tasks.register('webBuild', Exec) {
 def genDir = layout.buildDirectory.dir('generated/sources/buildinfo/java')
 def generateBuildInfo = tasks.register('generateBuildInfo') {
     def v = project.version.toString()
+    def repo = rootProject.repoVersion.toString()
     inputs.property('version', v)
+    inputs.property('repoVersion', repo)
     outputs.dir(genDir)
     doLast {
         def f = genDir.get().file('dev/atakreactive/takx/example/ExampleBuildInfo.java').asFile
@@ -48,6 +55,8 @@ def generateBuildInfo = tasks.register('generateBuildInfo') {
 public final class ExampleBuildInfo
 {
     public static final String VERSION = "${v}";
+    /** The repo's version.txt (bridge, runtime and SDK), for the headless version checks. */
+    public static final String TAKX_REACTIVE_VERSION = "${repo}";
 
     private ExampleBuildInfo()
     {
@@ -61,6 +70,9 @@ sourceSets.main.java.srcDir(generateBuildInfo)
 jar {
     dependsOn webBuild
     into('web') { from new File(webDir, 'dist') }
+    // The bridge's classes, merged in: TAKX loads them from this plugin's own module.
+    dependsOn ':lib:jar'
+    from({ zipTree(project(':lib').tasks.named('jar').get().archiveFile) }) { exclude 'META-INF/**' }
     manifest {
         attributes('Implementation-Title': 'takx-reactive example',
                    'Implementation-Version': project.version)
@@ -69,7 +81,8 @@ jar {
     doLast { task ->
         def jarFile = task.destinationDirectory.get().file(task.archiveFileName.get()).asFile
         def names = project.zipTree(jarFile).collect { it.path }
-        ['web/index.html', 'dev/atakreactive/takx/example/ExamplePlugin.class'].each { req ->
+        ['web/index.html', 'dev/atakreactive/takx/example/ExamplePlugin.class',
+         'dev/atakreactive/takx/bridge/TakxBridge.class', 'dev/atakreactive/takx/bridge/BridgeBuildInfo.class'].each { req ->
             if (!names.any { it.endsWith(req) }) {
                 throw new GradleException("${jarFile.name} is missing ${req}")
             }

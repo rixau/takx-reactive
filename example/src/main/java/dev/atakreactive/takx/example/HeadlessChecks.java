@@ -1,7 +1,9 @@
 package dev.atakreactive.takx.example;
 
+import dev.atakreactive.takx.bridge.TakxBridge;
 import dev.atakreactive.takx.runtime.ReactivePanel;
 import dev.atakreactive.takx.runtime.ReactiveRuntime;
+import dev.atakreactive.takx.runtime.RuntimeCompatibility;
 import gov.takx.api.plugin.app.IImmutableAppInstance;
 
 import javax.swing.SwingUtilities;
@@ -109,13 +111,14 @@ final class HeadlessChecks
         });
         if (p[0] == null) return;
         pageChecks("", p[0], b[0]);
+        handshakeChecks(p[0], b[0]);
         check("emit-round-trip", () -> {
             final long t0 = System.nanoTime();
             final String marker = "{\"t\":" + t0 + "}";
-            p[0].emit("echo", marker);
+            b[0].emit("echo", marker); // TakxBridge.emit -> window.__atakBridge -> the SDK's on('echo') listener
             waitFor("the echo event back from the page", () -> b[0].events.contains("echo " + marker) ? true : null,
                     10_000);
-            return "Java emit -> page -> Java bridge in " + (System.nanoTime() - t0) / 1000 + " us";
+            return "Java emit -> SDK listener -> Java bridge in " + (System.nanoTime() - t0) / 1000 + " us";
         });
         storageChecks(p[0], b[0]);
         hardeningChecks(p[0], b[0]);
@@ -123,6 +126,77 @@ final class HeadlessChecks
             waitFor("console lines tagged " + ExamplePlugin.OWNER, () -> p[0].consoleLines() > 0 ? true : null, 10_000);
             return p[0].consoleLines() + " console line(s) routed to " + ExamplePlugin.OWNER;
         });
+    }
+
+    /** The version handshake and event subscriptions (#9), from what the page reported on takxready. */
+    private void handshakeChecks(ReactivePanel panel, ExampleBridge bridge)
+    {
+        final String expected = ExampleBuildInfo.TAKX_REACTIVE_VERSION; // version.txt, stamped by example/build.gradle
+        check("bridge-version-handshake", () -> {
+            final String json = bridge.ready.isEmpty() ? "" : bridge.ready.get(0);
+            expect(bridge.getBridgeVersion().equals(expected), "bridge reports " + bridge.getBridgeVersion()
+                    + ", version.txt is " + expected);
+            expect(json.contains("\"bridge\":\"" + expected + "\""), "page's getBridgeVersion(): " + json);
+            expect(json.contains("\"sdk\":\"" + expected + "\""), "page's SDK_VERSION: " + json);
+            expect(json.contains("\"runtime\":\"" + ReactiveRuntime.version() + "\""), "page's runtime version: " + json);
+            final String takx = plugin.takxVersion();
+            expect(takx != null && json.contains("\"takx\":\"" + takx + "\""), "page's TAKX version (TAKX: " + takx + "): " + json);
+            expect(json.contains("\"native\":true") && json.contains("\"mismatch\":null"), "page saw a mismatch: " + json);
+            final RuntimeCompatibility.Result r = panel.compatibility();
+            expect(r.status() == RuntimeCompatibility.Status.COMPATIBLE, "runtime check: " + r);
+            final String v = json.replaceAll(".*\"versions\":(\\{[^}]*}).*", "$1");
+            return "version.txt " + expected + "; page reports " + v + "; runtime check " + r.status();
+        });
+        check("event-subscriptions-replayed", () -> {
+            for (String e : List.of("echo", "storage-set", "storage-get"))
+            {
+                waitFor("subscription to " + e, () -> bridge.isSubscribed(e) ? true : null, 10_000);
+            }
+            final String json = bridge.ready.isEmpty() ? "" : bridge.ready.get(0);
+            final boolean replayed = json.contains("\"subscribedBeforeBridge\":true");
+            return "Java sees " + bridge.subscriptions() + (replayed
+                    ? ", subscribed before window._takx existed, so they arrived through the takxready replay"
+                    : ", subscribed after injection (direct)");
+        });
+        check("version-mismatch-refused", () -> {
+            // A bridge from another runtime line (a plugin built for 9.9.x): the runtime must refuse it loudly.
+            final TakxBridge wrong = new MismatchedBridge(plugin.programEnvironment());
+            final ReactivePanel bad = onEdt(() -> ReactivePanel.builder(ExamplePlugin.OWNER + "-mismatch",
+                    ExamplePlugin.class).bridge(wrong).build());
+            try
+            {
+                final RuntimeCompatibility.Result r = bad.compatibility();
+                expect(r.status() == RuntimeCompatibility.Status.INCOMPATIBLE, "accepted: " + r);
+                Thread.sleep(2_000); // nothing to wait for: the page must never load
+                expect(bad.injections() == 0, "bridge injected " + bad.injections() + "x");
+                return r.problem();
+            } finally
+            {
+                onEdt(() -> {
+                    bad.dispose();
+                    return null;
+                });
+            }
+        });
+    }
+
+    /**
+     * A bridge claiming another runtime line. A named class on purpose: TAKX 5.8 indexes plugin jars with Jandex
+     * 2.4.3, which fails on an anonymous class declared inside a lambda (its EnclosingMethod has no method; NPE in
+     * IndexWriterV2.writeByteTable) and then refuses to deploy the whole plugin. Seen in TAKX (#9).
+     */
+    static final class MismatchedBridge extends TakxBridge
+    {
+        MismatchedBridge(gov.takx.api.configuration.IProgramEnvironment env)
+        {
+            super(env);
+        }
+
+        @Override
+        public String getBridgeVersion()
+        {
+            return "9.9.0";
+        }
     }
 
     static final String STORAGE_KEY = "takx-reactive-check";
@@ -169,7 +243,7 @@ final class HeadlessChecks
         check("storage-isolated-between-plugins", () -> {
             // A second plugin id, same jar and page: it must get its own origin and storage.
             final String otherId = ExamplePlugin.OWNER + "-isolation";
-            final ExampleBridge ob = new ExampleBridge();
+            final ExampleBridge ob = new ExampleBridge(plugin.programEnvironment());
             final ReactivePanel other = onEdt(() -> ReactivePanel.builder(otherId, ExamplePlugin.class).bridge(ob).build());
             try
             {
