@@ -7,6 +7,7 @@ import netscape.javascript.JSObject;
 
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Puts the bridge object into a WebView's page after every load, and pushes events into it.
@@ -32,8 +33,10 @@ final class BridgeInjector
     static final String EVENT_GLOBAL = "__atakBridge";
 
     private final String owner;
-    private final Object bridge; // strong reference on purpose (gotcha 5)
+    private volatile Object bridge; // strong reference on purpose (gotcha 5); dropped by release()
     private final AtomicInteger injections = new AtomicInteger();
+    private final AtomicLong dropped = new AtomicLong();
+    private volatile boolean paused; // the panel is paused: emit() drops events (#8)
     private volatile WebEngine engine; // set and used on the FX thread
     private volatile String injectedLocation; // location of the page currently holding the bridge, or null
     private volatile boolean detached;
@@ -67,11 +70,12 @@ final class BridgeInjector
 
     private void inject(WebEngine eng)
     {
-        if (detached) return;
+        final Object b = bridge;
+        if (detached || b == null) return;
         final String location = eng.getLocation();
         if (location == null || location.isEmpty() || location.startsWith("about:")) return; // blanked by dispose
         final JSObject window = (JSObject) eng.executeScript("window");
-        window.setMember(BRIDGE_GLOBAL, bridge);
+        window.setMember(BRIDGE_GLOBAL, b);
         injectedLocation = location;
         final int n = injections.incrementAndGet();
         eng.executeScript("window.dispatchEvent(new Event('" + READY_EVENT + "'))");
@@ -81,12 +85,24 @@ final class BridgeInjector
 
     /**
      * Pushes an event to the page: {@code window.__atakBridge.emit(event, data)}. Any thread; returns at once.
-     * Dropped if no page currently holds the bridge (before the first injection, or between loads).
+     * Dropped if no page currently holds the bridge (before the first injection, or between loads), or if the panel
+     * is paused when the event reaches the JavaFX thread.
      *
      * @param event event name
      * @param json  the event's data as a JSON value; null sends {@code null}
      */
     void emit(String event, String json)
+    {
+        send(event, json, true);
+    }
+
+    /** Like {@link #emit}, but delivered while paused too: the panel's own lifecycle events (visibility). */
+    void emitLifecycle(String event, String json)
+    {
+        send(event, json, false);
+    }
+
+    private void send(String event, String json, boolean gated)
     {
         Objects.requireNonNull(event, "event");
         final String script = "window." + EVENT_GLOBAL + " && window." + EVENT_GLOBAL + ".emit("
@@ -94,6 +110,11 @@ final class BridgeInjector
         Platform.runLater(() -> {
             final WebEngine eng = engine;
             if (eng == null || injectedLocation == null || detached) return;
+            if (gated && paused)
+            {
+                dropped.incrementAndGet();
+                return;
+            }
             try
             {
                 eng.executeScript(script);
@@ -104,11 +125,36 @@ final class BridgeInjector
         });
     }
 
+    /** Pauses or resumes event delivery. Any thread; applies to events that reach the JavaFX thread after it. */
+    void setPaused(boolean paused)
+    {
+        this.paused = paused;
+    }
+
+    /** Events dropped because the panel was paused. Any thread. */
+    long droppedWhilePaused()
+    {
+        return dropped.get();
+    }
+
+    /** True while this injector still references the bridge object. Any thread. */
+    boolean holdsBridge()
+    {
+        return bridge != null;
+    }
+
     /** Stops injecting and emitting (the bridge object stays referenced until this injector is dropped). */
     void detach()
     {
         detached = true;
         injectedLocation = null;
+    }
+
+    /** {@link #detach()}, and drops the reference to the bridge object so the plugin's bridge can be collected. */
+    void release()
+    {
+        detach();
+        bridge = null;
     }
 
     /** Number of injections so far (one per page load). Any thread. */
