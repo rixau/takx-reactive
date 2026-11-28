@@ -178,6 +178,12 @@ public final class ReactivePanel extends JPanel
         eng.load(pageUrl);
     }
 
+    /** Tests: the WebView, or null before it is created and after {@link #destroy()}. */
+    WebView webView()
+    {
+        return view;
+    }
+
     /** The plugin this panel belongs to (its log and console tag). */
     public String owner()
     {

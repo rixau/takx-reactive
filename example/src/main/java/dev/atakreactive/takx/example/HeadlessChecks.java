@@ -25,19 +25,21 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * (never the other way round) and never on the JavaFX thread.
  * <p>
  * Check set {@code all} (default) also stops and starts this plugin once through {@code IAppPluginManager}'s app
- * instance to show the FX runtime survives an app plugin's stop/start. #11 extends this into the Phase 1 set.
+ * instance to show the FX runtime survives an app plugin's stop/start, then runs {@link LifecycleChecks} (#8).
+ * {@code lifecycle} skips the single restart; {@code popout} only runs the pop-out diagnosis. #11 extends this into
+ * the Phase 1 set.
  */
 final class HeadlessChecks
 {
     static final String RESULTS_ID = ExamplePlugin.OWNER;
     private static final AtomicBoolean started = new AtomicBoolean();
-    private static final long PAGE_DEADLINE_MS = 30_000;
+    static final long PAGE_DEADLINE_MS = 30_000;
 
     private record Check(String id, String status, String detail, long ms)
     {
     }
 
-    private interface Body
+    interface Body
     {
         String run() throws Exception;
     }
@@ -72,8 +74,17 @@ final class HeadlessChecks
         final String startedAt = Instant.now().toString();
         try
         {
-            firstStart();
-            if (!"no-restart".equals(set)) restart();
+            if ("popout".equals(set))
+            {
+                // Pop-out diagnosis only (#8): docs/decisions/8-popout-snap-back.md.
+                waitFor("the panel", () -> ExamplePlugin.currentPanel, PAGE_DEADLINE_MS);
+                new LifecycleChecks(this, plugin).popoutDiagnosis();
+            } else
+            {
+                firstStart();
+                if (!"no-restart".equals(set) && !"lifecycle".equals(set)) restart();
+                if (!"no-restart".equals(set)) new LifecycleChecks(this, plugin).run();
+            }
         } catch (Throwable e)
         {
             checks.add(new Check("checks-ran", "fail", "check runner failed: " + e, 0));
@@ -170,7 +181,7 @@ final class HeadlessChecks
             } finally
             {
                 onEdt(() -> {
-                    other.dispose();
+                    other.destroy();
                     return null;
                 });
             }
@@ -274,7 +285,7 @@ final class HeadlessChecks
 
     // --- helpers
 
-    private void check(String id, Body body)
+    void check(String id, Body body)
     {
         final long t0 = System.nanoTime();
         String status;
@@ -293,13 +304,13 @@ final class HeadlessChecks
         checks.add(new Check(id, status, detail, ms));
     }
 
-    private static void expect(boolean ok, String failure)
+    static void expect(boolean ok, String failure)
     {
         if (!ok) throw new AssertionError(failure);
     }
 
     /** Polls {@code s} until it returns non-null, or fails after {@code ms}. */
-    private static <T> T waitFor(String what, Callable<T> s, long ms) throws Exception
+    static <T> T waitFor(String what, Callable<T> s, long ms) throws Exception
     {
         final long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(ms);
         while (true)
@@ -312,7 +323,7 @@ final class HeadlessChecks
     }
 
     /** The panel's parent chain: class, visible, showing (EDT). */
-    private static String hierarchy(java.awt.Component c)
+    static String hierarchy(java.awt.Component c)
     {
         final StringBuilder b = new StringBuilder();
         for (java.awt.Component p = c; p != null; p = p.getParent())
@@ -324,7 +335,7 @@ final class HeadlessChecks
         return b.toString();
     }
 
-    private static <T> T onEdt(Callable<T> c) throws Exception
+    static <T> T onEdt(Callable<T> c) throws Exception
     {
         final FutureTask<T> task = new FutureTask<>(c);
         SwingUtilities.invokeLater(task);

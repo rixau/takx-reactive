@@ -8,6 +8,7 @@ import javax.swing.JFrame;
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
 import java.awt.BorderLayout;
+import java.lang.ref.WeakReference;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -251,9 +252,10 @@ class ReactivePanelLifecycleFxTest
     {
         final TestBridge b = new TestBridge();
         final JFrame[] f = new JFrame[1];
-        final int webViewsBefore = ReactiveRuntime.liveWebViews();
         final int panelsBefore = ReactiveRuntime.openPanels();
         final ReactivePanel p = shownPanel("lc-destroy", b, f);
+        final WeakReference<Object> webView = new WeakReference<>(p.webView());
+        assertTrue(webView.get() != null);
         assertEquals(1, AssetServers.leases("lc-destroy"));
         assertEquals(panelsBefore + 1, ReactiveRuntime.openPanels());
 
@@ -292,7 +294,7 @@ class ReactivePanelLifecycleFxTest
         // removed component until the plugin docks its next one).
         await("the WebView to be collected", () -> {
             System.gc();
-            return ReactiveRuntime.liveWebViews() <= webViewsBefore;
+            return webView.get() == null;
         });
         // Never Platform.exit(): the toolkit still runs and still makes panels.
         assertFalse(Platform.isImplicitExit());

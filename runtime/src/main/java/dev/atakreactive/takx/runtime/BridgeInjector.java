@@ -150,11 +150,15 @@ final class BridgeInjector
         injectedLocation = null;
     }
 
-    /** {@link #detach()}, and drops the reference to the bridge object so the plugin's bridge can be collected. */
+    /**
+     * {@link #detach()}, and drops the bridge object and the engine, so neither the plugin's bridge nor the WebView
+     * (which {@code WebEngine.view} points back to) stays reachable through the panel.
+     */
     void release()
     {
         detach();
         bridge = null;
+        engine = null;
     }
 
     /** Number of injections so far (one per page load). Any thread. */

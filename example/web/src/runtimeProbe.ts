@@ -24,9 +24,17 @@ function storageWorks(): boolean {
   }
 }
 
+let memo: string | null = null;
+
 window.__atakBridge = {
   emit(event, data) {
     console.log(`[probe] event ${event}`);
+    // memo-set {value} / memo-get: a value held only in page memory, so a reload would lose it (#8 lifecycle checks).
+    if (event === 'memo-set' || event === 'memo-get') {
+      if (event === 'memo-set') memo = (data as { value: string }).value;
+      window._takx?.eventReceived('memo', JSON.stringify(memo));
+      return;
+    }
     // storage-set {key, value} / storage-get {key}: the headless checks' localStorage probe.
     if (event === 'storage-set' || event === 'storage-get') {
       const { key, value } = data as { key: string; value?: string };
