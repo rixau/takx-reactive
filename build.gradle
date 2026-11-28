@@ -42,8 +42,14 @@ def findTakxJar = { String name, String envVar, String installPath ->
     return found
 }
 
+def platformJar = null
 ext.takxPlatformJar = files({
-    findTakxJar("platform-${takxVersion}.jar", 'TAKX_PLATFORM_JAR', "/opt/TAKX/load/platform-${takxVersion}.jar")
+    if (platformJar == null) {
+        platformJar = findTakxJar("platform-${takxVersion}.jar", 'TAKX_PLATFORM_JAR',
+                                  "/opt/TAKX/load/platform-${takxVersion}.jar")
+        logger.lifecycle("TAKX platform jar: ${platformJar}")
+    }
+    platformJar
 })
 ext.openjfxModules = ['base', 'graphics', 'controls', 'media', 'web', 'swing']
 ext.openjfxVersion = openjfxVersion
