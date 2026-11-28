@@ -59,7 +59,7 @@ final class HeadlessChecks
     static final String SET_PHASE1 = "phase1";
     static final String SET_WRONG_BRIDGE = HeadlessGate.SET_WRONG_BRIDGE;
     /** The page checks {@code phase1} must report (example/web/src/checks/phase1.ts). */
-    static final List<String> PHASE1_PAGE_CHECKS = List.of("takxready-received", "js-to-java-call", "home-connected",
+    static final List<String> PHASE1_PAGE_CHECKS = List.of("takxready-received", "user-agent-token", "js-to-java-call", "home-connected",
             "home-versions", "home-versions-compatible");
 
     private record Check(String id, String status, String detail, long ms)

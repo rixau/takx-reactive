@@ -31,6 +31,15 @@ registerCheck('phase1', 'takxready-received', async () => {
   }`;
 });
 
+// The runtime's host marker (PR #33): the SDK only refuses its mock inside TAKX if it can tell it's there.
+registerCheck('phase1', 'user-agent-token', () => {
+  const ua = navigator.userAgent;
+  const runtime = getVersionInfo().runtime;
+  expect(/\bTakxReactive\//.test(ua), `no TakxReactive/ token in the user agent: ${ua}`);
+  expect(ua.includes(`TakxReactive/${runtime}`), `token doesn't name runtime ${runtime}: ${ua}`);
+  return ua;
+});
+
 registerCheck('phase1', 'js-to-java-call', () => {
   const bridge = exampleBridge();
   expect(bridge !== undefined, 'window._takx is not there');
