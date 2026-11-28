@@ -2,6 +2,12 @@
   "$comment": "Intentional differences between @takx-reactive/sdk and the pinned @atak-reactive/sdk (devDependency). Checked by `npm run parity` (sdk/scripts/parity.ts); format and rules: docs/decisions/31-sdk-parity-check.md. Categories: android-only and deferred explain an export or member missing here; takx-only explains an addition; signature explains a changed signature and records this SDK's text in \"takx\"; behaviour entries are documentation only (not matched against differences). An entry whose difference no longer exists fails the check.",
   "entries": [
     {
+      "export": "getMapCenter",
+      "category": "deferred",
+      "reason": "SCRATCH: deliberately stale entry for the #31 demo.",
+      "decision": "docs/decisions/25-sdk-port-scope.md"
+    },
+    {
       "export": "registerAction",
       "category": "android-only",
       "reason": "Android intents; TAKX has none. Replaced by the host event bus (publishHostEvent/subscribeHostEvent, #30).",
