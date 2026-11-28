@@ -31,6 +31,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Every wait is a condition with a deadline, never a fixed sleep. Runs on its own thread: it waits on the EDT
  * (never the other way round) and never on the JavaFX thread.
  * <p>
+ * A run always ends in a results file (#41): a watchdog thread writes it, with a failing {@code checks-ran} naming
+ * the stuck step and where the EDT and the JavaFX thread are, if a step outlasts {@link #STEP_LIMIT_MS} or the
+ * session's cap is near; {@code <id>.json.partial} holds every check so far; a panel that never docks fails with a
+ * thread dump and skips the checks that need it. See scripts/README.md, "The example's watchdog".
+ * <p>
  * Check sets ({@code TAKX_REACTIVE_CHECKS}):
  * <ul>
  * <li>{@code phase1}: the Phase 1 exit check (#11): panel docked pinned, page from 127.0.0.1, {@code takxready}

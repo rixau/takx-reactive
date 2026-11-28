@@ -36,6 +36,20 @@ A session needs at least one `--expect` (only a `--cmd`-only session with no `--
 
 Every session is capped at 10 minutes (`--cap`, env `TAKX_SESSION_CAP`), from taking the lock to the start of cleanup. On the cap, on any error, on Ctrl-C/SIGTERM/SIGHUP (trap) and on normal exit, step 7 runs. If the script itself is killed with SIGKILL, the kernel drops the lock (TAKX and the test command are started with the lock fd closed, so they can't keep it), and the next session stops the leftover TAKX and removes the leftover jars (it recognises them from `/tmp/takx-reactive.state/installed`).
 
+### When TAKX is stuck: thread dumps, partial results, external stops (#41)
+
+Before the script stops a TAKX that may be stuck, it saves a **thread dump** of it to `<out>/threads-<n>.txt`, with the last 300 lines of the session's `takx.log` next to it (`threads-<n>.takx-tail.log`, `TAKX_DUMP_LOG_LINES`), and logs where the EDT and the JavaFX thread are (state, what they wait on, top frames) in `session.log`. It does this when:
+
+- results are missing at the cap (`--cap`), or the cap is hit while `--cmd` runs;
+- TAKX doesn't show `--ready-pattern` within 180 s (or the cap) of starting, so a TAKX that hangs on startup leaves a dump too;
+- a plugin asks for one by logging a line containing `[takx-session:thread-dump]` (the reason follows the marker). The example does when its panel doesn't dock within 30 s and when its watchdog finds a check stuck (below). The script answers within ~0.5 s, while TAKX still runs, including when the plugin writes its results right after asking.
+
+At most 6 dumps per session (`TAKX_MAX_DUMPS`). TAKX's bundled JRE has no JDK tools, so the dump is taken with `jcmd <pid> Thread.print -l` from `TAKX_JDK_HOME/bin` or `PATH` (any JDK 17 or newer can attach to TAKX's JVM 17), else `jstack -l`, else by sending SIGQUIT and copying what the JVM prints to its stdout (`launcher.out`). `TAKX_DUMP_VIA=sigquit` forces the fallback (selftest). Unlike the JVM's own deadlock detection, these dumps show class initialisation waits (`waiting on the Class initialization monitor for ...`), which is what #41's hang was.
+
+**Partial results.** A plugin may keep `<results dir>/<id>.json.partial` up to date with the checks it has finished (same shape as the results file). If `<id>.json` never arrives, the script evaluates the partial file instead of losing it: its checks are logged as `<id>(partial)` and counted (a `fail` in it gives exit 1), and the results still count as missing (exit 2 otherwise). The example rewrites its partial file after every check and removes it once its results are written.
+
+**External stops.** The script only ever stops TAKX in `stop_takx`, which logs it. If the session's TAKX exits while the script waits for it and its log shows TAKX's `SIGTERM handler`, something else stopped it (a `kill`/`pkill` from a terminal, another tool): the session logs a warning saying so, and `summary.json` has `externalStop: true`. A TAKX started outside the session while it runs (for example from the desktop menu, which uses the same `plugins/` with the jars under test) is warned about too. The lock can't stop a person or another program from signalling TAKX; to use TAKX by hand, take the lock with `--hold`.
+
 ### Several TAKX runs (`--runs N`)
 
 For state that only shows across a TAKX restart (the saved docking layout, `localStorage`, the saved asset-server port), `--runs N` (1–5, default 1) starts TAKX N times in one session:
@@ -64,13 +78,15 @@ takx-session: PASS (exit 0) checks pass=3 fail=0 skip=0 missing=0 baseline=resto
 
 | File | What |
 |---|---|
-| `summary.json` | `{verdict, exit, out, seconds, checks: {pass, fail, skip}, results: {missing, invalid}, capHit, cmdExit, baselineRestored}` |
+| `summary.json` | `{verdict, exit, out, seconds, checks: {pass, fail, skip}, results: {missing, invalid, partial}, capHit, cmdExit, baselineRestored, runs, runsCompleted, threadDumps, externalStop}` |
 | `results/<id>.json` | What the plugins wrote (see below). With `--runs N`: `results/run<k>/<id>.json`. |
 | `takx.log` | The part of `/opt/TAKX/takx.log` written during the session (follows log4j's 5 MB rotation by inode). |
 | `project-takx.log` | The session project's own `takx.log`. |
 | `error.log`, `output.log` | TAKX's stderr/stdout files from `/opt/TAKX` (TAKX rewrites them on every start). |
 | `cmd.out` | Output of `--cmd`. |
 | `session.log` | What the script did, including each check's status. |
+| `threads-<n>.txt`, `threads-<n>.takx-tail.log` | Thread dumps of a stuck TAKX and the `takx.log` lines before each (see "When TAKX is stuck"). |
+| `threads-example-*.txt` | The example's own in-process thread dumps (its watchdog, a panel that never docked). |
 | `plugins-after.txt` | `sha256sum` of `plugins/` after the reset. |
 | `owner-prefs-backup/` | The owner's `ProgramProperties.xml` and `LocalProgramProperties.xml` as they were before the session. |
 
@@ -114,6 +130,7 @@ How a plugin reports checks when a session runs it. The JSON is the result; scre
 | `TAKX_REACTIVE_CHECKS` | Name of the check set to run (`--checks`, default `all`). A plugin may ignore names it doesn't know or treat them as `all`. |
 | `TAKX_SESSION_DIR` | The session's output directory. |
 | `TAKX_REACTIVE_RUN`, `TAKX_REACTIVE_RUNS` | Which TAKX start of the session this is (1-based) and how many there are (`--runs`; 1 and 1 by default). |
+| `TAKX_SESSION_DEADLINE` | When the session's cap is hit, in epoch seconds. A plugin should have written its results before then. |
 
 **Output.** One file per plugin, `<results dir>/<id>.json`, where `<id>` is the plugin's results id (`[A-Za-z0-9._-]+`) and is what the session's `--expect` names. Write it to a temporary file in the same directory and rename it into place, so the script never reads a partial file. Shape:
 
@@ -129,6 +146,8 @@ How a plugin reports checks when a session runs it. The JSON is the result; scre
   ]
 }
 ```
+
+Optionally, keep `<results dir>/<id>.json.partial` (same shape) up to date as checks finish, so a hang or crash doesn't lose them (see "When TAKX is stuck"). To ask the session for a thread dump of TAKX, log a line containing `[takx-session:thread-dump]` and the reason.
 
 `status` is `pass`, `fail` or `skip`; any other value counts as `fail`. The file must hold exactly one JSON object with a `checks` array of at least one check; anything else (including two JSON documents in one file) is invalid (exit 2).
 
@@ -146,6 +165,15 @@ scripts/takx-session.sh --jar runtime/build/libs/plugin.takx-reactive-runtime-0.
   --app 'dev.atakreactive.takx.example/takx-reactive Example' --expect takx-reactive-example --checks test-page
 ```
 
+### The example's watchdog
+
+The example's checks (`HeadlessChecks`) always end in a results file, so a hang shows as `FAIL (exit 1)` with a reason, not `NO-RESULTS`:
+
+- A watchdog thread writes the results with every check so far plus a failing `checks-ran` if one step runs longer than 300 s (`TAKX_REACTIVE_STEP_LIMIT_MS`; the slowest check, `test-page-stub-bridge`, takes ~190 s), or when the session's cap is less than 45 s away (`TAKX_SESSION_DEADLINE`, `TAKX_REACTIVE_DEADLINE_MARGIN_MS`). `checks-ran` names the stuck step and where the EDT, the JavaFX thread and the check thread are; the watchdog also saves `threads-example-run<k>.txt` and asks the session for a `jcmd` dump. Both variables are read from the environment TAKX inherits from the session script.
+- If the panel doesn't dock within 30 s, `runtime-initialised-once` fails with the same diagnosis and a dump, and the checks that need a panel (plugin stop/start, lifecycle, the TAKX restart) are skipped instead of stopping the app through a stuck EDT.
+- `IImmutableAppInstance.stop()`/`start()` (which wait for TAKX's EDT) are given 20 s each.
+- `<id>.json.partial` is rewritten after every check.
+
 ## Probe plugin
 
 `probe/` is an app plugin (`dev.atakreactive.takx.probe/Session Probe`, results id `takx-probe`), built with `probe/build.sh` (`javac --release 17 -proc:none` against `/opt/TAKX`, like the spike). Check sets:
@@ -154,7 +182,8 @@ scripts/takx-session.sh --jar runtime/build/libs/plugin.takx-reactive-runtime-0.
 - `fail`: the same plus `deliberate-failure`.
 - `hang`: writes nothing, to test the cap.
 - `fail-run2`, `hang-run2`: like `fail` and `hang`, but only in run 2 and later of a `--runs` session.
+- `hang-edt`: writes one passing check to `takx-probe.json.partial`, blocks TAKX's EDT for 25 s in `blockEdtForSelftest`, logs the thread dump marker, and never writes results.
 
 Every set reports `session-run` (run number and ProjectData). In run 2 and later, `map-starts-clean` is replaced by `map-kept-across-restart`: the marker run 1 dropped must still be on the map, which shows the run reused the ProjectData and TAKX saved it on the clean stop.
 
-`probe/selftest.sh` runs the scenarios against the real TAKX through `takx-session.sh`: pass, fail, cap, two concurrent sessions, lock timeout, SIGKILL mid-session, Ctrl-C mid-session, a reused `--out`, a missing `--expect`, skip-only results, two JSON documents in one file, SIGKILL of a session that stopped the owner's TAKX, `--hold`, and for `--runs 2`: a pass (two TAKX processes on the session's ProjectData, lock held in run 2, nothing under the owner's ProjectData written since run 1 started), a failure only in run 2, the cap hit in run 2, Ctrl-C in run 2, out-of-range `--runs`, a first stop that needs SIGKILL (still passes), and TAKX dying after run 1's results (exit 3).
+`probe/selftest.sh` runs the scenarios against the real TAKX through `takx-session.sh`: pass, fail, cap, two concurrent sessions, lock timeout, SIGKILL mid-session, Ctrl-C mid-session, a reused `--out`, a missing `--expect`, skip-only results, two JSON documents in one file, SIGKILL of a session that stopped the owner's TAKX, `--hold`, and for `--runs 2`: a pass (two TAKX processes on the session's ProjectData, lock held in run 2, nothing under the owner's ProjectData written since run 1 started), a failure only in run 2, the cap hit in run 2, Ctrl-C in run 2, out-of-range `--runs`, a first stop that needs SIGKILL (still passes), and TAKX dying after run 1's results (exit 3); and for #41: a plugin blocking the EDT and asking for a dump (dumps on the request and at the cap, the EDT's frame named in `session.log`, the partial results counted), the same with the SIGQUIT fallback, and an external SIGTERM reported as such.
