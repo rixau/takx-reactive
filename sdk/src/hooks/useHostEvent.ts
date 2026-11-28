@@ -1,7 +1,7 @@
 // Host event bus hooks (#30), the TAKX counterparts of atak-reactive's `useIntent` and `useIntentCallback`.
 // Rule (docs/decisions/25-missing-bridge-methods.md): never throw from render, effects or subscriptions.
-// subscribeHostEvent never throws a bridge error and re-subscribes on takxready itself; an invalid topic is logged
-// here instead of thrown, so one bad topic can't unmount the panel. docs/decisions/30-host-event-bus.md.
+// subscribeHostEvent never throws a bridge error and re-subscribes on takxready itself; an invalid topic (or one
+// over the 256-topic cap) is logged here instead of thrown, so it can't unmount the panel. docs/decisions/30-host-event-bus.md.
 import { useEffect, useRef, useState } from 'react';
 import type { HostEvent, HostEventListener } from '../types/hostEvents';
 import { subscribeHostEvent } from '../bridge/hostEvents';

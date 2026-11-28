@@ -6,12 +6,41 @@
 // not a new global. `publishHostEvent` is a plain function and throws bridge errors (callBridge);
 // `subscribeHostEvent`/`unsubscribeHostEvent` are subscriptions like `on`/`off` and never throw bridge errors
 // (docs/decisions/25-missing-bridge-methods.md).
-import type { HostEvent, HostEventListener } from '../types/hostEvents';
+import type { HostEvent, HostEventListener, HostEventRefusal } from '../types/hostEvents';
 import { on, off } from '../events';
 import { callBridge, callBridgeOr, inTakxHost, onBridgeReady } from './native';
-import { HOST_EVENT_CHANNEL, HOST_NAMESPACE, checkTopic, encodePayload, namespaceOf } from './hostEventRules';
+import {
+  HOST_EVENT_CHANNEL,
+  HOST_NAMESPACE,
+  MAX_TOPICS_PER_PANEL,
+  REFUSAL_REASONS,
+  checkTopic,
+  encodePayload,
+  namespaceOf,
+} from './hostEventRules';
 
 const topics = new Map<string, Set<HostEventListener<unknown>>>();
+
+/**
+ * The runtime refused a publish; `reason` says why (`HostEventRefusal`). Not a `BridgeUnavailableError`: the bus
+ * works, this event broke a rule (or the page went over its rate). TAKX-only.
+ */
+export class HostEventRefusedError extends Error {
+  readonly topic: string;
+  readonly reason: HostEventRefusal;
+
+  constructor(topic: string, reason: HostEventRefusal) {
+    super(`[takx-reactive] host event ${topic} refused: ${reason} (docs/decisions/30-host-event-bus.md).`);
+    this.name = 'HostEventRefusedError';
+    this.topic = topic;
+    this.reason = reason;
+  }
+}
+
+function refusalOf(result: string): HostEventRefusal {
+  const reason = result.startsWith('refused:') ? result.slice('refused:'.length) : '';
+  return (REFUSAL_REASONS as readonly string[]).includes(reason) ? (reason as HostEventRefusal) : 'unknown';
+}
 
 /**
  * Publishes `payload` (any JSON value; `undefined` sends `null`) on `topic`, a `<namespace>/<name>` string. Every
@@ -21,18 +50,21 @@ const topics = new Map<string, Set<HostEventListener<unknown>>>();
  * A page may publish on its own plugin's namespace (`<own plugin id>/...`), and on another plugin's inbox
  * (`<other plugin id>/inbox/...`). The runtime stamps the sender; the page can't choose it.
  *
- * Returns `true` when the runtime accepted the event, `false` when it refused it (a namespace the page may not
- * publish to, over the rate limit of 100 a second per panel, or an invalid payload); the reason is in the TAKX log.
- * Throws a `TypeError` for an invalid topic, a `takx/` topic or a payload JSON can't carry, a `RangeError` for a
- * payload over 64 KiB of JSON, and a `BridgeUnavailableError` when the bridge can't take the call.
+ * Throws, so a page always sees why an event wasn't sent:
+ * - `TypeError`: an invalid topic, a `takx/` topic, or a payload JSON can't carry;
+ * - `RangeError`: a payload over 64 KiB of JSON;
+ * - `HostEventRefusedError` (`.reason`): the runtime refused it, e.g. another plugin's namespace outside its
+ *   `inbox/`, or over this panel's limits (100 publishes and 1 MiB of payload a second);
+ * - `BridgeUnavailableError`: the bridge can't take the call.
  * TAKX-only; replaces `sendBroadcast(action, extras)`.
  */
-export function publishHostEvent(topic: string, payload?: unknown): boolean {
+export function publishHostEvent(topic: string, payload?: unknown): void {
   checkTopic(topic);
   if (namespaceOf(topic) === HOST_NAMESPACE) {
     throw new TypeError(`[takx-reactive] ${topic}: the '${HOST_NAMESPACE}/' namespace is the host's; pages can't publish on it.`);
   }
-  return callBridge('publishHostEvent', topic, encodePayload(payload)) === 'true';
+  const result = callBridge('publishHostEvent', topic, encodePayload(payload));
+  if (result !== 'true') throw new HostEventRefusedError(topic, refusalOf(String(result)));
 }
 
 /**
@@ -40,7 +72,8 @@ export function publishHostEvent(topic: string, payload?: unknown): boolean {
  * Returns the function that removes it. The first listener for a topic subscribes on the Java side, the last
  * one unsubscribes; subscriptions made before TAKX injects the bridge are made when it does (`takxready`), as `on`
  * does. Never throws a bridge error: on a bridge without the host event bus it warns once and `fn` never fires
- * (`isSupported('subscribeHostEvent')` tells). Throws a `TypeError` for an invalid topic.
+ * (`isSupported('subscribeHostEvent')` tells). Throws a `TypeError` for an invalid topic, and a `RangeError` for a
+ * new topic beyond 256 per page (the runtime's limit), so a subscription never fails silently.
  * A listener that throws is logged and doesn't stop the others.
  * TAKX-only; replaces `registerAction(action)` plus `on('intentReceived', ...)`.
  */
@@ -48,6 +81,11 @@ export function subscribeHostEvent<T = unknown>(topic: string, fn: HostEventList
   checkTopic(topic);
   let set = topics.get(topic);
   if (!set) {
+    if (topics.size >= MAX_TOPICS_PER_PANEL) {
+      throw new RangeError(
+        `[takx-reactive] subscribeHostEvent ${topic}: a page can subscribe to at most ${MAX_TOPICS_PER_PANEL} host event topics.`,
+      );
+    }
     set = new Set();
     topics.set(topic, set);
     if (topics.size === 1) on(HOST_EVENT_CHANNEL, dispatch);

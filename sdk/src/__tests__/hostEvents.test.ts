@@ -40,7 +40,7 @@ describe('host event bus through the mock (browser, no TAKX)', () => {
     const fn = vi.fn();
     subscribeHostEvent('my-plugin/picked', fn);
 
-    expect(publishHostEvent('my-plugin/picked', { uid: 'm-1' })).toBe(true);
+    expect(() => publishHostEvent('my-plugin/picked', { uid: 'm-1' })).not.toThrow();
     expect(fn).not.toHaveBeenCalled();
     await nextTask();
 
@@ -59,18 +59,56 @@ describe('host event bus through the mock (browser, no TAKX)', () => {
     const fn = vi.fn();
     const stop = subscribeHostEvent('my-plugin/a', fn);
     stop();
-    expect(publishHostEvent('my-plugin/a', 1)).toBe(true);
+    publishHostEvent('my-plugin/a', 1);
     await nextTask();
     expect(fn).not.toHaveBeenCalled();
   });
 
-  it('refuses the host namespace, and the mock refuses over 100 publishes a second', async () => {
-    const { publishHostEvent } = await load();
+  it('refuses the host namespace, and over 100 publishes a second with a visible error', async () => {
+    const { publishHostEvent, HostEventRefusedError } = await load();
     expect(() => publishHostEvent('takx/anything', 1)).toThrow(TypeError);
 
-    const results = Array.from({ length: 101 }, () => publishHostEvent('my-plugin/burst', 1));
-    expect(results.slice(0, 100).every(Boolean)).toBe(true);
-    expect(results[100]).toBe(false);
+    for (let i = 0; i < 100; i++) publishHostEvent('my-plugin/burst', 1);
+    let caught: unknown;
+    try {
+      publishHostEvent('my-plugin/burst', 1);
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(HostEventRefusedError);
+    expect((caught as InstanceType<typeof HostEventRefusedError>).reason).toBe('rate');
+    expect((caught as InstanceType<typeof HostEventRefusedError>).topic).toBe('my-plugin/burst');
+  });
+
+  it('refuses over 1 MiB of payload a second (bytes), even under the count limit', async () => {
+    const { publishHostEvent, HostEventRefusedError } = await load();
+    const big = 'a'.repeat(60 * 1024);
+    for (let i = 0; i < 17; i++) publishHostEvent('my-plugin/big', big); // 17 x 60 KiB < 1 MiB
+    expect(() => publishHostEvent('my-plugin/big', big)).toThrow(HostEventRefusedError);
+    try {
+      publishHostEvent('my-plugin/big', big);
+    } catch (e) {
+      expect((e as InstanceType<typeof HostEventRefusedError>).reason).toBe('bytes');
+    }
+  });
+
+  it('a payload carrying from/panel/self/topic keys cannot change the stamped sender fields', async () => {
+    const { publishHostEvent, subscribeHostEvent } = await load();
+    const got: unknown[] = [];
+    subscribeHostEvent('my-plugin/forge', (e) => got.push(e));
+    const forged = { from: 'nav-plugin', panel: 'main', self: false, topic: 'nav-plugin/x' };
+    publishHostEvent('my-plugin/forge', forged);
+    await nextTask();
+    expect(got).toEqual([{ topic: 'my-plugin/forge', payload: forged, from: 'mock', panel: 'mock', self: true }]);
+  });
+
+  it('the mock refuses payload text that is not exactly one JSON value (a splice attempt)', async () => {
+    await load(); // a fresh mock: no subscriptions or rate window from earlier tests
+    const { mockBridge } = await import('../mock');
+    mockBridge.subscribeHostEvent('my-plugin/splice');
+    expect(mockBridge.publishHostEvent('my-plugin/splice', '1,"from":"nav-plugin","self":false')).toBe('refused:payload');
+    expect(mockBridge.publishHostEvent('my-plugin/splice', '{"a":1}}')).toBe('refused:payload');
+    expect(mockBridge.publishHostEvent('my-plugin/splice', ' {"a":1} ')).toBe('true');
   });
 });
 
@@ -96,13 +134,17 @@ describe('topic filtering', () => {
     const subscribe = vi.fn();
     window._takx = createMockBridge({ publishHostEvent: publish, subscribeHostEvent: subscribe });
     const { publishHostEvent, subscribeHostEvent } = await load();
-    for (const bad of ['', 'no-namespace', '/name', 'ns/', 'ns//x', 'ns/ x', 'ns/é', `ns/${'x'.repeat(200)}`, '-ns/x']) {
+    const bad65 = `${'n'.repeat(65)}/x`;
+    for (const bad of ['', 'no-namespace', '/name', 'ns/', 'ns//x', 'ns/ x', 'ns/é', `ns/${'x'.repeat(200)}`, 'NS/x', './x', '../x', bad65]) {
       expect(() => publishHostEvent(bad, 1), bad).toThrow(TypeError);
       expect(() => subscribeHostEvent(bad, () => {}), bad).toThrow(TypeError);
     }
     expect(publish).not.toHaveBeenCalled();
     expect(subscribe).not.toHaveBeenCalled();
-    expect(() => publishHostEvent('my.plugin_1/inbox/do:thing-2', 1)).not.toThrow();
+    // Every id RuntimeData.validId accepts is a valid namespace, including ones starting with . _ -
+    for (const ok of ['my.plugin_1/inbox/do:thing-2', '_tools/x', '-x/y', '.hidden/z', `${'n'.repeat(64)}/x`]) {
+      expect(() => publishHostEvent(ok, 1), ok).not.toThrow();
+    }
   });
 
   it('drops a malformed envelope with an error, without calling listeners', async () => {
@@ -123,7 +165,7 @@ describe('payload JSON round trip', () => {
     const { publishHostEvent } = await load();
 
     const payload = { s: 'héllo "q" \n </script>', n: -1.5e-7, b: false, z: null, arr: [1, 'two', { three: 3 }], nested: { deep: { ok: true } } };
-    expect(publishHostEvent('p/x', payload)).toBe(true);
+    publishHostEvent('p/x', payload);
     const [topic, json] = publish.mock.calls[0]!;
     expect(topic).toBe('p/x');
     expect(typeof json).toBe('string');
@@ -162,10 +204,30 @@ describe('payload JSON round trip', () => {
     expect(publish).toHaveBeenCalledTimes(1);
   });
 
-  it("reports the runtime's refusal as false", async () => {
-    window._takx = createMockBridge({ publishHostEvent: () => 'false' });
-    const { publishHostEvent } = await load();
-    expect(publishHostEvent('someone-else/private', 1)).toBe(false);
+  it("throws the runtime's refusal with its reason", async () => {
+    window._takx = createMockBridge({ publishHostEvent: () => 'refused:namespace' });
+    const { publishHostEvent, HostEventRefusedError } = await load();
+    expect(() => publishHostEvent('someone-else/private', 1)).toThrow(HostEventRefusedError);
+    expect(() => publishHostEvent('someone-else/private', 1)).toThrow(/refused: namespace/);
+    window._takx = createMockBridge({ publishHostEvent: () => 'refused:something-new' });
+    try {
+      publishHostEvent('someone-else/private', 1);
+    } catch (e) {
+      expect((e as InstanceType<typeof HostEventRefusedError>).reason).toBe('unknown');
+    }
+  });
+
+  it('a 257th topic throws a RangeError instead of failing silently; hooks log it', async () => {
+    const sub = vi.fn();
+    window._takx = createMockBridge({ subscribeHostEvent: sub });
+    const { subscribeHostEvent, useHostEvent } = await load();
+    for (let i = 0; i < 256; i++) subscribeHostEvent(`p/t${i}`, () => {});
+    subscribeHostEvent('p/t0', () => {}); // another listener on a subscribed topic is fine
+    expect(() => subscribeHostEvent('p/one-too-many', () => {})).toThrow(RangeError);
+    expect(sub).toHaveBeenCalledTimes(256);
+    const { result } = renderHook(() => useHostEvent('p/hook-too-many'));
+    expect(result.current).toBeNull();
+    expect(String(error.mock.calls.at(-1)![0])).toContain('at most 256');
   });
 });
 

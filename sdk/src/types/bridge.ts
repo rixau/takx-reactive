@@ -135,12 +135,15 @@ export interface DropdownBridge {
  */
 export interface HostEventsBridge {
   /**
-   * Publish `payloadJson` (a JSON text, at most 64 KiB as UTF-8) on `topic` (`<namespace>/<name>`). `'true'` when
-   * accepted, `'false'` when refused (namespace not this plugin's and not an `inbox/` topic, `takx/`, invalid topic
-   * or JSON, too large, over 100 a second for this panel). Never delivers before it returns.
+   * Publish `payloadJson` (one complete JSON value, at most 64 KiB as UTF-8) on `topic` (`<namespace>/<name>`).
+   * `'true'` when accepted, else `'refused:<reason>'` with a `HostEventRefusal` reason (`topic`, `namespace`,
+   * `reserved`, `payload`, `size`, `rate`, `bytes`). Never delivers before it returns.
    */
   publishHostEvent(topic: string, payloadJson: string): string;
-  /** Deliver events on `topic` (exact match) to this page from now on. Idempotent. Dropped on the next page load. */
+  /**
+   * Deliver events on `topic` (exact match) to this page from now on. Idempotent. Dropped on the next page load.
+   * At most 256 topics per page; the SDK enforces it before calling, the runtime ignores (and logs) any beyond.
+   */
   subscribeHostEvent(topic: string): void;
   /** Stop delivering `topic` to this page. Idempotent. */
   unsubscribeHostEvent(topic: string): void;
