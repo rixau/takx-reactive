@@ -103,22 +103,12 @@ export interface CotBridge {
 }
 
 /**
- * Coordinate conversion and the display preference. #28 moves the conversions and distance to pure TypeScript;
- * #31 then removes `toMGRS`, `toUTM`, `fromMGRS`, `fromUTM`, `formatCoordinate` and `distanceTo` from here, so
- * Phase 3 implements only `getCoordinateFormat`.
+ * Phase 3 "Core host functions": TAKX's coordinate display preference. Conversions and distance are pure TypeScript
+ * (`sdk/src/geo/`, docs/decisions/28-coordinates-in-typescript.md), so the bridge has no conversion methods.
  */
 export interface CoordsBridge {
-  toMGRS(lat: number, lng: number): string;
-  toUTM(lat: number, lng: number): string;
-  /** JSON `GeoPoint`, or `'null'`. */
-  fromMGRS(mgrs: string): string;
-  /** JSON `GeoPoint`, or `'null'`. */
-  fromUTM(utm: string): string;
-  /** A `CoordinateFormat`: TAKX's coordinate display preference. */
+  /** A `CoordinateFormat`: one of `dd`, `dm`, `dms`, `mgrs`, `utm`. */
   getCoordinateFormat(): string;
-  formatCoordinate(lat: number, lng: number): string;
-  /** JSON `{distance, bearing}`, or `'null'`. */
-  distanceTo(lat1: number, lng1: number, lat2: number, lng2: number): string;
 }
 
 /** Phase 3 "Core host functions": the panel. Visibility is `window._takxPanel` and `dropDownVisible` (#8). */

@@ -27,13 +27,27 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: sdk/package-lock.json
-      - name: Install, typecheck, build, and test SDK
+      - name: Install and build SDK
+        id: build
         working-directory: sdk
         run: |
           npm ci
-          npm run typecheck
           npm run build
-          npm test
+      # Typecheck, tests and the parity check each run once the build has, so one failing doesn't hide the others.
+      - name: Typecheck SDK
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: sdk
+        run: npm run typecheck
+      - name: Test SDK
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: sdk
+        run: npm test
+      # Public API vs the pinned @atak-reactive/sdk (sdk/package.json), with sdk/parity-allowlist.json for the
+      # intentional differences. Needs no secrets, so it runs on fork PRs (docs/decisions/31-sdk-parity-check.md).
+      - name: SDK API parity with @atak-reactive/sdk
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: sdk
+        run: npm run parity
 
   cli-tests:
     runs-on: ubuntu-latest

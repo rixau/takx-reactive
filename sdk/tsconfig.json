@@ -9,6 +9,7 @@
     "isolatedModules": true,
     "moduleDetection": "force",
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "jsx": "react-jsx",
     "strict": true,
     "noUnusedLocals": true,
@@ -18,5 +19,5 @@
     "forceConsistentCasingInFileNames": true,
     "types": ["node", "vitest/globals"]
   },
-  "include": ["src", "version.ts", "tsup.config.ts", "vitest.config.ts"]
+  "include": ["src", "scripts", "version.ts", "tsup.config.ts", "vitest.config.ts"]
 }
