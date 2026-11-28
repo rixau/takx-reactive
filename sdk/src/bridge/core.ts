@@ -11,6 +11,11 @@
 //   mapLongPress, itemSelected.
 // - Preferences: getPreference, setPreference, removePreference; event preferenceChanged.
 // - Core host functions: none beyond #9's CoreBridge (getManagedUids is SDK-side only).
+// - Contract: TakxBridge.pageLoading (called before every injection) resets the map-item stream count, and every
+//   other refcounted stream (CoT), along with the subscriptions it clears today. mapItemStore re-sends
+//   startMapItemStream on each takxready without a matching stop, so a reload or re-injection must start from 0.
+// - Contract: the map-item stream keeps running while the panel is paused (only emit() drops); mapItemStore
+//   re-seeds on dropDownVisible true instead of restarting it.
 import type { GeoPoint, MarkerOptions, MarkerUpdateOptions, SelfLocation } from '../types';
 import { peekBridge, mismatchMessage, callBridge } from './native';
 import { SDK_VERSION } from '../version';

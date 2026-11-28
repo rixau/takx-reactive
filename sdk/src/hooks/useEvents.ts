@@ -1,9 +1,10 @@
 // useSelfLocation, useMapEvent, useAtakEvent (#26), ported from @atak-reactive/sdk@0.5.1.
 // Rule (docs/decisions/25-missing-bridge-methods.md): never throw a bridge error from render or an effect; reads go
-// through callBridgeOr and are repeated on takxready.
+// through callBridgeOr and are repeated on takxready and dropDownVisible true (hooks/resync.ts).
 import { useEffect, useState, useCallback } from 'react';
 import type { AtakEventMap, AtakEventName, SelfLocation } from '../types';
-import { callBridgeOr, onBridgeReady } from '../bridge/native';
+import { callBridgeOr } from '../bridge/native';
+import { onResync } from './resync';
 import { on, off } from '../events';
 
 function readSelfLocation(): SelfLocation | null {
@@ -13,7 +14,7 @@ function readSelfLocation(): SelfLocation | null {
 }
 
 /**
- * The current self location: read on mount (and again on `takxready`), then updated by `selfLocationChanged`.
+ * The current self location: read on mount (and again on `takxready` and when the panel comes back on screen), then updated by `selfLocationChanged`.
  * Null when TAKX has no fix, or when the bridge can't answer (probe with `isSupported('getSelfLocation')`).
  */
 export function useSelfLocation(): SelfLocation | null {
@@ -24,10 +25,10 @@ export function useSelfLocation(): SelfLocation | null {
 
     const handler = (data: SelfLocation) => setLocation(data);
     on('selfLocationChanged', handler);
-    const stopReady = onBridgeReady(() => setLocation(readSelfLocation()));
+    const stopResync = onResync(() => setLocation(readSelfLocation()));
     return () => {
       off('selfLocationChanged', handler);
-      stopReady();
+      stopResync();
     };
   }, []);
 

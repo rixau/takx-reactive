@@ -1,9 +1,10 @@
 // usePreference (#26), ported from @atak-reactive/sdk@0.5.1.
 // Rule (docs/decisions/25-missing-bridge-methods.md): never throw a bridge error from render, an effect or the
-// setter; reads go through callBridgeOr and are repeated on takxready.
+// setter; reads go through callBridgeOr and are repeated on takxready and dropDownVisible true (hooks/resync.ts).
 import { useEffect, useState, useCallback } from 'react';
 import { on, off } from '../events';
-import { callBridgeOr, hasBridgeMethod, onBridgeReady } from '../bridge/native';
+import { callBridgeOr, hasBridgeMethod } from '../bridge/native';
+import { onResync } from './resync';
 
 function readPreference(key: string): string | null {
   const raw = callBridgeOr('null', 'getPreference', key);
@@ -33,10 +34,11 @@ export function usePreference(key: string): [string | null, (value: string) => v
       }
     };
     on('preferenceChanged', handler);
-    const stopReady = onBridgeReady(() => setValue(readPreference(key)));
+    // preferenceChanged events dropped while the panel was off screen: re-read.
+    const stopResync = onResync(() => setValue(readPreference(key)));
     return () => {
       off('preferenceChanged', handler);
-      stopReady();
+      stopResync();
     };
   }, [key]);
 

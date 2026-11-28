@@ -1,11 +1,11 @@
 // useMapItems, useMapItem, usePluginMarkers, useMapGroups (#26), ported from @atak-reactive/sdk@0.5.1.
 // Rule (docs/decisions/25-missing-bridge-methods.md): never throw a bridge error from render or an effect. The item
-// hooks read through mapItemStore, which follows the rule; useMapGroups reads through callBridgeOr and re-reads on
-// takxready.
+// hooks read through mapItemStore, which follows the rule; useMapGroups reads through callBridgeOr and re-reads whenever
+// the store re-seeds (takxready, dropDownVisible true).
 import { useEffect, useState, useRef, useMemo } from 'react';
 import type { MapGroupData, MapItemData, MapItemFilter } from '../types';
 import { getManagedUids } from '../bridge/core';
-import { callBridgeOr, onBridgeReady } from '../bridge/native';
+import { callBridgeOr } from '../bridge/native';
 import { mapItemStore } from '../stores/MapItemStore';
 
 /**
@@ -75,7 +75,8 @@ function readMapGroups(): MapGroupData[] {
 }
 
 /**
- * Hook that returns the map group tree, refreshing only when items are added or removed (and on `takxready`).
+ * Hook that returns the map group tree, refreshing when items are added or removed and when the store re-seeds
+ * (`takxready`, panel back on screen).
  * Empty when the bridge can't answer (probe with `isSupported('getMapGroups')`).
  */
 export function useMapGroups(): MapGroupData[] {
@@ -84,14 +85,10 @@ export function useMapGroups(): MapGroupData[] {
   useEffect(() => {
     setGroups(readMapGroups());
 
-    const unsubscribe = mapItemStore.subscribeStructural(() => {
+    // The store also notifies structural subscribers when it re-seeds (takxready, dropDownVisible true).
+    return mapItemStore.subscribeStructural(() => {
       setGroups(readMapGroups());
     });
-    const stopReady = onBridgeReady(() => setGroups(readMapGroups()));
-    return () => {
-      unsubscribe();
-      stopReady();
-    };
   }, []);
 
   return groups;
