@@ -19,14 +19,14 @@ React UIs for TAKX plugins: a Java bridge, a shared JavaFX runtime plugin, a Typ
 
 ## Building locally
 
-Needs JDK 17 or newer (bytecode targets Java 17), Node 22 (`.nvmrc`), and the TAKX 5.8.0 platform jar.
+Needs JDK 17 or newer (bytecode targets Java 17), Node 22 (`.nvmrc`), and three jars from TAKX 5.8.0: `platform-5.8.0.jar`, `takkernel-engine-9.11.5.jar` and `takkernel-shared-9.11.5.jar`.
 
-The Java builds look for `platform-5.8.0.jar` in this order:
-1. `$TAKX_PLATFORM_JAR`
-2. `takx/platform-5.8.0.jar` in the repo (gitignored)
-3. `/opt/TAKX/load/platform-5.8.0.jar` (a local TAKX install)
+The Java builds look for each jar in this order:
+1. its env var: `TAKX_PLATFORM_JAR`, `TAKX_KERNEL_ENGINE_JAR`, `TAKX_KERNEL_SHARED_JAR`
+2. `takx/<name>` in the repo (gitignored)
+3. a local TAKX install: `/opt/TAKX/load/platform-5.8.0.jar`, `/opt/TAKX/modules/gov/tak/kernel/main/takkernel-*.jar`
 
-Without a TAKX install, download it (needs read access to the private `rixau/atak-ci-resources`):
+Without a TAKX install, download them (needs read access to the private `rixau/atak-ci-resources`; each jar's sha256 is checked):
 
 ```sh
 GH_TOKEN=... ./scripts/download-takx-jar.sh   # or after `gh auth login`
@@ -42,8 +42,8 @@ Then:
 (cd example/web && npm ci && npm run build)
 ```
 
-Jars land in `lib/build/libs/`, `runtime/build/libs/` and `example/build/libs/`. The TAKX jar is compile-only and never bundled; the build fails if one ends up in a jar.
+Jars land in `lib/build/libs/`, `runtime/build/libs/` and `example/build/libs/`. The TAKX jars are compile-only and never bundled; the build fails if one ends up in a jar.
 
 ## CI
 
-`.github/workflows/test.yml` runs on every pull request and on pushes to `main` and `release/0.1.0`. The SDK, CLI and example web jobs need nothing private. `lib-compile`, `runtime-compile` and `example-build` download the TAKX jar with the `CI_SDK_TOKEN` secret, so they skip on fork PRs; `jar-jobs-deferred` reports the skip there.
+`.github/workflows/test.yml` runs on every pull request and on pushes to `main` and `release/0.1.0`. The SDK, CLI and example web jobs need nothing private. `lib-compile`, `runtime-compile` and `example-build` download the TAKX jars with the `CI_SDK_TOKEN` secret, so they skip on fork PRs; `jar-jobs-deferred` reports the skip there.

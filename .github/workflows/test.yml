@@ -8,8 +8,8 @@ on:
   # checks at all, which reads identically to "checks passed" in the UI.
   pull_request:
 
-# The TAKX platform jar these jobs compile against is proprietary. It is
-# downloaded into the gitignored takx/ folder and never uploaded as an artifact.
+# The TAKX jars these jobs compile against are proprietary. They are
+# downloaded into the gitignored takx/ folder and never uploaded as artifacts.
 #
 # Jobs that need it are gated on the PR coming from this repo. The jar is
 # private and must not be visible to code we have not reviewed: compiling a
@@ -83,7 +83,7 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v6
-      - name: Download the TAKX platform jar
+      - name: Download the TAKX jars
         run: ./scripts/download-takx-jar.sh
         env:
           GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
@@ -102,7 +102,7 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v6
-      - name: Download the TAKX platform jar
+      - name: Download the TAKX jars
         run: ./scripts/download-takx-jar.sh
         env:
           GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
@@ -136,7 +136,7 @@ jobs:
           cache: npm
           cache-dependency-path: example/web/package-lock.json
       - uses: gradle/actions/setup-gradle@v6
-      - name: Download the TAKX platform jar
+      - name: Download the TAKX jars
         run: ./scripts/download-takx-jar.sh
         env:
           GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
@@ -165,7 +165,7 @@ jobs:
           FILES=$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" \
             --paginate --jq '.[].filename')
           if echo "$FILES" | grep -qE '^(lib|runtime|example)/|^(build|settings)\.gradle$|^gradle/|^version\.txt$'; then
-            echo "::warning title=TAKX jar jobs deferred::This fork PR changes lib/, runtime/, example/ or the Gradle build, but lib-compile, runtime-compile and example-build did not run (they need the private TAKX platform jar). Re-push the branch to this repo to verify before merge."
+            echo "::warning title=TAKX jar jobs deferred::This fork PR changes lib/, runtime/, example/ or the Gradle build, but lib-compile, runtime-compile and example-build did not run (they need the private TAKX jars). Re-push the branch to this repo to verify before merge."
           else
             echo "::notice title=TAKX jar jobs skipped::Fork PR does not touch the Java builds; lib-compile, runtime-compile and example-build run on the branch after merge."
           fi

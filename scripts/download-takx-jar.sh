@@ -1,37 +1,52 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Downloads the TAKX platform jar that lib/, runtime/ and example/ compile
-# against, from a release in the private rixau/atak-ci-resources repo, into the
-# gitignored takx/ folder (the build looks there second, after
-# $TAKX_PLATFORM_JAR and before /opt/TAKX/load).
+# Downloads the TAKX jars that lib/, runtime/ and example/ compile against,
+# from a release in the private rixau/atak-ci-resources repo, into the
+# gitignored takx/ folder. The build looks there after each jar's env var
+# (TAKX_PLATFORM_JAR, TAKX_KERNEL_ENGINE_JAR, TAKX_KERNEL_SHARED_JAR) and before
+# a local /opt/TAKX install.
 #
 # Usage: ./scripts/download-takx-jar.sh
 # Requires: gh CLI, and GH_TOKEN (CI: secrets.CI_SDK_TOKEN) or `gh auth login`.
 #
-# The jar is TAKX's, not ours: never commit it and never upload it as a CI
-# artifact.
+# The jars are TAKX's, not ours: never commit them and never upload them as a
+# CI artifact.
 
 REPO="rixau/atak-ci-resources"
 TAG="takx-5.8.0"
-JAR="platform-5.8.0.jar"
-SHA256="24454baa99018ef08cc63b1129f0365025bf47231185a205acacb8b71ea0b242"
+
+# name sha256. Keep in step with the takxJars list in build.gradle.
+JARS=(
+    "platform-5.8.0.jar 24454baa99018ef08cc63b1129f0365025bf47231185a205acacb8b71ea0b242"
+    "takkernel-engine-9.11.5.jar 694a3eced63c837db3ee8da70f55932cc0710f9efb30bfd300b10bda80c781f4"
+    "takkernel-shared-9.11.5.jar 6d26bdeefcb2109f7d3b7e8178d446b637a9d3c7343db4038ff4deb10d0e2387"
+)
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEST="${ROOT}/takx"
-OUT="${DEST}/${JAR}"
 
-verify() {
-    echo "${SHA256}  $1" | sha256sum --check --status
+verify() { # file sha256
+    echo "$2  $1" | sha256sum --check --status
 }
 
-if [ -f "${OUT}" ]; then
-    if verify "${OUT}"; then
-        echo "Already present and verified: ${OUT}"
-        exit 0
+# Check every jar first; collect the ones that are missing or bad.
+MISSING=()
+for entry in "${JARS[@]}"; do
+    read -r name sha <<<"${entry}"
+    if [ -f "${DEST}/${name}" ]; then
+        if verify "${DEST}/${name}" "${sha}"; then
+            echo "Already present and verified: takx/${name}"
+            continue
+        fi
+        echo "warning: takx/${name} has the wrong sha256; downloading again" >&2
+        rm -f "${DEST:?}/${name}"
     fi
-    echo "warning: ${OUT} has the wrong sha256; downloading again" >&2
-    rm -f "${OUT}"
+    MISSING+=("${entry}")
+done
+
+if [ "${#MISSING[@]}" -eq 0 ]; then
+    exit 0
 fi
 
 # The release lives in a private repo, so an unauthenticated gh reports it as
@@ -47,15 +62,29 @@ mkdir -p "${DEST}"
 TMP="$(mktemp -d "${DEST}/.download.XXXXXX")"
 trap 'rm -rf "${TMP}"' EXIT
 
-echo "Downloading ${JAR} from ${REPO} release ${TAG}..."
-gh release download "${TAG}" --repo "${REPO}" --pattern "${JAR}" --dir "${TMP}"
+PATTERNS=()
+for entry in "${MISSING[@]}"; do
+    read -r name _ <<<"${entry}"
+    PATTERNS+=(--pattern "${name}")
+done
 
-if ! verify "${TMP}/${JAR}"; then
-    echo "error: sha256 mismatch for ${JAR}" >&2
-    echo "  expected ${SHA256}" >&2
-    echo "  got      $(sha256sum "${TMP}/${JAR}" | cut -d' ' -f1)" >&2
-    exit 1
-fi
+echo "Downloading ${#MISSING[@]} jar(s) from ${REPO} release ${TAG}..."
+gh release download "${TAG}" --repo "${REPO}" "${PATTERNS[@]}" --dir "${TMP}"
 
-mv "${TMP}/${JAR}" "${OUT}"
-echo "Downloaded and verified: ${OUT}"
+FAILED=0
+for entry in "${MISSING[@]}"; do
+    read -r name sha <<<"${entry}"
+    if [ ! -f "${TMP}/${name}" ]; then
+        echo "error: ${name} was not downloaded" >&2
+        FAILED=1
+    elif ! verify "${TMP}/${name}" "${sha}"; then
+        echo "error: sha256 mismatch for ${name}" >&2
+        echo "  expected ${sha}" >&2
+        echo "  got      $(sha256sum "${TMP}/${name}" | cut -d' ' -f1)" >&2
+        FAILED=1
+    else
+        mv "${TMP}/${name}" "${DEST}/${name}"
+        echo "Downloaded and verified: takx/${name}"
+    fi
+done
+exit "${FAILED}"
