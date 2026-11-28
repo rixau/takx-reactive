@@ -137,6 +137,43 @@ class ReactivePanelFxTest
         assertThrows(IllegalStateException.class, () -> builder("x", new TestBridge()).build());
     }
 
+    @Test
+    @Order(5)
+    void idsAreLowercaseAndWebRootsRelative()
+    {
+        assertThrows(IllegalArgumentException.class, () -> ReactivePanel.builder("Test-Plugin", ReactivePanelFxTest.class));
+        assertThrows(IllegalArgumentException.class, () -> builder("x", new TestBridge()).webRoot("../web"));
+    }
+
+    /** Two bundles of one plugin: separate origins and storage, and opening the second leaves the first alone. */
+    @Test
+    @Order(12)
+    void secondWebRootOfAPluginDoesNotDisturbTheFirst() throws Exception
+    {
+        final TestBridge ba = new TestBridge();
+        final TestBridge bb = new TestBridge();
+        final ReactivePanel a = readyPanel("two-roots", ba);
+        try
+        {
+            storage(a, ba, "storage-set", "who", "panel-a");
+            final ReactivePanel b = onEdt(() -> builder("two-roots", bb).webRoot("testweb2").build(), EDT_BUDGET_MS);
+            try
+            {
+                await("second bundle ready", () -> !bb.ready.isEmpty(), LOAD);
+                assertFalse(a.pageUrl().equals(b.pageUrl()));
+                assertTrue(storage(b, bb, "storage-get", "who", null).contains("\"value\":null"), bb.events.toString());
+                assertTrue(storage(a, ba, "storage-get", "who", null).contains("panel-a"));
+                assertEquals(2, AssetServers.leases("two-roots"));
+            } finally
+            {
+                dispose(b);
+            }
+        } finally
+        {
+            dispose(a);
+        }
+    }
+
     /**
      * The threading rule (docs/decisions/0000-write-contract-sync.md): EDT code never waits on the JavaFX thread.
      * With the FX thread stalled, everything the runtime does on the EDT (create a panel, emit, dispose) must still

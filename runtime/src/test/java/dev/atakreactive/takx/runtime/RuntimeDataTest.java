@@ -16,7 +16,7 @@ class RuntimeDataTest
     {
         assertTrue(RuntimeData.validId("takx-reactive-example"));
         assertTrue(RuntimeData.validId("my.plugin_2"));
-        for (String bad : new String[]{null, "", ".", "..", "a/b", "a\\b", "a b", "x".repeat(65), "ü"})
+        for (String bad : new String[]{null, "", ".", "..", "a/b", "a\\b", "a b", "x".repeat(65), "ü", "Foo", "takx-Reactive"})
         {
             assertFalse(RuntimeData.validId(bad), String.valueOf(bad));
         }
@@ -28,7 +28,20 @@ class RuntimeDataTest
     {
         final Path root = RuntimeData.root();
         assertEquals(root.resolve("a").resolve("webview"), RuntimeData.webViewDir("a"));
-        assertEquals(root.resolve("a").resolve("port"), RuntimeData.portFile("a"));
+        assertEquals(root.resolve("a").resolve("port"), RuntimeData.portFile("a", "web"));
+        assertEquals(root.resolve("a").resolve("port-web2"), RuntimeData.portFile("a", "web2"));
+        assertEquals(root.resolve("a").resolve("port-ui_settings"), RuntimeData.portFile("a", "ui/settings"));
+    }
+
+    @Test
+    void webRoots()
+    {
+        assertTrue(RuntimeData.validRoot("web"));
+        assertTrue(RuntimeData.validRoot("ui/settings"));
+        for (String bad : new String[]{null, "", "/web", "web/", "../web", "a/../b", "a//b", "a b"})
+        {
+            assertFalse(RuntimeData.validRoot(bad), String.valueOf(bad));
+        }
     }
 
     @Test

@@ -13,6 +13,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -162,5 +165,69 @@ class AssetServerTest
         {
             assertTrue(s.port() > 0);
         }
+    }
+
+    @Test
+    void twoWebRootsUnderOneIdAreSeparateServers() throws IOException
+    {
+        final ClassLoader cl = getClass().getClassLoader();
+        final AssetServers.Lease a = AssetServers.acquire("multi", cl, "testweb", null);
+        final AssetServers.Lease b = AssetServers.acquire("multi", cl, "testweb2", null);
+        try
+        {
+            assertNotSame(a.server(), b.server(), "each web root has its own server and origin");
+            assertNotEquals(a.server().port(), b.server().port());
+            assertFalse(read(get(a.server().indexUrl())).contains("SECOND-BUNDLE"), "panel A must keep its bundle");
+            assertTrue(read(get(b.server().indexUrl())).contains("SECOND-BUNDLE"));
+            assertEquals(2, AssetServers.leases("multi"));
+        } finally
+        {
+            a.close();
+            b.close();
+        }
+    }
+
+    @Test
+    void idHeldByAnotherClassLoaderIsRefusedAndTheHolderKeepsServing() throws IOException
+    {
+        final ClassLoader cl = getClass().getClassLoader();
+        final AssetServers.Lease held = AssetServers.acquire("dup", cl, "testweb", null);
+        final ClassLoader otherPlugin = new ClassLoader(cl) { };
+        try
+        {
+            final IllegalStateException e = assertThrows(IllegalStateException.class,
+                    () -> AssetServers.acquire("dup", otherPlugin, "testweb", null));
+            assertTrue(e.getMessage().contains("already in use"), e.getMessage());
+            assertThrows(IllegalStateException.class, () -> AssetServers.acquire("dup", otherPlugin, "testweb2", null));
+            assertEquals(1, AssetServers.leases("dup"));
+            assertEquals(200, get(held.server().indexUrl()).getResponseCode());
+        } finally
+        {
+            held.close();
+        }
+        // With no panels left, another class loader is a reload: it takes the id over.
+        final AssetServers.Lease reloaded = AssetServers.acquire("dup", otherPlugin, "testweb", null);
+        assertNotSame(held.server(), reloaded.server());
+        reloaded.close();
+    }
+
+    @Test
+    void serverDoesNotPinAStoppedPluginsClassLoader() throws Exception
+    {
+        ClassLoader loader = new ClassLoader(getClass().getClassLoader()) { };
+        final java.lang.ref.WeakReference<ClassLoader> ref = new java.lang.ref.WeakReference<>(loader);
+        final AssetServers.Lease lease = AssetServers.acquire("pinned", loader, "testweb", null);
+        final AssetServer server = lease.server();
+        assertEquals(200, get(server.indexUrl()).getResponseCode());
+        lease.close();
+        loader = null;
+        final long deadline = System.nanoTime() + 10_000_000_000L;
+        while (ref.get() != null && System.nanoTime() < deadline)
+        {
+            System.gc();
+            Thread.sleep(50);
+        }
+        assertNull(ref.get(), "the kept server still references the plugin's class loader");
+        assertEquals(404, get(server.indexUrl()).getResponseCode(), "nothing served once the plugin is gone");
     }
 }

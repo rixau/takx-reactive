@@ -28,17 +28,23 @@ interface AssetSource
 
     /**
      * The files under {@code root/} on a class loader: an app plugin's bundled {@code web/} folder. Only the
-     * plugin's own class loader is used, so each plugin serves only its own files.
+     * plugin's own class loader is used, so each plugin serves only its own files. The loader is held weakly: a
+     * server outliving its plugin's panels doesn't keep a stopped or removed plugin's class loader (and jar) alive;
+     * once it is gone, every file is 404.
      */
     static AssetSource classLoader(ClassLoader loader, String root)
     {
         Objects.requireNonNull(loader, "loader");
         final String prefix = root.endsWith("/") ? root : root + "/";
+        final java.lang.ref.WeakReference<ClassLoader> ref = new java.lang.ref.WeakReference<>(loader);
+        final String name = loader.toString();
         return new AssetSource()
         {
             @Override
             public byte[] read(String path) throws IOException
             {
+                final ClassLoader loader = ref.get();
+                if (loader == null) return null;
                 final URL url = loader.getResource(prefix + path);
                 if (url == null || isDirectory(url)) return null;
                 try (InputStream in = url.openStream())
@@ -50,7 +56,7 @@ interface AssetSource
             @Override
             public String describe()
             {
-                return prefix + " on " + loader;
+                return prefix + " on " + name;
             }
         };
     }

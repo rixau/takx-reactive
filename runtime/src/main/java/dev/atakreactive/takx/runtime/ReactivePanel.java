@@ -70,7 +70,7 @@ public final class ReactivePanel extends JPanel
         try
         {
             Files.createDirectories(webViewDir);
-            assets = AssetServers.acquire(owner, b.loader, b.webRoot, RuntimeData.portFile(owner));
+            assets = AssetServers.acquire(owner, b.loader, b.webRoot, RuntimeData.portFile(owner, b.webRoot));
         } catch (IOException e)
         {
             throw new UncheckedIOException("could not start the asset server for " + owner, e);
@@ -189,7 +189,7 @@ public final class ReactivePanel extends JPanel
     /**
      * Starts a panel for an app plugin.
      *
-     * @param owner  the plugin's id ({@code [A-Za-z0-9._-]}, at most 64): tags its log and console lines, and keys
+     * @param owner  the plugin's id ({@code [a-z0-9._-]}, at most 64; unique per plugin): tags its log and console lines, and keys
      *               its asset server, origin and WebView storage. Keep it the same across versions of the plugin,
      *               or the page's localStorage starts empty.
      * @param anchor a class of the app plugin; its class loader supplies the bundled {@code web/} files
@@ -214,16 +214,20 @@ public final class ReactivePanel extends JPanel
         {
             if (!RuntimeData.validId(owner))
             {
-                throw new IllegalArgumentException("owner must match [A-Za-z0-9._-]{1,64}: " + owner);
+                throw new IllegalArgumentException("owner must match [a-z0-9._-]{1,64}: " + owner);
             }
             this.owner = owner;
             this.loader = Objects.requireNonNull(loader, "class loader");
         }
 
-        /** Folder of the bundle in the plugin jar (default {@code web}); its {@code index.html} is loaded. */
+        /**
+         * Folder of the bundle in the plugin jar (default {@code web}); its {@code index.html} is loaded. Each root
+         * gets its own server and origin (so its own localStorage) under the plugin's data folder.
+         */
         public Builder webRoot(String root)
         {
-            this.webRoot = Objects.requireNonNull(root, "root");
+            if (!RuntimeData.validRoot(root)) throw new IllegalArgumentException("invalid web root: " + root);
+            this.webRoot = root;
             return this;
         }
 

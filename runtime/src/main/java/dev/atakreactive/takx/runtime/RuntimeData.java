@@ -16,13 +16,17 @@ final class RuntimeData
     /** TAKX's launcher sets this (common.vmoptions); ProjectData is the {@code ProjectData} folder inside it. */
     static final String TAKX_PROJECTDATA_PROPERTY = "projectdata.dir";
 
-    private static final Pattern ID = Pattern.compile("[A-Za-z0-9._-]{1,64}");
+    private static final Pattern ID = Pattern.compile("[a-z0-9._-]{1,64}");
+    private static final Pattern ROOT = Pattern.compile("[A-Za-z0-9._/-]{1,128}");
 
     private RuntimeData()
     {
     }
 
-    /** True if {@code id} can name a plugin's data folder: {@code [A-Za-z0-9._-]{1,64}}, not {@code .} or {@code ..}. */
+    /**
+     * True if {@code id} can name a plugin's data folder: {@code [a-z0-9._-]{1,64}}, not {@code .} or {@code ..}.
+     * Lowercase only, so two ids can never map to one folder on a case-insensitive file system (Windows, macOS).
+     */
     static boolean validId(String id)
     {
         return id != null && ID.matcher(id).matches() && !id.equals(".") && !id.equals("..");
@@ -52,8 +56,25 @@ final class RuntimeData
         return pluginDir(id).resolve("webview");
     }
 
-    static Path portFile(String id)
+    /** True if {@code root} is a usable web root: a relative resource folder without {@code .}/{@code ..}. */
+    static boolean validRoot(String root)
     {
-        return pluginDir(id).resolve("port");
+        if (root == null || !ROOT.matcher(root).matches() || root.startsWith("/") || root.endsWith("/")) return false;
+        for (String seg : root.split("/", -1))
+        {
+            if (seg.isEmpty() || seg.equals(".") || seg.equals("..")) return false;
+        }
+        return true;
+    }
+
+    /**
+     * Where the port of the plugin's server for {@code root} is kept: {@code port} for the default {@code web}
+     * root, {@code port-<root>} (slashes as {@code _}) for others. Different roots are different servers.
+     */
+    static Path portFile(String id, String root)
+    {
+        if (!validRoot(root)) throw new IllegalArgumentException("invalid web root: " + root);
+        return pluginDir(id).resolve("web".equals(root) ? "port" : "port-" + root.toLowerCase(java.util.Locale.ROOT)
+                .replace('/', '_'));
     }
 }
