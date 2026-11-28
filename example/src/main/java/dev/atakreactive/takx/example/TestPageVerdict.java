@@ -15,8 +15,11 @@ import java.util.regex.Pattern;
  */
 final class TestPageVerdict
 {
-    /** The page's reason for a check whose bridge method is missing (testPage.ts: need / check). */
-    static final Pattern MISSING_METHOD = Pattern.compile("^bridge has no (\\w+) \\(Phase 3\\)");
+    /**
+     * The page's reason for a check whose method is missing (testPage.ts: need / check / typedWriter): on
+     * {@code window._takx} ("bridge has no X") or on the example's checks bridge ("example bridge has no X").
+     */
+    static final Pattern MISSING_METHOD = Pattern.compile("^(example )?bridge has no (\\w+) \\(Phase 3\\)");
 
     private TestPageVerdict()
     {
@@ -28,8 +31,10 @@ final class TestPageVerdict
      * @param results what the page reported (planned checks that never reported are already there as failed)
      * @param requiredPasses checks that must pass on any TAKX
      * @param bridgeMethods public method names of the page's {@code window._takx}
+     * @param exampleMethods public method names of {@code window.exampleChecks} ({@link ExampleChecksBridge})
      */
-    static List<String> problems(List<PageCheckRun.Result> results, List<String> requiredPasses, Set<String> bridgeMethods)
+    static List<String> problems(List<PageCheckRun.Result> results, List<String> requiredPasses, Set<String> bridgeMethods,
+            Set<String> exampleMethods)
     {
         final List<String> out = new ArrayList<>();
         if (results.isEmpty()) out.add("the page reported no test-page checks");
@@ -48,9 +53,12 @@ final class TestPageVerdict
                 continue;
             }
             final Matcher m = MISSING_METHOD.matcher(r.detail());
-            if (m.find() && bridgeMethods.contains(m.group(1)))
+            if (!m.find()) continue;
+            final boolean example = m.group(1) != null;
+            if ((example ? exampleMethods : bridgeMethods).contains(m.group(2)))
             {
-                out.add(r.id() + " skipped with \"" + r.detail() + "\", but the bridge has " + m.group(1));
+                out.add(r.id() + " skipped with \"" + r.detail() + "\", but the " + (example ? "example " : "") + "bridge has "
+                        + m.group(2));
             }
         }
         return out;

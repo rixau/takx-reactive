@@ -13,6 +13,7 @@ class TestPageVerdictTest
 {
     private static final List<String> REQUIRED = List.of("to-mgrs", "distance-to");
     private static final Set<String> BRIDGE = Set.of("getBridgeVersion", "subscribe");
+    private static final Set<String> EXAMPLE = Set.of("reportCheck", "writeTypedPreferences");
 
     private static PageCheckRun.Result r(String id, String status, String detail)
     {
@@ -25,7 +26,7 @@ class TestPageVerdictTest
         final List<PageCheckRun.Result> run = List.of(r("to-mgrs", "pass", "18S"), r("distance-to", "pass", "111006 m"),
                 r("add-marker", "skip", "bridge has no addMarker (Phase 3)"),
                 r("get-map-item", "skip", "needs add-marker, which skipped: bridge has no addMarker (Phase 3)"));
-        assertEquals(List.of(), TestPageVerdict.problems(run, REQUIRED, BRIDGE));
+        assertEquals(List.of(), TestPageVerdict.problems(run, REQUIRED, BRIDGE, EXAMPLE));
         assertEquals("pass=2 skip=2 fail=0", TestPageVerdict.counts(run));
     }
 
@@ -33,10 +34,10 @@ class TestPageVerdictTest
     void allSkippedOrNothingReportedFails()
     {
         final List<String> allSkip = TestPageVerdict.problems(List.of(r("to-mgrs", "skip", "x"), r("distance-to", "skip", "y")),
-                REQUIRED, BRIDGE);
+                REQUIRED, BRIDGE, EXAMPLE);
         assertEquals(2, allSkip.size(), allSkip.toString());
         assertTrue(allSkip.get(0).contains("to-mgrs must pass but is skip"), allSkip.toString());
-        final List<String> none = TestPageVerdict.problems(List.of(), REQUIRED, BRIDGE);
+        final List<String> none = TestPageVerdict.problems(List.of(), REQUIRED, BRIDGE, EXAMPLE);
         assertTrue(none.contains("the page reported no test-page checks"), none.toString());
         assertTrue(none.contains("to-mgrs never reported"), none.toString());
     }
@@ -45,7 +46,7 @@ class TestPageVerdictTest
     void skipWithoutReasonFails()
     {
         final List<String> p = TestPageVerdict.problems(List.of(r("to-mgrs", "pass", ""), r("distance-to", "pass", ""),
-                r("x", "skip", " ")), REQUIRED, BRIDGE);
+                r("x", "skip", " ")), REQUIRED, BRIDGE, EXAMPLE);
         assertEquals(List.of("x skipped without a reason"), p);
     }
 
@@ -53,8 +54,22 @@ class TestPageVerdictTest
     void skipNamingAMethodTheBridgeHasFails()
     {
         final List<String> p = TestPageVerdict.problems(List.of(r("to-mgrs", "pass", ""), r("distance-to", "pass", ""),
-                r("events", "skip", "bridge has no subscribe (Phase 3)")), REQUIRED, BRIDGE);
+                r("events", "skip", "bridge has no subscribe (Phase 3)")), REQUIRED, BRIDGE, EXAMPLE);
         assertEquals(1, p.size(), p.toString());
         assertTrue(p.get(0).contains("but the bridge has subscribe"), p.get(0));
+    }
+
+    @Test
+    void exampleBridgeSkipIsCheckedAgainstTheChecksBridge()
+    {
+        final List<PageCheckRun.Result> base = List.of(r("to-mgrs", "pass", ""), r("distance-to", "pass", ""));
+        final List<PageCheckRun.Result> run = new java.util.ArrayList<>(base);
+        run.add(r("preference-typed-write", "skip", "example bridge has no writeTypedPreferences (Phase 3)"));
+        final List<String> p = TestPageVerdict.problems(run, REQUIRED, BRIDGE, EXAMPLE);
+        assertEquals(1, p.size(), p.toString());
+        assertTrue(p.get(0).contains("but the example bridge has writeTypedPreferences"), p.get(0));
+        assertEquals(List.of(), TestPageVerdict.problems(run, REQUIRED, BRIDGE, Set.of("reportCheck")));
+        // A window._takx method of the same name doesn't count for the example bridge, and vice versa.
+        assertEquals(List.of(), TestPageVerdict.problems(run, REQUIRED, Set.of("writeTypedPreferences"), Set.of()));
     }
 }

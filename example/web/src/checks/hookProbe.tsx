@@ -120,3 +120,27 @@ export function unmountProbe(): void {
   host = null;
   probe = null;
 }
+
+function VisibilityProbe({ onValue }: { onValue: (v: boolean) => void }) {
+  const v = useDropdownVisible();
+  useEffect(() => {
+    onValue(v);
+  });
+  return null;
+}
+
+/**
+ * Mounts a fresh component using only useDropdownVisible, so a check can see the hook's seed (the first read of
+ * window._takxPanel) rather than a value an older mount already holds. Calls `onValue` after every commit.
+ */
+export function mountVisibilityProbe(onValue: (v: boolean) => void): () => void {
+  const el = document.createElement('div');
+  el.hidden = true;
+  document.body.appendChild(el);
+  const r = createRoot(el);
+  r.render(<VisibilityProbe onValue={onValue} />);
+  return () => {
+    r.unmount();
+    el.remove();
+  };
+}

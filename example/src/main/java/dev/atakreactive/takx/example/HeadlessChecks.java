@@ -224,6 +224,25 @@ final class HeadlessChecks
         return m;
     }
 
+    /**
+     * Ground truth for the Test page (#32, testPage.ts {@code truth}), read by Java from TAKX itself, so a check can't
+     * pass on a value only the bridge (or a hook's fallback) reports. Empty in Phase 2: no bridge has these methods
+     * yet, so the checks skip before they look. The Phase 3 ticket that adds a method adds its key here, or its
+     * checks fail ("Java sent no expected ..."):
+     * <ul>
+     * <li>{@code selfLocation}: {@code {"lat":..,"lng":..}} from TAKX's self marker, or {@code null} for no fix;</li>
+     * <li>{@code mapCenter}: {@code {"lat":..,"lng":..}} from the map camera;</li>
+     * <li>{@code mapGroups}: root map group names, '|'-joined, in the bridge's order;</li>
+     * <li>{@code coordinateFormat}: TAKX's coordinate display format, which Java first sets to something other than
+     * {@code dd} (the SDK's fallback) in the session's throw-away ProjectData.</li>
+     * </ul>
+     * Never filled for {@link StubFeatureBridge}: the stub check proves those checks then fail.
+     */
+    private Map<String, String> testPageTruth(ExampleBridge bridge)
+    {
+        return new LinkedHashMap<>();
+    }
+
     private static String json(Map<String, String> m)
     {
         final StringBuilder b = new StringBuilder("{");
@@ -245,8 +264,10 @@ final class HeadlessChecks
             ExampleChecksBridge channel) throws Exception
     {
         final String runId = set + "-" + System.nanoTime();
+        final Map<String, String> expected = expectedVersions(bridge);
+        expected.putAll(testPageTruth(bridge));
         panel.emit("run-checks", "{\"set\":" + str(set) + ",\"runId\":" + str(runId) + ",\"expect\":"
-                + json(expectedVersions(bridge)) + "}");
+                + json(expected) + "}");
         final String planText = waitFor("the page's plan for '" + set + "'", () -> channel.plans.get(runId),
                 PAGE_DEADLINE_MS);
         final List<PageCheckRun.Planned> plan = PageCheckRun.parsePlan(planText);
@@ -324,15 +345,75 @@ final class HeadlessChecks
             error[0] = e;
         }
         recordPageChecks("test-page:", got);
+        stubBridgeCheck();
         check("test-page-ran", () -> {
             if (error[0] != null) throw error[0];
-            final Set<String> methods = new HashSet<>();
-            for (java.lang.reflect.Method m : bridge.getClass().getMethods()) methods.add(m.getName());
-            final List<String> problems = TestPageVerdict.problems(got, TEST_PAGE_REQUIRED_PASSES, methods);
+            final List<String> problems = TestPageVerdict.problems(got, TEST_PAGE_REQUIRED_PASSES, methodsOf(bridge),
+                    methodsOf(channel));
             expect(problems.isEmpty(), String.join("; ", problems));
             return "the page ran " + got.size() + " Test page checks (" + TestPageVerdict.counts(got) + "); "
                     + TEST_PAGE_REQUIRED_PASSES.size() + " required checks passed, every skip names its reason";
         });
+    }
+
+    private static Set<String> methodsOf(Object o)
+    {
+        final Set<String> out = new HashSet<>();
+        for (java.lang.reflect.Method m : o.getClass().getMethods()) out.add(m.getName());
+        return out;
+    }
+
+    /** Test page checks a do-nothing bridge ({@link StubFeatureBridge}) must fail; the self-location ones may skip (no fix). */
+    static final List<String> STUB_MUST_FAIL = List.of("get-map-center", "get-map-groups", "use-map-groups",
+            "map-group-create-remove", "get-coordinate-format", "use-coordinate-format", "use-map-items-sees-marker",
+            "get-map-item", "use-map-item-sees-update", "item-meta", "get-preference-reads-back", "use-preference",
+            "preference-hostile-read");
+    static final List<String> STUB_MUST_NOT_PASS = List.of("get-self-location", "use-self-location", "pan-to",
+            "get-preference-absent-key");
+
+    /**
+     * Runs the Test page on a second panel whose bridge is {@link StubFeatureBridge} and requires every check of a
+     * stubbed feature to fail (or, for self location with no fix, skip), never pass. Its results are not recorded as
+     * checks of their own (they are meant to fail); the detail lists them.
+     */
+    private void stubBridgeCheck()
+    {
+        check("test-page-stub-bridge", () -> {
+            final StubFeatureBridge sb = new StubFeatureBridge(plugin.programEnvironment());
+            final ExampleChecksBridge sc = new ExampleChecksBridge();
+            final ReactivePanel other = onEdt(() -> ReactivePanel.builder(ExamplePlugin.OWNER + "-stub-bridge",
+                    ExamplePlugin.class).bridge(sb).addBridge(ExampleChecksBridge.NAME, sc).build());
+            try
+            {
+                waitFor("the stub panel's page", () -> sb.ready.isEmpty() ? null : true, PAGE_DEADLINE_MS);
+                final List<PageCheckRun.Result> got = runPageChecks(SET_TEST_PAGE, other, sb, sc);
+                final List<String> bad = new ArrayList<>();
+                final List<String> seen = new ArrayList<>();
+                for (String id : STUB_MUST_FAIL) stubExpect(got, id, false, bad, seen);
+                for (String id : STUB_MUST_NOT_PASS) stubExpect(got, id, true, bad, seen);
+                expect(bad.isEmpty(), "a do-nothing bridge passed or skipped: " + String.join("; ", bad));
+                return "against a do-nothing bridge (" + TestPageVerdict.counts(got) + "): " + String.join("; ", seen);
+            } finally
+            {
+                onEdt(() -> {
+                    other.destroy();
+                    return null;
+                });
+            }
+        });
+    }
+
+    private static void stubExpect(List<PageCheckRun.Result> got, String id, boolean skipOk, List<String> bad, List<String> seen)
+    {
+        final PageCheckRun.Result r = got.stream().filter(c -> c.id().equals(id)).findFirst().orElse(null);
+        if (r == null)
+        {
+            bad.add(id + " not reported");
+            return;
+        }
+        final String line = id + " " + r.status() + ": " + r.detail();
+        if ("fail".equals(r.status()) || (skipOk && "skip".equals(r.status()))) seen.add(line);
+        else bad.add(line);
     }
 
     /** A mismatched bridge is shown on Home (SDK check) or refused (runtime check). */

@@ -20,6 +20,7 @@
 import {
   BridgeMethodMissingError,
   BridgeNotReadyError,
+  BridgeUnavailableError,
   SDK_VERSION,
   addCircle,
   addEllipse,
@@ -71,7 +72,7 @@ import {
   type MapItemData,
 } from '@takx-reactive/sdk';
 import { checksBridge } from '../exampleBridge';
-import { mountProbe, probeNow, setProbeInput, unmountProbe, type ProbeSnapshot } from './hookProbe';
+import { mountProbe, mountVisibilityProbe, probeNow, setProbeInput, unmountProbe, type ProbeSnapshot } from './hookProbe';
 import { expect, registerCheck, skip, waitFor, type CheckContext } from './runner';
 
 export const TEST_PAGE_SET = 'test-page';
@@ -106,6 +107,18 @@ function requires(ctx: CheckContext, ...ids: string[]): void {
     if (!r) skip(`needs ${id}, which did not run`);
     if (r.status !== 'pass') skip(`needs ${id}, which ${r.status === 'skip' ? 'skipped' : 'failed'}: ${r.detail}`);
   }
+}
+
+/**
+ * Java's ground truth for `key`, sent with run-checks (HeadlessChecks.testPageTruth), so a check compares the SDK
+ * against TAKX's real state, never against whatever a stub or a hook's fallback returns. Outside TAKX there is no
+ * Java: skip. Inside TAKX a missing value fails: a bridge method without Java ground truth can't pass.
+ */
+function truth(ctx: CheckContext, key: string): string {
+  if (!isNative()) skip(`no Java ground truth for ${key} outside TAKX (the mock's values are fixed)`);
+  const v = ctx.expect[key];
+  if (v === undefined) throw new Error(`Java sent no expected ${key} (HeadlessChecks.testPageTruth); this check needs it to pass`);
+  return v;
 }
 
 /** Registers a Test page check. A bridge error from a plain call skips with its reason; other errors fail. */
@@ -171,8 +184,17 @@ function collect(keys: string[], trigger: () => void, ms = 5000): Promise<Map<st
   });
 }
 
-// What this run created, so cleanup removes whatever a failed check left behind.
+// What this run created, so cleanup removes whatever a failed check left behind and then checks it is gone.
+// `gone` holds items a check removed (the call returned true); cleanup only verifies those.
 const created = { markers: new Set<string>(), shapes: new Set<string>(), groups: new Set<string>() };
+const gone = new Set<string>();
+const goneGroups = new Set<string>();
+
+function removed(uid: string): void {
+  created.markers.delete(uid);
+  created.shapes.delete(uid);
+  gone.add(uid);
+}
 const vals: Record<string, string> = {};
 
 const P = 38.8977;
@@ -185,6 +207,8 @@ check('bridge-connected', () => {
   created.markers.clear();
   created.shapes.clear();
   created.groups.clear();
+  gone.clear();
+  goneGroups.clear();
   if (!isNative()) skip('outside TAKX: the SDK answers from its mock bridge');
   return `window._takx injected, bridge ${getVersionInfo().bridge}`;
 });
@@ -217,16 +241,42 @@ check('events-on-off', () => {
   return 'on() listener received window.__atakBridge.emit once; nothing after off()';
 });
 
+// The hook's fallback is `true`, so `true` proves nothing: a fresh mount must start from a _takxPanel reporting
+// false, then follow dropDownVisible events both ways. Then the long-lived probe must agree with the real panel.
 check('use-dropdown-visible', async () => {
-  const panel = window._takxPanel;
-  if (!panel) {
-    const p = await waitFor('useDropdownVisible', () => (hooks().visible === true ? hooks() : null));
-    return `no window._takxPanel (browser): useDropdownVisible() = ${p.visible}`;
+  const w = window as unknown as { _takxPanel?: { isVisible(): boolean } };
+  const real = w._takxPanel;
+  const now = real ? Boolean(real.isVisible()) : null;
+  if (real) {
+    expect(now === true, 'the docked panel reports isVisible() false while running checks');
+    await waitFor('the probe\'s useDropdownVisible() to equal _takxPanel.isVisible() (true)', () => hooks().visible === true);
   }
-  const real = Boolean(panel.isVisible());
-  await waitFor(`useDropdownVisible() to equal _takxPanel.isVisible() (${real})`, () => hooks().visible === real);
-  expect(real, 'the docked panel reports isVisible() false while running checks');
-  return `useDropdownVisible() = window._takxPanel.isVisible() = ${real}`;
+  const fake = { isVisible: () => false };
+  let seen: boolean[] = [];
+  let unmount = () => {};
+  try {
+    w._takxPanel = fake;
+    if (w._takxPanel !== fake) Object.defineProperty(window, '_takxPanel', { value: fake, configurable: true, writable: true });
+    expect(w._takxPanel === fake, 'could not stand in for window._takxPanel');
+    unmount = mountVisibilityProbe((v) => seen.push(v));
+    await waitFor('a fresh useDropdownVisible() to seed false from _takxPanel.isVisible()', () => seen.length > 0);
+    expect(seen.every((v) => v === false), `with _takxPanel.isVisible() false the hook returned ${JSON.stringify(seen)}`);
+    seen = [];
+    window.__atakBridge!.emit('dropDownVisible', true);
+    await waitFor('the hook to follow dropDownVisible true', () => seen.includes(true));
+    window.__atakBridge!.emit('dropDownVisible', false);
+    await waitFor('the hook to follow dropDownVisible false', () => seen[seen.length - 1] === false);
+  } finally {
+    unmount();
+    if (real) w._takxPanel = real;
+    else delete w._takxPanel;
+    // Every listener (the long-lived probe too) saw the stand-in events: put back the real state, as the runtime would.
+    window.__atakBridge!.emit('dropDownVisible', real ? Boolean(real.isVisible()) : true);
+  }
+  await waitFor('the probe back on the real visibility', () => hooks().visible === (now ?? true));
+  return real
+    ? 'the probe matched _takxPanel.isVisible() = true; a fresh mount seeded false from _takxPanel, then followed dropDownVisible true/false'
+    : 'seeded false from a stand-in _takxPanel, then followed dropDownVisible true and false (browser: no real panel)';
 });
 
 check('close-dropdown-available', () => {
@@ -283,15 +333,24 @@ check('distance-to', () => {
   return `${Math.round(d!.distance)} m, bearing ${d!.bearing.toFixed(1)}°`;
 });
 
-check('get-coordinate-format', () => {
+/** TAKX's coordinate format as Java set it, which must not be the SDK's fallback 'dd' (else a stub passes). */
+function formatTruth(ctx: CheckContext): string {
+  const want = truth(ctx, 'coordinateFormat');
+  expect(want !== 'dd', "Java's coordinateFormat is dd, the SDK's fallback: set TAKX to another format for this check");
+  return want;
+}
+
+check('get-coordinate-format', (ctx) => {
+  need('getCoordinateFormat');
+  const want = formatTruth(ctx);
   const f = getCoordinateFormat();
-  expect(['dd', 'dm', 'dms', 'mgrs', 'utm'].includes(f), `unknown format ${f}`);
+  expect(f === want, `getCoordinateFormat() = ${f}, TAKX is set to ${want}`);
   return f;
 });
 
-check('use-coordinate-format', async () => {
+check('use-coordinate-format', async (ctx) => {
   need('getCoordinateFormat');
-  const want = getCoordinateFormat();
+  const want = formatTruth(ctx);
   await waitFor(`useCoordinateFormat() to be ${want}`, () => hooks().coordFormat === want);
   return want;
 });
@@ -345,25 +404,36 @@ check('use-host-event', async () => {
 
 // --- self location and map centre
 
-check('get-self-location', () => {
+/** Java's self fix; null (the hook's fallback) can't be told from a stub, so no fix skips. */
+function selfTruth(ctx: CheckContext): GeoPoint {
+  const t = JSON.parse(truth(ctx, 'selfLocation')) as GeoPoint | null;
+  if (t === null) skip('TAKX has no self location fix (Java reports none), so null proves nothing');
+  return t;
+}
+
+check('get-self-location', (ctx) => {
+  need('getSelfLocation');
+  const want = selfTruth(ctx);
   const s = getSelfLocation();
-  if (s) expect(near(s.lat, 0, 90) && near(s.lng, 0, 180), `invalid fix ${JSON.stringify(s)}`);
-  return s ? fmt(s) : 'null (no fix)';
+  expect(s !== null && near(s.lat, want.lat, 1e-5) && near(s.lng, want.lng, 1e-5), `getSelfLocation() = ${fmt(s)}, TAKX: ${fmt(want)}`);
+  return fmt(s);
 });
 
-check('use-self-location', async () => {
+check('use-self-location', async (ctx) => {
   need('getSelfLocation');
-  await waitFor('useSelfLocation to agree with getSelfLocation', () => {
-    const now = getSelfLocation();
+  const want = selfTruth(ctx);
+  await waitFor(`useSelfLocation to show ${fmt(want)}`, () => {
     const h = hooks().self;
-    return now === null ? h === null : h !== null && near(h.lat, now.lat, 1e-3) && near(h.lng, now.lng, 1e-3);
+    return h !== null && near(h.lat, want.lat, 1e-5) && near(h.lng, want.lng, 1e-5);
   });
   return fmt(hooks().self);
 });
 
-check('get-map-center', () => {
+check('get-map-center', (ctx) => {
+  need('getMapCenter');
+  const want = JSON.parse(truth(ctx, 'mapCenter')) as GeoPoint;
   const c = getMapCenter();
-  expect(c !== null && near(c.lat, 0, 90) && near(c.lng, 0, 180), `getMapCenter() = ${JSON.stringify(c)}`);
+  expect(c !== null && near(c.lat, want.lat, 1e-4) && near(c.lng, want.lng, 1e-4), `getMapCenter() = ${fmt(c)}, TAKX: ${fmt(want)}`);
   vals.center = JSON.stringify(c);
   return fmt(c);
 });
@@ -455,11 +525,12 @@ check('set-marker-icon', async (ctx) => {
 
 check('item-meta', async (ctx) => {
   requires(ctx, 'add-marker');
-  expect(setItemMeta(vals.marker, 'test-key', 'test-value'), 'setItemMeta returned false');
+  const v = `meta-${nonce()}`;
+  expect(setItemMeta(vals.marker, 'test-key', v), 'setItemMeta returned false');
   need('getItemMeta');
   mockCant('metadata');
-  await waitFor('getItemMeta to read test-value', () => getItemMeta(vals.marker, 'test-key') === 'test-value', WAIT_MS);
-  return 'setItemMeta accepted, getItemMeta reads test-value';
+  await waitFor(`getItemMeta to read ${v}`, () => getItemMeta(vals.marker, 'test-key') === v, WAIT_MS);
+  return `setItemMeta accepted, getItemMeta reads ${v}`;
 });
 
 check('item-meta-typed', async (ctx) => {
@@ -485,6 +556,7 @@ check('plugin-markers', async (ctx) => {
 check('remove-marker', (ctx) => {
   requires(ctx, 'add-marker');
   expect(removeMarker(vals.marker), 'removeMarker returned false');
+  removed(vals.marker);
   return 'removeMarker returned true';
 });
 
@@ -493,23 +565,33 @@ check('use-map-items-sees-removal', async (ctx) => {
   requires(ctx, 'remove-marker', 'use-map-items-sees-marker');
   await waitFor('the marker to leave useMapItems and getMapItem', () =>
     inItems(vals.marker) === null && (!isSupported('getMapItem') || getMapItem(vals.marker) === null), WAIT_MS);
-  created.markers.delete(vals.marker);
   return `${vals.marker} gone from the stream`;
 });
 
 // --- map groups
 
-check('get-map-groups', () => {
-  const g = getMapGroups();
-  expect(Array.isArray(g), `getMapGroups() = ${JSON.stringify(g)}`);
-  return `${g.length} top-level group(s): ${g.map((x) => x.name).slice(0, 8).join(', ')}`;
+const groupNames = (g: MapGroupData[]) => g.map((x) => x.name).join('|');
+
+/** TAKX's root group names as Java read them ('|'-joined); empty is the hooks' fallback, so it can't pass. */
+function groupsTruth(ctx: CheckContext): string {
+  const want = truth(ctx, 'mapGroups');
+  expect(want !== '', "Java's root map groups are empty, the same as the fallback");
+  return want;
+}
+
+check('get-map-groups', (ctx) => {
+  need('getMapGroups');
+  const want = groupsTruth(ctx);
+  const got = groupNames(getMapGroups());
+  expect(got === want, `getMapGroups() roots ${got}, TAKX: ${want}`);
+  return got;
 });
 
-check('use-map-groups', async () => {
+check('use-map-groups', async (ctx) => {
   need('getMapGroups');
-  const names = (g: MapGroupData[]) => g.map((x) => x.name).join('|');
-  await waitFor('useMapGroups to match getMapGroups', () => names(hooks().groups) === names(getMapGroups()));
-  return `${hooks().groups.length} group(s)`;
+  const want = groupsTruth(ctx);
+  await waitFor(`useMapGroups to show ${want}`, () => groupNames(hooks().groups) === want);
+  return want;
 });
 
 check('map-group-create-remove', async () => {
@@ -521,8 +603,9 @@ check('map-group-create-remove', async () => {
   await waitFor(`group ${name} in getMapGroups`, () => findGroup(getMapGroups(), name), WAIT_MS);
   expect(setGroupVisible(name, false), 'setGroupVisible returned false');
   expect(removeMapGroup(name), 'removeMapGroup returned false');
-  await waitFor(`group ${name} gone`, () => findGroup(getMapGroups(), name) === null, WAIT_MS);
   created.groups.delete(name);
+  goneGroups.add(name);
+  await waitFor(`group ${name} gone`, () => findGroup(getMapGroups(), name) === null, WAIT_MS);
   return `created, hid and removed ${name}`;
 });
 
@@ -576,13 +659,13 @@ check('plugin-shapes', async (ctx) => {
 check('remove-shape', (ctx) => {
   requires(ctx, 'add-shape');
   expect(removeShape(vals.shape), 'removeShape returned false');
+  removed(vals.shape);
   return 'removeShape returned true';
 });
 
 check('shape-removed-from-stream', async (ctx) => {
   requires(ctx, 'remove-shape', 'use-map-items-sees-shape');
   await waitFor('the shape to leave useMapItems', () => inItems(vals.shape) === null, WAIT_MS);
-  created.shapes.delete(vals.shape);
   return `${vals.shape} gone`;
 });
 
@@ -606,9 +689,9 @@ function shapeLifecycle(kind: string, add: () => string | null, verify: (s: MapI
   check(`remove-${kind}`, async (ctx) => {
     requires(ctx, `add-${kind}`);
     expect(removeShape(vals[key]), 'removeShape returned false');
+    removed(vals[key]);
     if (ctx.prior?.find((p) => p.id === `${kind}-in-stream`)?.status !== 'pass') return 'removeShape returned true';
     await waitFor(`the ${kind} to leave useMapItems`, () => inItems(vals[key]) === null, WAIT_MS);
-    created.shapes.delete(vals[key]);
     return 'removed, gone from the stream';
   });
 }
@@ -715,7 +798,9 @@ check('get-preference-null-after-remove', async (ctx) => {
   return 'null';
 });
 
-check('get-preference-absent-key', () => {
+check('get-preference-absent-key', (ctx) => {
+  // null is also what a do-nothing getPreference returns: only meaningful once a real write read back.
+  requires(ctx, 'get-preference-reads-back');
   const v = getPreference('takx-reactive.test-page.never-written');
   expect(v === null, `read ${JSON.stringify(v)}`);
   return 'null';
@@ -776,10 +861,12 @@ check('preference-typed-write', async () => {
   need('getPreference', 'setPreference');
   mockCant('natively typed preferences');
   const w = typedWriter();
-  if (!w) skip('example bridge has no writeTypedPreferences (Phase 3: preferences)');
+  if (!w) skip('example bridge has no writeTypedPreferences (Phase 3)');
   const got = await collect(TYPED_KEYS, () => w('write'));
   vals.typedEvents = JSON.stringify(Object.fromEntries(got));
-  return `preferenceChanged for ${got.size}/${TYPED_KEYS.length} typed keys`;
+  const missing = TYPED_KEYS.filter((k) => !got.has(k));
+  expect(missing.length === 0, `no preferenceChanged within 5 s for ${missing.join(' ')}`);
+  return `preferenceChanged for all ${TYPED_KEYS.length} typed keys`;
 });
 
 for (const [suffix, want] of Object.entries(TYPED)) {
@@ -804,22 +891,46 @@ check('preference-typed-null-on-remove', async (ctx) => {
 
 // --- cleanup: always last
 
-check('cleanup', () => {
+// Fails if a removal throws anything but a bridge error, returns false, or leaves the item readable.
+check('cleanup', async () => {
   const done: string[] = [];
-  const attempt = (what: string, fn: () => unknown) => {
+  const problems: string[] = [];
+  const attempt = (what: string, fn: () => boolean | void) => {
     try {
-      fn();
-      done.push(what);
-    } catch {
-      // A method the bridge lacks: nothing was created through it.
+      const ok = fn();
+      if (ok === false) problems.push(`${what}: removal returned false`);
+      else done.push(what);
+    } catch (e) {
+      if (e instanceof BridgeUnavailableError) return; // the bridge lacks it: nothing was created through it
+      problems.push(`${what}: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
+  const leftovers = [...created.markers, ...created.shapes];
   for (const uid of created.markers) attempt(`marker ${uid}`, () => removeMarker(uid));
   for (const uid of created.shapes) attempt(`shape ${uid}`, () => removeShape(uid));
   for (const g of created.groups) attempt(`group ${g}`, () => removeMapGroup(g));
-  if (isSupported('removePreference')) for (const k of PAGE_KEYS) attempt(`pref ${k}`, () => removePreference(k));
-  if (isSupported('removePreference')) typedWriter()?.('clear');
+  const prefs = isSupported('removePreference');
+  if (prefs) for (const k of PAGE_KEYS) attempt(`pref ${k}`, () => removePreference(k));
+  const typed = prefs ? typedWriter() : null;
+  if (typed) attempt('typed prefs', () => typed('clear'));
   setProbeInput({ trackUid: '' });
   unmountProbe();
-  return `hook probe unmounted; removed what this run may have left: ${done.length ? done.join(', ') : 'nothing'}`;
+  expect(problems.length === 0, problems.join('; '));
+  // Read back: nothing this run made may still be there (writes are accepted, not applied, so wait).
+  if (isNative()) {
+    const uids = [...leftovers, ...gone];
+    const groups = [...created.groups, ...goneGroups];
+    const keys = prefs ? (typed ? [...PAGE_KEYS, ...TYPED_KEYS] : PAGE_KEYS) : [];
+    const still = () => [
+      ...(isSupported('getMapItem') ? uids.filter((u) => getMapItem(u) !== null) : []),
+      ...(isSupported('getMapGroups') ? groups.filter((g) => findGroup(getMapGroups(), g) !== null) : []),
+      ...(isSupported('getPreference') ? keys.filter((k) => getPreference(k) !== null) : []),
+    ];
+    try {
+      await waitFor('everything this run made to be gone', () => still().length === 0, WAIT_MS);
+    } catch {
+      throw new Error(`still there after cleanup: ${still().join(', ')}`);
+    }
+  }
+  return `hook probe unmounted; removed ${done.length ? done.join(', ') : 'nothing'}; nothing this run made is left`;
 });

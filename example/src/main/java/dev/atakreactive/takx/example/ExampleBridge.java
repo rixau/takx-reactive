@@ -14,7 +14,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * them on the JavaFX thread, so they only record what arrived. The page check channel is a custom bridge of its own
  * ({@link ExampleChecksBridge}, #10).
  */
-public final class ExampleBridge extends TakxBridge
+public class ExampleBridge extends TakxBridge
 {
     /** JSON the page sent from its {@code takxready} handler, one per page load. */
     final List<String> ready = new CopyOnWriteArrayList<>();

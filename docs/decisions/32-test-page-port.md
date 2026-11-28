@@ -15,9 +15,16 @@
 - a skip says `bridge has no X` while the page's `window._takx` class has a public method `X` (a skip hiding a real method).
 `takx-session.sh`'s rule already counts skips as non-passes; this floor stops a broken page from passing on skips plus the Java checks.
 
+**3a. Ground truth, never a stub's or a fallback's value** (review round 1). A check may only pass on a value a do-nothing bridge couldn't produce:
+- *Write then read a unique value*: markers, metadata, groups, shapes, preferences, host events, `usePreference` (nonce values; reads that could match a fallback, like an absent preference reading `null`, require a real write to have read back first).
+- *Java's own reading of TAKX*, sent in `run-checks`' `expect` (`HeadlessChecks.testPageTruth`): `selfLocation`, `mapCenter`, `mapGroups` (root names), `coordinateFormat`. Empty in Phase 2. Inside TAKX a check whose method exists but whose key Java didn't send **fails** ("Java sent no expected ..."), so the Phase 3 ticket that adds `getSelfLocation`, `getMapCenter`, `getMapGroups` or `getCoordinateFormat` must add the Java reading too. A value equal to the hook's fallback can't pass: no self fix skips; empty root groups fail; Java must set TAKX's coordinate format to something other than `dd` before the run. In a browser these checks skip (no Java).
+- *`useDropdownVisible`*: the probe must match the real `_takxPanel.isVisible()`, and a fresh mount with a stand-in `_takxPanel` reporting `false` must seed `false` (not the `true` fallback) and then follow `dropDownVisible` both ways; the real state is re-emitted afterwards.
+- **Proof:** `test-page-stub-bridge` runs the Test page on a second panel whose bridge is `StubFeatureBridge` (every Phase 3 read returns empty/default, every write says `true` and does nothing). The 13 read checks of stubbed features must fail and the self-location, `pan-to` and absent-preference checks must not pass; it fails otherwise.
+- `cleanup` fails on any non-bridge error, a removal returning `false`, or anything this run made still readable afterwards. `preference-typed-write` needs all 5 events. The typed-preference skip reads `example bridge has no writeTypedPreferences (Phase 3)`, which the verdict checks against `ExampleChecksBridge`'s methods.
+
 **4. #80 and #13 fixed by construction.** No step is driven by an effect keyed on a ref: the checks are one ordered async sequence in the runner, and the hooks run in a hidden probe root (`checks/hookProbe.tsx`) whose inputs are state (`useSyncExternalStore`) and whose committed values the checks read. No fixed sleeps: every effect of a write is awaited with `waitFor(condition, deadline)`, since writes are accepted, not applied (`0000-write-contract-sync.md`). Each check also has the runner's per-check deadline.
 
-**5. Typed preferences need a native writer; contract for Phase 3.** atak-reactive's type cases depend on `PrefTestReceiver`, which writes booleans, numbers and string sets natively. Its TAKX counterpart is a method on the example's checks bridge, `window.exampleChecks.writeTypedPreferences(op)`: `op = 'write'` stores `test.reactive.typed.{bool,int,long,float,set}` as `true`, `42`, `9000000000`, `1.5` and the set `["a"]`, typed, in the store the preference bridge reads; `'clear'` removes them. The Phase 3 preferences ticket adds it in `ExampleChecksBridge`; until then those checks skip with `example bridge has no writeTypedPreferences (Phase 3: preferences)` (after `bridge has no getPreference` in Phase 2).
+**5. Typed preferences need a native writer; contract for Phase 3.** atak-reactive's type cases depend on `PrefTestReceiver`, which writes booleans, numbers and string sets natively. Its TAKX counterpart is a method on the example's checks bridge, `window.exampleChecks.writeTypedPreferences(op)`: `op = 'write'` stores `test.reactive.typed.{bool,int,long,float,set}` as `true`, `42`, `9000000000`, `1.5` and the set `["a"]`, typed, in the store the preference bridge reads; `'clear'` removes them. The Phase 3 preferences ticket adds it in `ExampleChecksBridge`; until then those checks skip with `example bridge has no writeTypedPreferences (Phase 3)` (after `bridge has no getPreference` in Phase 2).
 
 **6. CoT receive** is checked two ways: the internally dispatched event shows up in `useCotStream` (`cot-stream-receives`) and as a map item (`cot-internal-on-map`). If TAKX's CoT stream doesn't loop internal dispatches back, the Phase 3 CoT ticket changes `cot-stream-receives` to inject the event from Java and records it.
 
@@ -30,7 +37,7 @@
 - *Write typed preferences through the host event bus to a Java listener.* Possible in Phase 3, but the bus is not there yet and the checks bridge already exists for test fixtures.
 
 **Consequences:**
-- A Phase 2 run on TAKX: 13 pass, 61 skip, 0 fail. Each Phase 3 feature turns its skips into passes (or real failures).
+- A Phase 2 run on TAKX: 13 Test page passes, 61 skips, 0 fails, plus `test-page-ran` and `test-page-stub-bridge` (about 80 s, mostly the stub run's 8 s waits). Each Phase 3 feature turns its skips into passes (or real failures).
 - The page's skip wording (`need`/`check` in `testPage.ts`) and `TestPageVerdict.MISSING_METHOD` must change together.
 - `test-page` runs inside `all` (after `phase1`'s checks), adding about 1 s in Phase 2; more once checks wait on real effects.
 
