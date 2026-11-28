@@ -4,8 +4,8 @@
 //   reportCheck(runId, ...)     each result as soon as that check finishes;
 //   checksDone(runId, count)    after the last one.
 // Java merges the results into the same results JSON as its own checks (scripts/README.md, "Headless results
-// channel"), and names any planned check that never reported as failed. Phase 2's ported Test page registers its
-// checks here and feeds the same channel.
+// channel"), and names any planned check that never reported as failed. The Test page (#32, checks/testPage.ts) registers its
+// checks here as the set `test-page` and feeds the same channel; onRunProgress lets it show any run live.
 //
 // Rules for checks (rixau/atak-reactive#13): wait on conditions with a deadline (waitFor), never a fixed sleep.
 // Every check also has its own deadline here, so one that never settles fails alone and the run goes on. (A check
@@ -25,6 +25,8 @@ export interface CheckResult {
 /** What Java sent with run-checks: values the page must show, as Java knows them. */
 export interface CheckContext {
   expect: Record<string, string>;
+  /** Results of this run's earlier checks, as the runner recorded them (deadline included). Set by runChecks. */
+  prior?: readonly CheckResult[];
 }
 
 /** A check returns its detail text on pass and throws on failure. `skip(reason)` marks it skipped. */
@@ -34,6 +36,41 @@ export type CheckFn = (ctx: CheckContext) => string | Promise<string>;
 export const DEFAULT_CHECK_DEADLINE_MS = 10_000;
 
 class Skip extends Error {}
+
+/** A run's progress, for a page that shows it live (the Test page). */
+export interface RunProgress {
+  set: string;
+  runId: string;
+  /** Planned check ids, in order. */
+  plan: string[];
+  results: CheckResult[];
+  done: boolean;
+}
+
+const progressListeners = new Set<(p: RunProgress) => void>();
+const running = new Set<string>();
+
+/** Calls `fn` with every run's progress: when it starts, after each check, and when it ends. */
+export function onRunProgress(fn: (p: RunProgress) => void): () => void {
+  progressListeners.add(fn);
+  return () => progressListeners.delete(fn);
+}
+
+/** Whether a run of `set` is in progress (a page button must not start a second one). */
+export function isRunning(set: string): boolean {
+  return running.has(set);
+}
+
+function publish(p: RunProgress): void {
+  const copy = { ...p, results: [...p.results] };
+  for (const fn of progressListeners) {
+    try {
+      fn(copy);
+    } catch (e) {
+      console.error('[checks] progress listener failed:', e);
+    }
+  }
+}
 
 interface Registered {
   id: string;
@@ -96,22 +133,34 @@ export async function runChecks(
   set: string,
   ctx: CheckContext,
   report: (r: CheckResult) => void = () => {},
+  runId = `${set}-page-${Date.now()}`,
 ): Promise<CheckResult[]> {
   const results: CheckResult[] = [];
-  for (const { id, fn, deadlineMs } of sets.get(set) ?? []) {
-    const t0 = performance.now();
-    let status: CheckStatus = 'pass';
-    let detail: string;
-    try {
-      detail = await withDeadline(Promise.resolve().then(() => fn(ctx)), deadlineMs);
-    } catch (e) {
-      status = e instanceof Skip ? 'skip' : 'fail';
-      detail = e instanceof Error ? e.message : String(e);
+  const list = sets.get(set) ?? [];
+  const progress: RunProgress = { set, runId, plan: list.map((c) => c.id), results, done: false };
+  running.add(set);
+  publish(progress);
+  try {
+    for (const { id, fn, deadlineMs } of list) {
+      const t0 = performance.now();
+      let status: CheckStatus = 'pass';
+      let detail: string;
+      try {
+        detail = await withDeadline(Promise.resolve().then(() => fn({ ...ctx, prior: results })), deadlineMs);
+      } catch (e) {
+        status = e instanceof Skip ? 'skip' : 'fail';
+        detail = e instanceof Error ? e.message : String(e);
+      }
+      const r = { id, status, detail, ms: Math.round(performance.now() - t0) };
+      console.log(`[checks] ${set} ${id} ${status} (${r.ms} ms): ${detail}`);
+      results.push(r);
+      report(r);
+      publish(progress);
     }
-    const r = { id, status, detail, ms: Math.round(performance.now() - t0) };
-    console.log(`[checks] ${set} ${id} ${status} (${r.ms} ms): ${detail}`);
-    results.push(r);
-    report(r);
+  } finally {
+    running.delete(set);
+    progress.done = true;
+    publish(progress);
   }
   return results;
 }
@@ -121,8 +170,11 @@ on<{ set: string; runId: string; expect?: Record<string, string> }>('run-checks'
   const bridge = checksBridge();
   if (!bridge) return;
   bridge.checksPlanned(runId, planOf(set).map((c) => `${c.id} ${c.deadlineMs}`).join('\n'));
-  const results = await runChecks(set, { expect: expect ?? {} }, (r) =>
-    bridge.reportCheck(runId, r.id, r.status, r.detail, String(r.ms)),
+  const results = await runChecks(
+    set,
+    { expect: expect ?? {} },
+    (r) => bridge.reportCheck(runId, r.id, r.status, r.detail, String(r.ms)),
+    runId,
   );
   bridge.checksDone(runId, String(results.length));
 });
