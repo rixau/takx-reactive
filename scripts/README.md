@@ -29,7 +29,7 @@ A session:
 5. Waits until `takx.log` shows `--ready-pattern` (default `Loaded core services`; app plugins start right after it), runs `--cmd`, then waits for every `--expect`ed results file.
 6. Stops TAKX, collects logs, resets `plugins/` to the baseline, deletes the throw-away ProjectData (`--keep-data` keeps it), and restarts the owner's TAKX if one was running when the session started (`--restore auto|always|never`). If another session is already waiting for the lock, the restart is left to the last waiting session, so TAKX isn't restarted only to be stopped again.
 
-The "owner's TAKX must be restarted" fact is kept on disk, not only in the script's memory: `/tmp/takx-reactive.state/owner-pending` is created before a session stops a TAKX it didn't start, and removed only after the owner's TAKX has been restarted. Every later session (and `--hold`) honours it, so a session that is SIGKILLed, or a waiting session that dies, can't leave the owner without TAKX for good. A waiter that times out or is interrupted also restarts it itself if the lock happens to be free by then. `--restore never` leaves the marker for a later session.
+The "owner's TAKX must be restarted" fact is kept on disk, not only in the script's memory: `/tmp/takx-reactive.state/owner-pending` is created before a session stops a TAKX it didn't start, and removed only after the owner's TAKX has been restarted. Every later session (and `--hold`) honours it, so a session that is SIGKILLed, or a waiting session that dies, can't leave the owner without TAKX for good. A waiter that times out or is interrupted also restarts it itself if the lock happens to be free by then. `--restore never` leaves the marker for a later session. Every start of the owner's TAKX (this restart, `--hold`, a waiter giving up) first resets `plugins/` and is refused unless the folder then matches the baseline exactly and no TAKX is running; a refused restart leaves the marker for the next session.
 
 A session needs at least one `--expect` (only a `--cmd`-only session with no `--app` may omit it), and `--out` must be a new or empty directory; `results/` is emptied before TAKX starts. Both rules stop an old or missing results file from turning into a pass.
 
@@ -112,7 +112,7 @@ How a plugin reports checks when a session runs it. The JSON is the result; scre
 
 `status` is `pass`, `fail` or `skip`; any other value counts as `fail`. The file must hold exactly one JSON object with a `checks` array of at least one check; anything else (including two JSON documents in one file) is invalid (exit 2).
 
-**Verdict.** The session waits until every expected file exists, or the cap is hit. It fails if any check is `fail` (exit 1), or if an expected file is missing or invalid, or no check at all passed (exit 2).
+**Verdict.** The session waits until every expected file exists, or the cap is hit. It fails if any check is `fail` (exit 1), or if an expected file is missing or invalid, or no check at all passed while there were expected or present results files (exit 2). The same rule applies to a `--cmd`-only session: if any results file exists, at least one check must pass; with no results files at all, it is judged by the command's exit code alone.
 
 ## Probe plugin
 

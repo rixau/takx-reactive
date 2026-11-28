@@ -196,9 +196,18 @@ stop_takx() {
 # launch_takx session|owner: start TAKX detached from this terminal, with the lock fd closed and the
 # signals reset to default: a JVM started with SIGTERM ignored (as it is while cleanup runs) installs no
 # SIGTERM handler, and then ignores SIGTERM for good, so the next session would have to SIGKILL it.
+# Every start of the owner's TAKX (post-session restart, --hold, a waiter giving up) goes through here and
+# is refused unless no TAKX is running and plugins/ is exactly the baseline after a reset: the owner's
+# TAKX must never load a jar under test, and never runs on the owner's ProjectData with one.
 launch_takx() {
   local kind=$1 t0 pid
   if [ -z "${DISPLAY:-}" ]; then log "DISPLAY is not set; TAKX needs an X display"; return 1; fi
+  if [ -n "$(takx_pids)" ]; then log "refusing to start TAKX ($kind): a TAKX is already running"; return 1; fi
+  if [ "$kind" = owner ]; then
+    if ! reset_plugins || ! plugins_match_baseline; then
+      log "refusing to start the owner's TAKX: plugins/ does not match the baseline"; return 1
+    fi
+  fi
   if [ "$kind" = session ]; then
     (cd "$TAKX_HOME" && exec env --default-signal=INT,TERM,HUP TAKX_REACTIVE_RESULTS_DIR="$RESULTS_DIR" TAKX_REACTIVE_CHECKS="$CHECKS" \
       TAKX_SESSION_DIR="$OUT" setsid ./TAKX "-J-Dprojectdata.dir=$DATA_DIR" \
@@ -422,7 +431,7 @@ wait_results() {
 }
 
 # evaluate: prints "pass fail skip missing invalid" counts and writes per-check lines to the session log.
-CHECK_PASS=0 CHECK_FAIL=0 CHECK_SKIP=0 RES_MISSING=0 RES_INVALID=0
+CHECK_PASS=0 CHECK_FAIL=0 CHECK_SKIP=0 RES_MISSING=0 RES_INVALID=0 RES_FILES=0
 evaluate_results() {
   local f e id counts
   for e in "${EXPECTS[@]+"${EXPECTS[@]}"}"; do
@@ -430,6 +439,7 @@ evaluate_results() {
   done
   for f in "$RESULTS_DIR"/*.json; do
     [ -e "$f" ] || continue
+    RES_FILES=$((RES_FILES + 1))
     id=$(basename "$f" .json)
     if ! jq -se 'length == 1 and (.[0] | type == "object") and (.[0].checks | type == "array")' "$f" >/dev/null 2>&1 ||
       ! counts=$(jq -r '[.checks[] | .status] | "\(map(select(. == "pass")) | length) \(map(select(. == "fail")) | length) \(map(select(. == "skip")) | length) \(map(select(. != "pass" and . != "fail" and . != "skip")) | length)"' "$f" 2>/dev/null); then
@@ -535,16 +545,18 @@ cleanup() {
 
 # ----------------------------------------------------------------------------------------------- lock
 
+load_baseline
+[ ${#BASE_SHA[@]} -gt 0 ] || { log "baseline manifest $BASELINE lists no jars"; exit "$EXIT_ENV"; }
+
 # A waiter that gives up (timeout, Ctrl-C) may be the one an earlier session left the owner's TAKX restart
 # to. If the lock happens to be free by now, it does that restart itself before leaving.
 waiter_give_up() {
   rm -f "$STATE_DIR/waiting.$$"
   [ -f "$STATE_DIR/owner-pending" ] || return 0
   flock -n 9 || return 0
-  if [ -z "$(takx_pids)" ]; then
-    log "restarting the owner's TAKX, left pending by an earlier session"
-    launch_takx owner && rm -f "$STATE_DIR/owner-pending"
-  fi
+  log "restarting the owner's TAKX, left pending by an earlier session"
+  # launch_takx resets plugins/ first (a crashed holder can leave jars under test) and refuses otherwise.
+  if launch_takx owner; then rm -f "$STATE_DIR/owner-pending"; else log "left for the next session"; fi
 }
 
 mkdir -p "$STATE_DIR"
@@ -580,8 +592,6 @@ printf 'pid=%s mode=%s since=%s out=%s\n' "$$" "$MODE" "$(date -u +%FT%TZ)" "$OU
 [ -f "$STATE_DIR/owner-pending" ] && OWNER_WAS_RUNNING=1
 log "lock acquired ($LOCK_FILE), mode=$MODE, out=$OUT, cap=$( [ "$HOLD" = 1 ] && echo none || echo "${CAP}s")"
 
-load_baseline
-[ ${#BASE_SHA[@]} -gt 0 ] || { log "baseline manifest $BASELINE lists no jars"; exit "$EXIT_ENV"; }
 
 trap cleanup EXIT
 trap 'on_signal INT' INT
@@ -646,7 +656,7 @@ STAGE=evaluate
 evaluate_results
 if [ "$CHECK_FAIL" -gt 0 ]; then exit "$EXIT_FAIL"; fi
 if [ "$CAP_HIT" = 1 ] || [ "$results_ok" = 0 ] || [ "$RES_MISSING" -gt 0 ] || [ "$RES_INVALID" -gt 0 ] ||
-  { [ ${#EXPECTS[@]} -gt 0 ] && [ "$CHECK_PASS" -eq 0 ]; }; then
+  { { [ ${#EXPECTS[@]} -gt 0 ] || [ "$RES_FILES" -gt 0 ]; } && [ "$CHECK_PASS" -eq 0 ]; }; then
   [ "$CHECK_PASS" -eq 0 ] && log "no check passed; a session needs at least one passing check to pass"
   exit "$EXIT_NO_RESULTS"
 fi

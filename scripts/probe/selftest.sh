@@ -4,7 +4,7 @@
 # DISPLAY; takes ~5 minutes. Every TAKX start/stop goes through takx-session.sh (and so through the lock).
 # Usage: scripts/probe/selftest.sh [scenario...]   (default: all)
 # Scenarios: pass fail cap concurrent lock-timeout crash interrupt stale-out no-expect skip-only two-docs
-#            crash-owner hold
+#            crash-owner cmd-skip waiter-dirty hold
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 S=${TAKX_SESSION_SCRIPT:-scripts/takx-session.sh}
@@ -121,7 +121,7 @@ scenario_crash() {
 
 scenario_interrupt() {
   note "interrupt: Ctrl-C (SIGINT to the process group) mid-session restores the baseline"
-  setsid "${SIGINT_DFL[@]}" $S "${PROBE[@]}" --checks hang --out "$ROOT/interrupt" >"$ROOT/interrupt.out" 2>&1 & local p=$!
+  setsid "${SIGINT_DFL[@]}" "$S" "${PROBE[@]}" --checks hang --out "$ROOT/interrupt" >"$ROOT/interrupt.out" 2>&1 & local p=$!
   wait_for "$ROOT/interrupt/session.log" 'waiting for results' 120 || bad "interrupt: session never got to the results wait"
   kill -INT -- "-$p"
   wait $p; expect_rc interrupt $? 130
@@ -198,8 +198,37 @@ scenario_crash_owner() {
   baseline_ok crash-owner
 }
 
+scenario_cmd_skip() {
+  note "cmd-skip: a --cmd-only session (no --app/--expect) whose results are all skip gives exit 2"
+  $S --cap 120 --out "$ROOT/cmd-skip" --cmd "$(write_results '{"checks":[{"id":"a","status":"skip"}]}')"
+  expect_rc cmd-skip $? 2
+}
+
+scenario_waiter_dirty() {
+  note "waiter-dirty: a waiter interrupted while the holder crashes with a jar under test installed restarts the owner's TAKX only on the baseline"
+  ensure_owner_takx
+  local idx=/usr/local/TAKX/ProjectData/indices/plugin.takxprobe-0.1.0.idx
+  rm -f "$idx"
+  # A stops the owner's TAKX, installs the probe, kills its own TAKX and then hangs, so the jar stays in plugins/.
+  $S "${PROBE[@]}" --checks hang --out "$ROOT/waiter-dirty-a" --cmd 'kill -KILL $TAKX_PID; exec sleep 201' >"$ROOT/waiter-dirty-a.out" 2>&1 & local a=$!
+  wait_for "$ROOT/waiter-dirty-a/session.log" 'running test command' 120 || bad "waiter-dirty: holder never ran its command"
+  $S "${PROBE[@]}" --out "$ROOT/waiter-dirty-w" >"$ROOT/waiter-dirty-w.out" 2>&1 & local w=$!
+  wait_for "$ROOT/waiter-dirty-w.out" 'waiting up to' 30 || bad "waiter-dirty: waiter not waiting"
+  kill -TERM $w            # bash runs the trap once flock -w returns, i.e. when the lock frees
+  sleep 1
+  kill -KILL $a; wait $a 2>/dev/null
+  pkill -f 'sleep 201'
+  wait $w; expect_rc waiter-dirty-w $? 130
+  baseline_ok "waiter-dirty (right after the waiter restarted the owner's TAKX)"
+  grep -q "restarting the owner's TAKX" "$ROOT/waiter-dirty-w.out" && ok "waiter-dirty: waiter restarted the owner's TAKX" || bad "waiter-dirty: waiter did not restart the owner's TAKX"
+  sleep 25
+  owner_takx_running && ok "waiter-dirty: owner's TAKX running" || bad "waiter-dirty: owner's TAKX not running"
+  if [ -e "$idx" ]; then bad "waiter-dirty: owner's TAKX indexed the jar under test ($idx)"; rm -f "$idx"
+  else ok "waiter-dirty: owner's ProjectData has no index for the jar under test"; fi
+}
+
 SCENARIOS=("$@")
-[ ${#SCENARIOS[@]} -gt 0 ] || SCENARIOS=(pass fail cap concurrent lock-timeout crash interrupt stale-out no-expect skip-only two-docs crash-owner hold)
+[ ${#SCENARIOS[@]} -gt 0 ] || SCENARIOS=(pass fail cap concurrent lock-timeout crash interrupt stale-out no-expect skip-only two-docs crash-owner cmd-skip waiter-dirty hold)
 for s in "${SCENARIOS[@]}"; do "scenario_${s//-/_}"; done
 if grep -l 'sending SIGKILL' "$ROOT"/*/session.log 2>/dev/null; then bad "some session had to SIGKILL TAKX (see files above)"
 else ok "no session needed SIGKILL to stop TAKX"; fi
