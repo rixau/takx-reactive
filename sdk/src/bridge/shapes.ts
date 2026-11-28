@@ -69,9 +69,8 @@ export function getManagedShapeUids(): ReadonlySet<string> {
 }
 
 /** Shapes this plugin created that are still on the map. */
-function getPluginShapes(): MapItemData[] {
+export function getPluginShapes(): MapItemData[] {
   const raw = callBridge('getPluginShapes');
   if (raw === '[]') return [];
   return JSON.parse(raw) as MapItemData[];
 }
-void getPluginShapes;

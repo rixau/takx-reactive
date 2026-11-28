@@ -86,8 +86,8 @@ export function getMapCenter(): GeoPoint | null {
  * Pans the map to `lat`/`lng`; `zoom` omitted (or 0) keeps the current zoom. Returning means the request was
  * accepted, not that the camera has moved (docs/decisions/0000-write-contract-sync.md).
  */
-export function panTo(lat: number, lng: number, zoom: string): void {
-  callBridge('panTo', lat, lng, Number(zoom));
+export function panTo(lat: number, lng: number, zoom?: number): void {
+  callBridge('panTo', lat, lng, zoom ?? 0);
 }
 
 // ---- Markers ----
