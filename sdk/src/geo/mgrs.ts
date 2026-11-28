@@ -1,7 +1,17 @@
 // MGRS on WGS84 (UTM regions only), matching ATAK's formatter (com.atakmap.coremap.maps.coords.MGRSPoint) digit
 // for digit: the AA lettering scheme of NGA.SIG.0012, 1 m precision, and ATAK's rounding (the 1 m digits are
 // floor(x + 0.01), so a value a centimetre short of the next metre reads as that metre).
-import { LAT_BANDS, SEP, normalizeInput, project, toUtmPoint, unproject, zoneDescriptor, type UtmPoint } from './utm';
+import {
+  LAT_BANDS,
+  SEP,
+  normalizeInput,
+  project,
+  toUtmPoint,
+  unproject,
+  wrapLng,
+  zoneDescriptor,
+  type UtmPoint,
+} from './utm';
 
 /** 100 km column letters (24, no I or O); each zone uses a set of 8 depending on (zone - 1) % 3. */
 const COLUMNS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -111,5 +121,5 @@ export function parseMgrs(input: string): [number, number] | null {
     corners.push(unproject({ zone, band, easting: easting + de2, northing: northing + dn2 })[0]);
   }
   if (!(Math.max(...corners) > south - 1e-9 && Math.min(...corners) < north + 1e-9)) return null;
-  return [lat, lng];
+  return [lat, wrapLng(lng)];
 }

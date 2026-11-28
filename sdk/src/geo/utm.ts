@@ -149,6 +149,13 @@ export function unproject(p: UtmPoint): [number, number] {
   return [lat, lng];
 }
 
+/** A longitude in [-180, 180]: decoding near the antimeridian can land past ±180 (the same place). */
+export function wrapLng(lng: number): number {
+  if (lng >= -180 && lng <= 180) return lng;
+  const w = ((((lng + 180) % 360) + 360) % 360) - 180;
+  return w === -180 && lng > 0 ? 180 : w;
+}
+
 /** The UTM coordinate of a point, or null outside 80°S..84°N or for invalid input. */
 export function toUtmPoint(lat: number, lng: number): UtmPoint | null {
   const z = utmZoneOf(lat, lng);
@@ -204,5 +211,5 @@ export function parseUtm(input: string): [number, number] | null {
   if (zone < 1 || zone > 60 || band < 0) return null;
   if (!(easting > 0 && easting < 1000000 && northing >= 0 && northing <= FALSE_NORTHING_SOUTH)) return null;
   const ll = unproject({ zone, band, easting, northing });
-  return Number.isFinite(ll[0]) && Number.isFinite(ll[1]) && Math.abs(ll[0]) <= 90 ? ll : null;
+  return Number.isFinite(ll[0]) && Number.isFinite(ll[1]) && Math.abs(ll[0]) <= 90 ? [ll[0], wrapLng(ll[1])] : null;
 }

@@ -102,6 +102,16 @@ describe('coordinate conversions (pure TypeScript)', () => {
     expect(Math.abs(u!.lng + 77.0365)).toBeLessThan(0.0001);
   });
 
+  it('decodes near the antimeridian to a point the SDK accepts again', () => {
+    const p = fromMGRS(toMGRS(0, -179.999999))!;
+    expect(p.lng).toBeGreaterThanOrEqual(-180);
+    expect(distanceTo(p, { lat: 0, lng: -179.999999 })!.distance).toBeLessThan(1.5);
+    expect(toMGRS(p.lat, p.lng)).not.toBe('');
+    const q = fromMGRS('01CAN')!;
+    expect(q.lng).toBeCloseTo(164.4201, 3);
+    expect(distanceTo(q, { lat: q.lat, lng: q.lng })).not.toBeNull();
+  });
+
   it('fromUTM returns null on invalid input', () => {
     expect(fromUTM('garbage')).toBeNull();
     expect(fromUTM('18S 323394')).toBeNull();

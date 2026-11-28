@@ -46,6 +46,8 @@ const ref = JSON.parse(readFileSync(join(__dirname, 'fixtures', 'geo-reference.j
 const inUtm = (p: { lat: number }) => p.lat >= -80 && p.lat <= 84;
 const metres = (a: [number, number], b: [number, number]) => inverse(a[0], a[1], b[0], b[1]).distance;
 const LRM = '\u200e';
+/** Longitudes compared modulo 360: ATAK's decoder can return -180.0000x where this returns 179.9999x. */
+const lngDiff = (a: number, b: number) => Math.abs(((a - b + 540) % 360) - 180);
 const compact = (s: string) => s.split(`${LRM} `).join('');
 
 describe('reference data', () => {
@@ -201,12 +203,12 @@ describe('fromMGRS / fromUTM', () => {
       if (atakWrong(p.atak.fromMgrs, p)) atakWrongMgrs++;
       else {
         expect(m[0], p.tag).toBeCloseTo(p.atak.fromMgrs![0], 9);
-        expect(m[1], p.tag).toBeCloseTo(p.atak.fromMgrs![1], 9);
+        expect(lngDiff(m[1], p.atak.fromMgrs![1]), p.tag).toBeLessThan(5e-10);
       }
       if (atakWrong(p.atak.fromUtm, p)) atakWrongUtm++;
       else {
         expect(u[0], p.tag).toBeCloseTo(p.atak.fromUtm![0], 9);
-        expect(u[1], p.tag).toBeCloseTo(p.atak.fromUtm![1], 9);
+        expect(lngDiff(u[1], p.atak.fromUtm![1]), p.tag).toBeLessThan(5e-10);
       }
     }
     // The ATAK bugs this fixes are in the data (31V narrowed; UTM near the equator).
@@ -317,6 +319,28 @@ describe('fromMGRS / fromUTM', () => {
     const below = compact(formatMgrs(39.9999999, -77));
     expect(below.slice(0, 3)).toBe('18S');
     expect(metres(parseMgrs(below)!, [39.9999999, -77])).toBeLessThan(1.5);
+  });
+
+  it('return longitudes in [-180, 180] near the antimeridian (ATAK returns values past ±180)', () => {
+    const near = parseMgrs(formatMgrs(0, -179.999999))!;
+    expect(near[1]).toBeGreaterThanOrEqual(-180);
+    expect(near[1]).toBeLessThanOrEqual(180);
+    expect(metres(near, [0, -179.999999])).toBeLessThan(1.5);
+    expect(formatMgrs(near[0], near[1])).not.toBe(''); // the SDK accepts its own output
+    const nearUtm = parseUtm(formatUtm(0, -179.999999))!;
+    expect(Math.abs(nearUtm[1])).toBeLessThanOrEqual(180);
+    expect(formatUtm(nearUtm[0], nearUtm[1])).not.toBe('');
+    // Whole squares of zone 1 west of -180 and of zone 60 east of 180.
+    const far = parseMgrs('01CAN')!;
+    expect(far[1]).toBeCloseTo(-195.5799 + 360, 3);
+    expect(parseMgrs('01NAA')![1]).toBeCloseTo(-180.5923 + 360, 3);
+    expect(parseUtm('60N 900000 0')![1]).toBeCloseTo(180.5923 - 360, 3);
+    // ATAK's own decode of this fixture string is past -180 too; the place is the same.
+    const atak = ref.parse.find((c) => c.input.startsWith('01TBK68'));
+    expect(Array.isArray(atak?.atak) && (atak!.atak as number[])[1]! < -180).toBe(true);
+    const ours = parseMgrs(atak!.input)!;
+    expect(lngDiff(ours[1], (atak!.atak as number[])[1]!)).toBeLessThan(1e-9);
+    expect(ours[1]).toBeGreaterThan(0);
   });
 
   it('round-trip across the whole UTM area', () => {
