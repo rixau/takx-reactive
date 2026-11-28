@@ -37,11 +37,6 @@ export const DEFAULT_CHECK_DEADLINE_MS = 10_000;
 
 class Skip extends Error {}
 
-/** Whether `e` is what `skip()` threw. */
-export function isSkip(e: unknown): boolean {
-  return e instanceof Skip;
-}
-
 /** A run's progress, for a page that shows it live (the Test page). */
 export interface RunProgress {
   set: string;
