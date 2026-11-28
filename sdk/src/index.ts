@@ -1,9 +1,44 @@
-// @takx-reactive/sdk, ported from @atak-reactive/sdk with the same export names (docs/decisions/
-// 0000-sdk-lives-in-takx-reactive.md). This is the core from #9: the version handshake and events. Phase 2 ports
-// the rest.
+// @takx-reactive/sdk, ported from @atak-reactive/sdk@0.5.1 with the same export names and signatures wherever TAKX
+// supports the feature (docs/decisions/0000-sdk-lives-in-takx-reactive.md). What 0.1.0 ports, drops and defers:
+// docs/decisions/25-sdk-port-scope.md.
+//
+// Each domain lives in its own module under bridge/, stores/ and hooks/, re-exported through `export *`, so the
+// tickets that fill them never edit this file or the barrels. The parity check (#31) catches stray exports.
 
-// Bridge functions
-export { SDK_VERSION, isNative, getVersionInfo, type VersionInfo } from './bridge';
+// Bridge functions (all domains)
+export * from './bridge';
+
+// Stores
+export * from './stores';
 
 // Event system
 export { on, off } from './events';
+
+// React hooks
+export * from './hooks';
+
+// Types
+export type {
+  GeoPoint,
+  SelfLocation,
+  MarkerOptions,
+  MarkerUpdateOptions,
+  MarkerIconOptions,
+  MapClickEvent,
+  ItemSelectedEvent,
+  MapItemData,
+  MapItemFilter,
+  MapGroupData,
+  MapItemsChangedEvent,
+  AtakEventName,
+  AtakEventMap,
+  CotEventData,
+  CotDispatchTarget,
+  CoordinateFormat,
+  ShapeOptions,
+  CircleOptions,
+  EllipseOptions,
+  RectangleOptions,
+  ShapeUpdateOptions,
+} from './types';
+export type * from './types/hostEvents';

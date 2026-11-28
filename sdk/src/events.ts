@@ -1,4 +1,9 @@
+import type { AtakEventMap, AtakEventName } from './types';
+
 type Listener<T> = (data: T) => void;
+
+/** A name outside `AtakEventMap`: a plugin's own event (e.g. the example's `run-checks`), typed by the caller. */
+type CustomEventName<E extends string> = E extends AtakEventName ? never : E;
 
 const listeners = new Map<string, Set<Listener<unknown>>>();
 
@@ -39,7 +44,14 @@ window.addEventListener('takxready', () => {
   for (const event of listeners.keys()) nativeSubscribe(event, true);
 });
 
-export function on<T = unknown>(event: string, fn: Listener<T>): void {
+/**
+ * Listen for an event Java sends. Typed by `AtakEventMap` for the host's events, as in `@atak-reactive/sdk`; any
+ * other name is a plugin's own event, whose payload type the caller gives (`on<{ id: string }>('my-event', ...)`).
+ * TAKX difference: atak-reactive's `on`/`off` accept only `AtakEventName`.
+ */
+export function on<E extends AtakEventName>(event: E, fn: Listener<AtakEventMap[E]>): void;
+export function on<T = unknown, E extends string = string>(event: CustomEventName<E>, fn: Listener<T>): void;
+export function on(event: string, fn: Listener<unknown>): void {
   let set = listeners.get(event);
   if (!set) {
     set = new Set();
@@ -48,13 +60,16 @@ export function on<T = unknown>(event: string, fn: Listener<T>): void {
     // Tell the Java side to start sending this event
     nativeSubscribe(event, true);
   }
-  set.add(fn as Listener<unknown>);
+  set.add(fn);
 }
 
-export function off<T = unknown>(event: string, fn: Listener<T>): void {
+/** Stop listening; the last listener for a name unsubscribes on the Java side. Same typing as `on`. */
+export function off<E extends AtakEventName>(event: E, fn: Listener<AtakEventMap[E]>): void;
+export function off<T = unknown, E extends string = string>(event: CustomEventName<E>, fn: Listener<T>): void;
+export function off(event: string, fn: Listener<unknown>): void {
   const set = listeners.get(event);
   if (!set) return;
-  set.delete(fn as Listener<unknown>);
+  set.delete(fn);
 
   if (set.size === 0) {
     listeners.delete(event);
