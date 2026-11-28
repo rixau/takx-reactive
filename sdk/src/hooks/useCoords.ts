@@ -1,6 +1,21 @@
 // useCoordinateFormat (#28).
-// Placeholder created by #25 so #28 only touches its own files. Everything this module exports is
-// re-exported from the package root (`export *` in the barrel); the parity check (#31) catches strays.
-// Rule: never throw a bridge error from render, effects or subscriptions; use callBridgeOr from ../bridge/native,
-// re-read/restart on takxready with onBridgeReady (docs/decisions/25-missing-bridge-methods.md).
-export {};
+import { useEffect, useState } from 'react';
+import type { CoordinateFormat } from '../types/coords';
+import { onBridgeReady } from '../bridge/native';
+import { DEFAULT_COORDINATE_FORMAT, readCoordinateFormat } from '../geo';
+
+/**
+ * The user's coordinate display format. `'dd'` on the first render, then TAKX's preference, read once on mount
+ * (as in atak-reactive) and again whenever the bridge is (re)injected (`takxready`). Stays `'dd'` where the bridge
+ * can't report it; never throws. To tell "not supported" from a real `'dd'`, probe `isSupported('getCoordinateFormat')`.
+ */
+export function useCoordinateFormat(): CoordinateFormat {
+  const [format, setFormat] = useState<CoordinateFormat>(DEFAULT_COORDINATE_FORMAT);
+
+  useEffect(() => {
+    setFormat(readCoordinateFormat());
+    return onBridgeReady(() => setFormat(readCoordinateFormat()));
+  }, []);
+
+  return format;
+}
