@@ -194,7 +194,7 @@ class AssetServerTest
         assertEquals("'self'", d.get("connect-src"), "fetch/XHR: own origin only");
         assertEquals("'self'", d.get("frame-src"));
         assertEquals("'self'", d.get("child-src"));
-        assertEquals("'self'", d.get("worker-src"));
+        assertEquals("'self' blob:", d.get("worker-src"), "blob: workers inherit this policy (HardeningFxTest)");
         assertEquals("'self'", d.get("form-action"));
         assertEquals("'self'", d.get("base-uri"));
         assertEquals("'none'", d.get("object-src"));

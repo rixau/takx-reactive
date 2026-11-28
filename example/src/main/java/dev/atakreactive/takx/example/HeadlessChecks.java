@@ -318,6 +318,22 @@ final class HeadlessChecks
                 return "after every attempt: same page, bridge held, events answered, " + panel.blockedNavigations()
                         + " navigation(s) blocked, 0 connections to the outside origin";
             });
+            // Last: it moves the location (the restart check below gets a new panel anyway).
+            check("spa-route-keeps-bridge", () -> {
+                final int injections = panel.injections();
+                final String href = attempt(panel, bridge, "hash", null);
+                expect(href.endsWith("#/route"), "the page's location is " + href);
+                expect(panel.bridgeLocation() != null, "bridge dropped after a hash route change");
+                final String marker = "{\"after\":\"route\"}";
+                panel.emit("echo", marker);
+                waitFor("the page to answer after the route change",
+                        () -> bridge.events.contains("echo " + marker) ? true : null, 10_000);
+                expect(panel.injections() == injections, "the page was reloaded");
+                final String l = panel.bridgeLocation();
+                return "location.hash route change: bridge kept, events delivered, no reload; bridgeLocation "
+                        + (l != null && l.endsWith("#/route") ? "followed the route" : "stayed at the page URL (JavaFX "
+                        + "reported no location change)");
+            });
         } catch (IOException e)
         {
             checks.add(new Check("hardening-setup", "fail", "could not open the outside socket: " + e, 0));

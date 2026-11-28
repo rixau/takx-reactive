@@ -42,6 +42,38 @@ const attempts = {
     l.onload = () => report('style', 'loaded'); l.onerror = () => report('style', 'error');
     document.head.appendChild(l);
   },
+  // A fetch-type preload to another origin (OpenJFX 21.0.5's WebKit doesn't apply connect-src to it).
+  preload: (url) => {
+    document.head.insertAdjacentHTML('beforeend', '<link rel="preload" as="fetch" crossorigin href="' + url + '">');
+    report('preload', 'inserted');
+  },
+  // The same, removed again in the same task.
+  preloadRemoved: (url) => {
+    document.head.insertAdjacentHTML('beforeend', '<link id="pr" rel="preload" as="fetch" crossorigin href="' + url + '">');
+    document.getElementById('pr').remove();
+    report('preloadRemoved', 'inserted and removed');
+  },
+  // A worker built from a blob: URL, which then tries to fetch another origin.
+  blobWorker: (url) => {
+    try {
+      const src = 'fetch(' + JSON.stringify(url) + ').then(r => postMessage("status " + r.status), () => postMessage("rejected"))';
+      const w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+      w.onmessage = (e) => report('blobWorker', e.data);
+      w.onerror = (e) => report('blobWorker', 'worker error ' + (e.message || ''));
+    } catch (e) {
+      report('blobWorker', 'threw ' + e.name);
+    }
+  },
+  // A blob: worker that tries to load a script from another origin.
+  blobWorkerImport: (url) => {
+    const src = 'try { importScripts(' + JSON.stringify(url) + '); postMessage("imported") } catch (e) { postMessage("blocked") }';
+    const w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+    w.onmessage = (e) => report('blobWorkerImport', e.data);
+    w.onerror = () => report('blobWorkerImport', 'worker error');
+  },
+  // Single-page routing: same document, new location.
+  hash: () => { location.hash = '#/route'; report('hash', location.href); },
+  push: () => { history.pushState({}, '', './route'); report('push', location.href); },
   inline: () => { report('inline', window.inlineRan === true ? 'ran' : 'blocked'); },
   eval: () => { try { report('eval', eval('1 + 1')); } catch (e) { report('eval', 'blocked'); } },
   // Same origin, but without the session token: the server must refuse it.

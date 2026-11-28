@@ -43,6 +43,7 @@ final class BridgeInjector
     private volatile Object panelInfo; // runtime-owned, injected as window._takxPanel; strong reference (gotcha 5)
     private volatile WebEngine engine; // set and used on the FX thread
     private volatile String injectedLocation; // location of the page currently holding the bridge, or null
+    private NavigationPolicy policy; // FX thread
     private volatile boolean detached;
 
     BridgeInjector(String owner, Object bridge)
@@ -51,11 +52,15 @@ final class BridgeInjector
         this.bridge = Objects.requireNonNull(bridge, "bridge");
     }
 
-    /** FX thread. Injects after every successful load of {@code eng}. */
-    void attach(WebEngine eng)
+    /**
+     * FX thread. Injects after every successful load of {@code eng}, but only into a page on {@code policy}'s origin
+     * (never into a foreign document, even if one got loaded).
+     */
+    void attach(WebEngine eng, NavigationPolicy policy)
     {
         requireFx();
         this.engine = eng;
+        this.policy = Objects.requireNonNull(policy, "policy");
         // destroy() can run on the EDT while the WebView is being created: once released, never hold the engine
         // (WebEngine.view keeps the WebView reachable). release() sets detached before clearing engine, so either
         // order of the two threads ends with engine == null.
@@ -64,10 +69,15 @@ final class BridgeInjector
             this.engine = null;
             return;
         }
-        // A new page means the old bridge is gone until the next injection. Track that by location, not by load
-        // state: after SUCCEEDED, a large module bundle that finishes late makes the worker go SCHEDULED -> RUNNING
-        // -> CANCELLED -> READY for the same page (seen in TAKX), and that page still holds the bridge.
-        eng.locationProperty().addListener((obs, old, location) -> injectedLocation = null);
+        // Whether the page still holds the bridge is asked of the page itself: is window._takx still this bridge
+        // object (WebKit hands a Java object given to setMember back as the same object)? Not load state, not location,
+        // not DOM wrapper identity:
+        // - after SUCCEEDED, a large module bundle that finishes late makes the worker go SCHEDULED -> RUNNING ->
+        //   CANCELLED -> READY for the same page (seen in TAKX), and JavaFX may publish the document only then;
+        // - a hash or history.pushState route change moves the location but keeps the page (and the bridge);
+        // - a new document has no window._takx until the next injection.
+        eng.locationProperty().addListener((obs, old, location) -> recheck(eng, location));
+        eng.documentProperty().addListener((obs, old, doc) -> recheck(eng, eng.getLocation()));
         eng.getLoadWorker().stateProperty().addListener((obs, old, state) -> {
             if (state == Worker.State.SUCCEEDED)
             {
@@ -81,12 +91,38 @@ final class BridgeInjector
         });
     }
 
+    /** FX thread: keeps {@link #injectedLocation} in step with the page that holds the bridge, if any. */
+    private void recheck(WebEngine eng, String location)
+    {
+        if (injectedLocation == null && injections.get() == 0) return;
+        injectedLocation = !detached && holdsBridge(eng) && location != null
+                && policy.allows(NavigationPolicy.Action.NAVIGATE, location) ? location : null;
+    }
+
+    /** FX thread: true if the engine's current page has this injector's bridge object as window._takx. */
+    private boolean holdsBridge(WebEngine eng)
+    {
+        try
+        {
+            return eng.getDocument() != null && eng.executeScript("window." + BRIDGE_GLOBAL) == bridge;
+        } catch (RuntimeException e)
+        {
+            return false;
+        }
+    }
+
     private void inject(WebEngine eng)
     {
         final Object b = bridge;
         if (detached || b == null) return;
         final String location = eng.getLocation();
         if (location == null || location.isEmpty() || location.startsWith("about:")) return; // blanked by dispose
+        if (!policy.allows(NavigationPolicy.Action.NAVIGATE, location))
+        {
+            ReactiveRuntime.log.error("[takx-reactive] {}: not injecting the bridge into {}: not the panel's origin {}",
+                    owner, NavigationLock.forLog(location), policy.origin());
+            return;
+        }
         final JSObject window = (JSObject) eng.executeScript("window");
         window.setMember(BRIDGE_GLOBAL, b);
         final Object info = panelInfo;

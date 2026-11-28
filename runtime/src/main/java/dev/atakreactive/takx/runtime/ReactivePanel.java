@@ -165,7 +165,7 @@ public final class ReactivePanel extends JPanel
                 SessionToken.redact(ev.getMessage())));
         // Before the first load: the page may only navigate within its own origin (docs/decisions/7-navigation-lock.md).
         navigationLock = NavigationLock.install(eng, navigationPolicy, owner, pageUrl, true);
-        injector.attach(eng);
+        injector.attach(eng, navigationPolicy);
         eng.getLoadWorker().stateProperty().addListener((obs, old, state) -> {
             if (state == Worker.State.SUCCEEDED && eng.getLocation() != null
                     && !eng.getLocation().isEmpty())
@@ -179,7 +179,8 @@ public final class ReactivePanel extends JPanel
         ReactiveRuntime.log.info("[takx-reactive] {}: WebView created in {} ms; loading {} (navigation locked to {}{})",
                 owner, (System.nanoTime() - t0) / 1_000_000, SessionToken.redact(pageUrl), navigationPolicy.origin(),
                 navigationLock.policyClientInstalled() ? "" : ", location guard only");
-        eng.load(pageUrl);
+        // Fails closed: a release build doesn't load the page if the navigation lock isn't fully in place.
+        navigationLock.load(eng, pageUrl, DevMode.releaseBuild());
     }
 
     /** Tests: the WebView, or null before it is created and after {@link #destroy()}. */

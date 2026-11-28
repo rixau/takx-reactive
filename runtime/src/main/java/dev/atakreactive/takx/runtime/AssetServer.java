@@ -44,7 +44,9 @@ final class AssetServer implements AutoCloseable
      * origin only; images, fonts and media may also be {@code data:} (Vite inlines small assets) or {@code blob:}.
      * No inline or eval'd scripts: the runtime injects its bridge through {@code WebEngine.executeScript}, which CSP
      * doesn't apply to, so it needs no inline-script exception. Inline styles are allowed (React {@code style}
-     * attributes and CSS-in-JS libraries insert them); they can't load anything from elsewhere.
+     * attributes and CSS-in-JS libraries insert them); they can't load anything from elsewhere. Workers may also come
+     * from {@code blob:} (inline workers); they inherit this policy. Known gap: OpenJFX 21.0.5 doesn't apply
+     * connect-src to {@code <link rel=preload as=fetch>} (docs/decisions/7-csp.md).
      */
     static final String CONTENT_SECURITY_POLICY = String.join("; ",
             "default-src 'none'",
@@ -54,7 +56,7 @@ final class AssetServer implements AutoCloseable
             "img-src 'self' data: blob:",
             "font-src 'self' data:",
             "media-src 'self' data: blob:",
-            "worker-src 'self'",
+            "worker-src 'self' blob:",
             "manifest-src 'self'",
             "frame-src 'self'",
             "child-src 'self'",

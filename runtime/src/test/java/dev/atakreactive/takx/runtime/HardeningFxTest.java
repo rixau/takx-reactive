@@ -207,6 +207,131 @@ class HardeningFxTest
         }
     }
 
+    /**
+     * KNOWN GAP (docs/decisions/7-csp.md): OpenJFX 21.0.5's WebKit doesn't apply connect-src to
+     * {@code <link rel=preload as=fetch>}, and JavaFX has no per-WebView network hook to stop it, so the request
+     * reaches another origin. This pins today's behaviour: if an OpenJFX upgrade fixes it, this test fails; then
+     * turn it into a "blocked" assertion and update 7-csp.md.
+     */
+    @Test
+    void knownGapFetchPreloadReachesAnotherOrigin() throws Exception
+    {
+        assertEquals("inserted", report("preload", outsideOrigin + "/preload-fetch?secret=1"));
+        try
+        {
+            await("the preload to reach the outside origin (if this times out, OpenJFX now blocks it: update the test "
+                    + "and 7-csp.md)", () -> outsideHits.stream().anyMatch(h -> h.contains("/preload-fetch?secret=1")));
+        } finally
+        {
+            outsideHits.clear();
+        }
+        stillOnItsPage("preload");
+    }
+
+    /** blob: workers run, and inherit the page's CSP: they can't fetch or import from another origin. */
+    @Test
+    void blobWorkersRunButStayOnTheOrigin() throws Exception
+    {
+        assertEquals("rejected", report("blobWorker", outsideOrigin + "/worker-fetch"));
+        assertEquals("blocked", report("blobWorkerImport", outsideOrigin + "/worker-import.js"));
+        assertEquals(List.of(), outsideHits, "a blob worker reached another origin");
+    }
+
+    /** In a release build, a WebView whose navigation policy can't be installed never loads the page. */
+    @Test
+    void releaseBuildFailsClosedWithoutThePolicyHook() throws Exception
+    {
+        final HttpServer site = redirectingSite();
+        try
+        {
+            final String origin = "http://127.0.0.1:" + site.getAddress().getPort();
+            final boolean[] loaded = new boolean[2];
+            final WebEngine[] eng = new WebEngine[2];
+            fx(() -> {
+                for (int i = 0; i < 2; i++)
+                {
+                    eng[i] = new WebView().getEngine();
+                    final NavigationLock lock = NavigationLock.install(eng[i], new NavigationPolicy(origin), "closed",
+                            origin + "/page", false);
+                    loaded[i] = lock.load(eng[i], origin + "/page", i == 0); // 0: release, 1: dev
+                }
+                return null;
+            });
+            assertFalse(loaded[0], "release build loaded the page without the policy hook");
+            await("the blocked page", () -> fx(() -> eng[0].getLoadWorker().getState() == Worker.State.SUCCEEDED
+                    && eng[0].executeScript("document.getElementById('takx-reactive-blocked') !== null") == Boolean.TRUE));
+            assertFalse(fx(() -> String.valueOf(eng[0].getLocation())).startsWith(origin));
+            assertTrue(loaded[1], "a dev build loads with the guard only");
+            await("the dev build's page", () -> fx(() -> (origin + "/page").equals(eng[1].getLocation())
+                    && eng[1].getLoadWorker().getState() == Worker.State.SUCCEEDED));
+        } finally
+        {
+            site.stop(0);
+        }
+    }
+
+    /** The bridge (and window._takxPanel) is never injected into a page from another origin, whatever got loaded. */
+    @Test
+    void bridgeIsNotInjectedIntoAForeignPage() throws Exception
+    {
+        final HttpServer site = redirectingSite();
+        try
+        {
+            final String origin = "http://127.0.0.1:" + site.getAddress().getPort();
+            final BridgeInjector injector = new BridgeInjector("foreign", new TestBridge());
+            injector.setPanelInfo(new TestBridge());
+            final WebEngine eng = fx(() -> {
+                final WebEngine e = new WebView().getEngine();
+                injector.attach(e, new NavigationPolicy(outsideOrigin)); // the panel's origin is another one
+                e.load(origin + "/page");
+                return e;
+            });
+            await("the foreign page", () -> fx(() -> eng.getLoadWorker().getState() == Worker.State.SUCCEEDED));
+            assertEquals(0, injector.injections());
+            assertEquals("undefined", fx(() -> eng.executeScript("typeof window._takx")));
+            assertEquals("undefined", fx(() -> eng.executeScript("typeof window._takxPanel")));
+        } finally
+        {
+            site.stop(0);
+        }
+    }
+
+    /**
+     * Single-page routing (hash and history.pushState) keeps the document, so it keeps the bridge and events. A real
+     * new document (same origin) drops it and gets a new injection.
+     */
+    @Test
+    void spaRouteChangesKeepTheBridgeAndEvents() throws Exception
+    {
+        final TestBridge b = new TestBridge();
+        final ReactivePanel p = onEdt(() -> ReactivePanel.builder("route-plugin", HardeningFxTest.class)
+                .webRoot("hardenweb").bridge(b).consoleSink((o, m, s, l) -> { }).build());
+        try
+        {
+            await("the page", () -> !b.ready.isEmpty());
+            for (String how : new String[]{"hash", "push"})
+            {
+                final String href = reportOn(p, b, how, null);
+                assertEquals(href, p.bridgeLocation(), how + ": bridge dropped");
+                echo(p, b, how);
+            }
+            assertTrue(p.bridgeLocation().endsWith("/route"), p.bridgeLocation());
+            assertEquals(1, p.injections());
+            // A new document on the same origin: dropped, then injected again.
+            final String next = p.pageUrl() + "index.html?second";
+            p.emit("attempt", "{\"how\":\"location\",\"url\":" + Js.string(next) + "}");
+            await("the second document's injection", () -> p.injections() == 2 && next.equals(p.bridgeLocation()));
+            await("the second document's module", () -> b.ready.size() == 2);
+            echo(p, b, "new document");
+        } finally
+        {
+            onEdt(() -> {
+                p.dispose();
+                return null;
+            });
+        }
+    }
+
     /** The main lock really is WebKit's policy hook, not only the fallback. */
     @Test
     void panelsUseWebKitsPolicyHook() throws Exception
@@ -358,9 +483,14 @@ class HardeningFxTest
     /** Runs an attempt the page reports on, and returns its result. */
     private static String report(String how, String url) throws Exception
     {
+        return reportOn(panel, bridge, how, url);
+    }
+
+    private static String reportOn(ReactivePanel panel, TestBridge bridge, String how, String url) throws Exception
+    {
         final String prefix = "attempt {\"how\":\"" + how + "\",\"result\":\"";
         final int before = bridge.events.size();
-        attempt(how, url);
+        panel.emit("attempt", "{\"how\":" + Js.string(how) + ",\"url\":" + (url == null ? "null" : Js.string(url)) + "}");
         await(how + " report", () -> bridge.events.subList(before, bridge.events.size()).stream()
                 .anyMatch(e -> e.startsWith(prefix)));
         final String e = bridge.events.subList(before, bridge.events.size()).stream().filter(x -> x.startsWith(prefix))
@@ -381,6 +511,13 @@ class HardeningFxTest
         final String marker = "{\"after\":" + Js.string(after) + "}";
         panel.emit("echo", marker);
         await("the page to answer after " + after, () -> bridge.events.contains("echo " + marker));
+    }
+
+    private static void echo(ReactivePanel p, TestBridge b, String after) throws Exception
+    {
+        final String marker = "{\"after\":" + Js.string(after) + "}";
+        p.emit("echo", marker);
+        await("the page to answer after " + after, () -> b.events.contains("echo " + marker));
     }
 
     /** A site with a page and a same-origin URL that redirects to the outside origin. */

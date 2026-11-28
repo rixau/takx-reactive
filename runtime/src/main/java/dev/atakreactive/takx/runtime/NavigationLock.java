@@ -88,6 +88,41 @@ final class NavigationLock
         }
     }
 
+    /**
+     * Loads the panel's page, failing closed. FX thread. In a release build, a missing policy hook (layer 1) means
+     * a navigation's request could reach another origin before the guard stops it, so the page is not loaded at
+     * all: the panel shows a static error page and the runtime logs an error. A dev build loads it with a warning.
+     *
+     * @return true if the page was loaded
+     */
+    boolean load(WebEngine eng, String url, boolean release)
+    {
+        if (!Platform.isFxApplicationThread()) throw new IllegalStateException("not on the JavaFX thread");
+        if (policyClientInstalled)
+        {
+            eng.load(url);
+            return true;
+        }
+        if (!release)
+        {
+            ReactiveRuntime.log.warn("[takx-reactive] {}: DEV BUILD: loading without the WebView navigation policy "
+                    + "(location guard only)", owner);
+            eng.load(url);
+            return true;
+        }
+        ReactiveRuntime.log.error("[takx-reactive] {}: NOT loading the panel's page: the WebView navigation policy "
+                + "could not be installed on this JavaFX, so the page could send requests to other origins. This "
+                + "runtime needs the OpenJFX it bundles (21.0.5) on the class path.", owner);
+        eng.loadContent(BLOCKED_PAGE);
+        return false;
+    }
+
+    /** Shown instead of the page when the lock can't be put in place. Static: no script, nothing to load. */
+    static final String BLOCKED_PAGE = "<!doctype html><html><head><meta charset=\"utf-8\"><title>Blocked</title></head>"
+            + "<body style=\"font-family:sans-serif;padding:1em\"><h3 id=\"takx-reactive-blocked\">This panel can't be "
+            + "shown safely</h3><p>The takx-reactive runtime could not lock this WebView to its page, so it didn't "
+            + "load it. See the TAKX log.</p></body></html>";
+
     /** True if WebKit's navigation policy is in place (layer 1). */
     boolean policyClientInstalled()
     {

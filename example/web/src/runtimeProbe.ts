@@ -82,6 +82,11 @@ const attempts: Record<string, (url: string) => void> = {
     s.onerror = () => reportAttempt('script', 'error');
     document.head.appendChild(s);
   },
+  // Single-page routing: same document, new location. The bridge and events must survive it.
+  hash: () => {
+    location.hash = '#/route';
+    reportAttempt('hash', location.href);
+  },
   // Same origin without the session token: the asset server must answer 403.
   tokenless: () => {
     fetch(`${location.origin}/index.html`).then(
