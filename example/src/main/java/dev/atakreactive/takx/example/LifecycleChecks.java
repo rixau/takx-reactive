@@ -346,8 +346,14 @@ final class LifecycleChecks
         try
         {
             hc.check("lifecycle-load-while-paused", () -> {
-                final String mainReady = ExamplePlugin.currentBridge.ready.get(0);
-                expect(mainReady.contains("\"visible\":true"), "the docked panel's page read " + mainReady);
+                // The docked panel's page may start during TAKX's docking churn (flap, then pinned) and read false;
+                // what must hold is that its startup read plus the events after it end at the panel's state.
+                final ReactivePanel main = ExamplePlugin.currentPanel;
+                final ExampleBridge mainBridge = ExamplePlugin.currentBridge;
+                final String mainState = waitFor("the docked page's view to match the panel", () -> {
+                    final Boolean page = pageVisible(mainBridge);
+                    return page != null && page == !main.isPaused() ? describe(mainBridge) : null;
+                }, 5_000);
                 lp[0] = onEdt(() -> {
                     final ReactivePanel p = ReactivePanel.builder(FLAP_OWNER, ExamplePlugin.class).bridge(b).build();
                     p.pause();
@@ -366,10 +372,11 @@ final class LifecycleChecks
                     ui.showComponent(p);
                     return null;
                 });
-                waitFor("dropDownVisible true after resume",
-                        () -> visibilityEvents(b).contains("true") ? true : null, 10_000);
-                return "docked panel's page read visible=true at startup; panel paused by the host before loading "
-                        + "(showing=" + showing + ") read visible=false; after resume() it got " + visibilityEvents(b);
+                waitFor("the page's view to be visible after resume", () -> Boolean.TRUE.equals(pageVisible(b))
+                        && !p.isPaused() ? true : null, 10_000);
+                return "docked panel's page: " + mainState + ", panel paused=" + main.isPaused()
+                        + " | panel paused by the host before loading (showing=" + showing + "): " + describe(b)
+                        + ", after resume() paused=" + p.isPaused();
             });
         } finally
         {
@@ -388,6 +395,23 @@ final class LifecycleChecks
                 }
             }
         }
+    }
+
+    /** The page's view of its visibility: its startup read, then every dropDownVisible after it. Null if unknown. */
+    private static Boolean pageVisible(ExampleBridge b)
+    {
+        if (b.ready.isEmpty()) return null;
+        final List<String> events = visibilityEvents(b);
+        if (!events.isEmpty()) return Boolean.valueOf(events.get(events.size() - 1));
+        final String r = b.ready.get(0);
+        return r.contains("\"visible\":true") ? Boolean.TRUE : r.contains("\"visible\":false") ? Boolean.FALSE : null;
+    }
+
+    private static String describe(ExampleBridge b)
+    {
+        final String r = b.ready.get(0);
+        return "read visible=" + (r.contains("\"visible\":true") ? "true" : r.contains("\"visible\":false") ? "false" : "?")
+                + " at startup, then events " + visibilityEvents(b);
     }
 
     // --- ten stop/start cycles

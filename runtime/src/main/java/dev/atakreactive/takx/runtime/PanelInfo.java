@@ -10,8 +10,9 @@ import java.util.function.BooleanSupplier;
  * let visible = window._takxPanel?.isVisible() ?? true;   // at startup
  * on('dropDownVisible', v => visible = v);               // every change after that
  * }</pre>
- * Read and the {@code dropDownVisible} listener registered in the same synchronous script, nothing is missed: the
- * page and every event run on the JavaFX thread. WebKit calls it on the JavaFX thread; it only reads a volatile.
+ * The value is recorded on the JavaFX thread by the same task that delivers each {@code dropDownVisible} event, so
+ * it is always the value of the last event the page could have received. Read it and register the listener in the
+ * same synchronous script and nothing is missed. WebKit calls it on the JavaFX thread; it never waits.
  */
 public final class PanelInfo
 {

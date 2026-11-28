@@ -131,7 +131,7 @@ public final class ReactivePanel extends JPanel
         }
         pageUrl = assets.server().indexUrl();
         injector = new BridgeInjector(owner, b.bridge);
-        injector.setPanelInfo(new PanelInfo(() -> lifecycleState == PanelLifecycle.State.ACTIVE));
+        injector.setPanelInfo(new PanelInfo(injector::visibleOnFx));
 
         add(fxPanel, BorderLayout.CENTER);
         setPreferredSize(new Dimension(b.width, b.height));
@@ -385,7 +385,7 @@ public final class ReactivePanel extends JPanel
         public void paused(PanelLifecycle.Cause cause)
         {
             // Tell the page before the gate closes; the visibility event itself is never gated.
-            injector.emitLifecycle(VISIBLE_EVENT, "false");
+            injector.emitVisibility(VISIBLE_EVENT, false);
             injector.setPaused(true);
             ReactiveRuntime.log.info("[takx-reactive] {}: panel paused ({}, pause #{}; {})", owner,
                     cause.name().toLowerCase(), lifecycle.pauses(), where());
@@ -396,7 +396,7 @@ public final class ReactivePanel extends JPanel
         public void resumed(PanelLifecycle.Cause cause)
         {
             injector.setPaused(false);
-            injector.emitLifecycle(VISIBLE_EVENT, "true");
+            injector.emitVisibility(VISIBLE_EVENT, true);
             ReactiveRuntime.log.info("[takx-reactive] {}: panel resumed ({}, resume #{}; {})", owner,
                     cause.name().toLowerCase(), lifecycle.resumes(), where());
             for (LifecycleListener l : listeners) call(l::resumed);

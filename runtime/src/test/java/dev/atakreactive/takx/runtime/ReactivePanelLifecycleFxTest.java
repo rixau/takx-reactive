@@ -340,6 +340,61 @@ class ReactivePanelLifecycleFxTest
         await("dropDownVisible true", () -> b.events.contains("dropDownVisible true"));
     }
 
+    /**
+     * window._takxPanel.isVisible() always agrees with the last dropDownVisible the page received, even while the EDT
+     * is still busy in the pause/resume (slow lifecycle listeners widen that window).
+     */
+    @Test
+    void isVisibleAgreesWithTheLastDeliveredEvent() throws Exception
+    {
+        final TestBridge b = new TestBridge();
+        final JFrame[] f = new JFrame[1];
+        final ReactivePanel p = shownPanel("lc-agree", b, f);
+        p.addLifecycleListener(new ReactivePanel.LifecycleListener()
+        {
+            private void slow()
+            {
+                try
+                {
+                    Thread.sleep(400); // the FX thread delivers the event meanwhile
+                } catch (InterruptedException e)
+                {
+                    Thread.currentThread().interrupt();
+                }
+            }
+
+            public void paused()
+            {
+                slow();
+            }
+
+            public void resumed()
+            {
+                slow();
+            }
+        });
+        for (int i = 0; i < 2; i++)
+        {
+            onEdt(() -> {
+                f[0].setVisible(false);
+                return null;
+            });
+            onEdt(() -> {
+                f[0].setVisible(true);
+                return null;
+            });
+        }
+        await("4 visibility reads", () -> b.events.stream().filter(e -> e.startsWith("visible-read ")).count() >= 4);
+        final List<String> pairs = new ArrayList<>();
+        String last = null;
+        for (String e : b.events)
+        {
+            if (e.startsWith("dropDownVisible ")) last = e.substring("dropDownVisible ".length());
+            if (e.startsWith("visible-read ")) pairs.add(last + "/" + e.substring("visible-read ".length()));
+        }
+        assertEquals(List.of("false/false", "true/true", "false/false", "true/true"), pairs);
+    }
+
     /** A shown panel's page reads true at startup. */
     @Test
     void shownPageReadsVisibleAtStartup() throws Exception

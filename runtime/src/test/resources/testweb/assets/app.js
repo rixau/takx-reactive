@@ -16,6 +16,8 @@ window.__atakBridge = {
       return;
     }
     window._takx.eventReceived(event, JSON.stringify(data));
+    // What the page would read now from window._takxPanel: must match the event just received.
+    if (event === 'dropDownVisible') window._takx.eventReceived('visible-read', String(window._takxPanel.isVisible()));
   },
 };
 function onReady() {

@@ -39,6 +39,7 @@ final class BridgeInjector
     private final AtomicInteger injections = new AtomicInteger();
     private final AtomicLong dropped = new AtomicLong();
     private volatile boolean paused; // the panel is paused: emit() drops events (#8)
+    private volatile boolean visibleOnFx; // written only on the FX thread, by emitVisibility's task
     private volatile Object panelInfo; // runtime-owned, injected as window._takxPanel; strong reference (gotcha 5)
     private volatile WebEngine engine; // set and used on the FX thread
     private volatile String injectedLocation; // location of the page currently holding the bridge, or null
@@ -109,18 +110,34 @@ final class BridgeInjector
         send(event, json, true);
     }
 
-    /** Like {@link #emit}, but delivered while paused too: the panel's own lifecycle events (visibility). */
-    void emitLifecycle(String event, String json)
+    /**
+     * Sends the panel's visibility ({@code event} with {@code true}/{@code false}), delivered while paused too. The
+     * same FX task records the value {@link #visibleOnFx()} returns, so what the page reads from
+     * {@code window._takxPanel} always matches the last visibility event delivered to it. Any thread.
+     */
+    void emitVisibility(String event, boolean visible)
     {
-        send(event, json, false);
+        send(event, String.valueOf(visible), false, () -> visibleOnFx = visible);
+    }
+
+    /** The visibility of the last {@link #emitVisibility} the FX thread processed (false before any). FX thread. */
+    boolean visibleOnFx()
+    {
+        return visibleOnFx;
     }
 
     private void send(String event, String json, boolean gated)
+    {
+        send(event, json, gated, null);
+    }
+
+    private void send(String event, String json, boolean gated, Runnable onFxFirst)
     {
         Objects.requireNonNull(event, "event");
         final String script = "window." + EVENT_GLOBAL + " && window." + EVENT_GLOBAL + ".emit("
                 + Js.string(event) + "," + (json == null ? "null" : json) + ")";
         Platform.runLater(() -> {
+            if (onFxFirst != null) onFxFirst.run();
             final WebEngine eng = engine;
             if (eng == null || injectedLocation == null || detached) return;
             if (gated && paused)
