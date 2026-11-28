@@ -12,7 +12,9 @@ const repoVersion = readFileSync(fileURLToPath(new URL('../../version.txt', impo
 export default defineConfig({
   base: './',
   plugins: [react()],
-  resolve: { alias: { '@takx-reactive/sdk': sdkSrc } },
+  // dedupe: the SDK source imports react from ../../sdk/src, which has no node_modules in CI; resolve it (and bundle
+  // one copy) from the example's own.
+  resolve: { alias: { '@takx-reactive/sdk': sdkSrc }, dedupe: ['react', 'react-dom'] },
   define: { __SDK_VERSION__: JSON.stringify(repoVersion) },
   server: { host: '127.0.0.1' },
 });
