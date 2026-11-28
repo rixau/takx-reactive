@@ -6,6 +6,13 @@ base {
     archivesName = 'plugin.takx-reactive-example'
 }
 
+// The runtime plugin provides ReactivePanel and owns JavaFX. Compile-only: TAKX loads it from its own jar
+// (@PluginDependency on ExamplePlugin), so nothing of it is bundled here. JavaFX isn't on this classpath at all,
+// so example code can't use it by accident.
+dependencies {
+    compileOnly project(':runtime')
+}
+
 def webDir = file('web')
 
 // npm ci only when node_modules is missing, so local rebuilds stay fast.
@@ -67,5 +74,8 @@ jar {
                 throw new GradleException("${jarFile.name} is missing ${req}")
             }
         }
+        // App plugins share the runtime's JavaFX; a second copy would clash in one JVM (spike FINDINGS).
+        def bundled = names.findAll { it ==~ /(.*\/)?(javafx|dev\/atakreactive\/takx\/runtime)\/.*/ || it ==~ /.*javafx-.*\.jar/ }
+        if (bundled) throw new GradleException("${jarFile.name} bundles JavaFX or the runtime: ${bundled.take(5)}")
     }
 }

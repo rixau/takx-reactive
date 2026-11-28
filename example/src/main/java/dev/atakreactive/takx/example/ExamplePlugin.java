@@ -1,59 +1,134 @@
 package dev.atakreactive.takx.example;
 
+import dev.atakreactive.takx.runtime.ReactiveDocking;
+import dev.atakreactive.takx.runtime.ReactivePanel;
+import gov.takx.api.configuration.IProgramEnvironment;
 import gov.takx.api.plugin.annotations.AppPlugin;
+import gov.takx.api.plugin.annotations.PluginDependency;
 import gov.takx.api.plugin.annotations.PluginDescriptor;
 import gov.takx.api.plugin.annotations.PluginSpecification;
 import gov.takx.api.plugin.app.AAppPlugin;
+import gov.takx.api.plugin.app.IImmutableAppInstance;
 import gov.takx.api.plugin.support.SupportedPlatformVersion;
 import gov.takx.api.ui.IUISpaceManager;
 import jakarta.inject.Inject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import javax.swing.SwingUtilities;
+import java.net.URL;
+
 /**
- * Placeholder example plugin. #6 and #11 make it dock a ReactivePanel showing
- * the bundled web/ page; for now it only proves the plugin compiles and
- * packages against TAKX 5.8.
+ * Example app plugin: docks a {@link ReactivePanel} showing the bundled {@code web/} page. It has no JavaFX of its
+ * own; the shared runtime plugin ({@code plugin.takx-reactive-runtime}) provides the panel, the WebView and the
+ * asset server. #11 turns the page into the connected Home page.
  */
 @AppPlugin(
         spec = @PluginSpecification(
-                family = "dev.atakreactive.takx.example",
-                type = "takx-reactive Example",
+                family = ExamplePlugin.FAMILY,
+                type = ExamplePlugin.TYPE,
                 version = ExampleBuildInfo.VERSION,
                 iconPath = "icons/example.png",
                 minimumSupportedVersion = SupportedPlatformVersion.V5_8),
         descriptor = @PluginDescriptor(
-                name = "takx-reactive Example",
+                name = ExamplePlugin.TYPE,
                 description = "Example React panel for takx-reactive",
                 longDescription = "Example plugin for takx-reactive: a React UI in a docked TAKX panel."))
+@PluginDependency("plugin.takx-reactive-runtime")
 public class ExamplePlugin extends AAppPlugin
 {
-    private static final Logger log = LoggerFactory.getLogger("takx-reactive-example");
+    static final String FAMILY = "dev.atakreactive.takx.example";
+    static final String TYPE = "takx-reactive Example";
+    /** Tags this plugin's log and console lines; also its results id. */
+    static final String OWNER = "takx-reactive-example";
+    static final String TITLE = "takx-reactive Example";
+
+    static final Logger log = LoggerFactory.getLogger(OWNER);
+
+    /** The panel currently docked (or null) and its bridge, for the headless checks. */
+    static volatile ReactivePanel currentPanel;
+    static volatile ExampleBridge currentBridge;
 
     private final IUISpaceManager uiSpaceManager;
+    private final IProgramEnvironment programEnvironment;
+    private ReactivePanel panel; // EDT only
 
     @Inject
-    public ExamplePlugin(IUISpaceManager uiSpaceManager)
+    public ExamplePlugin(IUISpaceManager uiSpaceManager, IProgramEnvironment programEnvironment)
     {
         this.uiSpaceManager = uiSpaceManager;
+        this.programEnvironment = programEnvironment;
     }
 
     @Override
     public void start()
     {
-        log.info("takx-reactive example {} started (ui space manager: {})", ExampleBuildInfo.VERSION,
-                uiSpaceManager != null);
+        log.info("[example] {} start() on {}", ExampleBuildInfo.VERSION, Thread.currentThread().getName());
+        SwingUtilities.invokeLater(this::showPanel);
+        HeadlessChecks.startOnce(this);
+    }
+
+    /** EDT. */
+    private void showPanel()
+    {
+        if (panel != null) return;
+        final ExampleBridge bridge = new ExampleBridge();
+        panel = ReactivePanel.builder(OWNER, ExamplePlugin.class).bridge(bridge).build();
+        final URL icon = ExamplePlugin.class.getClassLoader().getResource("icons/example.png");
+        ReactiveDocking.dock(uiSpaceManager, panel, TITLE, icon);
+        currentBridge = bridge;
+        currentPanel = panel;
     }
 
     @Override
     public void stop()
     {
-        log.info("takx-reactive example stopped");
+        log.info("[example] stop() on {}", Thread.currentThread().getName());
+        SwingUtilities.invokeLater(this::hidePanel);
+    }
+
+    /** EDT. */
+    private void hidePanel()
+    {
+        if (panel == null) return;
+        uiSpaceManager.removeComponent(panel);
+        panel.dispose();
+        panel = null;
+        currentPanel = null;
+        currentBridge = null;
     }
 
     @Override
     public void shutdown()
     {
-        log.info("takx-reactive example shut down");
+        log.info("[example] shutdown()");
+    }
+
+    /** This plugin's app instance, for the headless stop/start check. */
+    IImmutableAppInstance appInstance()
+    {
+        return delegate == null ? null : delegate.getMyAppInstance();
+    }
+
+    String projectDataDirectory()
+    {
+        try
+        {
+            return programEnvironment.getProjectDataDirectory();
+        } catch (RuntimeException e)
+        {
+            return null;
+        }
+    }
+
+    String takxVersion()
+    {
+        try
+        {
+            return programEnvironment.getPlatformVersionString();
+        } catch (RuntimeException e)
+        {
+            return null;
+        }
     }
 }
