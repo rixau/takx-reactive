@@ -5,6 +5,7 @@ import javafx.concurrent.Worker;
 import javafx.scene.web.WebEngine;
 import netscape.javascript.JSObject;
 
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -16,6 +17,9 @@ import java.util.concurrent.atomic.AtomicLong;
  *   {@code setMember} (FINDINGS gotcha 5).</li>
  *   <li>Injects after the page's load event, which is after React's first render, so it then dispatches a
  *   {@code takxready} DOM event that the page's bridge code waits for (gotcha 6). Re-injects on every load.</li>
+ *   <li>The plugin's custom bridges ({@link ReactivePanel.Builder#addBridge}) get the same treatment: strong
+ *   references, set as {@code window.<name>} on every load, only into a page on the panel's origin, before
+ *   {@code takxready}. They belong to this injector, so to this panel's WebView only (#10).</li>
  *   <li>{@link #emit} hops to the JavaFX thread with {@code Platform.runLater} and never waits (gotcha 8, and the
  *   threading rule in docs/decisions/0000-write-contract-sync.md).</li>
  * </ul>
@@ -37,6 +41,7 @@ final class BridgeInjector
 
     private final String owner;
     private volatile Object bridge; // strong reference on purpose (gotcha 5); dropped by release()
+    private volatile Map<String, Object> custom; // name -> custom bridge; strong references (gotcha 5); release() empties
     private final AtomicInteger injections = new AtomicInteger();
     private final AtomicLong dropped = new AtomicLong();
     private volatile boolean paused; // the panel is paused: emit() drops events (#8)
@@ -49,8 +54,21 @@ final class BridgeInjector
 
     BridgeInjector(String owner, Object bridge)
     {
+        this(owner, bridge, Map.of());
+    }
+
+    /** @param custom the panel's custom bridges by JS name, already validated ({@link BridgeNames}) */
+    BridgeInjector(String owner, Object bridge, Map<String, Object> custom)
+    {
         this.owner = owner;
         this.bridge = Objects.requireNonNull(bridge, "bridge");
+        this.custom = java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(Objects.requireNonNull(custom, "custom")));
+        for (String name : this.custom.keySet())
+        {
+            // Checked again here: the injector is the last place before setMember.
+            final String problem = BridgeNames.problem(name);
+            if (problem != null) throw new IllegalArgumentException("invalid bridge name \"" + name + "\": " + problem);
+        }
     }
 
     /**
@@ -135,14 +153,26 @@ final class BridgeInjector
             }
         }
         final JSObject window = (JSObject) eng.executeScript("window");
+        final Map<String, Object> extras = custom;
+        for (Map.Entry<String, Object> e : extras.entrySet())
+        {
+            window.setMember(e.getKey(), e.getValue());
+            // A read-only property of the page (one BridgeNames doesn't know) ignores the set: say so, loudly.
+            if (window.getMember(e.getKey()) != e.getValue())
+            {
+                ReactiveRuntime.log.error("[takx-reactive] {}: custom bridge window.{} could not be set: the page "
+                        + "already has a read-only window.{}; rename the bridge", owner, e.getKey(), e.getKey());
+            }
+        }
         window.setMember(BRIDGE_GLOBAL, b);
         final Object info = panelInfo;
         if (info != null) window.setMember(PANEL_GLOBAL, info);
         injectedLocation = location;
         final int n = injections.incrementAndGet();
         eng.executeScript("window.dispatchEvent(new Event('" + READY_EVENT + "'))");
-        ReactiveRuntime.log.info("[takx-reactive] {}: bridge injected as window.{} and {} dispatched (load #{}, {})",
-                owner, BRIDGE_GLOBAL, READY_EVENT, n, SessionToken.redact(location));
+        ReactiveRuntime.log.info("[takx-reactive] {}: bridge injected as window.{}{} and {} dispatched (load #{}, {})",
+                owner, BRIDGE_GLOBAL, extras.isEmpty() ? "" : ", custom bridges " + extras.keySet(), READY_EVENT, n,
+                SessionToken.redact(location));
     }
 
     /**
@@ -225,10 +255,16 @@ final class BridgeInjector
         return dropped.get();
     }
 
-    /** True while this injector still references the bridge object. Any thread. */
+    /** True while this injector still references the bridge object or a custom bridge. Any thread. */
     boolean holdsBridge()
     {
-        return bridge != null;
+        return bridge != null || !custom.isEmpty();
+    }
+
+    /** The custom bridges' JS names, in registration order; empty after {@link #release()}. Any thread. */
+    java.util.List<String> customNames()
+    {
+        return java.util.List.copyOf(custom.keySet());
     }
 
     /**
@@ -259,6 +295,7 @@ final class BridgeInjector
     {
         detach();
         bridge = null;
+        custom = Map.of();
         panelInfo = null;
         engine = null;
     }

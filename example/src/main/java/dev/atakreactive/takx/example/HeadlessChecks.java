@@ -28,7 +28,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <p>
  * Check set {@code all} (default) also stops and starts this plugin once through {@code IAppPluginManager}'s app
  * instance to show the FX runtime survives an app plugin's stop/start, then runs {@link LifecycleChecks} (#8).
- * {@code lifecycle} skips the single restart; {@code popout} only runs the pop-out diagnosis. #11 extends this into
+ * {@code lifecycle} skips the single restart; {@code popout} only runs the pop-out diagnosis; {@code bridges} only
+ * runs the custom bridge checks ({@link BridgeChecks}, #10; also part of {@code all}). #11 extends this into
  * the Phase 1 set.
  * <p>
  * In a {@code takx-session.sh --runs N} session (#17) TAKX itself is restarted on the same ProjectData. The first
@@ -81,7 +82,11 @@ final class HeadlessChecks
         final String startedAt = Instant.now().toString();
         try
         {
-            if ("popout".equals(set))
+            if ("bridges".equals(set))
+            {
+                waitFor("the panel", () -> ExamplePlugin.currentPanel, PAGE_DEADLINE_MS);
+                new BridgeChecks(this, plugin).run();
+            } else if ("popout".equals(set))
             {
                 // Pop-out diagnosis only (#8): docs/decisions/8-popout-snap-back.md.
                 waitFor("the panel", () -> ExamplePlugin.currentPanel, PAGE_DEADLINE_MS);
@@ -135,6 +140,7 @@ final class HeadlessChecks
             waitFor("console lines tagged " + ExamplePlugin.OWNER, () -> p[0].consoleLines() > 0 ? true : null, 10_000);
             return p[0].consoleLines() + " console line(s) routed to " + ExamplePlugin.OWNER;
         });
+        new BridgeChecks(this, plugin).run();
     }
 
     /** The version handshake and event subscriptions (#9), from what the page reported on takxready. */

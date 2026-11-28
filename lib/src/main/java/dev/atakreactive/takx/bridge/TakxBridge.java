@@ -30,7 +30,8 @@ import java.util.function.Supplier;
  * {@link #emit} can be called from any thread and returns at once.
  * <p>
  * Public methods are visible to the page, including the Java-facing ones; none of them can do more than the page
- * could do through {@code subscribe} anyway. Subclass to add plugin-specific methods until custom bridges (#10).
+ * could do through {@code subscribe} anyway. Plugin-specific methods go in a custom bridge, a separate object with
+ * an explicit JS name ({@code ReactivePanel.Builder.addBridge("myPlugin", obj)}, #10); subclassing still works.
  */
 public class TakxBridge implements PanelBridge
 {

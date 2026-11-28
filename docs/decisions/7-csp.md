@@ -42,7 +42,7 @@ base-uri 'self'; object-src 'none'
     >
     > **Workaround:** none at the application level; JavaFX has no per-WebView request filter.
 - **No WebAssembly.** This WebView has no `WebAssembly` object at all, so WASM apps can't run whatever the CSP allows (there is no `'wasm-unsafe-eval'` to decide on).
-- Libraries that need `eval`/`new Function` (some template engines, older Ajv) fail in panels. The refusal shows in the TAKX log as a `[console:<plugin>] Refused to ...` line, and the page gets a `securitypolicyviolation` event.
+- Libraries that need `eval`/`new Function` (some template engines, older Ajv) fail in panels. The refusal shows in the TAKX log as a `[console:<plugin>/<panel>] Refused to ...` line, and the page gets a `securitypolicyviolation` event.
 - Verified: the stock `npm create vite@6 -- --template react-ts` app (built with `--base ./`) renders, handles a click, and loads its CSS and both images with no refusals (JUnit, real WebView). In TAKX, fetch, XHR and a `<script>` from another origin and a form post to one were refused, and the other origin got no connections.
 - The dev server (dev builds only, 7-release-build.md) serves its own pages without this CSP. Vite's dev client needs inline scripts.
 

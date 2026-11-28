@@ -83,7 +83,7 @@ class ReactivePanelLifecycleFxTest
     {
         final ReactivePanel p = onEdt(() -> {
             final ReactivePanel panel = ReactivePanel.builder(owner, ReactivePanelLifecycleFxTest.class)
-                    .webRoot("testweb").bridge(b).consoleSink((o, m, s, l) -> { }).build();
+                    .webRoot("testweb").bridge(b).consoleSink((o, p_, m, s, l) -> { }).build();
             panels.add(panel);
             frameOut[0] = frame(panel);
             return panel;
@@ -324,7 +324,7 @@ class ReactivePanelLifecycleFxTest
         final JFrame[] f = new JFrame[1];
         final ReactivePanel p = onEdt(() -> {
             final ReactivePanel panel = ReactivePanel.builder("lc-paused-load", ReactivePanelLifecycleFxTest.class)
-                    .webRoot("bigweb").bridge(b).consoleSink((o, m, s, l) -> { }).build();
+                    .webRoot("bigweb").bridge(b).consoleSink((o, p_, m, s, l) -> { }).build();
             panels.add(panel);
             panel.pause(); // the host paused it before the page loaded
             f[0] = frame(panel);
@@ -430,7 +430,7 @@ class ReactivePanelLifecycleFxTest
     {
         final ReactivePanel p = onEdt(() -> {
             final ReactivePanel panel = ReactivePanel.builder("lc-destroy-early", ReactivePanelLifecycleFxTest.class)
-                    .webRoot("testweb").bridge(new TestBridge()).consoleSink((o, m, s, l) -> { }).build();
+                    .webRoot("testweb").bridge(new TestBridge()).consoleSink((o, p_, m, s, l) -> { }).build();
             panel.destroy();
             return panel;
         });

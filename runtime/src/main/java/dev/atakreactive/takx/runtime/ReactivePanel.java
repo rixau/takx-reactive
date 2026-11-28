@@ -30,7 +30,10 @@ import java.util.concurrent.CopyOnWriteArrayList;
  *
  * <pre>{@code
  * // in the app plugin, on the EDT
- * panel = ReactivePanel.builder("my-plugin", MyPlugin.class).bridge(myBridge).build();
+ * panel = ReactivePanel.builder("my-plugin", MyPlugin.class)
+ *         .bridge(myBridge)                     // window._takx
+ *         .addBridge("myPlugin", myPluginApi)   // window.myPlugin (optional, any number)
+ *         .build();
  * ReactiveDocking.dock(uiSpaceManager, panel, "My Plugin", iconUrl);
  * // in stop(), on the EDT
  * uiSpaceManager.removeComponent(panel);
@@ -55,6 +58,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 public final class ReactivePanel extends JPanel
 {
     private final String owner;
+    private final String panelName;
     private final JFXPanel fxPanel;
     private final BridgeInjector injector;
     private final AssetServers.Lease assets;
@@ -137,7 +141,8 @@ public final class ReactivePanel extends JPanel
         final String devUrl = DevMode.devUrl(owner, DevMode.releaseBuild(), System::getProperty, System::getenv);
         pageUrl = devUrl != null ? devUrl : assets.server().indexUrl();
         navigationPolicy = new NavigationPolicy(NavigationPolicy.originOf(pageUrl));
-        injector = new BridgeInjector(owner, b.bridge);
+        injector = new BridgeInjector(owner, b.bridge, b.custom.snapshot());
+        panelName = PanelNames.acquire(owner, b.panelName != null ? b.panelName : PanelNames.fromWebRoot(b.webRoot));
         injector.setPanelInfo(new PanelInfo(injector::visibleOnFx));
 
         add(fxPanel, BorderLayout.CENTER);
@@ -162,7 +167,7 @@ public final class ReactivePanel extends JPanel
         // The plugin's own WebKit storage (localStorage, IndexedDB, cookies) under ProjectData, instead of the
         // user's shared ~/.java/webview where every plugin and port would mix. Must be set before the first load.
         eng.setUserDataDirectory(webViewDir.toFile());
-        ConsoleRouter.instance().register(v, owner, consoleSink);
+        ConsoleRouter.instance().register(v, owner, panelName, consoleSink);
         eng.setOnError(ev -> ReactiveRuntime.log.warn("[takx-reactive] {}: WebEngine error: {}", owner,
                 SessionToken.redact(ev.getMessage())));
         // Before the first load: the page may only navigate within its own origin (docs/decisions/7-navigation-lock.md).
@@ -242,6 +247,22 @@ public final class ReactivePanel extends JPanel
         return owner;
     }
 
+    /**
+     * This panel's name within its plugin: the one given to {@link Builder#panelName} (default: the web root), with
+     * {@code -2}, {@code -3}, ... appended if another live panel of the plugin already has it. Its console lines are
+     * tagged {@code [console:<owner>/<panel name>]}.
+     */
+    public String panelName()
+    {
+        return panelName;
+    }
+
+    /** The JS names of this panel's custom bridges ({@link Builder#addBridge}), in registration order. Any thread. */
+    public List<String> bridgeNames()
+    {
+        return injector.customNames();
+    }
+
     /** The plugin's WebView user data directory ({@code <ProjectData>/takx-reactive/<owner>/webview}). */
     public Path webViewDataDirectory()
     {
@@ -287,6 +308,12 @@ public final class ReactivePanel extends JPanel
     public long consoleLines()
     {
         return ConsoleRouter.instance().count(owner);
+    }
+
+    /** Console lines routed to this panel alone so far (tagged {@code owner/panelName()}). Any thread. */
+    public long panelConsoleLines()
+    {
+        return ConsoleRouter.instance().countForPanel(owner, panelName);
     }
 
     /**
@@ -364,7 +391,7 @@ public final class ReactivePanel extends JPanel
         return injector.droppedWhilePaused();
     }
 
-    /** True while the panel still references its bridge object (until {@link #destroy()}). Any thread. */
+    /** True while the panel still references its bridge or a custom bridge (until {@link #destroy()}). Any thread. */
     public boolean holdsBridge()
     {
         return injector.holdsBridge();
@@ -401,6 +428,7 @@ public final class ReactivePanel extends JPanel
             injector.release(); // again, after createWebView has certainly finished attaching
         });
         assets.close();
+        PanelNames.release(owner, panelName);
         ReactiveRuntime.panelDestroyed();
         ReactiveRuntime.log.info("[takx-reactive] {}: panel destroyed (paused {}x, resumed {}x)", owner, pauses,
                 resumes);
@@ -514,6 +542,8 @@ public final class ReactivePanel extends JPanel
         private final ClassLoader loader;
         private String webRoot = "web";
         private Object bridge;
+        private final BridgeNames custom = new BridgeNames();
+        private String panelName;
         private int width = 460;
         private int height = 900;
         private ConsoleRouter.Sink consoleSink = ConsoleRouter.LOG;
@@ -547,6 +577,46 @@ public final class ReactivePanel extends JPanel
         public Builder bridge(Object bridge)
         {
             this.bridge = Objects.requireNonNull(bridge, "bridge");
+            return this;
+        }
+
+        /**
+         * Adds a custom bridge: {@code bridge} is exposed to this panel's page as {@code window.<name>}, next to
+         * {@code window._takx}. The name is explicit and used as given, never derived from the class name, so
+         * minification and package names can't change it (rixau/atak-reactive#81; docs/decisions/
+         * 10-custom-bridge-names.md).
+         * <ul>
+         *   <li>{@code name} must be an ASCII JS identifier ({@code [A-Za-z_$][A-Za-z0-9_$]*}, at most 64
+         *   characters) and not reserved: not {@code _takx}, {@code _takxPanel}, {@code __atakBridge} or
+         *   {@code _atak}, nothing starting with {@code _takx}, {@code __takx} or {@code __atak}, no JS reserved
+         *   word, and no browser global such as {@code window}, {@code location} or {@code fetch}.</li>
+         *   <li>A name can be registered once per panel; a second {@code addBridge} with it throws. Nothing is
+         *   ever replaced.</li>
+         *   <li>Bridges belong to this panel: another panel (of this or another plugin) using the same name has its
+         *   own object, and neither page sees the other's.</li>
+         *   <li>{@code bridge} must be an instance of a named public class; WebKit calls its public methods on the
+         *   JavaFX thread. The panel keeps a strong reference to it until {@link ReactivePanel#destroy()} and sets
+         *   it on every page load, before {@code takxready}, only into a page on the panel's own origin.</li>
+         * </ul>
+         *
+         * @throws IllegalArgumentException the name is invalid, reserved or already used on this panel, or the
+         *                                  object isn't of a named public class
+         */
+        public Builder addBridge(String name, Object bridge)
+        {
+            custom.add(name, bridge);
+            return this;
+        }
+
+        /**
+         * This panel's name within the plugin, for its console tag {@code [console:<owner>/<name>]}
+         * ({@code [a-z0-9._-]}, at most 64). Default: the web root. Two live panels of a plugin never share a tag
+         * ({@link ReactivePanel#panelName()}).
+         */
+        public Builder panelName(String name)
+        {
+            if (!RuntimeData.validId(name)) throw new IllegalArgumentException("panel name must match [a-z0-9._-]{1,64}: " + name);
+            this.panelName = name;
             return this;
         }
 

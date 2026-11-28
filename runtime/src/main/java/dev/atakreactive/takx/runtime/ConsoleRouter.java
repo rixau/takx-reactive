@@ -9,43 +9,71 @@ import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
 
 /**
- * Routes WebView console output to the TAKX log, tagged with the plugin that owns the WebView.
+ * Routes WebView console output to the TAKX log, tagged with the plugin and the panel that own the WebView.
  * <p>
  * {@code WebConsoleListener.setDefaultListener} is one global handler per JVM (FINDINGS "Shared globals"), so the
  * runtime installs it once and looks up the owner of each message's WebView here. App plugins never install their
  * own; a second {@code setDefaultListener} would silently replace this one for every plugin.
  * <p>
+ * One page can't affect another's logging (#10, docs/decisions/10-custom-bridge-names.md):
+ * <ul>
+ *   <li>the tag comes from the WebView the message came from, never from the message;</li>
+ *   <li>line breaks and other control characters in the message and source are escaped, so a page can't start a
+ *   new log line that looks like another plugin's {@code [console:...]} line;</li>
+ *   <li>each panel may log at most {@link #MAX_LINES_PER_SECOND} lines a second; the rest are dropped and counted,
+ *   and one line says how many, so a page in a {@code console.log} loop can't flood the shared TAKX log;</li>
+ *   <li>messages are cut at {@link #MAX_MESSAGE} characters.</li>
+ * </ul>
  * The routing table is keyed by the view object (weakly, so a forgotten registration can't keep a WebView alive)
  * and is only touched on the JavaFX thread, where WebKit calls the listener.
  */
 final class ConsoleRouter
 {
-    /** Receives one console message. */
+    /** Receives one console message, already escaped and cut. */
     interface Sink
     {
-        void accept(String owner, String message, String source, int line);
+        void accept(String owner, String panel, String message, String source, int line);
     }
 
-    /** Logs to the TAKX log as {@code [console:<owner>] message (source:line)}. */
+    /** Logs to the TAKX log as {@code [console:<owner>/<panel>] message (source:line)}. */
     static final Sink LOG = new Sink()
     {
         private final Logger console = LoggerFactory.getLogger("takx-reactive-console");
 
         @Override
-        public void accept(String owner, String message, String source, int line)
+        public void accept(String owner, String panel, String message, String source, int line)
         {
             // Script URLs and location.href hold the asset server's session token; never log it in full.
-            console.info("[console:{}] {} ({}:{})", owner, SessionToken.redact(message), SessionToken.redact(source),
-                    line);
+            console.info("[console:{}/{}] {} ({}:{})", owner, panel, SessionToken.redact(message),
+                    SessionToken.redact(source), line);
         }
     };
 
     static final String UNKNOWN_OWNER = "unknown";
+    static final int MAX_LINES_PER_SECOND = 200;
+    static final int MAX_MESSAGE = 4_000;
+    private static final int MAX_SOURCE = 500;
+    private static final long WINDOW_NANOS = 1_000_000_000L;
 
-    private record Route(String owner, Sink sink)
+    /** One WebView's route, with its rate-limit window. FX thread only. */
+    private static final class Route
     {
+        final String owner;
+        final String panel;
+        final Sink sink;
+        long windowStart = Long.MIN_VALUE;
+        int inWindow;
+        long dropped;
+
+        Route(String owner, String panel, Sink sink)
+        {
+            this.owner = owner;
+            this.panel = panel;
+            this.sink = sink;
+        }
     }
 
     private static final ConsoleRouter INSTANCE = new ConsoleRouter(LOG);
@@ -53,11 +81,20 @@ final class ConsoleRouter
 
     private final Map<Object, Route> routes = new WeakHashMap<>();
     private final Map<String, AtomicLong> counts = new ConcurrentHashMap<>();
-    private final Sink fallback;
+    private final Map<String, AtomicLong> panelCounts = new ConcurrentHashMap<>();
+    private final AtomicLong droppedTotal = new AtomicLong();
+    private final Route unknown;
+    private final LongSupplier clock;
 
     ConsoleRouter(Sink fallback)
     {
-        this.fallback = fallback;
+        this(fallback, System::nanoTime);
+    }
+
+    ConsoleRouter(Sink fallback, LongSupplier nanoClock)
+    {
+        this.unknown = new Route(UNKNOWN_OWNER, UNKNOWN_OWNER, fallback);
+        this.clock = nanoClock;
     }
 
     static ConsoleRouter instance()
@@ -76,10 +113,10 @@ final class ConsoleRouter
         ReactiveRuntime.log.info("[takx-reactive] WebView console routing installed");
     }
 
-    /** Routes the console of {@code view} to {@code sink}, tagged with {@code owner}. */
-    void register(Object view, String owner, Sink sink)
+    /** Routes the console of {@code view} to {@code sink}, tagged with {@code owner} and {@code panel}. */
+    void register(Object view, String owner, String panel, Sink sink)
     {
-        routes.put(view, new Route(owner, sink));
+        routes.put(view, new Route(owner, panel, sink));
     }
 
     void unregister(Object view)
@@ -90,16 +127,100 @@ final class ConsoleRouter
     /** Delivers one message to the view's owner; unregistered views go to the fallback as {@code unknown}. */
     void route(Object view, String message, String source, int line)
     {
-        final Route r = routes.get(view);
-        final String owner = r == null ? UNKNOWN_OWNER : r.owner();
-        counts.computeIfAbsent(owner, k -> new AtomicLong()).incrementAndGet();
-        (r == null ? fallback : r.sink()).accept(owner, message, source, line);
+        final Route r = routes.getOrDefault(view, unknown);
+        final long now = clock.getAsLong();
+        if (r.windowStart == Long.MIN_VALUE || now - r.windowStart >= WINDOW_NANOS)
+        {
+            if (r.dropped > 0)
+            {
+                deliver(r, "[takx-reactive] " + r.dropped + " console line(s) dropped: over "
+                        + MAX_LINES_PER_SECOND + " a second", "", 0);
+            }
+            r.windowStart = now;
+            r.inWindow = 0;
+            r.dropped = 0;
+        }
+        if (++r.inWindow > MAX_LINES_PER_SECOND)
+        {
+            r.dropped++;
+            droppedTotal.incrementAndGet();
+            return;
+        }
+        deliver(r, escape(trimLineEnd(message), MAX_MESSAGE), escape(source, MAX_SOURCE), line);
     }
 
-    /** Console lines routed to {@code owner} so far. Any thread. */
+    private void deliver(Route r, String message, String source, int line)
+    {
+        counts.computeIfAbsent(r.owner, k -> new AtomicLong()).incrementAndGet();
+        panelCounts.computeIfAbsent(r.owner + "/" + r.panel, k -> new AtomicLong()).incrementAndGet();
+        try
+        {
+            r.sink.accept(r.owner, r.panel, message, source, line);
+        } catch (RuntimeException e)
+        {
+            ReactiveRuntime.log.warn("[takx-reactive] console sink for {}/{} failed", r.owner, r.panel, e);
+        }
+    }
+
+    /** WebKit ends some messages (CSP warnings) with a line break; drop trailing ones rather than escape them. */
+    private static String trimLineEnd(String s)
+    {
+        if (s == null) return null;
+        int end = s.length();
+        while (end > 0 && (s.charAt(end - 1) == '\n' || s.charAt(end - 1) == '\r')) end--;
+        return s.substring(0, end);
+    }
+
+    /**
+     * Escapes line breaks and other control characters (as {@code \n}, {@code \r}, {@code \t} or
+     * {@code \}{@code uXXXX}) and cuts the text at {@code max} characters, so one console message is one log line.
+     */
+    static String escape(String s, int max)
+    {
+        if (s == null) return "";
+        final int n = Math.min(s.length(), max);
+        final StringBuilder b = new StringBuilder(n + 16);
+        for (int i = 0; i < n; i++)
+        {
+            final char c = s.charAt(i);
+            switch (c)
+            {
+                case '\n' -> b.append("\\n");
+                case '\r' -> b.append("\\r");
+                case '\t' -> b.append("\\t");
+                default ->
+                {
+                    if (c < 0x20 || c == 0x7f || (c >= 0x80 && c < 0xa0) || c == ' ' || c == ' ')
+                    {
+                        b.append(String.format("\\u%04x", (int) c));
+                    } else
+                    {
+                        b.append(c);
+                    }
+                }
+            }
+        }
+        if (s.length() > max) b.append("... (").append(s.length() - max).append(" more characters)");
+        return b.toString();
+    }
+
+    /** Console lines routed to {@code owner} so far (all of its panels). Any thread. */
     long count(String owner)
     {
         final AtomicLong n = counts.get(owner);
         return n == null ? 0 : n.get();
+    }
+
+    /** Console lines routed to one panel's tag ({@code owner/panel}) so far. Any thread. */
+    long countForPanel(String owner, String panel)
+    {
+        final AtomicLong n = panelCounts.get(owner + "/" + panel);
+        return n == null ? 0 : n.get();
+    }
+
+    /** Console lines dropped by the rate limit so far, all panels. Any thread. */
+    long dropped()
+    {
+        return droppedTotal.get();
     }
 }
