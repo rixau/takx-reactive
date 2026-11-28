@@ -1,5 +1,6 @@
-// The shared TAKX plugin that owns OpenJFX (#6 fills it in). JavaFX can only
-// load once per JVM, so app plugins use this runtime instead of bundling it.
+// The shared TAKX plugin that owns OpenJFX. JavaFX can only load once per JVM,
+// so app plugins use this runtime (via @PluginDependency) instead of bundling it.
+// See docs/decisions/6-runtime-library-plugin.md.
 version = rootProject.repoVersion
 
 configurations {
@@ -8,11 +9,54 @@ configurations {
     // so each module is listed with its classifier instead.
     openjfx { transitive = false }
     compileOnly.extendsFrom openjfx
+    // The tests run real JavaFX (a WebView loading from the asset server).
+    testImplementation.extendsFrom openjfx
 }
 
 dependencies {
     rootProject.openjfxModules.each { m ->
         openjfx "org.openjfx:javafx-${m}:${rootProject.openjfxVersion}:linux"
+    }
+
+    testImplementation platform('org.junit:junit-bom:5.11.4')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    testImplementation 'org.slf4j:slf4j-api:2.0.17'
+    testRuntimeOnly 'org.slf4j:slf4j-simple:2.0.17'
+}
+
+// version.txt as a compile-time constant (the runtime logs and reports it).
+def genDir = layout.buildDirectory.dir('generated/sources/buildinfo/java')
+def generateBuildInfo = tasks.register('generateBuildInfo') {
+    def v = project.version.toString()
+    inputs.property('version', v)
+    outputs.dir(genDir)
+    doLast {
+        def f = genDir.get().file('dev/atakreactive/takx/runtime/RuntimeBuildInfo.java').asFile
+        f.parentFile.mkdirs()
+        f.text = """package dev.atakreactive.takx.runtime;
+
+/** Generated from version.txt by runtime/build.gradle. */
+final class RuntimeBuildInfo
+{
+    static final String VERSION = "${v}";
+
+    private RuntimeBuildInfo()
+    {
+    }
+}
+"""
+    }
+}
+sourceSets.main.java.srcDir(generateBuildInfo)
+
+test {
+    useJUnitPlatform()
+    // JavaFX needs a display: CI runs this under xvfb-run (docs/decisions/6-ci-xvfb-runtime-tests.md).
+    testLogging {
+        events 'passed', 'skipped', 'failed'
+        exceptionFormat 'full'
+        showStandardStreams = false
     }
 }
 

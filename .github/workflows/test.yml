@@ -106,8 +106,12 @@ jobs:
         run: ./scripts/download-takx-jar.sh
         env:
           GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
-      - name: Build the runtime plugin jar
-        run: ./gradlew :runtime:build
+      # The runtime's tests run real JavaFX (WebViews loading from the asset server, and the EDT -> FX
+      # threading test), so they need an X server (docs/decisions/6-ci-xvfb-runtime-tests.md).
+      - name: Install xvfb
+        run: command -v xvfb-run || (sudo apt-get update && sudo apt-get install -y xvfb)
+      - name: Build and test the runtime plugin jar
+        run: xvfb-run -a ./gradlew :runtime:build
       - name: Runtime jar bundles OpenJFX
         run: |
           JAR=$(ls runtime/build/libs/plugin.takx-reactive-runtime-*.jar)
@@ -115,6 +119,11 @@ jobs:
             unzip -l "$JAR" | grep -q "lib/javafx-$m-21.0.5-linux.jar" \
               || { echo "::error::$JAR is missing javafx-$m"; exit 1; }
           done
+      - name: Runtime jar declares jdk.jsobject
+        run: |
+          JAR=$(ls runtime/build/libs/plugin.takx-reactive-runtime-*.jar)
+          unzip -p "$JAR" dev/atakreactive/takx/runtime/ReactiveRuntime.class | grep -aq 'jdk.jsobject' \
+            || { echo "::error::ReactiveRuntime has no @LibraryDependency(\"jdk.jsobject\")"; exit 1; }
 
   # Builds the example TAKX plugin jar, web bundle included, so a break in the
   # example shows up on the PR that caused it. atak-reactive went months with

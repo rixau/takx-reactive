@@ -7,7 +7,7 @@ React UIs for TAKX plugins: a Java bridge, a shared JavaFX runtime plugin, a Typ
 | Path | What | Built with |
 |---|---|---|
 | `lib/` | Bridge jar (`takx-bridge`) | Gradle |
-| `runtime/` | Shared TAKX plugin that owns OpenJFX 21 (bundled under `lib/` in its jar) | Gradle |
+| `runtime/` | Shared TAKX plugin that owns OpenJFX 21 (bundled under `lib/` in its jar): `ReactivePanel`, the loopback asset server, bridge injection, console routing | Gradle |
 | `example/` | Example TAKX plugin; its jar carries the `example/web` bundle under `web/` | Gradle (runs the web build) |
 | `example/web/` | Example's React app (Vite) | npm |
 | `sdk/` | `@takx-reactive/sdk` | npm (tsup, vitest) |
@@ -42,8 +42,29 @@ Then:
 (cd example/web && npm ci && npm run build)
 ```
 
+`./gradlew :runtime:build` runs the runtime's tests, which start real JavaFX and need a display (`$DISPLAY`, or `xvfb-run -a ./gradlew :runtime:build`).
+
 Jars land in `lib/build/libs/`, `runtime/build/libs/` and `example/build/libs/`. The TAKX jars are compile-only and never bundled; the build fails if one ends up in a jar.
+
+## Using the runtime from an app plugin
+
+The runtime (`plugin.takx-reactive-runtime-<version>.jar`) is installed once in TAKX's `plugins/`, next to the app plugins that use it. An app plugin bundles no JavaFX; it depends on the runtime and creates a `ReactivePanel` on the EDT (see `example/`):
+
+```java
+@AppPlugin(...)
+@PluginDependency("plugin.takx-reactive-runtime")
+public class MyPlugin extends AAppPlugin {
+    // start(), on the EDT: serves this plugin's web/ folder on http://127.0.0.1:<port>/
+    panel = ReactivePanel.builder("my-plugin", MyPlugin.class).bridge(myBridge).build();
+    ReactiveDocking.dock(uiSpaceManager, panel, "My Plugin", iconUrl);   // pinned, on the right
+    // stop(), on the EDT
+    uiSpaceManager.removeComponent(panel);
+    panel.dispose();
+}
+```
+
+In Gradle: `compileOnly project(':runtime')` (or the published runtime jar). The page gets `window._takx` after every load, followed by a `takxready` event. A large bundle can run after that event, so pages should also check for `window._takx` at startup.
 
 ## CI
 
-`.github/workflows/test.yml` runs on every pull request and on pushes to `main` and `release/0.1.0`. The SDK, CLI and example web jobs need nothing private. `lib-compile`, `runtime-compile` and `example-build` download the TAKX jars with the `CI_SDK_TOKEN` secret, so they skip on fork PRs; `jar-jobs-deferred` reports the skip there.
+`.github/workflows/test.yml` runs on every pull request and on pushes to `main` and `release/0.1.0`. The SDK, CLI and example web jobs need nothing private. `runtime-compile` runs the runtime's JavaFX tests under `xvfb-run`. `lib-compile`, `runtime-compile` and `example-build` download the TAKX jars with the `CI_SDK_TOKEN` secret, so they skip on fork PRs; `jar-jobs-deferred` reports the skip there.

@@ -1,21 +1,113 @@
 package dev.atakreactive.takx.runtime;
 
-import gov.takx.api.ui.IUISpaceManager;
+import gov.takx.api.plugin.annotations.LibraryDependency;
 import javafx.application.Platform;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Placeholder for the shared JavaFX runtime (#6). It references both a JavaFX
- * and a TAKX API type so that the build proves both are on the classpath.
+ * The shared JavaFX runtime: one per TAKX process, owned by this plugin jar
+ * ({@code plugin.takx-reactive-runtime}). App plugins reach it with
+ * {@code @PluginDependency("plugin.takx-reactive-runtime")} and never bundle JavaFX themselves.
+ * <p>
+ * The runtime is a library plugin: it has no {@code @AppPlugin} and nothing to start. It initialises itself once,
+ * the first time an app plugin creates a {@link ReactivePanel} (see docs/decisions/6-runtime-library-plugin.md).
+ * <p>
+ * {@code jdk.jsobject} ({@code netscape.javascript.JSObject}) isn't in the {@code jdk} boot module TAKX gives
+ * plugins, so it is declared here; TAKX's dependency generator adds it to this plugin's module and to the private
+ * module holding the bundled OpenJFX jars (spike FINDINGS, gotcha 1).
  */
+@LibraryDependency("jdk.jsobject")
 public final class ReactiveRuntime
 {
-    /** JavaFX entry point the runtime will own. */
-    public static final Class<?> FX_PLATFORM = Platform.class;
+    static final Logger log = LoggerFactory.getLogger("takx-reactive-runtime");
 
-    /** The TAKX service panels are docked through. */
-    public static final Class<?> UI_SPACE_MANAGER = IUISpaceManager.class;
+    /** JavaFX's WebKit HTTP loader switch (FINDINGS gotcha 2). JVM-wide, read once by NetworkContext. */
+    static final String HTTP2_LOADER_PROPERTY = "com.sun.webkit.useHTTP2Loader";
+
+    private static final Object lock = new Object();
+    private static final AtomicInteger initCount = new AtomicInteger();
+    private static final AtomicInteger jfxPanelCount = new AtomicInteger();
+    private static final AtomicLong firstJfxPanelMillis = new AtomicLong(-1);
+    private static final AtomicLong lastJfxPanelMillis = new AtomicLong(-1);
+    private static volatile boolean initialized;
 
     private ReactiveRuntime()
+    {
+    }
+
+    /** This runtime's version, from version.txt. */
+    public static String version()
+    {
+        return RuntimeBuildInfo.VERSION;
+    }
+
+    /**
+     * Sets the process-wide JavaFX state, once. Must run before the first JFXPanel exists and before any WebView
+     * loads; {@link ReactivePanel} calls it first thing. Any thread; never waits on the JavaFX thread.
+     */
+    static void ensureInitialized()
+    {
+        if (initialized) return;
+        synchronized (lock)
+        {
+            if (initialized) return;
+            // Without this, removing the last JFXPanel (an app plugin's stop()) ends the FX runtime for the rest of
+            // the JVM, and it can't be started again (gotcha 7). Nothing in the runtime ever calls Platform.exit().
+            Platform.setImplicitExit(false);
+            // JavaFX 18+ loads http through java.net.http.HttpClient, which sends an h2c Upgrade on plain http; a
+            // server with an 'upgrade' listener (Vite's HMR) never answers it and the page hangs. The flag is a
+            // static final read once per JVM, so only the runtime sets it, here, before any WebView exists. It
+            // affects every JavaFX WebView in TAKX (docs/decisions/6-http2-loader-flag.md).
+            final String previous = System.setProperty(HTTP2_LOADER_PROPERTY, "false");
+            if (previous != null && !"false".equals(previous))
+            {
+                log.warn("[takx-reactive] {}={} was set; the runtime overrides it to false", HTTP2_LOADER_PROPERTY,
+                        previous);
+            }
+            initialized = true;
+            final int n = initCount.incrementAndGet();
+            log.info("[takx-reactive] runtime {} initialised (init #{}, implicitExit={}, {}={}, java {}, thread {})",
+                    version(), n, Platform.isImplicitExit(), HTTP2_LOADER_PROPERTY,
+                    System.getProperty(HTTP2_LOADER_PROPERTY), System.getProperty("java.version"),
+                    Thread.currentThread().getName());
+        }
+    }
+
+    /** Called by ReactivePanel after creating its JFXPanel. The first one starts the FX toolkit. */
+    static void jfxPanelCreated(long millis)
+    {
+        final int n = jfxPanelCount.incrementAndGet();
+        firstJfxPanelMillis.compareAndSet(-1, millis);
+        lastJfxPanelMillis.set(millis);
+        log.info("[takx-reactive] JFXPanel #{} created in {} ms{}", n, millis,
+                n == 1 ? " (JavaFX toolkit started)" : " (JavaFX toolkit already running)");
+    }
+
+    /** A snapshot of the runtime's state, for checks and diagnostics. Any thread. */
+    public static Diagnostics diagnostics()
+    {
+        return new Diagnostics(version(), initCount.get(), Platform.isImplicitExit(),
+                System.getProperty(HTTP2_LOADER_PROPERTY), jfxPanelCount.get(), firstJfxPanelMillis.get(),
+                lastJfxPanelMillis.get());
+    }
+
+    /**
+     * Runtime state snapshot.
+     *
+     * @param version            runtime version
+     * @param initCount          how often the runtime initialised (1 once any panel exists)
+     * @param implicitExit       JavaFX's implicit-exit flag (must be false)
+     * @param http2LoaderFlag    value of {@code com.sun.webkit.useHTTP2Loader}
+     * @param jfxPanels          JFXPanels created so far in this JVM
+     * @param firstJfxPanelMillis time the first JFXPanel took (it starts the FX toolkit), -1 if none yet
+     * @param lastJfxPanelMillis time the latest JFXPanel took, -1 if none yet
+     */
+    public record Diagnostics(String version, int initCount, boolean implicitExit, String http2LoaderFlag,
+                              int jfxPanels, long firstJfxPanelMillis, long lastJfxPanelMillis)
     {
     }
 }
