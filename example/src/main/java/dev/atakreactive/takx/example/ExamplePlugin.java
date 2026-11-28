@@ -22,7 +22,7 @@ import java.net.URL;
 /**
  * Example app plugin: docks a {@link ReactivePanel} showing the bundled {@code web/} page. It has no JavaFX of its
  * own; the shared runtime plugin ({@code plugin.takx-reactive-runtime}) provides the panel, the WebView and the
- * asset server. #11 turns the page into the connected Home page.
+ * asset server. The page is the Home page: connection state and every version (#11).
  */
 @AppPlugin(
         spec = @PluginSpecification(
@@ -51,6 +51,7 @@ public class ExamplePlugin extends AAppPlugin
     /** The panel currently docked (or null) and its bridge, for the headless checks. */
     static volatile ReactivePanel currentPanel;
     static volatile ExampleBridge currentBridge;
+    static volatile ExampleChecksBridge currentChecks;
 
     private final IUISpaceManager uiSpaceManager;
     private final IProgramEnvironment programEnvironment;
@@ -75,15 +76,19 @@ public class ExamplePlugin extends AAppPlugin
     private void showPanel()
     {
         if (panel != null) return;
-        final ExampleBridge bridge = new ExampleBridge(programEnvironment);
-        // A custom bridge too (#10), so the stop/start cycles show if destroyed panels keep theirs.
+        final ExampleBridge bridge = new ExampleBridge(programEnvironment, HeadlessChecks.mainBridgeVersionOverride());
+        final ExampleChecksBridge checksBridge = new ExampleChecksBridge();
+        // Custom bridges (#10): the page check channel, and one so the stop/start cycles show if destroyed panels
+        // keep theirs.
         panel = ReactivePanel.builder(OWNER, ExamplePlugin.class).bridge(bridge)
+                .addBridge(ExampleChecksBridge.NAME, checksBridge)
                 .addBridge(MAIN_CUSTOM_BRIDGE, new ExampleCustomBridge(MAIN_CUSTOM_BRIDGE)).build();
         final URL icon = ExamplePlugin.class.getClassLoader().getResource("icons/example.png");
         // Where the panel goes when it is popped out (also what IUISpaceManager.showExternalizedComponent needs).
         ReactiveDocking.dock(uiSpaceManager, ReactiveDocking.descriptor(panel, TITLE, icon)
                 .setExternalizedRect(new Rectangle(120, 120, 480, 720)).build(), panel);
         currentBridge = bridge;
+        currentChecks = checksBridge;
         currentPanel = panel;
     }
 
@@ -104,6 +109,7 @@ public class ExamplePlugin extends AAppPlugin
         panel = null;
         currentPanel = null;
         currentBridge = null;
+        currentChecks = null;
     }
 
     @Override

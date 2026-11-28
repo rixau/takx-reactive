@@ -196,6 +196,18 @@ jobs:
           echo "$JAR: $OUT"
           echo "$OUT" | grep -qx "bridge=${EXPECTED}" \
             || { echo "::error::the bridge in $JAR reports the wrong version, expected ${EXPECTED}"; exit 1; }
+      # example/version.txt is the example plugin's own version: the jar's name, its manifest and the
+      # @AppPlugin spec version (ExampleBuildInfo.VERSION) all carry it.
+      - name: Example jar carries example/version.txt
+        run: |
+          EXPECTED=$(tr -d '[:space:]' < example/version.txt)
+          JAR=example/build/libs/plugin.takx-reactive-example-${EXPECTED}.jar
+          [ -f "$JAR" ] || { echo "::error::no $JAR (example/version.txt is ${EXPECTED})"; ls example/build/libs; exit 1; }
+          GOT=$(unzip -p "$JAR" META-INF/MANIFEST.MF | tr -d '\r' | sed -n 's/^Implementation-Version: //p')
+          echo "$JAR: Implementation-Version ${GOT}"
+          [ "$GOT" = "$EXPECTED" ] || { echo "::error::$JAR manifest says ${GOT}, example/version.txt is ${EXPECTED}"; exit 1; }
+          javap -constants -cp "$JAR" dev.atakreactive.takx.example.ExampleBuildInfo | grep -F "String VERSION = \"${EXPECTED}\"" \
+            || { echo "::error::ExampleBuildInfo.VERSION in $JAR is not ${EXPECTED}"; exit 1; }
 
   # Stand-in for the jar jobs on fork PRs, so a skipped compile is visible on
   # the checks page rather than reading as "nothing to check". Warns when Java

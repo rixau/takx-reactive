@@ -1,18 +1,11 @@
-// Probe of the runtime's page contract and the SDK core (#6, #9) until #11 builds the Home page:
+// Probe of the runtime's page contract and the SDK core (#6, #9), for the headless checks (the Home page is what
+// people see; checks/ holds the page-side checks):
 // - window._takx is injected after every page load, then a `takxready` event is dispatched;
 // - the SDK's on() subscribes through window._takx (replayed on takxready if the bridge wasn't there yet), and
 //   Java -> JS events arrive through window.__atakBridge.emit.
 // The example plugin's headless checks read what this reports back through its own bridge methods.
 import { getVersionInfo, isNative, on } from '@takx-reactive/sdk';
-
-interface ExampleBridge {
-  pageReady(json: string): void;
-  eventReceived(event: string, data: string): void;
-}
-
-function bridge(): ExampleBridge | undefined {
-  return window._takx as unknown as ExampleBridge | undefined;
-}
+import { exampleBridge as bridge } from './exampleBridge';
 
 function storageWorks(): boolean {
   try {
@@ -144,8 +137,10 @@ on<{ how: string; url: string }>('attempt', ({ how, url }) => attempts[how]?.(ur
 
 // JavaFX can report the page loaded (and the runtime inject the bridge and dispatch `takxready`) before a
 // large module bundle has run, so check for an existing bridge at startup as well as listening for the event.
-function onReady(how: string) {
+function onReady(how: 'takxready' | 'already injected') {
   const info = {
+    how,
+    takxreadyCount: window.__exampleTakxreadyCount ?? null,
     href: location.href,
     secureContext: window.isSecureContext === true,
     randomUUID: typeof crypto?.randomUUID === 'function',
