@@ -29,6 +29,10 @@ A session:
 5. Waits until `takx.log` shows `--ready-pattern` (default `Loaded core services`; app plugins start right after it), runs `--cmd`, then waits for every `--expect`ed results file.
 6. Stops TAKX, collects logs, resets `plugins/` to the baseline, deletes the throw-away ProjectData (`--keep-data` keeps it), and restarts the owner's TAKX if one was running when the session started (`--restore auto|always|never`). If another session is already waiting for the lock, the restart is left to the last waiting session, so TAKX isn't restarted only to be stopped again.
 
+The "owner's TAKX must be restarted" fact is kept on disk, not only in the script's memory: `/tmp/takx-reactive.state/owner-pending` is created before a session stops a TAKX it didn't start, and removed only after the owner's TAKX has been restarted. Every later session (and `--hold`) honours it, so a session that is SIGKILLed, or a waiting session that dies, can't leave the owner without TAKX for good. A waiter that times out or is interrupted also restarts it itself if the lock happens to be free by then. `--restore never` leaves the marker for a later session.
+
+A session needs at least one `--expect` (only a `--cmd`-only session with no `--app` may omit it), and `--out` must be a new or empty directory; `results/` is emptied before TAKX starts. Both rules stop an old or missing results file from turning into a pass.
+
 Every session is capped at 10 minutes (`--cap`, env `TAKX_SESSION_CAP`), from taking the lock to the start of cleanup. On the cap, on any error, on Ctrl-C/SIGTERM/SIGHUP (trap) and on normal exit, step 6 runs. If the script itself is killed with SIGKILL, the kernel drops the lock (TAKX and the test command are started with the lock fd closed, so they can't keep it), and the next session stops the leftover TAKX and removes the leftover jars (it recognises them from `/tmp/takx-reactive.state/installed`).
 
 ### Output directory
@@ -55,13 +59,13 @@ takx-session: PASS (exit 0) checks pass=3 fail=0 skip=0 missing=0 baseline=resto
 
 | Code | Meaning |
 |---|---|
-| 0 | All checks passed (and `--cmd`, if given, exited 0). |
+| 0 | Every expected results file is valid, at least one check passed, none failed (and `--cmd`, if given, exited 0). |
 | 1 | A check reported `fail`, or `--cmd` exited non-zero. |
-| 2 | Results missing, invalid, or the session cap was hit. |
+| 2 | Results missing or invalid, no check passed (for example all `skip`), or the session cap was hit. |
 | 3 | TAKX failed to start (no JVM, it exited, no `--ready-pattern` within 180 s, or no `$DISPLAY`). |
 | 4 | Timed out waiting for the lock. TAKX was not touched. |
 | 5 | The TAKX install isn't in a state the script can reset (stock jar missing or changed, can't write). |
-| 64 | Usage error. |
+| 64 | Usage error, including a missing `--expect` or a non-empty `--out`. |
 | 130 | Interrupted (Ctrl-C, SIGTERM, SIGHUP); cleanup still ran. |
 
 A failing check wins over missing results: if one plugin reports `fail` and another never reports, the exit is 1.
@@ -106,9 +110,9 @@ How a plugin reports checks when a session runs it. The JSON is the result; scre
 }
 ```
 
-`status` is `pass`, `fail` or `skip`; any other value counts as `fail`. A file that isn't this shape, or has no checks, counts as invalid (exit 2).
+`status` is `pass`, `fail` or `skip`; any other value counts as `fail`. The file must hold exactly one JSON object with a `checks` array of at least one check; anything else (including two JSON documents in one file) is invalid (exit 2).
 
-**Verdict.** The session waits until every expected file exists, or the cap is hit. It fails if any check is `fail` (exit 1), or if an expected file is missing or invalid (exit 2).
+**Verdict.** The session waits until every expected file exists, or the cap is hit. It fails if any check is `fail` (exit 1), or if an expected file is missing or invalid, or no check at all passed (exit 2).
 
 ## Probe plugin
 
@@ -118,4 +122,4 @@ How a plugin reports checks when a session runs it. The JSON is the result; scre
 - `fail`: the same plus `deliberate-failure`.
 - `hang`: writes nothing, to test the cap.
 
-`probe/selftest.sh` runs the scenarios against the real TAKX through `takx-session.sh`: pass, fail, cap, two concurrent sessions, lock timeout, SIGKILL mid-session, Ctrl-C mid-session, and `--hold`.
+`probe/selftest.sh` runs the scenarios against the real TAKX through `takx-session.sh`: pass, fail, cap, two concurrent sessions, lock timeout, SIGKILL mid-session, Ctrl-C mid-session, a reused `--out`, a missing `--expect`, skip-only results, two JSON documents in one file, SIGKILL of a session that stopped the owner's TAKX, and `--hold`.

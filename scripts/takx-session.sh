@@ -122,47 +122,19 @@ done
 if [ "$HOLD" = 1 ] && { [ ${#JARS[@]} -gt 0 ] || [ ${#APPS[@]} -gt 0 ] || [ -n "$CMD" ] || [ ${#EXPECTS[@]} -gt 0 ]; }; then
   usage_error "--hold runs the baseline only; it takes no --jar/--app/--cmd/--expect"
 fi
+if [ "$HOLD" = 0 ] && [ ${#EXPECTS[@]} -eq 0 ] && { [ -z "$CMD" ] || [ ${#APPS[@]} -gt 0 ]; }; then
+  usage_error "a session needs --expect (a session with only --cmd and no --app may omit it)"
+fi
+if [ -n "$OUT" ] && [ -e "$OUT" ] && [ -n "$(ls -A "$OUT" 2>/dev/null)" ]; then
+  usage_error "--out '$OUT' is not empty; old results there would count. Use a new directory."
+fi
 [ -x "$TAKX_HOME/TAKX" ] || { echo "takx-session: no TAKX launcher at $TAKX_HOME/TAKX" >&2; exit "$EXIT_ENV"; }
 [ -f "$BASELINE" ] || { echo "takx-session: baseline manifest $BASELINE missing" >&2; exit "$EXIT_ENV"; }
-
-# ----------------------------------------------------------------------------------------------- lock
-
-mkdir -p "$STATE_DIR"
-exec 9>>"$LOCK_FILE"
-if ! flock -n 9; then
-  echo "takx-session: waiting up to ${LOCK_WAIT}s for $LOCK_FILE, held by: $(cat "$STATE_DIR/holder" 2>/dev/null || echo unknown)" >&2
-  # Waiters register so the holder can skip restarting the owner's TAKX only to have it stopped again.
-  touch "$STATE_DIR/waiting.$$"
-  trap 'rm -f "$STATE_DIR/waiting.$$"; exit "$EXIT_INTERRUPTED"' INT TERM HUP
-  if ! flock -w "$LOCK_WAIT" 9; then
-    rm -f "$STATE_DIR/waiting.$$"
-    echo "takx-session: LOCK TIMEOUT after ${LOCK_WAIT}s waiting for $LOCK_FILE (held by: $(cat "$STATE_DIR/holder" 2>/dev/null || echo unknown)). TAKX was not touched." >&2
-    exit "$EXIT_LOCK"
-  fi
-  rm -f "$STATE_DIR/waiting.$$"
-  trap - INT TERM HUP
-fi
-# From here on we hold the lock until this process exits. Every child we start gets fd 9 closed, so
-# neither TAKX nor the test command can keep the lock alive after we die.
-
-START_TS=$(now)
-DEADLINE=$((START_TS + CAP))
-[ -n "$OUT" ] || OUT=$SESSION_ROOT/$(date -u +%Y%m%dT%H%M%SZ)-$$
-mkdir -p "$OUT" || { echo "takx-session: cannot create $OUT" >&2; exit "$EXIT_ENV"; }
-OUT=$(cd "$OUT" && pwd)
-SESSION_LOG=$OUT/session.log
-RESULTS_DIR=$OUT/results
-DATA_DIR=$OUT/takx-data
-MODE=session; [ "$HOLD" = 1 ] && MODE=hold
-printf 'pid=%s mode=%s since=%s out=%s\n' "$$" "$MODE" "$(date -u +%FT%TZ)" "$OUT" >"$STATE_DIR/holder"
-log "lock acquired ($LOCK_FILE), mode=$MODE, out=$OUT, cap=$( [ "$HOLD" = 1 ] && echo none || echo "${CAP}s")"
 
 # --------------------------------------------------------------------------------------------- TAKX
 
 TAKX_PID=""           # the TAKX this script started (session or owner)
 OWNER_WAS_RUNNING=0   # a TAKX that was not a leftover session one was running when we started
-# A previous session that skipped restarting the owner's TAKX (because we were waiting) left this marker.
-[ -f "$STATE_DIR/owner-pending" ] && OWNER_WAS_RUNNING=1
 CMD_PID=""
 CAP_HIT=0
 INTERRUPTED=0
@@ -201,6 +173,7 @@ stop_takx() {
       log "stopping a leftover TAKX from an earlier, crashed session (pid $pid)"
     else
       OWNER_WAS_RUNNING=1
+      touch "$STATE_DIR/owner-pending"
       warn "stopping a TAKX this session did not start (pid $pid, up $(ps -o etime= -p "$pid" | tr -d ' ')). It may be the owner's session."
     fi
     kill -TERM "$pid" 2>/dev/null
@@ -358,6 +331,7 @@ xml_escape() { local s=$1; s=${s//&/&amp;}; s=${s//</&lt;}; s=${s//>/&gt;}; s=${
 # apps/configuration, which TAKX merges over rx/program and CoreAppManager reads at startup.
 seed_data() {
   local pd=$DATA_DIR/ProjectData a
+  rm -rf "$RESULTS_DIR"
   mkdir -p "$pd" "$RESULTS_DIR" || return 1
   cp "$TAKX_HOME/conf/DefaultProgramProperties.xml" "$pd/LocalProgramProperties.xml" || return 1
   {
@@ -457,7 +431,8 @@ evaluate_results() {
   for f in "$RESULTS_DIR"/*.json; do
     [ -e "$f" ] || continue
     id=$(basename "$f" .json)
-    if ! counts=$(jq -r '[.checks[] | .status] | "\(map(select(. == "pass")) | length) \(map(select(. == "fail")) | length) \(map(select(. == "skip")) | length) \(map(select(. != "pass" and . != "fail" and . != "skip")) | length)"' "$f" 2>/dev/null); then
+    if ! jq -se 'length == 1 and (.[0] | type == "object") and (.[0].checks | type == "array")' "$f" >/dev/null 2>&1 ||
+      ! counts=$(jq -r '[.checks[] | .status] | "\(map(select(. == "pass")) | length) \(map(select(. == "fail")) | length) \(map(select(. == "skip")) | length) \(map(select(. != "pass" and . != "fail" and . != "skip")) | length)"' "$f" 2>/dev/null); then
       RES_INVALID=$((RES_INVALID + 1)); log "results invalid (not the results JSON shape): $f"; continue
     fi
     read -r p fl s bad <<<"$counts"
@@ -522,7 +497,6 @@ cleanup() {
   [ "$INTERRUPTED" = 1 ] || FINAL_RC=$rc
   if [ "$MODE" = hold ]; then
     log "hold ended; TAKX left running for the owner, lock released"
-    rm -f "$STATE_DIR/owner-pending"
     BASELINE_OK=1
     rm -f "$STATE_DIR/holder"
     summary
@@ -546,19 +520,65 @@ cleanup() {
     TAKX_PID=""
     local waiters
     waiters=$(live_waiters)
+    touch "$STATE_DIR/owner-pending"
     if [ "$waiters" -gt 0 ]; then
-      touch "$STATE_DIR/owner-pending"
       log "$waiters session(s) waiting for the lock; leaving the owner's TAKX for the last one to restart"
     else
-      rm -f "$STATE_DIR/owner-pending"
       log "restarting the owner's TAKX (baseline plugins, owner's ProjectData)"
-      launch_takx owner || warn "could not restart the owner's TAKX"
+      if launch_takx owner; then rm -f "$STATE_DIR/owner-pending"; else warn "could not restart the owner's TAKX; a later session will"; fi
     fi
   fi
   rm -f "$STATE_DIR/holder"
   summary
   exit "$FINAL_RC"
 }
+
+# ----------------------------------------------------------------------------------------------- lock
+
+# A waiter that gives up (timeout, Ctrl-C) may be the one an earlier session left the owner's TAKX restart
+# to. If the lock happens to be free by now, it does that restart itself before leaving.
+waiter_give_up() {
+  rm -f "$STATE_DIR/waiting.$$"
+  [ -f "$STATE_DIR/owner-pending" ] || return 0
+  flock -n 9 || return 0
+  if [ -z "$(takx_pids)" ]; then
+    log "restarting the owner's TAKX, left pending by an earlier session"
+    launch_takx owner && rm -f "$STATE_DIR/owner-pending"
+  fi
+}
+
+mkdir -p "$STATE_DIR"
+exec 9>>"$LOCK_FILE"
+if ! flock -n 9; then
+  echo "takx-session: waiting up to ${LOCK_WAIT}s for $LOCK_FILE, held by: $(cat "$STATE_DIR/holder" 2>/dev/null || echo unknown)" >&2
+  # Waiters register so the holder can skip restarting the owner's TAKX only to have it stopped again.
+  touch "$STATE_DIR/waiting.$$"
+  trap 'waiter_give_up; exit "$EXIT_INTERRUPTED"' INT TERM HUP
+  if ! flock -w "$LOCK_WAIT" 9; then
+    waiter_give_up
+    echo "takx-session: LOCK TIMEOUT after ${LOCK_WAIT}s waiting for $LOCK_FILE (held by: $(cat "$STATE_DIR/holder" 2>/dev/null || echo unknown)). TAKX was not touched." >&2
+    exit "$EXIT_LOCK"
+  fi
+  rm -f "$STATE_DIR/waiting.$$"
+  trap - INT TERM HUP
+fi
+# From here on we hold the lock until this process exits. Every child we start gets fd 9 closed, so
+# neither TAKX nor the test command can keep the lock alive after we die.
+
+START_TS=$(now)
+DEADLINE=$((START_TS + CAP))
+[ -n "$OUT" ] || OUT=$SESSION_ROOT/$(date -u +%Y%m%dT%H%M%SZ)-$$
+mkdir -p "$OUT" || { echo "takx-session: cannot create $OUT" >&2; exit "$EXIT_ENV"; }
+OUT=$(cd "$OUT" && pwd)
+SESSION_LOG=$OUT/session.log
+RESULTS_DIR=$OUT/results
+DATA_DIR=$OUT/takx-data
+MODE=session; [ "$HOLD" = 1 ] && MODE=hold
+printf 'pid=%s mode=%s since=%s out=%s\n' "$$" "$MODE" "$(date -u +%FT%TZ)" "$OUT" >"$STATE_DIR/holder"
+# Set (by stop_takx) before a session stops a TAKX it didn't start, removed only once the owner's TAKX is
+# restarted, so a session that crashes or a waiter that dies can't leave the owner without TAKX.
+[ -f "$STATE_DIR/owner-pending" ] && OWNER_WAS_RUNNING=1
+log "lock acquired ($LOCK_FILE), mode=$MODE, out=$OUT, cap=$( [ "$HOLD" = 1 ] && echo none || echo "${CAP}s")"
 
 load_baseline
 [ ${#BASE_SHA[@]} -gt 0 ] || { log "baseline manifest $BASELINE lists no jars"; exit "$EXIT_ENV"; }
@@ -574,6 +594,7 @@ if [ "$MODE" = hold ]; then
   STAGE=stop; stop_takx || exit "$EXIT_ENV"
   STAGE=reset; reset_plugins || exit "$EXIT_ENV"
   STAGE=start; launch_takx owner || exit "$EXIT_START"
+  rm -f "$STATE_DIR/owner-pending"
   record_takx "$TAKX_PID" owner
   cat >&2 <<EOF
 
@@ -624,7 +645,9 @@ results_ok=1
 STAGE=evaluate
 evaluate_results
 if [ "$CHECK_FAIL" -gt 0 ]; then exit "$EXIT_FAIL"; fi
-if [ "$CAP_HIT" = 1 ] || [ "$results_ok" = 0 ] || [ "$RES_MISSING" -gt 0 ] || [ "$RES_INVALID" -gt 0 ]; then
+if [ "$CAP_HIT" = 1 ] || [ "$results_ok" = 0 ] || [ "$RES_MISSING" -gt 0 ] || [ "$RES_INVALID" -gt 0 ] ||
+  { [ ${#EXPECTS[@]} -gt 0 ] && [ "$CHECK_PASS" -eq 0 ]; }; then
+  [ "$CHECK_PASS" -eq 0 ] && log "no check passed; a session needs at least one passing check to pass"
   exit "$EXIT_NO_RESULTS"
 fi
 if [ -n "$CMD_RC" ] && [ "$CMD_RC" != 0 ]; then exit "$EXIT_FAIL"; fi

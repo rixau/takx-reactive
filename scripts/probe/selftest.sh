@@ -3,10 +3,11 @@
 # Self-test for scripts/takx-session.sh, driven by the probe plugin. Needs the real TAKX install and a
 # DISPLAY; takes ~5 minutes. Every TAKX start/stop goes through takx-session.sh (and so through the lock).
 # Usage: scripts/probe/selftest.sh [scenario...]   (default: all)
-# Scenarios: pass fail cap concurrent lock-timeout crash interrupt hold
+# Scenarios: pass fail cap concurrent lock-timeout crash interrupt stale-out no-expect skip-only two-docs
+#            crash-owner hold
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
-S=scripts/takx-session.sh
+S=${TAKX_SESSION_SCRIPT:-scripts/takx-session.sh}
 JAR=$(scripts/probe/build.sh | tail -n1)
 APP='dev.atakreactive.takx.probe/Session Probe'
 PROBE=(--jar "$JAR" --app "$APP" --expect takx-probe)
@@ -140,8 +141,65 @@ scenario_hold() {
   baseline_ok hold
 }
 
+owner_takx_running() {
+  pgrep -f -- "$PATTERN" | xargs -r -I{} cat /proc/{}/cmdline 2>/dev/null | tr '\0' ' ' | grep -q -- '-Dprojectdata.dir=/usr/local/TAKX -classpath'
+}
+ensure_owner_takx() { # start the owner's TAKX through the lock (a short --hold) if it isn't running
+  owner_takx_running && return 0
+  $S --hold >"$ROOT/ensure-owner.out" 2>&1 & local h=$!
+  wait_for "$ROOT/ensure-owner.out" 'TAKX is running' 120
+  kill -TERM $h; wait $h
+}
+write_results() { # --cmd that writes a results file by hand (the probe runs with --checks hang, so writes nothing)
+  printf '%s' "printf '%s' '$1' >\"\$TAKX_REACTIVE_RESULTS_DIR/takx-probe.json\""
+}
+
+scenario_stale_out() {
+  note "stale-out: an --out holding an old passing results file is refused, not counted"
+  mkdir -p "$ROOT/stale/results"
+  echo '{"plugin":"takx-probe","checks":[{"id":"old","status":"pass"}]}' >"$ROOT/stale/results/takx-probe.json"
+  $S "${PROBE[@]}" --checks hang --cap 60 --out "$ROOT/stale"
+  expect_rc stale-out $? 64
+}
+
+scenario_no_expect() {
+  note "no-expect: a session with --app but no --expect is refused (it could only pass with 0 checks)"
+  $S --jar "$JAR" --app "$APP" --checks hang --cap 60 --out "$ROOT/no-expect"
+  expect_rc no-expect $? 64
+}
+
+scenario_skip_only() {
+  note "skip-only: results whose only check is skip give exit 2 (no passing evidence)"
+  $S "${PROBE[@]}" --checks hang --cap 120 --out "$ROOT/skip-only" \
+    --cmd "$(write_results '{"plugin":"takx-probe","checks":[{"id":"a","status":"skip"}]}')"
+  expect_rc skip-only $? 2
+}
+
+scenario_two_docs() {
+  note "two-docs: a results file holding two JSON documents is invalid (the second one's fail must not be dropped)"
+  $S "${PROBE[@]}" --checks hang --cap 120 --out "$ROOT/two-docs" \
+    --cmd "$(write_results '{"checks":[{"id":"a","status":"pass"}]}{"checks":[{"id":"b","status":"fail"}]}')"
+  expect_rc two-docs $? 2
+}
+
+scenario_crash_owner() {
+  note "crash-owner: a session that stopped the owner's TAKX is SIGKILLed; the next session restarts the owner's TAKX"
+  ensure_owner_takx
+  owner_takx_running && ok "crash-owner: owner's TAKX running before" || bad "crash-owner: owner's TAKX not running before"
+  $S "${PROBE[@]}" --checks hang --out "$ROOT/crash-owner-a" >"$ROOT/crash-owner-a.out" 2>&1 & local a=$!
+  wait_for "$ROOT/crash-owner-a/session.log" 'TAKX ready' 120 || bad "crash-owner: first session never got ready"
+  kill -KILL $a; wait $a 2>/dev/null
+  $S "${PROBE[@]}" --lock-wait 10 --out "$ROOT/crash-owner-b"
+  expect_rc crash-owner-next $? 0
+  grep -q "restarting the owner's TAKX" "$ROOT/crash-owner-b/session.log" && ok "crash-owner: next session restarted the owner's TAKX" || bad "crash-owner: owner's TAKX not restarted"
+  sleep 2
+  owner_takx_running && ok "crash-owner: owner's TAKX running after" || bad "crash-owner: owner's TAKX not running after"
+  [ ! -e "${TAKX_STATE_DIR:-/tmp/takx-reactive.state}/owner-pending" ] && ok "crash-owner: restart marker cleared" || bad "crash-owner: restart marker left behind"
+  baseline_ok crash-owner
+}
+
 SCENARIOS=("$@")
-[ ${#SCENARIOS[@]} -gt 0 ] || SCENARIOS=(pass fail cap concurrent lock-timeout crash interrupt hold)
+[ ${#SCENARIOS[@]} -gt 0 ] || SCENARIOS=(pass fail cap concurrent lock-timeout crash interrupt stale-out no-expect skip-only two-docs crash-owner hold)
 for s in "${SCENARIOS[@]}"; do "scenario_${s//-/_}"; done
 if grep -l 'sending SIGKILL' "$ROOT"/*/session.log 2>/dev/null; then bad "some session had to SIGKILL TAKX (see files above)"
 else ok "no session needed SIGKILL to stop TAKX"; fi
