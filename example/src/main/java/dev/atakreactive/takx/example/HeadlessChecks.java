@@ -18,6 +18,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -40,11 +41,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * expected to fail; that run shows they catch it.</li>
  * <li>{@code all} (default): {@code phase1}, then the runtime's storage and hardening checks (#6, #7), the custom
  * bridge checks ({@link BridgeChecks}, #10), one plugin stop/start through the app instance, and
- * {@link LifecycleChecks} (#8). {@code lifecycle} skips the single restart; {@code no-restart} skips both;
+ * {@link LifecycleChecks} (#8), with the Test page's checks ({@code test-page}) after {@code phase1}'s.
+ * {@code lifecycle} skips the single restart; {@code no-restart} skips both;
  * {@code popout} only runs the pop-out diagnosis; {@code bridges} only runs {@link BridgeChecks}.</li>
+ * <li>{@code test-page}: only the Test page's checks (#32, {@code example/web/src/checks/testPage.ts}), each
+ * reported as {@code test-page:<id>} (pass, or skip with its reason until Phase 3 adds the bridge method), plus
+ * {@code test-page-ran} ({@link TestPageVerdict}).</li>
  * </ul>
  * Page checks are registered in the web app and reported back through the custom bridge
- * {@code window.exampleChecks} ({@link ExampleChecksBridge}); Phase 2's Test page feeds the same channel.
+ * {@code window.exampleChecks} ({@link ExampleChecksBridge}); the Test page feeds the same channel.
  * <p>
  * In a {@code takx-session.sh --runs N} session (#17) TAKX itself is restarted on the same ProjectData. The first
  * run also stores a session-specific {@code localStorage} value and waits until WebKit has it on disk; later runs
@@ -61,6 +66,15 @@ final class HeadlessChecks
     /** The page checks {@code phase1} must report (example/web/src/checks/phase1.ts). */
     static final List<String> PHASE1_PAGE_CHECKS = List.of("takxready-received", "user-agent-token", "js-to-java-call", "home-connected",
             "home-versions", "home-versions-compatible");
+    static final String SET_TEST_PAGE = "test-page";
+    /**
+     * Test page checks (#32) that must pass on any TAKX, Phase 2 included: pure TypeScript, or only the core bridge
+     * and {@code window._takxPanel}. The rest may skip until Phase 3 adds their bridge methods; these keep a broken
+     * page from passing on skips ({@link TestPageVerdict}).
+     */
+    static final List<String> TEST_PAGE_REQUIRED_PASSES = List.of("bridge-connected", "sdk-version", "hooks-mounted",
+            "events-on-off", "use-dropdown-visible", "to-mgrs", "to-utm", "from-mgrs-roundtrip", "from-utm-roundtrip",
+            "format-coordinate", "distance-to", "host-event-topic-rules", "cleanup");
 
     private record Check(String id, String status, String detail, long ms)
     {
@@ -121,6 +135,12 @@ final class HeadlessChecks
                 // Pop-out diagnosis only (#8): docs/decisions/8-popout-snap-back.md.
                 waitFor("the panel", () -> ExamplePlugin.currentPanel, PAGE_DEADLINE_MS);
                 new LifecycleChecks(this, plugin).popoutDiagnosis();
+            } else if (SET_TEST_PAGE.equals(set))
+            {
+                final ReactivePanel p = waitFor("the panel", () -> ExamplePlugin.currentPanel, PAGE_DEADLINE_MS);
+                final ExampleBridge b = ExamplePlugin.currentBridge;
+                waitFor("the page's takxready", () -> b.ready.isEmpty() ? null : true, PAGE_DEADLINE_MS);
+                testPageChecks(p, b, ExamplePlugin.currentChecks);
             } else if (RUN > 1)
             {
                 afterTakxRestart();
@@ -178,6 +198,7 @@ final class HeadlessChecks
             return p[0].consoleLines() + " console line(s) routed to " + ExamplePlugin.OWNER;
         });
         if (phase1Only) return;
+        testPageChecks(p[0], b[0], cb[0]);
         storageChecks(p[0], b[0]);
         hardeningChecks(p[0], b[0]);
         new BridgeChecks(this, plugin).run();
@@ -283,6 +304,34 @@ final class HeadlessChecks
             expect(r.get(2).id().equals("after-hang") && r.get(2).status().equals("pass"), "got " + seen);
             return "a check that never settles failed alone after " + r.get(1).ms() + " ms (\"" + r.get(1).detail()
                     + "\"); the checks before and after it reported pass";
+        });
+    }
+
+    /**
+     * The Test page's checks (#32), each recorded as {@code test-page:<id>} with the page's own status (a skip stays a
+     * skip, with its reason), then {@code test-page-ran}: the page ran the set and {@link TestPageVerdict} found no
+     * problem (required passes, skip reasons, no skip for a method the bridge has).
+     */
+    private void testPageChecks(ReactivePanel panel, ExampleBridge bridge, ExampleChecksBridge channel)
+    {
+        final List<PageCheckRun.Result> got = new ArrayList<>();
+        final Exception[] error = new Exception[1];
+        try
+        {
+            got.addAll(runPageChecks(SET_TEST_PAGE, panel, bridge, channel));
+        } catch (Exception e)
+        {
+            error[0] = e;
+        }
+        recordPageChecks("test-page:", got);
+        check("test-page-ran", () -> {
+            if (error[0] != null) throw error[0];
+            final Set<String> methods = new HashSet<>();
+            for (java.lang.reflect.Method m : bridge.getClass().getMethods()) methods.add(m.getName());
+            final List<String> problems = TestPageVerdict.problems(got, TEST_PAGE_REQUIRED_PASSES, methods);
+            expect(problems.isEmpty(), String.join("; ", problems));
+            return "the page ran " + got.size() + " Test page checks (" + TestPageVerdict.counts(got) + "); "
+                    + TEST_PAGE_REQUIRED_PASSES.size() + " required checks passed, every skip names its reason";
         });
     }
 

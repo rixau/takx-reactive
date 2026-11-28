@@ -134,6 +134,18 @@ How a plugin reports checks when a session runs it. The JSON is the result; scre
 
 **Verdict.** The session waits until every expected file exists, or the cap is hit. It fails if any check is `fail` (exit 1), or if an expected file is missing or invalid, or no check at all passed while there were expected or present results files (exit 2). The same rule applies to a `--cmd`-only session: if any results file exists, at least one check must pass; with no results files at all, it is judged by the command's exit code alone.
 
+### The example plugin's Test page (`--checks test-page`)
+
+The example plugin (results id `takx-reactive-example`) runs its Test page headlessly (#32, `example/web/src/checks/testPage.ts`) in the set `test-page` and as part of `all`. Each Test page check is reported on its own as `test-page:<id>`, with the page's status: `pass`, `fail`, or `skip` with its reason. Until Phase 3 adds a bridge method, the checks that need it skip with `bridge has no <method> (Phase 3)`, and checks that depend on them with `needs <id>, which skipped: <reason>`; they start running as soon as the method exists, with no edit to the page.
+
+Skips don't count as passes here either. The extra check `test-page-ran` fails unless the page reported every planned check, the checks that work on any TAKX (coordinates, distance, events, versions, `useDropdownVisible`, host-event topic rules, the hook probe and cleanup) passed, every skip has a reason, and no skip names a method the bridge actually has. A Phase 2 run reports 13 pass, 61 skip, 0 fail.
+
+```sh
+scripts/takx-session.sh --jar runtime/build/libs/plugin.takx-reactive-runtime-0.1.0.jar \
+  --jar example/build/libs/plugin.takx-reactive-example-0.1.0.jar \
+  --app 'dev.atakreactive.takx.example/takx-reactive Example' --expect takx-reactive-example --checks test-page
+```
+
 ## Probe plugin
 
 `probe/` is an app plugin (`dev.atakreactive.takx.probe/Session Probe`, results id `takx-probe`), built with `probe/build.sh` (`javac --release 17 -proc:none` against `/opt/TAKX`, like the spike). Check sets:

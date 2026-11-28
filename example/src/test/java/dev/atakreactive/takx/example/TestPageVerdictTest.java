@@ -1,0 +1,60 @@
+package dev.atakreactive.takx.example;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** #32: a Test page run can't pass on skips alone, every skip names its reason, and no skip hides a real method. */
+class TestPageVerdictTest
+{
+    private static final List<String> REQUIRED = List.of("to-mgrs", "distance-to");
+    private static final Set<String> BRIDGE = Set.of("getBridgeVersion", "subscribe");
+
+    private static PageCheckRun.Result r(String id, String status, String detail)
+    {
+        return new PageCheckRun.Result("run", id, status, detail, 1);
+    }
+
+    @Test
+    void phase2RunWithRequiredPassesAndReasonedSkipsIsClean()
+    {
+        final List<PageCheckRun.Result> run = List.of(r("to-mgrs", "pass", "18S"), r("distance-to", "pass", "111006 m"),
+                r("add-marker", "skip", "bridge has no addMarker (Phase 3)"),
+                r("get-map-item", "skip", "needs add-marker, which skipped: bridge has no addMarker (Phase 3)"));
+        assertEquals(List.of(), TestPageVerdict.problems(run, REQUIRED, BRIDGE));
+        assertEquals("pass=2 skip=2 fail=0", TestPageVerdict.counts(run));
+    }
+
+    @Test
+    void allSkippedOrNothingReportedFails()
+    {
+        final List<String> allSkip = TestPageVerdict.problems(List.of(r("to-mgrs", "skip", "x"), r("distance-to", "skip", "y")),
+                REQUIRED, BRIDGE);
+        assertEquals(2, allSkip.size(), allSkip.toString());
+        assertTrue(allSkip.get(0).contains("to-mgrs must pass but is skip"), allSkip.toString());
+        final List<String> none = TestPageVerdict.problems(List.of(), REQUIRED, BRIDGE);
+        assertTrue(none.contains("the page reported no test-page checks"), none.toString());
+        assertTrue(none.contains("to-mgrs never reported"), none.toString());
+    }
+
+    @Test
+    void skipWithoutReasonFails()
+    {
+        final List<String> p = TestPageVerdict.problems(List.of(r("to-mgrs", "pass", ""), r("distance-to", "pass", ""),
+                r("x", "skip", " ")), REQUIRED, BRIDGE);
+        assertEquals(List.of("x skipped without a reason"), p);
+    }
+
+    @Test
+    void skipNamingAMethodTheBridgeHasFails()
+    {
+        final List<String> p = TestPageVerdict.problems(List.of(r("to-mgrs", "pass", ""), r("distance-to", "pass", ""),
+                r("events", "skip", "bridge has no subscribe (Phase 3)")), REQUIRED, BRIDGE);
+        assertEquals(1, p.size(), p.toString());
+        assertTrue(p.get(0).contains("but the bridge has subscribe"), p.get(0));
+    }
+}
