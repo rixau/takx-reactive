@@ -159,8 +159,9 @@ class ReactivePanelLifecycleFxTest
         assertEquals("\"kept\"", reply(p, b, "memo-get", "{}", "memo"), "page state lost");
         assertEquals(1, p.injections(), "the page was reloaded");
         assertEquals(1, b.ready.size(), "the page was reloaded");
-        await("visibility events", () -> visibility(b).size() >= 7);
-        assertEquals(List.of("dropDownVisible true", "dropDownVisible false", "dropDownVisible true",
+        // The first show happened before the page could listen (it reads that state from window._takxPanel).
+        await("visibility events", () -> visibility(b).size() >= 6);
+        assertEquals(List.of("dropDownVisible false", "dropDownVisible true",
                 "dropDownVisible false", "dropDownVisible true", "dropDownVisible false", "dropDownVisible true"),
                 visibility(b));
     }
@@ -310,6 +311,80 @@ class ReactivePanelLifecycleFxTest
         Thread.sleep(200);
         assertTrue(p.isDestroyed());
         assertEquals(1, p.injections());
+    }
+
+    /**
+     * A page whose bundle runs after the load event (as in TAKX) and loads while the panel is paused reads the
+     * real state at startup from window._takxPanel, then gets the change as an event.
+     */
+    @Test
+    void pageLoadedWhilePausedReadsTheCurrentStateAtStartup() throws Exception
+    {
+        final TestBridge b = new TestBridge();
+        final JFrame[] f = new JFrame[1];
+        final ReactivePanel p = onEdt(() -> {
+            final ReactivePanel panel = ReactivePanel.builder("lc-paused-load", ReactivePanelLifecycleFxTest.class)
+                    .webRoot("bigweb").bridge(b).consoleSink((o, m, s, l) -> { }).build();
+            panels.add(panel);
+            panel.pause(); // the host paused it before the page loaded
+            f[0] = frame(panel);
+            return panel;
+        });
+        await("the large bundle's ready()", () -> !b.ready.isEmpty());
+        assertTrue(p.isPaused());
+        assertTrue(b.ready.get(0).contains("\"visible\":false"), b.ready.get(0));
+        onEdt(() -> {
+            p.resume();
+            return null;
+        });
+        await("dropDownVisible true", () -> b.events.contains("dropDownVisible true"));
+    }
+
+    /** A shown panel's page reads true at startup. */
+    @Test
+    void shownPageReadsVisibleAtStartup() throws Exception
+    {
+        final TestBridge b = new TestBridge();
+        shownPanel("lc-shown-load", b, new JFrame[1]);
+        assertTrue(b.ready.get(0).contains("\"visible\":true"), b.ready.get(0));
+    }
+
+    /** destroy() racing the WebView's creation: an attach after release must not keep the engine (and WebView). */
+    @Test
+    void injectorAttachedAfterReleaseHoldsNoEngine() throws Exception
+    {
+        final BridgeInjector late = new BridgeInjector("lc-race", new TestBridge());
+        final BridgeInjector early = new BridgeInjector("lc-race", new TestBridge());
+        late.release(); // destroy() ran first ...
+        final FutureTask<Void> onFx = new FutureTask<>(() -> {
+            late.attach(new javafx.scene.web.WebEngine()); // ... then createWebView attached
+            early.attach(new javafx.scene.web.WebEngine());
+            return null;
+        });
+        Platform.runLater(onFx);
+        onFx.get(30, TimeUnit.SECONDS);
+        assertFalse(late.holdsEngine(), "attach after release kept the WebEngine");
+        assertTrue(early.holdsEngine());
+        early.release();
+        assertFalse(early.holdsEngine());
+    }
+
+    /** destroy() in the same EDT turn as build(): no WebView stays reachable through the panel. */
+    @Test
+    void destroyRightAfterBuildLeavesNothingReachable() throws Exception
+    {
+        final ReactivePanel p = onEdt(() -> {
+            final ReactivePanel panel = ReactivePanel.builder("lc-destroy-early", ReactivePanelLifecycleFxTest.class)
+                    .webRoot("testweb").bridge(new TestBridge()).consoleSink((o, m, s, l) -> { }).build();
+            panel.destroy();
+            return panel;
+        });
+        final CountDownLatch fx = new CountDownLatch(1);
+        Platform.runLater(fx::countDown);
+        assertTrue(fx.await(10, TimeUnit.SECONDS));
+        assertTrue(p.isDestroyed());
+        assertTrue(p.webView() == null);
+        assertFalse(p.holdsBridge());
     }
 
     /** The threading rule: showing changes, pause, resume and destroy never wait on the FX thread. */

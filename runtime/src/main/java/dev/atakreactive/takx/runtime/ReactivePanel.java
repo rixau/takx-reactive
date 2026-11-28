@@ -74,8 +74,9 @@ public final class ReactivePanel extends JPanel
 
     /**
      * The event the page gets when the panel is paused or resumed: {@code dropDownVisible} with {@code true} or
-     * {@code false}, the name {@code useDropdownVisible} in {@code @atak-reactive/sdk} listens for. It is also sent
-     * after each page load once the panel has been shown, so a reloaded page starts with the right value.
+     * {@code false}, the name {@code useDropdownVisible} in {@code @atak-reactive/sdk} listens for. It only reports
+     * changes; the page reads the current value at startup from {@code window._takxPanel.isVisible()}
+     * ({@link PanelInfo}), since in TAKX its bundle usually runs after the load event.
      */
     public static final String VISIBLE_EVENT = "dropDownVisible";
 
@@ -130,6 +131,7 @@ public final class ReactivePanel extends JPanel
         }
         pageUrl = assets.server().indexUrl();
         injector = new BridgeInjector(owner, b.bridge);
+        injector.setPanelInfo(new PanelInfo(() -> lifecycleState == PanelLifecycle.State.ACTIVE));
 
         add(fxPanel, BorderLayout.CENTER);
         setPreferredSize(new Dimension(b.width, b.height));
@@ -163,12 +165,6 @@ public final class ReactivePanel extends JPanel
             {
                 ReactiveRuntime.log.info("[takx-reactive] {}: page loaded {} ({} ms after panel creation)", owner,
                         eng.getLocation(), (System.nanoTime() - createdAt) / 1_000_000);
-                // The new page starts from the panel's current visibility (once it has one).
-                final PanelLifecycle.State st = lifecycleState;
-                if (st == PanelLifecycle.State.ACTIVE || st == PanelLifecycle.State.PAUSED)
-                {
-                    injector.emitLifecycle(VISIBLE_EVENT, String.valueOf(st == PanelLifecycle.State.ACTIVE));
-                }
             }
         });
         fxPanel.setScene(new Scene(v));
@@ -328,6 +324,7 @@ public final class ReactivePanel extends JPanel
             }
             // On the FX thread: from the EDT, JFXPanel.setScene would wait for the FX thread.
             fxPanel.setScene(null);
+            injector.release(); // again, after createWebView has certainly finished attaching
         });
         assets.close();
         ReactiveRuntime.panelDestroyed();

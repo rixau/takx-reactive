@@ -24,6 +24,8 @@ final class BridgeInjector
 {
     /** The global the bridge object is exposed as (docs/decisions/0000-sdk-lives-in-takx-reactive.md). */
     static final String BRIDGE_GLOBAL = "_takx";
+    /** The global holding the runtime's own panel object ({@link PanelInfo}), injected next to the bridge. */
+    static final String PANEL_GLOBAL = "_takxPanel";
     /** DOM event dispatched on {@code window} after each injection. */
     static final String READY_EVENT = "takxready";
     /**
@@ -37,6 +39,7 @@ final class BridgeInjector
     private final AtomicInteger injections = new AtomicInteger();
     private final AtomicLong dropped = new AtomicLong();
     private volatile boolean paused; // the panel is paused: emit() drops events (#8)
+    private volatile Object panelInfo; // runtime-owned, injected as window._takxPanel; strong reference (gotcha 5)
     private volatile WebEngine engine; // set and used on the FX thread
     private volatile String injectedLocation; // location of the page currently holding the bridge, or null
     private volatile boolean detached;
@@ -52,6 +55,14 @@ final class BridgeInjector
     {
         requireFx();
         this.engine = eng;
+        // destroy() can run on the EDT while the WebView is being created: once released, never hold the engine
+        // (WebEngine.view keeps the WebView reachable). release() sets detached before clearing engine, so either
+        // order of the two threads ends with engine == null.
+        if (detached)
+        {
+            this.engine = null;
+            return;
+        }
         // A new page means the old bridge is gone until the next injection. Track that by location, not by load
         // state: after SUCCEEDED, a large module bundle that finishes late makes the worker go SCHEDULED -> RUNNING
         // -> CANCELLED -> READY for the same page (seen in TAKX), and that page still holds the bridge.
@@ -76,6 +87,8 @@ final class BridgeInjector
         if (location == null || location.isEmpty() || location.startsWith("about:")) return; // blanked by dispose
         final JSObject window = (JSObject) eng.executeScript("window");
         window.setMember(BRIDGE_GLOBAL, b);
+        final Object info = panelInfo;
+        if (info != null) window.setMember(PANEL_GLOBAL, info);
         injectedLocation = location;
         final int n = injections.incrementAndGet();
         eng.executeScript("window.dispatchEvent(new Event('" + READY_EVENT + "'))");
@@ -125,6 +138,18 @@ final class BridgeInjector
         });
     }
 
+    /** The runtime's panel object to inject as {@code window._takxPanel} with every bridge injection. */
+    void setPanelInfo(Object info)
+    {
+        this.panelInfo = info;
+    }
+
+    /** True while this injector references a WebEngine (and so its WebView). Any thread. */
+    boolean holdsEngine()
+    {
+        return engine != null;
+    }
+
     /** Pauses or resumes event delivery. Any thread; applies to events that reach the JavaFX thread after it. */
     void setPaused(boolean paused)
     {
@@ -158,6 +183,7 @@ final class BridgeInjector
     {
         detach();
         bridge = null;
+        panelInfo = null;
         engine = null;
     }
 

@@ -32,6 +32,7 @@ function onReady() {
     secureContext: window.isSecureContext === true,
     randomUUID: typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function',
     localStorage: storage,
+    visible: window._takxPanel ? window._takxPanel.isVisible() : null,
   }));
 }
 // JavaFX can report the load (and the runtime inject and dispatch takxready) before this module has run.

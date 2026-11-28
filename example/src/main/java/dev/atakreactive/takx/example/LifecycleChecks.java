@@ -57,6 +57,7 @@ final class LifecycleChecks
     {
         dockStates(ExamplePlugin.currentPanel, ExamplePlugin.currentBridge);
         flap();
+        loadWhilePaused();
         stopStartCycles();
     }
 
@@ -325,6 +326,65 @@ final class LifecycleChecks
                 } catch (Exception e)
                 {
                     ExamplePlugin.log.warn("[example] could not remove the flap panel", e);
+                }
+            }
+        }
+    }
+
+    // --- a page that loads while the panel is paused
+
+    /**
+     * The example's real bundle runs after JavaFX reports the load in TAKX, so a state pushed at load time would be
+     * lost. The page reads it from window._takxPanel at startup instead; it must say "not visible" for a panel the
+     * host paused before it loaded, and get {@code dropDownVisible true} when the host resumes it.
+     */
+    private void loadWhilePaused()
+    {
+        final IUISpaceManager ui = plugin.ui();
+        final ExampleBridge b = new ExampleBridge();
+        final ReactivePanel[] lp = new ReactivePanel[1];
+        try
+        {
+            hc.check("lifecycle-load-while-paused", () -> {
+                final String mainReady = ExamplePlugin.currentBridge.ready.get(0);
+                expect(mainReady.contains("\"visible\":true"), "the docked panel's page read " + mainReady);
+                lp[0] = onEdt(() -> {
+                    final ReactivePanel p = ReactivePanel.builder(FLAP_OWNER, ExamplePlugin.class).bridge(b).build();
+                    p.pause();
+                    ReactiveDocking.dock(ui, ReactiveDocking.descriptor(p, "takx-reactive paused", null)
+                            .setPinned(false).build(), p);
+                    return p;
+                });
+                final ReactivePanel p = lp[0];
+                final String ready = waitFor("the paused panel's page", () -> b.ready.isEmpty() ? null : b.ready.get(0),
+                        PAGE_DEADLINE_MS);
+                expect(p.isPaused(), "not paused");
+                expect(ready.contains("\"visible\":false"), "a page loaded while paused read " + ready);
+                final boolean showing = onEdt(p::isShowing);
+                onEdt(() -> {
+                    p.resume();
+                    ui.showComponent(p);
+                    return null;
+                });
+                waitFor("dropDownVisible true after resume",
+                        () -> visibilityEvents(b).contains("true") ? true : null, 10_000);
+                return "docked panel's page read visible=true at startup; panel paused by the host before loading "
+                        + "(showing=" + showing + ") read visible=false; after resume() it got " + visibilityEvents(b);
+            });
+        } finally
+        {
+            if (lp[0] != null)
+            {
+                try
+                {
+                    onEdt(() -> {
+                        ui.removeComponent(lp[0]);
+                        lp[0].destroy();
+                        return null;
+                    });
+                } catch (Exception e)
+                {
+                    ExamplePlugin.log.warn("[example] could not remove the paused panel", e);
                 }
             }
         }

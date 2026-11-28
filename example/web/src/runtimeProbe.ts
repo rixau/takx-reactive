@@ -11,6 +11,7 @@ interface ExampleBridge {
 declare global {
   interface Window {
     _takx?: ExampleBridge;
+    _takxPanel?: { isVisible(): boolean };
     __atakBridge?: { emit(event: string, data: unknown): void };
   }
 }
@@ -54,6 +55,8 @@ function onReady(how: string) {
     secureContext: window.isSecureContext === true,
     randomUUID: typeof crypto?.randomUUID === 'function',
     localStorage: storageWorks(),
+    // The panel's state when this code runs (#8): events only report changes after this point.
+    visible: window._takxPanel ? window._takxPanel.isVisible() : null,
   };
   console.log(`[probe] bridge ready (${how}) at ${info.href}`);
   window._takx?.pageReady(JSON.stringify(info));
