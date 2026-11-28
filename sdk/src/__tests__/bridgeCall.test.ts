@@ -1,5 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { callBridge, hasBridgeMethod } from '../bridge/native';
+import { BridgeNotReadyError, BridgeUnavailableError, getVersionInfo } from '../index';
 import { BridgeMethodMissingError } from '../index';
 import { mockBridge } from '../mock';
 import { createCoreBridge, createMockBridge } from './setup';
@@ -53,7 +54,7 @@ describe('callBridge', () => {
     expect(updateMarker).toHaveBeenCalledWith('uid-1', '{"lat":1}');
   });
 
-  it('uses the mock, which has every method, until window._takx is injected', () => {
+  it('outside any host (a browser, jsdom), uses the mock, which has every method', () => {
     expect(callBridge('getMapCenter')).toBe(JSON.stringify({ lat: 38.8977, lng: -77.0365 }));
     expect(callBridge('getBridgeVersion')).toBe('mock');
   });
@@ -76,5 +77,40 @@ describe('mock bridge', () => {
 
   it('keeps the version mock', () => {
     expect(mockBridge.getBridgeVersion()).toBe('mock');
+  });
+});
+
+const JAVAFX_UA =
+  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/619.1 (KHTML, like Gecko) JavaFX/21.0.5 Safari/619.1';
+
+describe('inside TAKX before window._takx is injected', () => {
+  beforeEach(() => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(JAVAFX_UA);
+    localStorage.clear();
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('never answers from the mock: reads and writes throw BridgeNotReadyError', () => {
+    expect(() => callBridge('getSelfLocation')).toThrow(BridgeNotReadyError);
+    let caught: unknown;
+    try {
+      callBridge('setPreference', 'k', 'v');
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(BridgeUnavailableError);
+    expect((caught as BridgeNotReadyError).method).toBe('setPreference');
+    expect((caught as Error).message).toContain('bridge not ready: setPreference');
+    expect(localStorage.getItem('mock_pref_k')).toBeNull(); // the mock's write never happened
+    expect(hasBridgeMethod('getSelfLocation')).toBe(false);
+  });
+
+  it('calls the injected bridge once it arrives', () => {
+    window._takx = createMockBridge({ getMapCenter: () => '{"lat":1,"lng":2}' });
+    expect(callBridge('getMapCenter')).toBe('{"lat":1,"lng":2}');
+  });
+
+  it('getVersionInfo still answers, reporting native false', () => {
+    expect(getVersionInfo()).toMatchObject({ native: false });
   });
 });

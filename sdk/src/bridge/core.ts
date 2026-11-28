@@ -1,10 +1,11 @@
 // Core host functions. #9: the version handshake. #26 ports atak-reactive's core functions (location, markers,
-// preferences) here; call the bridge with callBridge() from ./native, never getBridge().method() directly.
-import { getBridge, mismatchMessage } from './native';
+// preferences) here; call the bridge with callBridge() from ./native (hooks and stores: callBridgeOr, see
+// docs/decisions/25-missing-bridge-methods.md), never getBridge().method() or window._takx?.method() directly.
+import { peekBridge, mismatchMessage } from './native';
 import { SDK_VERSION } from '../version';
 
 export { SDK_VERSION };
-export { BridgeMethodMissingError } from './native';
+export { BridgeUnavailableError, BridgeNotReadyError, BridgeMethodMissingError } from './native';
 
 export function isNative(): boolean {
   return typeof window._takx !== 'undefined';
@@ -35,7 +36,7 @@ function read(fn: (() => string) | undefined): string {
 
 /** Reads every version from the bridge (the mock's `mock` before injection). TAKX-only; not in `@atak-reactive/sdk`. */
 export function getVersionInfo(): VersionInfo {
-  const bridge = getBridge();
+  const bridge = peekBridge();
   const bridgeVersion = read(() => bridge.getBridgeVersion());
   return {
     native: isNative(),
