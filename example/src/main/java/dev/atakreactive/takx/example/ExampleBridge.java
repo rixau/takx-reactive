@@ -31,16 +31,46 @@ public final class ExampleBridge extends TakxBridge
         this(env, null);
     }
 
+    /**
+     * Fake values for {@code bridgeTakx}, {@code runtime} and {@code takx} (headless checks only): they let the Home
+     * page check tell every row apart, since in a real session runtime = SDK and bridge TAKX = TAKX.
+     */
+    final Map<String, String> fakes;
+
     ExampleBridge(IProgramEnvironment env, String versionOverride)
+    {
+        this(env, versionOverride, Map.of());
+    }
+
+    ExampleBridge(IProgramEnvironment env, String versionOverride, Map<String, String> fakes)
     {
         super(env);
         this.versionOverride = versionOverride;
+        this.fakes = Map.copyOf(fakes);
     }
 
     @Override
     public String getBridgeVersion()
     {
         return versionOverride != null ? versionOverride : super.getBridgeVersion();
+    }
+
+    @Override
+    public String getBridgeTakxVersion()
+    {
+        return fakes.getOrDefault("bridgeTakx", super.getBridgeTakxVersion());
+    }
+
+    @Override
+    public String getRuntimeVersion()
+    {
+        return fakes.getOrDefault("runtime", super.getRuntimeVersion());
+    }
+
+    @Override
+    public String getTakxVersion()
+    {
+        return fakes.getOrDefault("takx", super.getTakxVersion());
     }
 
     /** Called by the page when it receives {@code takxready}. */

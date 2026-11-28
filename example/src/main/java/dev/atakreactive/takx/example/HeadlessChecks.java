@@ -14,6 +14,9 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.FutureTask;
@@ -185,14 +188,30 @@ final class HeadlessChecks
     /** Slack Java adds to each page check's own deadline before it gives up on it. */
     static final long PAGE_CHECK_SLACK_MS = envLong("TAKX_REACTIVE_PAGE_CHECK_SLACK_MS", 5_000);
 
-    /** What Home must show, as Java knows it, sent with run-checks so the page compares against Java's values. */
-    private String expectedVersions(ExampleBridge bridge)
+    /**
+     * What Home must show, as Java knows it, sent with run-checks so the page compares against Java's values rather
+     * than the SDK's. Real values from Java's own sources, unless the bridge fakes a field.
+     */
+    private Map<String, String> expectedVersions(ExampleBridge bridge)
     {
-        return "{\"sdk\":" + str(ExampleBuildInfo.TAKX_REACTIVE_VERSION)
-                + ",\"bridge\":" + str(bridge.getBridgeVersion())
-                + ",\"bridgeTakx\":" + str(dev.atakreactive.takx.bridge.BridgeInfo.TAKX_VERSION)
-                + ",\"runtime\":" + str(ReactiveRuntime.version())
-                + ",\"takx\":" + str(plugin.takxVersion()) + "}";
+        final Map<String, String> m = new LinkedHashMap<>();
+        m.put("sdk", ExampleBuildInfo.TAKX_REACTIVE_VERSION);
+        m.put("bridge", bridge.getBridgeVersion());
+        m.put("bridgeTakx", bridge.fakes.getOrDefault("bridgeTakx", dev.atakreactive.takx.bridge.BridgeInfo.TAKX_VERSION));
+        m.put("runtime", bridge.fakes.getOrDefault("runtime", ReactiveRuntime.version()));
+        m.put("takx", bridge.fakes.getOrDefault("takx", plugin.takxVersion()));
+        return m;
+    }
+
+    private static String json(Map<String, String> m)
+    {
+        final StringBuilder b = new StringBuilder("{");
+        for (Map.Entry<String, String> e : m.entrySet())
+        {
+            if (b.length() > 1) b.append(',');
+            b.append(str(e.getKey())).append(':').append(str(e.getValue()));
+        }
+        return b.append('}').toString();
     }
 
     /**
@@ -206,7 +225,7 @@ final class HeadlessChecks
     {
         final String runId = set + "-" + System.nanoTime();
         panel.emit("run-checks", "{\"set\":" + str(set) + ",\"runId\":" + str(runId) + ",\"expect\":"
-                + expectedVersions(bridge) + "}");
+                + json(expectedVersions(bridge)) + "}");
         final String planText = waitFor("the page's plan for '" + set + "'", () -> channel.plans.get(runId),
                 PAGE_DEADLINE_MS);
         final List<PageCheckRun.Planned> plan = PageCheckRun.parsePlan(planText);
@@ -273,7 +292,13 @@ final class HeadlessChecks
         check("version-mismatch-shown", () -> {
             // Same major.minor, other patch: the runtime loads the page, and the SDK and Home must flag it.
             final String version = sameLineOtherVersion();
-            final ExampleBridge mb = new ExampleBridge(plugin.programEnvironment(), version);
+            // Every Home row gets a value no other row shows, so a row bound to the wrong field fails home-versions
+            // (in a real session runtime = SDK and bridge TAKX = TAKX). The runtime's own check reads only
+            // getBridgeVersion(), so it still sees a same-line bridge.
+            final ExampleBridge mb = new ExampleBridge(plugin.programEnvironment(), version,
+                    Map.of("bridgeTakx", "5.8.991", "runtime", HeadlessGate.sameLineOtherVersion(version), "takx", "5.8.992"));
+            final Map<String, String> rows = expectedVersions(mb);
+            expect(new HashSet<>(rows.values()).size() == rows.size(), "the mismatch panel's rows are not distinct: " + rows);
             final ExampleChecksBridge mc = new ExampleChecksBridge();
             final ReactivePanel other = onEdt(() -> ReactivePanel.builder(ExamplePlugin.OWNER + "-sdk-mismatch",
                     ExamplePlugin.class).bridge(mb).addBridge(ExampleChecksBridge.NAME, mc).build());
@@ -291,7 +316,7 @@ final class HeadlessChecks
                         .findFirst().orElseThrow(() -> new AssertionError("no home-shows-version-error result"));
                 expect(shown.detail().contains("Version mismatch"), "no mismatch text: " + shown.detail());
                 return "bridge " + version + " (runtime " + r.status() + ", SDK " + ExampleBuildInfo.TAKX_REACTIVE_VERSION
-                        + "): every row shows Java's values and " + shown.detail();
+                        + "): every row shows its own distinct value " + rows + " and " + shown.detail();
             } finally
             {
                 onEdt(() -> {
