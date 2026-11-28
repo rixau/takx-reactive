@@ -84,7 +84,7 @@ class HardeningFxTest
     static void stop() throws Exception
     {
         if (panel != null) onEdt(() -> {
-            panel.dispose();
+            panel.destroy();
             return null;
         });
         if (outside != null) outside.stop(0);
@@ -326,7 +326,7 @@ class HardeningFxTest
         } finally
         {
             onEdt(() -> {
-                p.dispose();
+                p.destroy();
                 return null;
             });
         }
@@ -363,7 +363,7 @@ class HardeningFxTest
             } finally
             {
                 onEdt(() -> {
-                    p.dispose();
+                    p.destroy();
                     return null;
                 });
             }
@@ -394,7 +394,7 @@ class HardeningFxTest
             } finally
             {
                 onEdt(() -> {
-                    p.dispose();
+                    p.destroy();
                     return null;
                 });
             }
@@ -428,7 +428,7 @@ class HardeningFxTest
         {
             System.setErr(err);
             if (p[0] != null) onEdt(() -> {
-                p[0].dispose();
+                p[0].destroy();
                 return null;
             });
         }
@@ -467,7 +467,7 @@ class HardeningFxTest
         } finally
         {
             onEdt(() -> {
-                p.dispose();
+                p.destroy();
                 return null;
             });
         }

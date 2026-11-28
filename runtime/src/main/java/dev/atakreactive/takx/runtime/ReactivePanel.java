@@ -224,12 +224,6 @@ public final class ReactivePanel extends JPanel
         return l == null ? 0 : l.blocked();
     }
 
-    /** The WebView, once created on the FX thread (tests). */
-    WebView webView()
-    {
-        return view;
-    }
-
     /** The location of the page currently holding the bridge, or null before injection. Any thread. */
     public String bridgeLocation()
     {
