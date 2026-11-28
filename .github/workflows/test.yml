@@ -110,8 +110,17 @@ jobs:
       # threading test), so they need an X server (docs/decisions/6-ci-xvfb-runtime-tests.md).
       - name: Install xvfb
         run: command -v xvfb-run || (sudo apt-get update && sudo apt-get install -y xvfb)
-      - name: Build and test the runtime plugin jar
+      # Debug-only features exist only in a dev build (docs/decisions/7-release-build.md). Test them in a dev build
+      # first; the release build below (the default) runs every test again and proves they are ignored there.
+      - name: Test the runtime's dev build
+        run: xvfb-run -a ./gradlew :runtime:test -PtakxReactiveDevBuild=true
+      - name: Build and test the runtime plugin jar (release build)
         run: xvfb-run -a ./gradlew :runtime:build
+      - name: Runtime jar is a release build
+        run: |
+          JAR=$(ls runtime/build/libs/plugin.takx-reactive-runtime-*.jar)
+          unzip -p "$JAR" META-INF/MANIFEST.MF | tr -d '\r' | grep -qx 'TAKX-Reactive-Build: release' \
+            || { echo "::error::$JAR is not stamped as a release build"; exit 1; }
       - name: Runtime jar bundles OpenJFX
         run: |
           JAR=$(ls runtime/build/libs/plugin.takx-reactive-runtime-*.jar)

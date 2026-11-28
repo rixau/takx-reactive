@@ -98,7 +98,8 @@ class ReactivePanelFxTest
     {
         await("takxready -> _takx.ready()", () -> !bridge.ready.isEmpty(), LOAD);
         final String json = bridge.ready.get(0);
-        assertTrue(panel.pageUrl().matches("http://127\\.0\\.0\\.1:\\d+/"), panel.pageUrl());
+        assertTrue(panel.pageUrl().matches("http://127\\.0\\.0\\.1:\\d+/[A-Za-z0-9_-]{43}/"), panel.pageUrl());
+        assertTrue(panel.pageUrl().startsWith(panel.origin() + "/"), panel.origin());
         assertTrue(json.contains("\"href\":\"" + panel.pageUrl() + "\""), json);
         // Secure context: localStorage and crypto.randomUUID work over http://127.0.0.1 (they don't from jar:).
         assertTrue(json.contains("\"secureContext\":true"), json);
@@ -160,7 +161,7 @@ class ReactivePanelFxTest
             try
             {
                 await("second bundle ready", () -> !bb.ready.isEmpty(), LOAD);
-                assertFalse(a.pageUrl().equals(b.pageUrl()));
+                assertFalse(a.origin().equals(b.origin()));
                 assertTrue(storage(b, bb, "storage-get", "who", null).contains("\"value\":null"), bb.events.toString());
                 assertTrue(storage(a, ba, "storage-get", "who", null).contains("panel-a"));
                 assertEquals(2, AssetServers.leases("two-roots"));
@@ -340,14 +341,14 @@ class ReactivePanelFxTest
         final TestBridge b1 = new TestBridge();
         final ReactivePanel p1 = readyPanel("storage-plugin", b1);
         assertTrue(storage(p1, b1, "storage-set", "k", value).contains(value));
-        final String origin = p1.pageUrl();
+        final String origin = p1.origin();
         dispose(p1); // the plugin's stop()
 
         final TestBridge b2 = new TestBridge();
         final ReactivePanel p2 = readyPanel("storage-plugin", b2); // its start()
         try
         {
-            assertEquals(origin, p2.pageUrl(), "same origin after stop/start");
+            assertEquals(origin, p2.origin(), "same origin after stop/start");
             assertTrue(storage(p2, b2, "storage-get", "k", null).contains(value), "localStorage lost: " + b2.events);
         } finally
         {
@@ -355,7 +356,7 @@ class ReactivePanelFxTest
         }
         assertEquals(RuntimeData.webViewDir("storage-plugin"), p2.webViewDataDirectory());
         await("WebKit storage file in the plugin's folder", () -> containsFiles(p2.webViewDataDirectory()), LOAD);
-        final String port = origin.replaceAll(".*:(\\d+)/$", "$1");
+        final String port = origin.replaceAll(".*:(\\d+)$", "$1");
         assertFalse(sharedStoreHas(port), "a store for port " + port + " was written to ~/.java/webview");
     }
 
@@ -372,7 +373,7 @@ class ReactivePanelFxTest
         {
             assertTrue(storage(a, ba, "storage-set", "shared-key", "from-a").contains("from-a"));
             assertTrue(storage(bp, bb, "storage-get", "shared-key", null).contains("\"value\":null"), bb.events.toString());
-            assertFalse(a.pageUrl().equals(bp.pageUrl()));
+            assertFalse(a.origin().equals(bp.origin()));
             assertFalse(a.webViewDataDirectory().equals(bp.webViewDataDirectory()));
         } finally
         {
@@ -399,7 +400,8 @@ class ReactivePanelFxTest
         final ReactivePanel p2 = readyPanel("restart-plugin", b2);
         try
         {
-            assertEquals(p1.pageUrl(), p2.pageUrl());
+            assertEquals(p1.origin(), p2.origin(), "same origin (the saved port) after a restart");
+            assertFalse(p1.pageUrl().equals(p2.pageUrl()), "but a new session token");
             assertTrue(storage(p2, b2, "storage-get", "k", null).contains("kept"));
         } finally
         {

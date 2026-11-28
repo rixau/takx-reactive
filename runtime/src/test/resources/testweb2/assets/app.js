@@ -12,7 +12,12 @@ window.__atakBridge = {
     window._takx.eventReceived(event, JSON.stringify(data));
   },
 };
-window.addEventListener('takxready', () => {
+// JavaFX can report the page loaded (and the runtime inject the bridge) before this module runs, so check for an
+// existing bridge at startup as well as listening for takxready.
+let readySent = false;
+function onReady() {
+  if (readySent || !window._takx) return;
+  readySent = true;
   let storage = false;
   try {
     localStorage.setItem('takx-reactive-test', 'ok');
@@ -27,4 +32,6 @@ window.addEventListener('takxready', () => {
     randomUUID: typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function',
     localStorage: storage,
   }));
-});
+}
+window.addEventListener('takxready', onReady);
+onReady();

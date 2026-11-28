@@ -118,6 +118,7 @@ final class HeadlessChecks
             return "Java emit -> page -> Java bridge in " + (System.nanoTime() - t0) / 1000 + " us";
         });
         storageChecks(p[0], b[0]);
+        hardeningChecks(p[0], b[0]);
         check("console-routed", () -> {
             waitFor("console lines tagged " + ExamplePlugin.OWNER, () -> p[0].consoleLines() > 0 ? true : null, 10_000);
             return p[0].consoleLines() + " console line(s) routed to " + ExamplePlugin.OWNER;
@@ -145,7 +146,7 @@ final class HeadlessChecks
 
     private void storageChecks(ReactivePanel panel, ExampleBridge bridge)
     {
-        firstOrigin = panel.pageUrl();
+        firstOrigin = panel.origin();
         check("localstorage-write", () -> {
             final String reply = storage(panel, bridge, "storage-set", storageValue);
             expect(reply.contains(storageValue), "read back " + reply);
@@ -175,9 +176,9 @@ final class HeadlessChecks
                 waitFor("the second plugin's page", () -> ob.ready.isEmpty() ? null : true, PAGE_DEADLINE_MS);
                 final String reply = storage(other, ob, "storage-get", null);
                 expect(reply.contains("\"value\":null"), "second plugin read " + reply);
-                expect(!other.pageUrl().equals(panel.pageUrl()), "same origin " + other.pageUrl());
+                expect(!other.origin().equals(panel.origin()), "same origin " + other.origin());
                 expect(!other.webViewDataDirectory().equals(panel.webViewDataDirectory()), "same data dir");
-                return otherId + " on " + other.pageUrl() + " sees no " + STORAGE_KEY + " (" + other.webViewDataDirectory() + ")";
+                return otherId + " on " + other.origin() + " sees no " + STORAGE_KEY + " (" + other.webViewDataDirectory() + ")";
             } finally
             {
                 onEdt(() -> {
@@ -208,9 +209,10 @@ final class HeadlessChecks
         check("page-from-loopback" + suffix, () -> {
             final String json = waitFor("takxready -> _takx.pageReady()",
                     () -> bridge.ready.isEmpty() ? null : bridge.ready.get(0), PAGE_DEADLINE_MS);
-            expect(panel.pageUrl().matches("http://127\\.0\\.0\\.1:\\d+/"), "page url " + panel.pageUrl());
-            expect(json.contains("\"href\":\"" + panel.pageUrl()), "page reported " + json);
-            return panel.pageUrl();
+            expect(panel.pageUrl().matches("http://127\\.0\\.0\\.1:\\d+/[A-Za-z0-9_-]{43}/"), "page url "
+                    + panel.origin() + "/<not the token form>");
+            expect(json.contains("\"href\":\"" + panel.pageUrl()), "page reported another location");
+            return panel.origin() + "/<session token>/";
         });
         check("secure-context" + suffix, () -> {
             final String json = bridge.ready.isEmpty() ? "" : bridge.ready.get(0);
@@ -222,9 +224,214 @@ final class HeadlessChecks
         });
         check("bridge-injected" + suffix, () -> {
             expect(panel.injections() >= 1, "no injection");
-            expect(panel.pageUrl().equals(panel.bridgeLocation()), "bridge at " + panel.bridgeLocation());
+            expect(panel.pageUrl().equals(panel.bridgeLocation()), "bridge not at the panel's page");
             return "window._takx injected " + panel.injections() + "x and takxready dispatched; the page called the bridge";
         });
+    }
+
+    /**
+     * The runtime's hardening (#7): release build, session token, CSP, loopback binding and the navigation lock.
+     * The "outside" origin is a plain socket on another 127.0.0.1 port that would accept anything; nothing may reach
+     * it. Every wait is a condition (a blocked count or the page's report), not a sleep.
+     */
+    private void hardeningChecks(ReactivePanel panel, ExampleBridge bridge)
+    {
+        check("release-build", () -> {
+            expect(ReactiveRuntime.isReleaseBuild(), "the runtime is a dev build");
+            final String devVar = "TAKX_REACTIVE_DEV_URL_" + ExamplePlugin.OWNER.toUpperCase().replaceAll("[^A-Z0-9]", "_");
+            final String devUrl = System.getenv(devVar);
+            if (devUrl != null) expect(!panel.pageUrl().startsWith(devUrl), "release build loaded " + devVar);
+            return "runtime is a release build" + (devUrl == null ? "" : "; " + devVar + "=" + devUrl
+                    + " was set and ignored (page from " + panel.origin() + ")");
+        });
+        check("token-required", () -> {
+            for (String path : new String[]{"/", "/index.html", "/assets/"})
+            {
+                final int status = httpStatus(panel.origin() + path, null);
+                expect(status == 403, "GET " + path + " without the token -> " + status);
+            }
+            final String[] csp = new String[1];
+            final int ok = httpStatus(panel.pageUrl(), csp);
+            expect(ok == 200, "GET with the token -> " + ok);
+            expect(csp[0] != null && csp[0].contains("script-src 'self'") && csp[0].contains("connect-src 'self'"),
+                    "CSP " + csp[0]);
+            return "/, /index.html, /assets/ without the token -> 403; with it -> 200 and CSP: " + csp[0];
+        });
+        check("loopback-only", () -> {
+            final int port = Integer.parseInt(panel.origin().replaceAll(".*:(\\d+)$", "$1"));
+            final StringBuilder refused = new StringBuilder();
+            for (String host : new String[]{"127.0.0.2", "::1"})
+            {
+                expect(!connects(host, port), "asset server reachable on " + host);
+                refused.append(host).append(' ');
+            }
+            expect(connects("127.0.0.1", port), "control: 127.0.0.1 refused");
+            return "127.0.0.1:" + port + " connects; refused on " + refused.toString().trim();
+        });
+        try (Outside outside = new Outside())
+        {
+            for (String how : new String[]{"location", "link", "blank", "open", "form"})
+            {
+                check("navigation-blocked-" + how, () -> {
+                    final long before = panel.blockedNavigations();
+                    final int events = bridge.events.size();
+                    panel.emit("attempt", "{\"how\":\"" + how + "\",\"url\":\"" + outside.url + "/" + how + "\"}");
+                    // Blocked by the navigation lock, or (a form post) refused by the CSP's form-action first.
+                    final String[] by = new String[1];
+                    waitFor(how + " to be blocked", () -> {
+                        if (panel.blockedNavigations() > before) return by[0] = "navigation lock";
+                        for (int i = events; i < bridge.events.size(); i++)
+                        {
+                            final String e = bridge.events.get(i);
+                            if (e.startsWith("attempt {\"how\":\"csp\"") && e.contains("/" + how)) return by[0] = "CSP: " + e;
+                        }
+                        return null;
+                    }, 10_000);
+                    if (how.equals("open"))
+                    {
+                        waitFor("window.open's result", () -> bridge.events.subList(events, bridge.events.size()).stream()
+                                .anyMatch(e -> e.contains("\"how\":\"open\",\"result\":\"null\"")) ? true : null, 10_000);
+                    }
+                    stillOnItsPage(panel, bridge, how);
+                    expect(outside.hits() == 0, outside.hits() + " connection(s) reached the outside origin");
+                    return "blocked by " + by[0] + ", page still on its origin and answering, outside origin got 0 "
+                            + "connections";
+                });
+            }
+            for (String how : new String[]{"fetch", "xhr", "script"})
+            {
+                check("csp-blocks-" + how, () -> {
+                    final String result = attempt(panel, bridge, how, outside.url + "/csp-" + how);
+                    expect(!result.startsWith("status") && !result.equals("loaded"), how + " got through: " + result);
+                    expect(outside.hits() == 0, outside.hits() + " connection(s) reached the outside origin");
+                    return how + " to another origin: " + result + "; outside origin got 0 connections";
+                });
+            }
+            check("tokenless-fetch-403", () -> {
+                final String result = attempt(panel, bridge, "tokenless", null);
+                expect(result.equals("status 403"), result);
+                return "fetch(location.origin + '/index.html') from the page -> " + result;
+            });
+            check("page-still-works", () -> {
+                stillOnItsPage(panel, bridge, "all attempts");
+                expect(outside.hits() == 0, outside.hits() + " connection(s) reached the outside origin");
+                return "after every attempt: same page, bridge held, events answered, " + panel.blockedNavigations()
+                        + " navigation(s) blocked, 0 connections to the outside origin";
+            });
+            // Last: it moves the location (the restart check below gets a new panel anyway).
+            check("spa-route-keeps-bridge", () -> {
+                final int injections = panel.injections();
+                final String href = attempt(panel, bridge, "hash", null);
+                expect(href.endsWith("#/route"), "the page's location is " + href);
+                expect(panel.bridgeLocation() != null, "bridge dropped after a hash route change");
+                final String marker = "{\"after\":\"route\"}";
+                panel.emit("echo", marker);
+                waitFor("the page to answer after the route change",
+                        () -> bridge.events.contains("echo " + marker) ? true : null, 10_000);
+                expect(panel.injections() == injections, "the page was reloaded");
+                final String l = panel.bridgeLocation();
+                return "location.hash route change: bridge kept, events delivered, no reload; bridgeLocation "
+                        + (l != null && l.endsWith("#/route") ? "followed the route" : "stayed at the page URL (JavaFX "
+                        + "reported no location change)");
+            });
+        } catch (IOException e)
+        {
+            checks.add(new Check("hardening-setup", "fail", "could not open the outside socket: " + e, 0));
+        }
+    }
+
+    /** Asks the page to try {@code how} and returns what it reported. */
+    private static String attempt(ReactivePanel panel, ExampleBridge bridge, String how, String url) throws Exception
+    {
+        final String prefix = "attempt {\"how\":\"" + how + "\",\"result\":\"";
+        final int before = bridge.events.size();
+        panel.emit("attempt", "{\"how\":\"" + how + "\",\"url\":" + (url == null ? "null" : "\"" + url + "\"") + "}");
+        final String e = waitFor(how + " report", () -> {
+            for (int i = before; i < bridge.events.size(); i++)
+            {
+                if (bridge.events.get(i).startsWith(prefix)) return bridge.events.get(i);
+            }
+            return null;
+        }, 10_000);
+        return e.substring(prefix.length(), e.length() - 2);
+    }
+
+    private static void stillOnItsPage(ReactivePanel panel, ExampleBridge bridge, String after) throws Exception
+    {
+        expect(panel.pageUrl().equals(panel.bridgeLocation()), "the page left after " + after);
+        final String marker = "{\"after\":\"" + after + "\"}";
+        panel.emit("echo", marker);
+        waitFor("the page to answer after " + after, () -> bridge.events.contains("echo " + marker) ? true : null, 10_000);
+    }
+
+    private static int httpStatus(String url, String[] csp) throws IOException
+    {
+        final java.net.HttpURLConnection c = (java.net.HttpURLConnection) java.net.URI.create(url).toURL().openConnection();
+        c.setConnectTimeout(2000);
+        c.setReadTimeout(2000);
+        try
+        {
+            final int status = c.getResponseCode();
+            if (csp != null) csp[0] = c.getHeaderField("Content-Security-Policy");
+            return status;
+        } finally
+        {
+            c.disconnect();
+        }
+    }
+
+    private static boolean connects(String host, int port)
+    {
+        try (java.net.Socket s = new java.net.Socket())
+        {
+            s.connect(new java.net.InetSocketAddress(java.net.InetAddress.getByName(host), port), 1000);
+            return true;
+        } catch (IOException e)
+        {
+            return false;
+        }
+    }
+
+    /** Another origin on this machine that counts every connection made to it. */
+    private static final class Outside implements AutoCloseable
+    {
+        final java.net.ServerSocket socket;
+        final String url;
+        private final java.util.concurrent.atomic.AtomicInteger hits = new java.util.concurrent.atomic.AtomicInteger();
+
+        Outside() throws IOException
+        {
+            socket = new java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"));
+            url = "http://127.0.0.1:" + socket.getLocalPort();
+            final Thread t = new Thread(() -> {
+                while (!socket.isClosed())
+                {
+                    try (java.net.Socket c = socket.accept())
+                    {
+                        hits.incrementAndGet();
+                        ExamplePlugin.log.warn("[example] the outside origin got a connection");
+                        c.getOutputStream().write(("HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\n"
+                                + "Content-Length: 0\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                    } catch (IOException e)
+                    {
+                        // closed
+                    }
+                }
+            }, "takx-reactive-example-outside");
+            t.setDaemon(true);
+            t.start();
+        }
+
+        int hits()
+        {
+            return hits.get();
+        }
+
+        @Override
+        public void close() throws IOException
+        {
+            socket.close();
+        }
     }
 
     private void restart()
@@ -250,8 +457,8 @@ final class HeadlessChecks
         final ExampleBridge bridge = ExamplePlugin.currentBridge;
         pageChecks("-after-restart", panel, bridge);
         check("origin-stable-after-restart", () -> {
-            expect(panel.pageUrl().equals(firstOrigin), firstOrigin + " -> " + panel.pageUrl());
-            return panel.pageUrl();
+            expect(panel.origin().equals(firstOrigin), firstOrigin + " -> " + panel.origin());
+            return panel.origin();
         });
         check("localstorage-survived-restart", () -> {
             final String reply = storage(panel, bridge, "storage-get", null);
@@ -261,7 +468,7 @@ final class HeadlessChecks
         check("no-shared-webview-store", () -> {
             final java.io.File[] files = new java.io.File(System.getProperty("user.home"), ".java/webview/localstorage")
                     .listFiles();
-            final String port = firstOrigin.replaceAll(".*:(\\d+)/$", "$1");
+            final String port = firstOrigin.replaceAll(".*:(\\d+)$", "$1");
             if (files != null)
             {
                 for (java.io.File f : files)

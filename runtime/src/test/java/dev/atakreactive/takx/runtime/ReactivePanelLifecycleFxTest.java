@@ -412,8 +412,8 @@ class ReactivePanelLifecycleFxTest
         final BridgeInjector early = new BridgeInjector("lc-race", new TestBridge());
         late.release(); // destroy() ran first ...
         final FutureTask<Void> onFx = new FutureTask<>(() -> {
-            late.attach(new javafx.scene.web.WebEngine()); // ... then createWebView attached
-            early.attach(new javafx.scene.web.WebEngine());
+            late.attach(new javafx.scene.web.WebEngine(), new NavigationPolicy("http://127.0.0.1:9")); // ... then createWebView attached
+            early.attach(new javafx.scene.web.WebEngine(), new NavigationPolicy("http://127.0.0.1:9"));
             return null;
         });
         Platform.runLater(onFx);

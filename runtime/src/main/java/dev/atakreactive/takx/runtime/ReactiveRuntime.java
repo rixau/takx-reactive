@@ -51,6 +51,16 @@ public final class ReactiveRuntime
     }
 
     /**
+     * True for a release build of the runtime, the default. A release build ignores every debug-only feature, such
+     * as the dev-server override (docs/decisions/7-release-build.md). Stamped at build time; also in the jar manifest
+     * as {@code TAKX-Reactive-Build}.
+     */
+    public static boolean isReleaseBuild()
+    {
+        return DevMode.releaseBuild();
+    }
+
+    /**
      * Sets the process-wide JavaFX state, once. Must run before the first JFXPanel exists and before any WebView
      * loads; {@link ReactivePanel} calls it first thing. Any thread; never waits on the JavaFX thread.
      */
@@ -75,8 +85,9 @@ public final class ReactiveRuntime
             }
             initialized = true;
             final int n = initCount.incrementAndGet();
-            log.info("[takx-reactive] runtime {} initialised (init #{}, implicitExit={}, {}={}, java {}, thread {})",
-                    version(), n, Platform.isImplicitExit(), HTTP2_LOADER_PROPERTY,
+            log.info("[takx-reactive] runtime {} ({} build) initialised (init #{}, implicitExit={}, {}={}, java {}, "
+                    + "thread {})", version(), isReleaseBuild() ? "release" : "DEV", n, Platform.isImplicitExit(),
+                    HTTP2_LOADER_PROPERTY,
                     System.getProperty(HTTP2_LOADER_PROPERTY), System.getProperty("java.version"),
                     Thread.currentThread().getName());
         }
