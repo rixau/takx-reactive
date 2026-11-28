@@ -14,7 +14,11 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true,
-    "paths": { "@takx-reactive/sdk": ["../../sdk/src/index.ts"] }
+    "paths": {
+      "@takx-reactive/sdk": ["../../sdk/src/index.ts"],
+      "react": ["./node_modules/@types/react"],
+      "react/*": ["./node_modules/@types/react/*"]
+    }
   },
   "include": ["src", "../../sdk/src"],
   "exclude": ["../../sdk/src/__tests__"]
