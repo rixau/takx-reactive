@@ -21,17 +21,58 @@ import java.util.concurrent.atomic.AtomicInteger;
  * so {@code localStorage} and {@code crypto.randomUUID} work, and ES module bundles load (they don't from
  * {@code jar:} URLs). One server per app plugin, so each plugin has its own origin. The port is kept in the
  * plugin's data folder and reused on the next start, so the origin (and with it the page's localStorage) stays the
- * same across TAKX restarts while the port is free (docs/decisions/6-asset-server-per-plugin.md). Hardening
- * (token, CSP, navigation lock) is #7.
+ * same across TAKX restarts while the port is free (docs/decisions/6-asset-server-per-plugin.md).
+ * <p>
+ * Hardening (#7, docs/decisions/7-session-token-and-port.md, 7-csp.md):
+ * <ul>
+ *   <li>Bound to {@code 127.0.0.1} only ({@link #BIND_ADDRESS}), never {@code 0.0.0.0} or {@code localhost}.</li>
+ *   <li>Every request must start with the server's {@link SessionToken} ({@code /<token>/...}); anything else is
+ *   403, before the path is even looked at. The token is new on every start and never logged in full.</li>
+ *   <li>Every response carries {@link #CONTENT_SECURITY_POLICY}, {@code Referrer-Policy: no-referrer} and
+ *   {@code X-Content-Type-Options: nosniff}.</li>
+ * </ul>
  */
 final class AssetServer implements AutoCloseable
 {
     private static final AtomicInteger threadIds = new AtomicInteger();
 
+    /** The only address the server listens on. */
+    static final byte[] BIND_ADDRESS = {127, 0, 0, 1};
+
+    /**
+     * Sent with every response. Scripts, styles, fetch/XHR, frames, workers, fonts and media come from the asset
+     * origin only; images, fonts and media may also be {@code data:} (Vite inlines small assets) or {@code blob:}.
+     * No inline or eval'd scripts: the runtime injects its bridge through {@code WebEngine.executeScript}, which CSP
+     * doesn't apply to, so it needs no inline-script exception. Inline styles are allowed (React {@code style}
+     * attributes and CSS-in-JS libraries insert them); they can't load anything from elsewhere.
+     */
+    static final String CONTENT_SECURITY_POLICY = String.join("; ",
+            "default-src 'none'",
+            "script-src 'self'",
+            "style-src 'self' 'unsafe-inline'",
+            "connect-src 'self'",
+            "img-src 'self' data: blob:",
+            "font-src 'self' data:",
+            "media-src 'self' data: blob:",
+            "worker-src 'self'",
+            "manifest-src 'self'",
+            "frame-src 'self'",
+            "child-src 'self'",
+            "frame-ancestors 'self'",
+            "form-action 'self'",
+            "base-uri 'self'",
+            "object-src 'none'");
+
+    /** Log the first few refused requests, then one in this many, so a local process can't flood the TAKX log. */
+    private static final int LOG_FORBIDDEN_FIRST = 10;
+    private static final int LOG_FORBIDDEN_EVERY = 100;
+
     private final String owner;
     private final HttpServer server;
     private final ExecutorService executor;
     private final AssetRouter router;
+    private final SessionToken token = SessionToken.random();
+    private final AtomicInteger forbidden = new AtomicInteger();
 
     private AssetServer(String owner, HttpServer server, ExecutorService executor, AssetRouter router)
     {
@@ -49,7 +90,7 @@ final class AssetServer implements AutoCloseable
      */
     static AssetServer start(String owner, AssetSource source, Path portFile) throws IOException
     {
-        final InetAddress loopback = InetAddress.getByAddress(new byte[]{127, 0, 0, 1});
+        final InetAddress loopback = InetAddress.getByAddress(BIND_ADDRESS);
         final int wanted = readPort(portFile);
         HttpServer server = null;
         if (wanted > 0)
@@ -76,8 +117,8 @@ final class AssetServer implements AutoCloseable
         server.createContext("/", s::handle);
         server.setExecutor(executor);
         server.start();
-        ReactiveRuntime.log.info("[takx-reactive] asset server for {} on {} ({} port) serving {}", owner, s.origin(),
-                port == wanted ? "saved" : "new", source.describe());
+        ReactiveRuntime.log.info("[takx-reactive] asset server for {} on {} ({} port, session token {}) serving {}",
+                owner, s.origin(), port == wanted ? "saved" : "new", s.token.redacted(), source.describe());
         return s;
     }
 
@@ -115,10 +156,19 @@ final class AssetServer implements AutoCloseable
         return "http://127.0.0.1:" + server.getAddress().getPort();
     }
 
-    /** The page a panel loads: the bundle's index.html. */
+    /**
+     * The page a panel loads: the bundle's index.html, {@code http://127.0.0.1:<port>/<token>/}. Holds the session
+     * token: never log it without {@link SessionToken#redact}.
+     */
     String indexUrl()
     {
-        return origin() + "/";
+        return origin() + token.pathPrefix();
+    }
+
+    /** This server's session token. */
+    SessionToken token()
+    {
+        return token;
     }
 
     int port()
@@ -126,20 +176,40 @@ final class AssetServer implements AutoCloseable
         return server.getAddress().getPort();
     }
 
+    /** The address and port the server is bound to. */
+    InetSocketAddress address()
+    {
+        return server.getAddress();
+    }
+
     private void handle(HttpExchange ex) throws IOException
     {
         try (ex)
         {
             final String method = ex.getRequestMethod();
-            final AssetRouter.Response r = router.route(method, ex.getRequestURI().getPath());
-            ex.getResponseHeaders().set("Content-Type", r.contentType());
-            ex.getResponseHeaders().set("Cache-Control", "no-cache");
-            ex.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
-            if (r.status() == 405) ex.getResponseHeaders().set("Allow", "GET, HEAD");
-            if (r.status() != 200)
+            final String path = ex.getRequestURI().getPath();
+            final String rest = token.strip(path);
+            final AssetRouter.Response r = rest == null ? AssetRouter.Response.text(403, "forbidden")
+                    : router.route(method, rest);
+            final var h = ex.getResponseHeaders();
+            h.set("Content-Type", r.contentType());
+            h.set("Content-Security-Policy", CONTENT_SECURITY_POLICY);
+            h.set("Referrer-Policy", "no-referrer");
+            h.set("Cache-Control", "no-cache");
+            h.set("X-Content-Type-Options", "nosniff");
+            if (r.status() == 405) h.set("Allow", "GET, HEAD");
+            if (rest == null)
+            {
+                final int n = forbidden.incrementAndGet();
+                if (n <= LOG_FORBIDDEN_FIRST || n % LOG_FORBIDDEN_EVERY == 0)
+                {
+                    ReactiveRuntime.log.warn("[takx-reactive] asset server {}: {} {} without the session token -> 403 "
+                            + "({} refused so far)", owner, method, NavigationLock.forLog(path), n);
+                }
+            } else if (r.status() != 200)
             {
                 ReactiveRuntime.log.info("[takx-reactive] asset server {}: {} {} -> {}", owner, method,
-                        ex.getRequestURI().getPath(), r.status());
+                        NavigationLock.forLog(path), r.status());
             }
             final boolean head = "HEAD".equals(method);
             ex.sendResponseHeaders(r.status(), head ? -1 : (r.body().length == 0 ? -1 : r.body().length));

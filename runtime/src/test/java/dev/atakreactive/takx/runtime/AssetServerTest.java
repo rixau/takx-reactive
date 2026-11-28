@@ -42,7 +42,8 @@ class AssetServerTest
     {
         try (AssetServer s = AssetServer.start("test", AssetSource.classLoader(getClass().getClassLoader(), "testweb"), null))
         {
-            assertTrue(s.indexUrl().matches("http://127\\.0\\.0\\.1:\\d+/"), s.indexUrl());
+            assertTrue(s.indexUrl().matches("http://127\\.0\\.0\\.1:\\d+/[A-Za-z0-9_-]{43}/"), s.indexUrl());
+            final String base = s.indexUrl();
 
             final HttpURLConnection index = get(s.indexUrl());
             assertEquals(200, index.getResponseCode());
@@ -50,18 +51,18 @@ class AssetServerTest
             assertEquals("nosniff", index.getHeaderField("X-Content-Type-Options"));
             assertTrue(read(index).contains("runtime test page"));
 
-            final HttpURLConnection js = get(s.origin() + "/assets/app.js");
+            final HttpURLConnection js = get(base + "assets/app.js");
             assertEquals(200, js.getResponseCode());
             assertEquals("text/javascript; charset=utf-8", js.getContentType());
 
-            assertEquals("text/css; charset=utf-8", get(s.origin() + "/assets/style.css").getContentType());
-            assertEquals(200, get(s.origin() + "/sub/").getResponseCode());
-            assertEquals(404, get(s.origin() + "/missing.js").getResponseCode());
+            assertEquals("text/css; charset=utf-8", get(base + "assets/style.css").getContentType());
+            assertEquals(200, get(base + "sub/").getResponseCode());
+            assertEquals(404, get(base + "missing.js").getResponseCode());
             // A directory in the bundle is not a file.
-            assertEquals(404, get(s.origin() + "/assets").getResponseCode());
+            assertEquals(404, get(base + "assets").getResponseCode());
             // Only files under the web root: this class is on the same class loader, outside testweb/.
-            assertEquals(404, get(s.origin() + "/dev/atakreactive/takx/runtime/AssetServerTest.class")
-                    .getResponseCode());
+            assertEquals(404, get(base + "dev/atakreactive/takx/runtime/AssetServerTest.class").getResponseCode());
+            assertEquals(400, get(base + "a/%2e%2e/index.html").getResponseCode());
 
             final HttpURLConnection post = get(s.indexUrl());
             post.setRequestMethod("POST");
@@ -70,23 +71,164 @@ class AssetServerTest
         }
     }
 
+    /**
+     * Bound to 127.0.0.1 only: not 0.0.0.0 (every interface) and not "localhost" (which may be ::1). A connection to
+     * any other address of this machine is refused: 127.0.0.2 (on Linux every 127/8 address reaches this host, so a
+     * wildcard bind would accept it), ::1, and a LAN address if there is one.
+     */
     @Test
     void bindsLoopbackOnly() throws IOException
     {
         try (AssetServer s = AssetServer.start("test", AssetSource.classLoader(getClass().getClassLoader(), "testweb"), null))
         {
-            // Find a non-loopback address of this host, if any, and check the port isn't open there.
-            final InetAddress other = nonLoopbackAddress();
-            if (other == null) return; // no other interface (some CI sandboxes)
-            try (Socket socket = new Socket())
+            final InetSocketAddress bound = s.address();
+            assertEquals("127.0.0.1", bound.getAddress().getHostAddress());
+            assertFalse(bound.getAddress().isAnyLocalAddress());
+            assertTrue(connects(InetAddress.getByName("127.0.0.1"), s.port()), "control: 127.0.0.1 must connect");
+            final java.util.List<InetAddress> others = new java.util.ArrayList<>();
+            others.add(InetAddress.getByName("::1"));
+            if (System.getProperty("os.name").toLowerCase().contains("linux")) others.add(InetAddress.getByName("127.0.0.2"));
+            final InetAddress lan = nonLoopbackAddress();
+            if (lan != null) others.add(lan);
+            for (InetAddress other : others)
             {
-                socket.connect(new InetSocketAddress(other, s.port()), 1000);
-                throw new AssertionError("asset server reachable on " + other);
-            } catch (IOException expected)
-            {
-                // refused: bound to 127.0.0.1 only
+                assertFalse(connects(other, s.port()), "asset server reachable on " + other.getHostAddress());
             }
         }
+    }
+
+    private static boolean connects(InetAddress address, int port)
+    {
+        try (Socket socket = new Socket())
+        {
+            socket.connect(new InetSocketAddress(address, port), 1000);
+            return true;
+        } catch (IOException refused)
+        {
+            return false;
+        }
+    }
+
+    /** Other local processes and browser pages don't have the token: they get 403 and none of the bundle. */
+    @Test
+    void requestsWithoutTheSessionTokenAre403() throws IOException
+    {
+        try (AssetServer s = AssetServer.start("test", AssetSource.classLoader(getClass().getClassLoader(), "testweb"), null);
+             AssetServer other = AssetServer.start("test2", AssetSource.classLoader(getClass().getClassLoader(), "testweb"), null))
+        {
+            final String token = s.token().value();
+            final String o = s.origin();
+            final String flipped = (token.charAt(0) == 'A' ? 'B' : 'A') + token.substring(1);
+            for (String path : new String[]{"/", "/index.html", "/assets/app.js", "/sub/", "/missing", "/" + token,
+                    "/" + flipped + "/", "/" + flipped + "/index.html", "/" + other.token().value() + "/",
+                    "/" + token.substring(0, 42) + "/", "/x/" + token + "/", "/" + token.toLowerCase() + "/"})
+            {
+                final HttpURLConnection c = get(o + path);
+                assertEquals(403, c.getResponseCode(), path);
+                final String body = new String(c.getErrorStream().readAllBytes(), StandardCharsets.UTF_8);
+                assertFalse(body.contains("runtime test page"), path);
+                assertEquals(AssetServer.CONTENT_SECURITY_POLICY, c.getHeaderField("Content-Security-Policy"));
+            }
+            // Refused before the method is looked at, so an unauthenticated client can't tell 405 from 404.
+            final HttpURLConnection post = get(o + "/");
+            post.setRequestMethod("POST");
+            assertEquals(403, post.getResponseCode());
+            final HttpURLConnection head = get(o + "/index.html");
+            head.setRequestMethod("HEAD");
+            assertEquals(403, head.getResponseCode());
+            // With the token it works, and each server has its own.
+            assertEquals(200, get(s.indexUrl()).getResponseCode());
+            assertEquals(200, get(other.indexUrl()).getResponseCode());
+            assertNotEquals(token, other.token().value());
+            assertEquals(403, get(o + "/" + other.token().value() + "/").getResponseCode());
+        }
+    }
+
+    @Test
+    void aNewTokenOnEveryStartEvenOnTheSavedPort() throws IOException
+    {
+        final Path portFile = Files.createTempDirectory("port").resolve("port");
+        final AssetSource src = AssetSource.classLoader(getClass().getClassLoader(), "testweb");
+        final String first;
+        final int port;
+        try (AssetServer s = AssetServer.start("p", src, portFile))
+        {
+            first = s.indexUrl();
+            port = s.port();
+        }
+        try (AssetServer s = AssetServer.start("p", src, portFile))
+        {
+            assertEquals(port, s.port(), "same origin");
+            assertNotEquals(first, s.indexUrl(), "new token");
+            assertEquals(403, get(first).getResponseCode(), "the previous run's URL no longer works");
+        }
+    }
+
+    /**
+     * The CSP on every response (HTML, scripts, errors) limits scripts, styles, fetch/XHR and frames to the asset
+     * origin, and allows no inline or eval'd script.
+     */
+    @Test
+    void contentSecurityPolicyOnEveryResponse() throws IOException
+    {
+        try (AssetServer s = AssetServer.start("test", AssetSource.classLoader(getClass().getClassLoader(), "testweb"), null))
+        {
+            for (String url : new String[]{s.indexUrl(), s.indexUrl() + "sub/", s.indexUrl() + "assets/app.js",
+                    s.indexUrl() + "missing", s.origin() + "/"})
+            {
+                final HttpURLConnection c = get(url);
+                c.getResponseCode();
+                assertEquals(AssetServer.CONTENT_SECURITY_POLICY, c.getHeaderField("Content-Security-Policy"), url);
+                assertEquals("no-referrer", c.getHeaderField("Referrer-Policy"), url);
+                assertEquals("nosniff", c.getHeaderField("X-Content-Type-Options"), url);
+            }
+        }
+        final java.util.Map<String, String> d = new java.util.HashMap<>();
+        for (String directive : AssetServer.CONTENT_SECURITY_POLICY.split(";"))
+        {
+            final String[] parts = directive.trim().split(" ", 2);
+            d.put(parts[0], parts.length > 1 ? parts[1] : "");
+        }
+        assertEquals("'none'", d.get("default-src"));
+        assertEquals("'self'", d.get("script-src"), "scripts: own origin only, no inline, no eval");
+        assertEquals("'self'", d.get("connect-src"), "fetch/XHR: own origin only");
+        assertEquals("'self'", d.get("frame-src"));
+        assertEquals("'self'", d.get("child-src"));
+        assertEquals("'self'", d.get("worker-src"));
+        assertEquals("'self'", d.get("form-action"));
+        assertEquals("'self'", d.get("base-uri"));
+        assertEquals("'none'", d.get("object-src"));
+        assertEquals("'self' 'unsafe-inline'", d.get("style-src"), "styles: own origin plus inline, never remote");
+        for (String v : d.values())
+        {
+            assertFalse(v.contains("*") || v.contains("http") || v.contains("unsafe-eval"), v);
+        }
+    }
+
+    /** The token is never logged in full: not at start, not for a 404 under it, not for a refused request. */
+    @Test
+    void tokenNeverLoggedInFull() throws IOException
+    {
+        final java.io.PrintStream err = System.err;
+        final java.io.ByteArrayOutputStream captured = new java.io.ByteArrayOutputStream();
+        final String token;
+        System.setErr(new java.io.PrintStream(captured, true, StandardCharsets.UTF_8));
+        try (AssetServer s = AssetServer.start("logged", AssetSource.classLoader(getClass().getClassLoader(), "testweb"), null))
+        {
+            token = s.token().value();
+            assertEquals(404, get(s.indexUrl() + "missing.js").getResponseCode());
+            assertEquals(403, get(s.origin() + "/x" + token + "/").getResponseCode());
+            assertEquals(403, get(s.origin() + "/" + token).getResponseCode());
+        } finally
+        {
+            System.setErr(err);
+        }
+        final String log = captured.toString(StandardCharsets.UTF_8);
+        assertTrue(log.contains("asset server for logged"), "nothing captured: " + log);
+        assertTrue(log.contains("missing.js -> 404"), log);
+        assertTrue(log.contains("without the session token -> 403"), log);
+        assertFalse(log.contains(token), log);
+        assertTrue(log.contains(token.substring(0, 4) + "…"), log);
     }
 
     private static InetAddress nonLoopbackAddress() throws IOException

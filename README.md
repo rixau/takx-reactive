@@ -54,7 +54,7 @@ The runtime (`plugin.takx-reactive-runtime-<version>.jar`) is installed once in 
 @AppPlugin(...)
 @PluginDependency("plugin.takx-reactive-runtime")
 public class MyPlugin extends AAppPlugin {
-    // start(), on the EDT: serves this plugin's web/ folder on http://127.0.0.1:<port>/
+    // start(), on the EDT: serves this plugin's web/ folder on http://127.0.0.1:<port>/<session token>/
     panel = ReactivePanel.builder("my-plugin", MyPlugin.class).bridge(myBridge).build();
     ReactiveDocking.dock(uiSpaceManager, panel, "My Plugin", iconUrl);   // pinned, on the right
     // stop(), on the EDT
@@ -66,6 +66,13 @@ public class MyPlugin extends AAppPlugin {
 The plugin id passed to `builder` keys its origin and its WebView storage (`<ProjectData>/takx-reactive/<id>/`): `localStorage` survives plugin stop/start and TAKX restarts, and plugins never share it.
 
 In Gradle: `compileOnly project(':runtime')` (or the published runtime jar). The page gets `window._takx` after every load, followed by a `takxready` event. A large bundle can run after that event, so pages should also check for `window._takx` at startup.
+
+The runtime locks the panel down (docs/decisions/7-*.md):
+- **Build the web bundle with relative URLs (Vite `base: './'`).** Every request must carry the asset server's per-session token as the first path segment, so root-absolute URLs (`/assets/...`, Vite's default) get 403.
+- The page can't navigate, redirect, post forms or open windows outside its own origin; external links are blocked, not opened in a browser. Blocked attempts are logged.
+- A CSP limits scripts, styles, fetch/XHR and frames to the page's origin, with no inline or `eval`'d scripts (inline styles are allowed).
+- `ReactivePanel.pageUrl()` contains the session token: log `origin()` instead.
+- Runtime jars are release builds unless built with `-PtakxReactiveDevBuild=true`. Only a dev build honours the dev-server override (`TAKX_REACTIVE_DEV_URL_<PLUGIN_ID>` or `-Dtakx.reactive.devUrl.<plugin id>`).
 
 ## CI
 

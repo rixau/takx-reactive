@@ -27,6 +27,70 @@ function storageWorks(): boolean {
 
 let memo: string | null = null;
 
+// Hardening probe (#7): the headless checks ask the page to try to leave its origin one way at a time; the runtime
+// must block each one. Attempts the page can observe report back as an 'attempt' event.
+function reportAttempt(how: string, result: string) {
+  window._takx?.eventReceived('attempt', JSON.stringify({ how, result }));
+}
+
+// The CSP refuses some attempts (a form post, fetch, script) before the navigation lock is asked; report those too.
+document.addEventListener('securitypolicyviolation', (e) => {
+  reportAttempt('csp', `${e.violatedDirective} ${e.blockedURI}`);
+});
+
+const attempts: Record<string, (url: string) => void> = {
+  location: (url) => { location.href = url; },
+  link: (url) => {
+    const a = document.createElement('a');
+    a.href = url;
+    document.body.appendChild(a);
+    a.click();
+  },
+  blank: (url) => {
+    const a = document.createElement('a');
+    a.href = url;
+    a.target = '_blank';
+    document.body.appendChild(a);
+    a.click();
+  },
+  open: (url) => reportAttempt('open', window.open(url) === null ? 'null' : 'window'),
+  form: (url) => {
+    const f = document.createElement('form');
+    f.method = 'post';
+    f.action = url;
+    document.body.appendChild(f);
+    f.submit();
+  },
+  fetch: (url) => {
+    fetch(url).then((r) => reportAttempt('fetch', `status ${r.status}`), () => reportAttempt('fetch', 'rejected'));
+  },
+  xhr: (url) => {
+    const x = new XMLHttpRequest();
+    x.onload = () => reportAttempt('xhr', `status ${x.status}`);
+    x.onerror = () => reportAttempt('xhr', 'error');
+    try {
+      x.open('GET', url);
+      x.send();
+    } catch {
+      reportAttempt('xhr', 'threw');
+    }
+  },
+  script: (url) => {
+    const s = document.createElement('script');
+    s.src = url;
+    s.onload = () => reportAttempt('script', 'loaded');
+    s.onerror = () => reportAttempt('script', 'error');
+    document.head.appendChild(s);
+  },
+  // Same origin without the session token: the asset server must answer 403.
+  tokenless: () => {
+    fetch(`${location.origin}/index.html`).then(
+      (r) => reportAttempt('tokenless', `status ${r.status}`),
+      () => reportAttempt('tokenless', 'rejected'),
+    );
+  },
+};
+
 window.__atakBridge = {
   emit(event, data) {
     console.log(`[probe] event ${event}`);
@@ -34,6 +98,11 @@ window.__atakBridge = {
     if (event === 'memo-set' || event === 'memo-get') {
       if (event === 'memo-set') memo = (data as { value: string }).value;
       window._takx?.eventReceived('memo', JSON.stringify(memo));
+      return;
+    }
+    if (event === 'attempt') {
+      const { how, url } = data as { how: string; url: string };
+      attempts[how]?.(url);
       return;
     }
     // storage-set {key, value} / storage-get {key}: the headless checks' localStorage probe.

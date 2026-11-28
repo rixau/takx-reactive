@@ -36,7 +36,9 @@ final class ConsoleRouter
         @Override
         public void accept(String owner, String message, String source, int line)
         {
-            console.info("[console:{}] {} ({}:{})", owner, message, source, line);
+            // Script URLs and location.href hold the asset server's session token; never log it in full.
+            console.info("[console:{}] {} ({}:{})", owner, SessionToken.redact(message), SessionToken.redact(source),
+                    line);
         }
     };
 

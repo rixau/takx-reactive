@@ -18,7 +18,9 @@ public final class ExampleBridge
     public void pageReady(String json)
     {
         ready.add(json);
-        ExamplePlugin.log.info("[example] page ready on {}: {}", Thread.currentThread().getName(), json);
+        // The page's href holds the asset server's session token; keep it out of the log.
+        ExamplePlugin.log.info("[example] page ready on {}: {}", Thread.currentThread().getName(),
+                json.replaceAll("/[A-Za-z0-9_-]{43}/", "/<session token>/"));
     }
 
     /** Called by the page for each event it receives. */

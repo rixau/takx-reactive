@@ -11,9 +11,10 @@ import java.util.regex.Pattern;
  */
 final class RuntimeData
 {
-    /** Overrides the root (tests). */
-    static final String ROOT_PROPERTY = "takx.reactive.data.dir";
-    /** TAKX's launcher sets this (common.vmoptions); ProjectData is the {@code ProjectData} folder inside it. */
+    /**
+     * TAKX's launcher sets this (common.vmoptions); ProjectData is the {@code ProjectData} folder inside it. Tests set
+     * it too (runtime/build.gradle); there is no separate test override (docs/decisions/7-release-build.md).
+     */
     static final String TAKX_PROJECTDATA_PROPERTY = "projectdata.dir";
 
     private static final Pattern ID = Pattern.compile("[a-z0-9._-]{1,64}");
@@ -34,8 +35,6 @@ final class RuntimeData
 
     static Path root()
     {
-        final String override = System.getProperty(ROOT_PROPERTY);
-        if (override != null && !override.isBlank()) return Path.of(override);
         final String projectData = System.getProperty(TAKX_PROJECTDATA_PROPERTY);
         if (projectData != null && !projectData.isBlank())
         {

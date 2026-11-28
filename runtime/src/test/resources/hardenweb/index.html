@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>hardening test page</title>
+    <script type="module" src="./assets/probe.js"></script>
+    <!-- Blocked by the CSP (no 'unsafe-inline' for scripts): window.inlineRan stays undefined. -->
+    <script>window.inlineRan = true;</script>
+  </head>
+  <body>
+    <div id="root">hardening test page</div>
+  </body>
+</html>

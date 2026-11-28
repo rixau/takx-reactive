@@ -74,8 +74,9 @@ final class BridgeInjector
                 inject(eng);
             } else if (state == Worker.State.FAILED)
             {
-                ReactiveRuntime.log.warn("[takx-reactive] {}: page load failed ({})", owner, eng.getLocation(),
-                        eng.getLoadWorker().getException());
+                final Throwable ex = eng.getLoadWorker().getException();
+                ReactiveRuntime.log.warn("[takx-reactive] {}: page load failed ({}): {}", owner,
+                        SessionToken.redact(eng.getLocation()), ex == null ? "no detail" : SessionToken.redact(ex.toString()));
             }
         });
     }
@@ -94,7 +95,7 @@ final class BridgeInjector
         final int n = injections.incrementAndGet();
         eng.executeScript("window.dispatchEvent(new Event('" + READY_EVENT + "'))");
         ReactiveRuntime.log.info("[takx-reactive] {}: bridge injected as window.{} and {} dispatched (load #{}, {})",
-                owner, BRIDGE_GLOBAL, READY_EVENT, n, location);
+                owner, BRIDGE_GLOBAL, READY_EVENT, n, SessionToken.redact(location));
     }
 
     /**

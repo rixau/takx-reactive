@@ -59,6 +59,8 @@ public final class ReactivePanel extends JPanel
     private final BridgeInjector injector;
     private final AssetServers.Lease assets;
     private final String pageUrl;
+    private final NavigationPolicy navigationPolicy;
+    private volatile NavigationLock navigationLock; // set on the FX thread
     private final ConsoleRouter.Sink consoleSink;
     private final Path webViewDir;
     private final long createdAt = System.nanoTime();
@@ -129,7 +131,10 @@ public final class ReactivePanel extends JPanel
         {
             throw new UncheckedIOException("could not start the asset server for " + owner, e);
         }
-        pageUrl = assets.server().indexUrl();
+        // Release builds never take a dev-server override (docs/decisions/7-release-build.md).
+        final String devUrl = DevMode.devUrl(owner, DevMode.releaseBuild(), System::getProperty, System::getenv);
+        pageUrl = devUrl != null ? devUrl : assets.server().indexUrl();
+        navigationPolicy = new NavigationPolicy(NavigationPolicy.originOf(pageUrl));
         injector = new BridgeInjector(owner, b.bridge);
         injector.setPanelInfo(new PanelInfo(injector::visibleOnFx));
 
@@ -157,20 +162,23 @@ public final class ReactivePanel extends JPanel
         eng.setUserDataDirectory(webViewDir.toFile());
         ConsoleRouter.instance().register(v, owner, consoleSink);
         eng.setOnError(ev -> ReactiveRuntime.log.warn("[takx-reactive] {}: WebEngine error: {}", owner,
-                ev.getMessage()));
+                SessionToken.redact(ev.getMessage())));
+        // Before the first load: the page may only navigate within its own origin (docs/decisions/7-navigation-lock.md).
+        navigationLock = NavigationLock.install(eng, navigationPolicy, owner, pageUrl, true);
         injector.attach(eng);
         eng.getLoadWorker().stateProperty().addListener((obs, old, state) -> {
             if (state == Worker.State.SUCCEEDED && eng.getLocation() != null
                     && !eng.getLocation().isEmpty())
             {
                 ReactiveRuntime.log.info("[takx-reactive] {}: page loaded {} ({} ms after panel creation)", owner,
-                        eng.getLocation(), (System.nanoTime() - createdAt) / 1_000_000);
+                        SessionToken.redact(eng.getLocation()), (System.nanoTime() - createdAt) / 1_000_000);
             }
         });
         fxPanel.setScene(new Scene(v));
         view = v;
-        ReactiveRuntime.log.info("[takx-reactive] {}: WebView created in {} ms; loading {}", owner,
-                (System.nanoTime() - t0) / 1_000_000, pageUrl);
+        ReactiveRuntime.log.info("[takx-reactive] {}: WebView created in {} ms; loading {} (navigation locked to {}{})",
+                owner, (System.nanoTime() - t0) / 1_000_000, SessionToken.redact(pageUrl), navigationPolicy.origin(),
+                navigationLock.policyClientInstalled() ? "" : ", location guard only");
         eng.load(pageUrl);
     }
 
@@ -192,10 +200,33 @@ public final class ReactivePanel extends JPanel
         return webViewDir;
     }
 
-    /** The page this panel loads: {@code http://127.0.0.1:<port>/}. */
+    /**
+     * The page this panel loads: {@code http://127.0.0.1:<port>/<session token>/}. It holds the asset server's
+     * session token, which is what lets the WebView read the bundle: don't log it or hand it out; use
+     * {@link #origin()} for logs.
+     */
     public String pageUrl()
     {
         return pageUrl;
+    }
+
+    /** The origin the page is served from and locked to: {@code http://127.0.0.1:<port>}. No token. */
+    public String origin()
+    {
+        return navigationPolicy.origin();
+    }
+
+    /** Navigations, redirects, form submits and new windows this panel's page tried and the runtime blocked. Any thread. */
+    public long blockedNavigations()
+    {
+        final NavigationLock l = navigationLock;
+        return l == null ? 0 : l.blocked();
+    }
+
+    /** The WebView, once created on the FX thread (tests). */
+    WebView webView()
+    {
+        return view;
     }
 
     /** The location of the page currently holding the bridge, or null before injection. Any thread. */

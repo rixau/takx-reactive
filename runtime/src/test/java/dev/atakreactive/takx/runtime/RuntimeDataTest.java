@@ -45,16 +45,14 @@ class RuntimeDataTest
     }
 
     @Test
-    void takxProjectDataWhenNoOverride()
+    void takxProjectData()
     {
-        final String override = System.clearProperty(RuntimeData.ROOT_PROPERTY);
         final String pd = System.setProperty(RuntimeData.TAKX_PROJECTDATA_PROPERTY, "/usr/local/TAKX");
         try
         {
             assertEquals(Path.of("/usr/local/TAKX/ProjectData/takx-reactive"), RuntimeData.root());
         } finally
         {
-            if (override != null) System.setProperty(RuntimeData.ROOT_PROPERTY, override);
             if (pd == null) System.clearProperty(RuntimeData.TAKX_PROJECTDATA_PROPERTY);
             else System.setProperty(RuntimeData.TAKX_PROJECTDATA_PROPERTY, pd);
         }

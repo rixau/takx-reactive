@@ -25,11 +25,16 @@ dependencies {
     testRuntimeOnly 'org.slf4j:slf4j-simple:2.0.17'
 }
 
-// version.txt as a compile-time constant (the runtime logs and reports it).
+// Release or dev build (docs/decisions/7-release-build.md). Release is the default; a dev build, which honours
+// debug-only features such as the dev-server URL override, needs -PtakxReactiveDevBuild=true.
+def releaseBuild = !(findProperty('takxReactiveDevBuild')?.toString()?.toBoolean() ?: false)
+
+// version.txt and the build mode as compile-time constants (the runtime logs and reports them).
 def genDir = layout.buildDirectory.dir('generated/sources/buildinfo/java')
 def generateBuildInfo = tasks.register('generateBuildInfo') {
     def v = project.version.toString()
     inputs.property('version', v)
+    inputs.property('release', releaseBuild)
     outputs.dir(genDir)
     doLast {
         def f = genDir.get().file('dev/atakreactive/takx/runtime/RuntimeBuildInfo.java').asFile
@@ -40,6 +45,8 @@ def generateBuildInfo = tasks.register('generateBuildInfo') {
 final class RuntimeBuildInfo
 {
     static final String VERSION = "${v}";
+    /** True unless built with -PtakxReactiveDevBuild=true. */
+    static final boolean RELEASE = ${releaseBuild};
 
     private RuntimeBuildInfo()
     {
@@ -53,9 +60,11 @@ sourceSets.main.java.srcDir(generateBuildInfo)
 def testDataDir = layout.buildDirectory.dir('test-data')
 test {
     useJUnitPlatform()
-    // Per-plugin data (WebView storage, saved ports) goes here, not into ~/.takx-reactive or ~/.java/webview.
+    // Per-plugin data (WebView storage, saved ports) goes under this fake TAKX ProjectData, the same way TAKX's
+    // launcher points the runtime at it, not into ~/.takx-reactive or ~/.java/webview.
     doFirst { delete testDataDir }
-    systemProperty 'takx.reactive.data.dir', testDataDir.get().asFile.absolutePath
+    systemProperty 'projectdata.dir', testDataDir.get().asFile.absolutePath
+    inputs.property('release', releaseBuild)
     // JavaFX needs a display: CI runs this under xvfb-run (docs/decisions/6-ci-xvfb-runtime-tests.md).
     testLogging {
         events 'passed', 'skipped', 'failed'
@@ -72,6 +81,7 @@ jar {
     into('lib') { from configurations.openjfx }
     manifest {
         attributes('Implementation-Title': 'takx-reactive runtime',
-                   'Implementation-Version': project.version)
+                   'Implementation-Version': project.version,
+                   'TAKX-Reactive-Build': releaseBuild ? 'release' : 'dev')
     }
 }
