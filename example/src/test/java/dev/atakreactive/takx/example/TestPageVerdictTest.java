@@ -35,7 +35,7 @@ class TestPageVerdictTest
     {
         final List<String> allSkip = TestPageVerdict.problems(List.of(r("to-mgrs", "skip", "x"), r("distance-to", "skip", "y")),
                 REQUIRED, BRIDGE, EXAMPLE);
-        assertEquals(2, allSkip.size(), allSkip.toString());
+        assertEquals(4, allSkip.size(), allSkip.toString()); // not passing, and skipped for no accepted reason
         assertTrue(allSkip.get(0).contains("to-mgrs must pass but is skip"), allSkip.toString());
         final List<String> none = TestPageVerdict.problems(List.of(), REQUIRED, BRIDGE, EXAMPLE);
         assertTrue(none.contains("the page reported no test-page checks"), none.toString());
@@ -48,6 +48,10 @@ class TestPageVerdictTest
         final List<String> p = TestPageVerdict.problems(List.of(r("to-mgrs", "pass", ""), r("distance-to", "pass", ""),
                 r("x", "skip", " ")), REQUIRED, BRIDGE, EXAMPLE);
         assertEquals(List.of("x skipped without a reason"), p);
+        final List<String> q = TestPageVerdict.problems(List.of(r("to-mgrs", "pass", ""), r("distance-to", "pass", ""),
+                r("get-self-location", "skip", "TAKX has no self location fix")), REQUIRED, BRIDGE, EXAMPLE);
+        assertEquals(1, q.size(), q.toString());
+        assertTrue(q.get(0).contains("can't accept"), q.get(0));
     }
 
     @Test
@@ -71,5 +75,20 @@ class TestPageVerdictTest
         assertEquals(List.of(), TestPageVerdict.problems(run, REQUIRED, BRIDGE, Set.of("reportCheck")));
         // A window._takx method of the same name doesn't count for the example bridge, and vice versa.
         assertEquals(List.of(), TestPageVerdict.problems(run, REQUIRED, Set.of("writeTypedPreferences"), Set.of()));
+    }
+
+    @Test
+    void stubRunMayOnlyPassTheAllowlistAndMustCoverEveryMethod()
+    {
+        final List<String> may = List.of("to-mgrs", "add-marker");
+        final List<PageCheckRun.Result> ok = List.of(r("to-mgrs", "pass", ""), r("add-marker", "pass", "stub-marker"),
+                r("get-map-item", "fail", "title Stub"), r("get-self-location", "fail", "getSelfLocation() = 1, 2"),
+                r("pan-to", "skip", "needs get-map-center, which failed: x"),
+                r("preference-typed-write", "skip", "example bridge has no writeTypedPreferences (Phase 3)"));
+        assertEquals(List.of(), TestPageVerdict.stubProblems(ok, may));
+        final List<String> p = TestPageVerdict.stubProblems(List.of(r("get-map-groups", "pass", "StubGroup"),
+                r("cot-stream-receives", "skip", "bridge has no startCotStream (Phase 3)")), may);
+        assertEquals(List.of("get-map-groups passed: StubGroup", "cot-stream-receives skipped: the stub lacks startCotStream"), p);
+        assertTrue(TestPageVerdict.stubProblems(List.of(), may).contains("the page reported no test-page checks"));
     }
 }

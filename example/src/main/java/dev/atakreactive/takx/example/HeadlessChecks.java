@@ -89,12 +89,14 @@ final class HeadlessChecks
     private final Path dir;
     private final String set;
     private final List<Check> checks = new ArrayList<>();
+    private final TakxTruth truth;
 
     private HeadlessChecks(ExamplePlugin plugin, Path dir, String set)
     {
         this.plugin = plugin;
         this.dir = dir;
         this.set = set;
+        this.truth = new TakxTruth(plugin.programEnvironment());
     }
 
     /** The docked panel's bridge version override: see {@link HeadlessGate#bridgeVersionOverride}. */
@@ -224,25 +226,6 @@ final class HeadlessChecks
         return m;
     }
 
-    /**
-     * Ground truth for the Test page (#32, testPage.ts {@code truth}), read by Java from TAKX itself, so a check can't
-     * pass on a value only the bridge (or a hook's fallback) reports. Empty in Phase 2: no bridge has these methods
-     * yet, so the checks skip before they look. The Phase 3 ticket that adds a method adds its key here, or its
-     * checks fail ("Java sent no expected ..."):
-     * <ul>
-     * <li>{@code selfLocation}: {@code {"lat":..,"lng":..}} from TAKX's self marker, or {@code null} for no fix;</li>
-     * <li>{@code mapCenter}: {@code {"lat":..,"lng":..}} from the map camera;</li>
-     * <li>{@code mapGroups}: root map group names, '|'-joined, in the bridge's order;</li>
-     * <li>{@code coordinateFormat}: TAKX's coordinate display format, which Java first sets to something other than
-     * {@code dd} (the SDK's fallback) in the session's throw-away ProjectData.</li>
-     * </ul>
-     * Never filled for {@link StubFeatureBridge}: the stub check proves those checks then fail.
-     */
-    private Map<String, String> testPageTruth(ExampleBridge bridge)
-    {
-        return new LinkedHashMap<>();
-    }
-
     private static String json(Map<String, String> m)
     {
         final StringBuilder b = new StringBuilder("{");
@@ -265,7 +248,9 @@ final class HeadlessChecks
     {
         final String runId = set + "-" + System.nanoTime();
         final Map<String, String> expected = expectedVersions(bridge);
-        expected.putAll(testPageTruth(bridge));
+        // From TAKX, never from the bridge under test (TakxTruth has no access to one).
+        expected.putAll(truth.read());
+        expected.put("headless", "true");
         panel.emit("run-checks", "{\"set\":" + str(set) + ",\"runId\":" + str(runId) + ",\"expect\":"
                 + json(expected) + "}");
         final String planText = waitFor("the page's plan for '" + set + "'", () -> channel.plans.get(runId),
@@ -339,6 +324,7 @@ final class HeadlessChecks
         final Exception[] error = new Exception[1];
         try
         {
+            truth.prepare();
             got.addAll(runPageChecks(SET_TEST_PAGE, panel, bridge, channel));
         } catch (Exception e)
         {
@@ -363,18 +349,27 @@ final class HeadlessChecks
         return out;
     }
 
-    /** Test page checks a do-nothing bridge ({@link StubFeatureBridge}) must fail; the self-location ones may skip (no fix). */
-    static final List<String> STUB_MUST_FAIL = List.of("get-map-center", "get-map-groups", "use-map-groups",
-            "map-group-create-remove", "get-coordinate-format", "use-coordinate-format", "use-map-items-sees-marker",
-            "get-map-item", "use-map-item-sees-update", "item-meta", "get-preference-reads-back", "use-preference",
-            "preference-hostile-read");
-    static final List<String> STUB_MUST_NOT_PASS = List.of("get-self-location", "use-self-location", "pan-to",
-            "get-preference-absent-key");
+    /**
+     * Test page checks that may pass against {@link StubFeatureBridge}: the required ones (no Phase 3 method), the
+     * write-acceptance checks (a call returned true/a uid), and those that only show a method exists or that the SDK
+     * kept its own bookkeeping. Every other check must fail or skip there.
+     */
+    static final List<String> STUB_MAY_PASS;
+
+    static
+    {
+        final List<String> l = new ArrayList<>(TEST_PAGE_REQUIRED_PASSES);
+        l.addAll(List.of("close-dropdown-available", "get-managed-uids", "preferences-start-clean", "add-marker",
+                "update-marker", "remove-marker", "add-shape", "update-shape", "remove-shape", "add-circle", "remove-circle",
+                "add-ellipse", "remove-ellipse", "add-rectangle", "remove-rectangle", "send-cot-internal", "set-preference",
+                "remove-preference"));
+        STUB_MAY_PASS = List.copyOf(l);
+    }
 
     /**
-     * Runs the Test page on a second panel whose bridge is {@link StubFeatureBridge} and requires every check of a
-     * stubbed feature to fail (or, for self location with no fix, skip), never pass. Its results are not recorded as
-     * checks of their own (they are meant to fail); the detail lists them.
+     * Runs the Test page on a second panel whose bridge is {@link StubFeatureBridge} and requires every check outside
+     * {@link #STUB_MAY_PASS} to fail or skip. Its results are not recorded as checks of their own (they are meant to
+     * fail).
      */
     private void stubBridgeCheck()
     {
@@ -387,12 +382,11 @@ final class HeadlessChecks
             {
                 waitFor("the stub panel's page", () -> sb.ready.isEmpty() ? null : true, PAGE_DEADLINE_MS);
                 final List<PageCheckRun.Result> got = runPageChecks(SET_TEST_PAGE, other, sb, sc);
-                final List<String> bad = new ArrayList<>();
-                final List<String> seen = new ArrayList<>();
-                for (String id : STUB_MUST_FAIL) stubExpect(got, id, false, bad, seen);
-                for (String id : STUB_MUST_NOT_PASS) stubExpect(got, id, true, bad, seen);
-                expect(bad.isEmpty(), "a do-nothing bridge passed or skipped: " + String.join("; ", bad));
-                return "against a do-nothing bridge (" + TestPageVerdict.counts(got) + "): " + String.join("; ", seen);
+                final List<String> bad = TestPageVerdict.stubProblems(got, STUB_MAY_PASS);
+                expect(bad.isEmpty(), "against a do-nothing bridge: " + String.join("; ", bad));
+                final long notPass = got.stream().filter(c -> !"pass".equals(c.status())).count();
+                return "against a do-nothing bridge with plausible constants (" + TestPageVerdict.counts(got) + "): all "
+                        + notPass + " checks outside the allowlist failed or skipped; none skipped for a missing method";
             } finally
             {
                 onEdt(() -> {
@@ -401,19 +395,6 @@ final class HeadlessChecks
                 });
             }
         });
-    }
-
-    private static void stubExpect(List<PageCheckRun.Result> got, String id, boolean skipOk, List<String> bad, List<String> seen)
-    {
-        final PageCheckRun.Result r = got.stream().filter(c -> c.id().equals(id)).findFirst().orElse(null);
-        if (r == null)
-        {
-            bad.add(id + " not reported");
-            return;
-        }
-        final String line = id + " " + r.status() + ": " + r.detail();
-        if ("fail".equals(r.status()) || (skipOk && "skip".equals(r.status()))) seen.add(line);
-        else bad.add(line);
     }
 
     /** A mismatched bridge is shown on Home (SDK check) or refused (runtime check). */

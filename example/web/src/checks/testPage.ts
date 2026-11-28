@@ -116,6 +116,8 @@ function requires(ctx: CheckContext, ...ids: string[]): void {
  */
 function truth(ctx: CheckContext, key: string): string {
   if (!isNative()) skip(`no Java ground truth for ${key} outside TAKX (the mock's values are fixed)`);
+  // Run from the page's button inside TAKX: no Java. Only HeadlessChecks sends headless=true with its truth.
+  if (ctx.expect.headless !== 'true') skip(`no Java ground truth for ${key} outside a headless session`);
   const v = ctx.expect[key];
   if (v === undefined) throw new Error(`Java sent no expected ${key} (HeadlessChecks.testPageTruth); this check needs it to pass`);
   return v;
@@ -404,11 +406,14 @@ check('use-host-event', async () => {
 
 // --- self location and map centre
 
-/** Java's self fix; null (the hook's fallback) can't be told from a stub, so no fix skips. */
+/**
+ * Java's self fix. A session's ProjectData has none, so TakxTruth.prepare must set a known one first: null (the
+ * hook's fallback, and what a do-nothing bridge returns) fails, never skips.
+ */
 function selfTruth(ctx: CheckContext): GeoPoint {
   const t = JSON.parse(truth(ctx, 'selfLocation')) as GeoPoint | null;
-  if (t === null) skip('TAKX has no self location fix (Java reports none), so null proves nothing');
-  return t;
+  expect(t !== null, 'TAKX has no self location fix: TakxTruth.prepare must set a known self position before the run');
+  return t!;
 }
 
 check('get-self-location', (ctx) => {
@@ -459,7 +464,9 @@ check('pan-to', async (ctx) => {
 // --- markers, map item stream, metadata, icons (#26)
 
 check('add-marker', () => {
-  const uid = addMarker({ lat: P, lng: L, title: 'TEST_MARKER' });
+  vals.markerTitle = `TEST_MARKER-${nonce()}`;
+  vals.markerUpdated = `UPDATED_MARKER-${nonce()}`;
+  const uid = addMarker({ lat: P, lng: L, title: vals.markerTitle });
   expect(!!uid, `addMarker returned ${uid}`);
   created.markers.add(uid!);
   vals.marker = uid!;
@@ -486,14 +493,14 @@ check('get-map-item', async (ctx) => {
   need('getMapItem');
   mockCant('map state');
   const item = await waitFor('getMapItem to return the marker', () => getMapItem(vals.marker), WAIT_MS);
-  expect(item.title === 'TEST_MARKER', `title ${item.title}`);
+  expect(item.title === vals.markerTitle, `title ${item.title}, want ${vals.markerTitle}`);
   expect(near(item.lat ?? NaN, P, 1e-5) && near(item.lng ?? NaN, L, 1e-5), `at ${item.lat}, ${item.lng}`);
   return `${item.title} at ${item.lat}, ${item.lng}`;
 });
 
 check('update-marker', (ctx) => {
   requires(ctx, 'add-marker');
-  const ok = updateMarker(vals.marker, { title: 'UPDATED_MARKER' });
+  const ok = updateMarker(vals.marker, { title: vals.markerUpdated });
   expect(ok, 'updateMarker returned false');
   return 'updateMarker returned true';
 });
@@ -503,8 +510,8 @@ check('use-map-item-sees-update', async (ctx) => {
   need('startMapItemStream', 'getMapItemsSnapshot');
   mockCant('map state');
   setProbeInput({ trackUid: vals.marker });
-  const item = await waitFor('useMapItem to show UPDATED_MARKER', () =>
-    hooks().item?.title === 'UPDATED_MARKER' ? hooks().item : null, WAIT_MS);
+  const item = await waitFor(`useMapItem to show ${vals.markerUpdated}`, () =>
+    hooks().item?.title === vals.markerUpdated ? hooks().item : null, WAIT_MS);
   return `useMapItem(${item.uid}).title = ${item.title}`;
 });
 
@@ -618,7 +625,8 @@ const TRIANGLE = [
 ];
 
 check('add-shape', () => {
-  const uid = addShape({ points: TRIANGLE, closed: true, title: 'TEST_SHAPE', strokeColor: '#FFFF0000', fillColor: '#3300FF00' });
+  vals.shapeUpdated = `UPDATED_SHAPE-${nonce()}`;
+  const uid = addShape({ points: TRIANGLE, closed: true, title: `TEST_SHAPE-${nonce()}`, strokeColor: '#FFFF0000', fillColor: '#3300FF00' });
   expect(!!uid, `addShape returned ${uid}`);
   created.shapes.add(uid!);
   vals.shape = uid!;
@@ -637,14 +645,14 @@ check('use-map-items-sees-shape', async (ctx) => {
 
 check('update-shape', (ctx) => {
   requires(ctx, 'add-shape');
-  expect(updateShape(vals.shape, { strokeColor: '#FF00FF00', title: 'UPDATED_SHAPE' }), 'updateShape returned false');
+  expect(updateShape(vals.shape, { strokeColor: '#FF00FF00', title: vals.shapeUpdated }), 'updateShape returned false');
   return 'updateShape returned true';
 });
 
 check('shape-update-in-stream', async (ctx) => {
   requires(ctx, 'update-shape', 'use-map-items-sees-shape');
-  const s = await waitFor('UPDATED_SHAPE in useMapItems', () =>
-    inItems(vals.shape)?.title === 'UPDATED_SHAPE' ? inItems(vals.shape) : null, WAIT_MS);
+  const s = await waitFor(`${vals.shapeUpdated} in useMapItems`, () =>
+    inItems(vals.shape)?.title === vals.shapeUpdated ? inItems(vals.shape) : null, WAIT_MS);
   return `title ${s.title}, stroke ${s.strokeColor}`;
 });
 
@@ -776,14 +784,15 @@ check('preferences-start-clean', async () => {
 });
 
 check('set-preference', () => {
-  expect(setPreference(PREF_KEY, 'test_value'), 'setPreference returned false');
+  vals.pref = `test_value-${nonce()}`;
+  expect(setPreference(PREF_KEY, vals.pref), 'setPreference returned false');
   return 'setPreference returned true';
 });
 
 check('get-preference-reads-back', async (ctx) => {
   requires(ctx, 'set-preference');
-  await waitFor('getPreference to read test_value', () => getPreference(PREF_KEY) === 'test_value', WAIT_MS);
-  return 'test_value';
+  await waitFor(`getPreference to read ${vals.pref}`, () => getPreference(PREF_KEY) === vals.pref, WAIT_MS);
+  return vals.pref;
 });
 
 check('remove-preference', (ctx) => {
@@ -793,7 +802,8 @@ check('remove-preference', (ctx) => {
 });
 
 check('get-preference-null-after-remove', async (ctx) => {
-  requires(ctx, 'remove-preference');
+  // null is also what a do-nothing bridge reads: only meaningful once the unique value really read back.
+  requires(ctx, 'remove-preference', 'get-preference-reads-back');
   await waitFor('getPreference to read null', () => getPreference(PREF_KEY) === null, WAIT_MS);
   return 'null';
 });
@@ -829,9 +839,10 @@ check('use-preference', async () => {
 
 check('preference-hostile-read', async () => {
   need('getPreference', 'setPreference');
-  expect(setPreference(HOSTILE_KEY, HOSTILE_VALUE), 'setPreference returned false');
-  await waitFor('getPreference to read the hostile string intact', () => getPreference(HOSTILE_KEY) === HOSTILE_VALUE, WAIT_MS);
-  return `read back ${JSON.stringify(HOSTILE_VALUE)} intact`;
+  const v = `${HOSTILE_VALUE}-${nonce()}`;
+  expect(setPreference(HOSTILE_KEY, v), 'setPreference returned false');
+  await waitFor('getPreference to read the hostile string intact', () => getPreference(HOSTILE_KEY) === v, WAIT_MS);
+  return `read back ${JSON.stringify(v)} intact`;
 });
 
 check('preference-hostile-event', async () => {

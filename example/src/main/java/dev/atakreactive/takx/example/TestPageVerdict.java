@@ -53,13 +53,39 @@ final class TestPageVerdict
                 continue;
             }
             final Matcher m = MISSING_METHOD.matcher(r.detail());
-            if (!m.find()) continue;
+            if (!m.find())
+            {
+                // In a headless TAKX run a check may only skip for a missing method, or because a check it needs
+                // didn't pass. Anything else (no self fix, no ground truth, not injected) would be a permanent skip
+                // that hides a feature whose method exists.
+                if (!r.detail().startsWith("needs ")) out.add(r.id() + " skipped for a reason a headless TAKX run can't accept: " + r.detail());
+                continue;
+            }
             final boolean example = m.group(1) != null;
             if ((example ? exampleMethods : bridgeMethods).contains(m.group(2)))
             {
                 out.add(r.id() + " skipped with \"" + r.detail() + "\", but the " + (example ? "example " : "") + "bridge has "
                         + m.group(2));
             }
+        }
+        return out;
+    }
+
+    /**
+     * Problems with a run against {@link StubFeatureBridge}: a check outside {@code mayPass} that passed (it can be
+     * satisfied by a bridge returning constants), or a skip for a {@code window._takx} method the stub lacks (the stub
+     * must cover every method the page uses, or the proof has a hole).
+     */
+    static List<String> stubProblems(List<PageCheckRun.Result> results, List<String> mayPass)
+    {
+        final List<String> out = new ArrayList<>();
+        if (results.isEmpty()) out.add("the page reported no test-page checks");
+        for (PageCheckRun.Result r : results)
+        {
+            if ("pass".equals(r.status()) && !mayPass.contains(r.id())) out.add(r.id() + " passed: " + r.detail());
+            if (!"skip".equals(r.status()) || r.detail() == null) continue;
+            final Matcher m = MISSING_METHOD.matcher(r.detail());
+            if (m.find() && m.group(1) == null) out.add(r.id() + " skipped: the stub lacks " + m.group(2));
         }
         return out;
     }
