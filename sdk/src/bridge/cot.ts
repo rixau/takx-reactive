@@ -31,7 +31,8 @@ function warnIfAbsoluteStale(event: CotEventData, fn: string): void {
  *
  * Outbound fields, as in atak-reactive's host: `uid`, `type`, `lat`, `lng` are required; `how` defaults to
  * `h-g-i-g-o`, `alt` to 0. `stale` is **whole seconds from now** (default 300), unlike a received event's epoch
- * ms; `time` is the host's clock. Of `detail`, `contact` and `__group` are sent; top-level `callsign`/`team` are not.
+ * ms; above 1e9 the host rejects the event (`false`). `time` is the host's clock. Of `detail`, `contact` and
+ * `__group` are sent; top-level `callsign`/`team` are not.
  */
 export function sendCot(event: CotEventData, dispatch: CotDispatchTarget): boolean {
   warnIfAbsoluteStale(event, 'sendCot');
