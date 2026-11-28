@@ -128,13 +128,21 @@ export interface DropdownBridge {
 }
 
 /**
- * Host event bus (#30), the TAKX replacement for Android intents. Names are placeholders from #25; #30 owns the
- * design and may change them. Java side in Phase 3.
+ * Phase 3 "Host event bus" (#30), the TAKX replacement for Android intents. The runtime routes events between
+ * every panel and Java listener in TAKX and delivers them to a page as `window.__atakBridge.emit('__takxHostEvent',
+ * {topic, payload, from, panel, self})`. Rules (topic grammar, who may publish where, limits) and the Java plan:
+ * docs/decisions/30-host-event-bus.md.
  */
 export interface HostEventsBridge {
-  /** Publish `payloadJson` on `topic`; `'true'` when accepted. */
+  /**
+   * Publish `payloadJson` (a JSON text, at most 64 KiB as UTF-8) on `topic` (`<namespace>/<name>`). `'true'` when
+   * accepted, `'false'` when refused (namespace not this plugin's and not an `inbox/` topic, `takx/`, invalid topic
+   * or JSON, too large, over 100 a second for this panel). Never delivers before it returns.
+   */
   publishHostEvent(topic: string, payloadJson: string): string;
+  /** Deliver events on `topic` (exact match) to this page from now on. Idempotent. Dropped on the next page load. */
   subscribeHostEvent(topic: string): void;
+  /** Stop delivering `topic` to this page. Idempotent. */
   unsubscribeHostEvent(topic: string): void;
 }
 
