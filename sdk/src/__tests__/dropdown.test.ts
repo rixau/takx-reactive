@@ -113,6 +113,53 @@ describe('useDropdownVisible', () => {
     expect(reads.at(-1)).toBe(true); // re-read, after subscribing
   });
 
+  it('re-reads after subscribing in the other direction: hidden at render, shown before the subscription -> true', () => {
+    const subscribed = new Set<string>();
+    window._takx = createMockBridge({
+      subscribe: (e: string) => void subscribed.add(e),
+      unsubscribe: (e: string) => void subscribed.delete(e),
+    });
+    const reads: boolean[] = [];
+    let visible = false;
+    window._takxPanel = {
+      isVisible: () => {
+        reads.push(subscribed.has('dropDownVisible'));
+        const v = visible;
+        visible = true;
+        return v;
+      },
+    };
+    const renders: boolean[] = [];
+    const { result } = renderHook(() => {
+      const v = useDropdownVisible();
+      renders.push(v);
+      return v;
+    });
+    expect(renders[0]).toBe(false);
+    expect(result.current).toBe(true);
+    expect(reads.at(-1)).toBe(true);
+  });
+
+  it('re-reads on takxready in both directions', () => {
+    window._takx = createMockBridge();
+    let visible = false;
+    window._takxPanel = { isVisible: () => visible };
+    const { result } = renderHook(() => useDropdownVisible());
+    expect(result.current).toBe(false);
+
+    visible = true;
+    act(() => {
+      window.dispatchEvent(new Event('takxready'));
+    });
+    expect(result.current).toBe(true);
+
+    visible = false;
+    act(() => {
+      window.dispatchEvent(new Event('takxready'));
+    });
+    expect(result.current).toBe(false);
+  });
+
   it('re-reads on takxready: a page that renders before _takxPanel is injected gets the real state', () => {
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(JAVAFX_UA);
     const { result } = renderHook(() => useDropdownVisible());
