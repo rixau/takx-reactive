@@ -1,0 +1,171 @@
+name: Test
+
+on:
+  push:
+    branches: [main, release/0.1.0]
+  # Every pull request, not just those targeting main or release/0.1.0. With a
+  # branch filter a stacked PR (one based on another review branch) reports no
+  # checks at all, which reads identically to "checks passed" in the UI.
+  pull_request:
+
+# The TAKX platform jar these jobs compile against is proprietary. It is
+# downloaded into the gitignored takx/ folder and never uploaded as an artifact.
+#
+# Jobs that need it are gated on the PR coming from this repo. The jar is
+# private and must not be visible to code we have not reviewed: compiling a
+# fork PR would put it on disk next to the fork's ./gradlew. GitHub also
+# withholds secrets from fork PRs, so without the gate the job would fail at the
+# download for a reason unrelated to the PR. jar-jobs-deferred reports the skip.
+
+jobs:
+  sdk-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: sdk/package-lock.json
+      - name: Install, typecheck, build, and test SDK
+        working-directory: sdk
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+          npm test
+
+  cli-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: cli/package-lock.json
+      # `npm test` builds first (the suite runs the real dist/index.cjs), so a
+      # separate build step would only build it twice.
+      - name: Install, typecheck, and test CLI
+        working-directory: cli
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+
+  # Needs no TAKX jar, so it also runs on fork PRs: a break in the example's web
+  # app shows up even when example-build is skipped.
+  example-web-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: example/web/package-lock.json
+      - name: Build the example web app
+        working-directory: example/web
+        run: |
+          npm ci
+          npm run build
+          test -f dist/index.html
+
+  lib-compile:
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Download the TAKX platform jar
+        run: ./scripts/download-takx-jar.sh
+        env:
+          GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
+      - name: Build the bridge jar
+        run: ./gradlew :lib:build
+
+  runtime-compile:
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Download the TAKX platform jar
+        run: ./scripts/download-takx-jar.sh
+        env:
+          GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
+      - name: Build the runtime plugin jar
+        run: ./gradlew :runtime:build
+      - name: Runtime jar bundles OpenJFX
+        run: |
+          JAR=$(ls runtime/build/libs/plugin.takx-reactive-runtime-*.jar)
+          for m in base graphics controls media web swing; do
+            unzip -l "$JAR" | grep -q "lib/javafx-$m-21.0.5-linux.jar" \
+              || { echo "::error::$JAR is missing javafx-$m"; exit 1; }
+          done
+
+  # Builds the example TAKX plugin jar, web bundle included, so a break in the
+  # example shows up on the PR that caused it. atak-reactive went months with
+  # nothing building its example (rixau/atak-reactive#38).
+  example-build:
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: example/web/package-lock.json
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Download the TAKX platform jar
+        run: ./scripts/download-takx-jar.sh
+        env:
+          GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
+      # The jar task fails if web/index.html or the plugin class is missing.
+      - name: Build the example plugin jar
+        run: ./gradlew :example:build
+      - name: List the example jar
+        run: unzip -l example/build/libs/plugin.takx-reactive-example-*.jar
+
+  # Stand-in for the jar jobs on fork PRs, so a skipped compile is visible on
+  # the checks page rather than reading as "nothing to check". Warns when Java
+  # code or the build is touched; never fails, since a break there is caught on
+  # the branch after merge.
+  jar-jobs-deferred:
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name != github.repository
+    permissions:
+      pull-requests: read
+    steps:
+      - name: Report whether jar-dependent code changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          FILES=$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" \
+            --paginate --jq '.[].filename')
+          if echo "$FILES" | grep -qE '^(lib|runtime|example)/|^(build|settings)\.gradle$|^gradle/|^version\.txt$'; then
+            echo "::warning title=TAKX jar jobs deferred::This fork PR changes lib/, runtime/, example/ or the Gradle build, but lib-compile, runtime-compile and example-build did not run (they need the private TAKX platform jar). Re-push the branch to this repo to verify before merge."
+          else
+            echo "::notice title=TAKX jar jobs skipped::Fork PR does not touch the Java builds; lib-compile, runtime-compile and example-build run on the branch after merge."
+          fi

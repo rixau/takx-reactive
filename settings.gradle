@@ -1,0 +1,7 @@
+rootProject.name = 'takx-reactive'
+
+// The Java side of the repo. sdk/, cli/ and example/web/ are npm projects and
+// are built with npm, not Gradle (example's jar task runs the web build).
+include 'lib'      // bridge jar
+include 'runtime'  // shared TAKX plugin that owns OpenJFX
+include 'example'  // example TAKX plugin

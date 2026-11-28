@@ -1,0 +1,17 @@
+// The bridge jar: Java side of the JS <-> TAKX bridge. Placeholder until #9.
+plugins {
+    id 'java-library'
+}
+
+version = rootProject.repoVersion
+
+base {
+    archivesName = 'takx-bridge'
+}
+
+jar {
+    manifest {
+        attributes('Implementation-Title': 'takx-reactive bridge',
+                   'Implementation-Version': project.version)
+    }
+}

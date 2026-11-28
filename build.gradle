@@ -1,0 +1,86 @@
+// Shared configuration for lib/, runtime/ and example/.
+//
+// TAKX's own jars are not on Maven Central. They are compile-only: TAKX supplies
+// them at runtime, and they must never end up inside a built jar.
+
+def takxVersion = '5.8.0'
+def openjfxVersion = '21.0.5'
+
+// Versions TAKX 5.8.0 ships under /opt/TAKX/modules. Compile against the same
+// ones so nothing compiles here that fails to link inside TAKX.
+def takxShippedDeps = [
+    'jakarta.inject:jakarta.inject-api:2.0.1',
+    'jakarta.enterprise:jakarta.enterprise.cdi-api:4.0.1',
+    'org.slf4j:slf4j-api:2.0.17',
+]
+
+// version.txt drives lib and runtime (and sdk/cli, which read it in tsup).
+def repoVersion = file('version.txt').text.trim()
+
+// Finds a TAKX jar: an explicit path from the environment, then the gitignored
+// takx/ folder (filled by scripts/download-takx-jar.sh), then a local install.
+// Resolved lazily, so `./gradlew tasks` works without the jar.
+def findTakxJar = { String name, String envVar, String installPath ->
+    def candidates = []
+    def fromEnv = System.getenv(envVar)
+    if (fromEnv) {
+        def f = new File(fromEnv)
+        if (!f.isFile()) {
+            throw new GradleException("${envVar}=${fromEnv} does not point at a file")
+        }
+        return f
+    }
+    candidates << rootProject.file("takx/${name}")
+    candidates << new File(installPath)
+    def found = candidates.find { it.isFile() }
+    if (found == null) {
+        throw new GradleException(
+            "${name} not found. Looked in \$${envVar}, " + candidates.join(', ') +
+            ". Run scripts/download-takx-jar.sh (needs GH_TOKEN with access to rixau/atak-ci-resources) " +
+            "or point ${envVar} at a TAKX ${takxVersion} install's load/${name}.")
+    }
+    return found
+}
+
+ext.takxPlatformJar = files({
+    findTakxJar("platform-${takxVersion}.jar", 'TAKX_PLATFORM_JAR', "/opt/TAKX/load/platform-${takxVersion}.jar")
+})
+ext.openjfxModules = ['base', 'graphics', 'controls', 'media', 'web', 'swing']
+ext.openjfxVersion = openjfxVersion
+ext.repoVersion = repoVersion
+
+subprojects {
+    apply plugin: 'java'
+
+    group = 'dev.atakreactive'
+
+    repositories {
+        mavenCentral()
+    }
+
+    dependencies {
+        compileOnly rootProject.takxPlatformJar
+        takxShippedDeps.each { compileOnly it }
+    }
+
+    tasks.withType(JavaCompile).configureEach {
+        // TAKX 5.8 runs on Java 17.
+        options.release = 17
+        // FINDINGS gotcha 9: annotation processors on the TAKX classpath break
+        // javac, and TAKX indexes plugins with Jandex at runtime anyway.
+        options.compilerArgs += ['-proc:none']
+        options.encoding = 'UTF-8'
+    }
+
+    tasks.withType(Jar).configureEach {
+        // Guard: a TAKX jar must never be bundled into anything we build.
+        doLast { task ->
+            def jarFile = task.destinationDirectory.get().file(task.archiveFileName.get()).asFile
+            def bad = []
+            project.zipTree(jarFile).visit { d ->
+                if (d.name ==~ /(platform|client|bootstrap|takkernel-.*)-[0-9.]+\.jar/) bad << d.path
+            }
+            if (bad) throw new GradleException("${jarFile.name} contains TAKX jars: ${bad}")
+        }
+    }
+}

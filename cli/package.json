@@ -1,0 +1,33 @@
+{
+  "name": "@takx-reactive/cli",
+  "version": "0.1.0",
+  "description": "CLI to scaffold, run and build React UIs inside TAKX plugins.",
+  "type": "module",
+  "bin": {
+    "takx-reactive": "./dist/index.cjs"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "test": "npm run build && vitest run",
+    "test:watch": "npm run build && vitest",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsup": "^8.5.0",
+    "typescript": "~5.8.3",
+    "vitest": "^4.1.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rixau/takx-reactive.git",
+    "directory": "cli"
+  }
+}
