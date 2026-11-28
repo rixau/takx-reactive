@@ -11,6 +11,18 @@ window.__atakBridge = {
       window._takx.eventReceived('memo', JSON.stringify(window.__memo === undefined ? null : window.__memo));
       return;
     }
+    if (event === 'reload') {
+      location.reload();
+      return;
+    }
+    // call-bridge {name}: call this page's custom bridge window[name].who() (#10) and log the answer.
+    if (event === 'call-bridge') {
+      const b = window[data.name];
+      const who = b && typeof b.who === 'function' ? String(b.who()) : 'missing';
+      console.log('bridge ' + data.name + ' says ' + who);
+      window._takx.eventReceived('bridge', who);
+      return;
+    }
     if (event === 'storage-set' || event === 'storage-get') {
       window._takx.eventReceived('storage', JSON.stringify({ key: data.key, value: localStorage.getItem(data.key) }));
       return;
@@ -35,6 +47,10 @@ function onReady() {
     randomUUID: typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function',
     localStorage: storage,
     visible: window._takxPanel ? window._takxPanel.isVisible() : null,
+    // A custom bridge named "shared" (#10), if the panel has one: must already be there at takxready.
+    // trapweb only (#10): whether window._takx was already set when the runtime tried the page's trapped name.
+    trapSawTakx: window.trapSawTakx === undefined ? null : window.trapSawTakx,
+    sharedAtReady: window.shared && typeof window.shared.who === 'function' ? String(window.shared.who()) : null,
   }));
 }
 // JavaFX can report the load (and the runtime inject and dispatch takxready) before this module has run.

@@ -69,7 +69,7 @@ class HardeningFxTest
         outsideOrigin = "http://127.0.0.1:" + outside.getAddress().getPort();
         bridge = new TestBridge();
         panel = onEdt(() -> ReactivePanel.builder("harden-plugin", HardeningFxTest.class).webRoot("hardenweb")
-                .bridge(bridge).consoleSink((o, m, s, l) -> console.add(o + "|" + m)).build());
+                .bridge(bridge).consoleSink((o, p_, m, s, l) -> console.add(o + "|" + m)).build());
         await("the hardening page", () -> !bridge.ready.isEmpty());
     }
 
@@ -278,7 +278,8 @@ class HardeningFxTest
         try
         {
             final String origin = "http://127.0.0.1:" + site.getAddress().getPort();
-            final BridgeInjector injector = new BridgeInjector("foreign", new TestBridge());
+            final BridgeInjector injector = new BridgeInjector("foreign", new TestBridge(),
+                    java.util.Map.of("myPlugin", new TestBridge()));
             injector.setPanelInfo(new TestBridge());
             final WebEngine eng = fx(() -> {
                 final WebEngine e = new WebView().getEngine();
@@ -290,6 +291,7 @@ class HardeningFxTest
             assertEquals(0, injector.injections());
             assertEquals("undefined", fx(() -> eng.executeScript("typeof window._takx")));
             assertEquals("undefined", fx(() -> eng.executeScript("typeof window._takxPanel")));
+            assertEquals("undefined", fx(() -> eng.executeScript("typeof window.myPlugin")), "custom bridge in a foreign page");
         } finally
         {
             site.stop(0);
@@ -305,7 +307,7 @@ class HardeningFxTest
     {
         final TestBridge b = new TestBridge();
         final ReactivePanel p = onEdt(() -> ReactivePanel.builder("route-plugin", HardeningFxTest.class)
-                .webRoot("hardenweb").bridge(b).consoleSink((o, m, s, l) -> { }).build());
+                .webRoot("hardenweb").bridge(b).consoleSink((o, p_, m, s, l) -> { }).build());
         try
         {
             await("the page", () -> !b.ready.isEmpty());
@@ -352,7 +354,7 @@ class HardeningFxTest
         {
             final TestBridge b = new TestBridge();
             final ReactivePanel p = onEdt(() -> ReactivePanel.builder("dev-override", HardeningFxTest.class)
-                    .webRoot("hardenweb").bridge(b).consoleSink((o, m, s, l) -> { }).build());
+                    .webRoot("hardenweb").bridge(b).consoleSink((o, p_, m, s, l) -> { }).build());
             try
             {
                 await("the bundle", () -> !b.ready.isEmpty());
@@ -434,7 +436,7 @@ class HardeningFxTest
         }
         final String log = captured.toString(StandardCharsets.UTF_8);
         final String token = p[0].pageUrl().replaceAll(".*/([^/]+)/$", "$1");
-        assertTrue(log.contains("[console:log-plugin] hardening page at"), log);
+        assertTrue(log.contains("[console:log-plugin/hardenweb] hardening page at"), log);
         assertTrue(log.contains("bridge injected"), log);
         assertTrue(log.contains("blocked navigate"), log);
         assertFalse(log.contains(token), "the session token was logged:\n" + log);
@@ -451,7 +453,7 @@ class HardeningFxTest
         final List<String> lines = new CopyOnWriteArrayList<>();
         final TestBridge b = new TestBridge();
         final ReactivePanel p = onEdt(() -> ReactivePanel.builder("vite-stock", HardeningFxTest.class)
-                .webRoot("vitestock").bridge(b).consoleSink((o, m, s, l) -> lines.add(m)).build());
+                .webRoot("vitestock").bridge(b).consoleSink((o, p_, m, s, l) -> lines.add(m)).build());
         try
         {
             await("React to render the counter", () -> "count is 0".equals(js(p,

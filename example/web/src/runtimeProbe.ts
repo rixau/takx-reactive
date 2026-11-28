@@ -130,6 +130,15 @@ const attempts: Record<string, (url: string) => void> = {
   },
 };
 
+// call-bridge {name}: call this page's custom bridge window[name].who() (#10) and report what it said. The
+// headless checks give several panels a bridge with the same name; each page must reach its own.
+on<{ name: string }>('call-bridge', ({ name }) => {
+  const custom = (window as unknown as Record<string, { who?: () => string } | undefined>)[name];
+  const who = typeof custom?.who === 'function' ? String(custom.who()) : 'missing';
+  console.log(`[probe] bridge ${name} says ${who}`);
+  bridge()?.eventReceived('bridge', who);
+});
+
 // attempt {how, url}: the #7 hardening checks.
 on<{ how: string; url: string }>('attempt', ({ how, url }) => attempts[how]?.(url));
 

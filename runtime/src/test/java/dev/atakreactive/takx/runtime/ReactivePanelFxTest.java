@@ -44,7 +44,7 @@ class ReactivePanelFxTest
         return ReactivePanel.builder(owner, ReactivePanelFxTest.class)
                 .webRoot("testweb")
                 .bridge(b)
-                .consoleSink((o, m, s, l) -> console.add(o + "|" + m));
+                .consoleSink((o, p_, m, s, l) -> console.add(o + "|" + m));
     }
 
     /** Runs {@code c} on the EDT and waits for it from the test thread, at most {@code ms}. */
@@ -341,7 +341,7 @@ class ReactivePanelFxTest
     {
         final TestBridge b = new TestBridge();
         final ReactivePanel big = onEdt(() -> ReactivePanel.builder("big-plugin", ReactivePanelFxTest.class)
-                .webRoot("bigweb").bridge(b).consoleSink((o, m, s, l) -> console.add(o + "|" + m)).build(), EDT_BUDGET_MS);
+                .webRoot("bigweb").bridge(b).consoleSink((o, p_, m, s, l) -> console.add(o + "|" + m)).build(), EDT_BUDGET_MS);
         try
         {
             await("the large bundle's ready()", () -> !b.ready.isEmpty(), LOAD);

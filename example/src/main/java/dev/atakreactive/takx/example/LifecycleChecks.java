@@ -449,6 +449,11 @@ final class LifecycleChecks
                     System.gc();
                     return ReactiveRuntime.liveWebViews() <= ReactiveRuntime.openPanels() ? true : null;
                 }, 15_000);
+                // Destroyed panels must drop their custom bridges too (#10): only the new panel's is reachable.
+                waitFor("cycle " + i + ": one reachable custom bridge", () -> {
+                    System.gc();
+                    return ExampleCustomBridge.reachable(ExamplePlugin.MAIN_CUSTOM_BRIDGE) == 1 ? true : null;
+                }, 15_000);
                 final Map<String, Integer> threads = threadGroups();
                 if (i == 2) secondThreads = threads;
                 lastThreads = threads;
@@ -489,7 +494,7 @@ final class LifecycleChecks
                 sb.append(" #").append(s.cycle()).append(" webviews=").append(s.liveWebViews()).append(" panels=")
                         .append(s.openPanels()).append(" threads=").append(s.threads());
             }
-            return CYCLES + " stop/start cycles, pinned every time;" + sb + "; threads without URL-Loader: cycle 2 "
+            return CYCLES + " stop/start cycles, pinned every time, 1 reachable custom bridge after each;" + sb + "; threads without URL-Loader: cycle 2 "
                     + steady2 + " -> cycle " + CYCLES + " " + steady10 + (grew.isEmpty() ? "" : " (grew: " + grew + ")")
                     + "; URL-Loader pool " + loadersBefore + " at cycle 2, " + loadersPeak + " at cycle " + CYCLES
                     + " (cap 20), " + loadersAfter + " after idling";
