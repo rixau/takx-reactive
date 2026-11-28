@@ -43,6 +43,8 @@ public class ExamplePlugin extends AAppPlugin
     /** Tags this plugin's log and console lines; also its results id. */
     static final String OWNER = "takx-reactive-example";
     static final String TITLE = "takx-reactive Example";
+    /** The main panel's custom bridge: its JS name and its label. */
+    static final String MAIN_CUSTOM_BRIDGE = "exampleMain";
 
     static final Logger log = LoggerFactory.getLogger(OWNER);
 
@@ -74,7 +76,9 @@ public class ExamplePlugin extends AAppPlugin
     {
         if (panel != null) return;
         final ExampleBridge bridge = new ExampleBridge(programEnvironment);
-        panel = ReactivePanel.builder(OWNER, ExamplePlugin.class).bridge(bridge).build();
+        // A custom bridge too (#10), so the stop/start cycles show if destroyed panels keep theirs.
+        panel = ReactivePanel.builder(OWNER, ExamplePlugin.class).bridge(bridge)
+                .addBridge(MAIN_CUSTOM_BRIDGE, new ExampleCustomBridge(MAIN_CUSTOM_BRIDGE)).build();
         final URL icon = ExamplePlugin.class.getClassLoader().getResource("icons/example.png");
         // Where the panel goes when it is popped out (also what IUISpaceManager.showExternalizedComponent needs).
         ReactiveDocking.dock(uiSpaceManager, ReactiveDocking.descriptor(panel, TITLE, icon)

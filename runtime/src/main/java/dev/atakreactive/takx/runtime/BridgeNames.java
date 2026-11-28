@@ -17,6 +17,8 @@ import java.util.regex.Pattern;
  *   <li>the name is an ASCII JS identifier, at most 64 characters, and not a JS reserved word;</li>
  *   <li>it is not a runtime-owned global ({@link #RUNTIME_GLOBALS}) or in the runtime's namespaces
  *   ({@code _takx*}, {@code __takx*}, {@code __atak*});</li>
+ *   <li>it isn't an {@code Object.prototype} member ({@code __proto__}, {@code constructor}, {@code toString},
+ *   ...);</li>
  *   <li>it doesn't shadow a browser global the page depends on ({@code window}, {@code location}, {@code fetch},
  *   ...);</li>
  *   <li>it isn't already registered on the same panel: a second registration throws, nothing is replaced.</li>
@@ -43,6 +45,16 @@ final class BridgeNames
             "instanceof", "interface", "let", "new", "null", "package", "private", "protected", "public", "return",
             "static", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with",
             "yield", "await", "async", "arguments", "eval", "undefined", "NaN", "Infinity");
+
+    /**
+     * {@code Object.prototype}'s members, which {@code window} inherits. {@code __proto__} can't be set at all
+     * ({@code window}'s prototype is immutable: setMember throws), and shadowing the others breaks code that calls
+     * them on {@code window}.
+     */
+    private static final Set<String> OBJECT_PROTOTYPE = Set.of(
+            "__proto__", "constructor", "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable", "toString",
+            "toLocaleString", "valueOf", "__defineGetter__", "__defineSetter__", "__lookupGetter__",
+            "__lookupSetter__");
 
     /** Browser globals a page (or React, or the SDK) relies on. Shadowing one breaks the page. */
     private static final Set<String> BROWSER_GLOBALS = Set.of(
@@ -114,6 +126,7 @@ final class BridgeNames
             if (name.startsWith(prefix)) return "reserved: names starting with " + prefix + " belong to the runtime";
         }
         if (JS_RESERVED.contains(name)) return "a JS reserved word";
+        if (OBJECT_PROTOTYPE.contains(name)) return "an Object.prototype member every object inherits (window." + name + ")";
         if (BROWSER_GLOBALS.contains(name)) return "would shadow the browser global window." + name;
         return null;
     }

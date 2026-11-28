@@ -13,8 +13,10 @@ class ConsoleRouterTest
 {
     private final List<String> fallback = new ArrayList<>();
     private final AtomicLong now = new AtomicLong(1_000_000_000L);
+    /** Tasks the router asked the timer to run later; the tests run them by hand. */
+    private final List<Runnable> timer = new ArrayList<>();
     private final ConsoleRouter router = new ConsoleRouter((o, p, m, s, l) -> fallback.add(o + "/" + p + "|" + m),
-            now::get);
+            now::get, timer::add);
 
     @Test
     void eachViewGoesToItsOwner()
@@ -134,6 +136,48 @@ class ConsoleRouterTest
         router.route(noisy, "after", "s", 1);
         assertEquals(List.of("[takx-reactive] " + (max * 9) + " console line(s) dropped: over " + max + " a second",
                 "after"), flood.subList(max, flood.size()));
+    }
+
+    /** A page that floods and then goes quiet still gets its drop count reported, by the timer. */
+    @Test
+    void dropsAreReportedByTheTimerWhenThePageGoesQuiet()
+    {
+        final List<String> lines = new ArrayList<>();
+        final Object view = new Object();
+        router.register(view, "plugin-a", "web", (o, p, m, s, l) -> lines.add(m));
+        final int max = ConsoleRouter.MAX_LINES_PER_SECOND;
+        for (int i = 0; i < max + 5; i++) router.route(view, "spam", "s", 1);
+        assertEquals(1, timer.size(), "one timer task per window with drops, not one per dropped line");
+        assertEquals(max, lines.size());
+
+        timer.remove(0).run(); // fired early (window not over yet): reschedules, reports nothing
+        assertEquals(max, lines.size());
+        assertEquals(1, timer.size());
+
+        now.addAndGet(1_000_000_000L);
+        timer.remove(0).run(); // the page logged nothing since; the timer reports it
+        assertEquals("[takx-reactive] 5 console line(s) dropped: over " + max + " a second", lines.get(max));
+        assertEquals(List.of(), timer, "nothing left to report, no more timer tasks");
+
+        now.addAndGet(1_000_000_000L);
+        router.route(view, "later", "s", 1); // not reported twice
+        assertEquals(List.of("later"), lines.subList(max + 1, lines.size()));
+    }
+
+    /** A destroyed panel (its view unregistered) reports what it dropped right away. */
+    @Test
+    void dropsAreReportedWhenTheViewIsUnregistered()
+    {
+        final List<String> lines = new ArrayList<>();
+        final Object view = new Object();
+        router.register(view, "plugin-a", "web", (o, p, m, s, l) -> lines.add(m));
+        final int max = ConsoleRouter.MAX_LINES_PER_SECOND;
+        for (int i = 0; i < max + 3; i++) router.route(view, "spam", "s", 1);
+        router.unregister(view);
+        assertEquals("[takx-reactive] 3 console line(s) dropped: over " + max + " a second", lines.get(max));
+        now.addAndGet(1_000_000_000L);
+        timer.forEach(Runnable::run); // the pending timer task finds nothing more
+        assertEquals(max + 1, lines.size());
     }
 
     @Test

@@ -5,8 +5,14 @@ import javafx.application.Platform;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.WeakHashMap;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
@@ -24,7 +30,9 @@ import java.util.function.LongSupplier;
  *   <li>line breaks and other control characters in the message and source are escaped, so a page can't start a
  *   new log line that looks like another plugin's {@code [console:...]} line;</li>
  *   <li>each panel may log at most {@link #MAX_LINES_PER_SECOND} lines a second; the rest are dropped and counted,
- *   and one line says how many, so a page in a {@code console.log} loop can't flood the shared TAKX log;</li>
+ *   so a page in a {@code console.log} loop can't flood the shared TAKX log. One line says how many, written when
+ *   the panel next logs after its second, by a timer about a second later if it doesn't, or when it is
+ *   unregistered (destroyed), whichever comes first;</li>
  *   <li>messages are cut at {@link #MAX_MESSAGE} characters.</li>
  * </ul>
  * The routing table is keyed by the view object (weakly, so a forgotten registration can't keep a WebView alive)
@@ -32,6 +40,12 @@ import java.util.function.LongSupplier;
  */
 final class ConsoleRouter
 {
+    /** Runs a task on the JavaFX thread about one rate-limit window from now. Never blocks the caller. */
+    interface Scheduler
+    {
+        void later(Runnable fxTask);
+    }
+
     /** Receives one console message, already escaped and cut. */
     interface Sink
     {
@@ -85,16 +99,37 @@ final class ConsoleRouter
     private final AtomicLong droppedTotal = new AtomicLong();
     private final Route unknown;
     private final LongSupplier clock;
+    private final Scheduler scheduler;
+    private final Set<Route> pending = Collections.newSetFromMap(new IdentityHashMap<>()); // FX thread: unreported drops
 
     ConsoleRouter(Sink fallback)
     {
-        this(fallback, System::nanoTime);
+        this(fallback, System::nanoTime, ConsoleRouter::flushLater);
     }
 
-    ConsoleRouter(Sink fallback, LongSupplier nanoClock)
+    ConsoleRouter(Sink fallback, LongSupplier nanoClock, Scheduler scheduler)
     {
         this.unknown = new Route(UNKNOWN_OWNER, UNKNOWN_OWNER, fallback);
         this.clock = nanoClock;
+        this.scheduler = scheduler;
+    }
+
+    private static ScheduledThreadPoolExecutor flushTimer; // created on the first drop; its thread idles out
+
+    /** The default {@link Scheduler}: a daemon timer that hands the task to the JavaFX thread with runLater. */
+    private static synchronized void flushLater(Runnable fxTask)
+    {
+        if (flushTimer == null)
+        {
+            flushTimer = new ScheduledThreadPoolExecutor(1, r -> {
+                final Thread t = new Thread(r, "takx-reactive-console-flush");
+                t.setDaemon(true);
+                return t;
+            });
+            flushTimer.setKeepAliveTime(5, TimeUnit.SECONDS);
+            flushTimer.allowCoreThreadTimeOut(true);
+        }
+        flushTimer.schedule(() -> Platform.runLater(fxTask), WINDOW_NANOS + 100_000_000L, TimeUnit.NANOSECONDS);
     }
 
     static ConsoleRouter instance()
@@ -119,9 +154,11 @@ final class ConsoleRouter
         routes.put(view, new Route(owner, panel, sink));
     }
 
+    /** Stops routing {@code view}, first reporting any lines its rate limit dropped. FX thread. */
     void unregister(Object view)
     {
-        routes.remove(view);
+        final Route r = routes.remove(view);
+        if (r != null) reportDropped(r);
     }
 
     /** Delivers one message to the view's owner; unregistered views go to the fallback as {@code unknown}. */
@@ -131,22 +168,40 @@ final class ConsoleRouter
         final long now = clock.getAsLong();
         if (r.windowStart == Long.MIN_VALUE || now - r.windowStart >= WINDOW_NANOS)
         {
-            if (r.dropped > 0)
-            {
-                deliver(r, "[takx-reactive] " + r.dropped + " console line(s) dropped: over "
-                        + MAX_LINES_PER_SECOND + " a second", "", 0);
-            }
+            reportDropped(r);
             r.windowStart = now;
             r.inWindow = 0;
-            r.dropped = 0;
         }
         if (++r.inWindow > MAX_LINES_PER_SECOND)
         {
             r.dropped++;
             droppedTotal.incrementAndGet();
+            if (pending.add(r)) scheduler.later(this::flushDue); // reported even if the page goes quiet
             return;
         }
         deliver(r, escape(trimLineEnd(message), MAX_MESSAGE), escape(source, MAX_SOURCE), line);
+    }
+
+    /** FX thread (the timer's task): reports drops of every panel whose window has ended. */
+    void flushDue()
+    {
+        final long now = clock.getAsLong();
+        for (Route r : new ArrayList<>(pending))
+        {
+            if (now - r.windowStart >= WINDOW_NANOS) reportDropped(r);
+        }
+        if (!pending.isEmpty()) scheduler.later(this::flushDue);
+    }
+
+    /** Writes the "N lines dropped" line for {@code r}, if it dropped any since the last one. FX thread. */
+    private void reportDropped(Route r)
+    {
+        pending.remove(r);
+        if (r.dropped == 0) return;
+        final long n = r.dropped;
+        r.dropped = 0;
+        deliver(r, "[takx-reactive] " + n + " console line(s) dropped: over " + MAX_LINES_PER_SECOND + " a second",
+                "", 0);
     }
 
     private void deliver(Route r, String message, String source, int line)

@@ -18,8 +18,9 @@ import java.util.concurrent.atomic.AtomicLong;
  *   <li>Injects after the page's load event, which is after React's first render, so it then dispatches a
  *   {@code takxready} DOM event that the page's bridge code waits for (gotcha 6). Re-injects on every load.</li>
  *   <li>The plugin's custom bridges ({@link ReactivePanel.Builder#addBridge}) get the same treatment: strong
- *   references, set as {@code window.<name>} on every load, only into a page on the panel's origin, before
- *   {@code takxready}. They belong to this injector, so to this panel's WebView only (#10).</li>
+ *   references, set as {@code window.<name>} on every load, only into a page on the panel's origin, after
+ *   {@code _takx}/{@code _takxPanel} and before {@code takxready}, each on its own so one failing can't stop the
+ *   rest. They belong to this injector, so to this panel's WebView only (#10).</li>
  *   <li>{@link #emit} hops to the JavaFX thread with {@code Platform.runLater} and never waits (gotcha 8, and the
  *   threading rule in docs/decisions/0000-write-contract-sync.md).</li>
  * </ul>
@@ -153,26 +154,45 @@ final class BridgeInjector
             }
         }
         final JSObject window = (JSObject) eng.executeScript("window");
-        final Map<String, Object> extras = custom;
-        for (Map.Entry<String, Object> e : extras.entrySet())
-        {
-            window.setMember(e.getKey(), e.getValue());
-            // A read-only property of the page (one BridgeNames doesn't know) ignores the set: say so, loudly.
-            if (window.getMember(e.getKey()) != e.getValue())
-            {
-                ReactiveRuntime.log.error("[takx-reactive] {}: custom bridge window.{} could not be set: the page "
-                        + "already has a read-only window.{}; rename the bridge", owner, e.getKey(), e.getKey());
-            }
-        }
+        // The runtime's own globals first: nothing a custom bridge or the page does can keep them out.
         window.setMember(BRIDGE_GLOBAL, b);
         final Object info = panelInfo;
         if (info != null) window.setMember(PANEL_GLOBAL, info);
+        final Map<String, Object> extras = custom;
+        for (Map.Entry<String, Object> e : extras.entrySet())
+        {
+            injectCustom(window, e.getKey(), e.getValue());
+        }
         injectedLocation = location;
         final int n = injections.incrementAndGet();
         eng.executeScript("window.dispatchEvent(new Event('" + READY_EVENT + "'))");
         ReactiveRuntime.log.info("[takx-reactive] {}: bridge injected as window.{}{} and {} dispatched (load #{}, {})",
                 owner, BRIDGE_GLOBAL, extras.isEmpty() ? "" : ", custom bridges " + extras.keySet(), READY_EVENT, n,
                 SessionToken.redact(location));
+    }
+
+    /**
+     * FX thread. Sets one custom bridge, on its own: a failure (the page made {@code window.<name>} a throwing
+     * setter, or a read-only property) is logged and skipped, and never stops the other bridges, {@code _takx} or
+     * {@code takxready}.
+     */
+    private void injectCustom(JSObject window, String name, Object obj)
+    {
+        try
+        {
+            window.setMember(name, obj);
+            // A read-only property of the page (one BridgeNames doesn't know) ignores the set: say so, loudly.
+            if (window.getMember(name) != obj)
+            {
+                ReactiveRuntime.log.error("[takx-reactive] {}: custom bridge window.{} could not be set: the page "
+                        + "already has a read-only window.{}; rename the bridge", owner, name, name);
+            }
+        } catch (RuntimeException e)
+        {
+            ReactiveRuntime.log.error("[takx-reactive] {}: custom bridge window.{} could not be set ({}); the page "
+                    + "has no window.{}, everything else was injected. Rename the bridge or fix the page's "
+                    + "window.{}", owner, name, e.toString(), name, name);
+        }
     }
 
     /**

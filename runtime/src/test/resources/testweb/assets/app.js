@@ -48,6 +48,8 @@ function onReady() {
     localStorage: storage,
     visible: window._takxPanel ? window._takxPanel.isVisible() : null,
     // A custom bridge named "shared" (#10), if the panel has one: must already be there at takxready.
+    // trapweb only (#10): whether window._takx was already set when the runtime tried the page's trapped name.
+    trapSawTakx: window.trapSawTakx === undefined ? null : window.trapSawTakx,
     sharedAtReady: window.shared && typeof window.shared.who === 'function' ? String(window.shared.who()) : null,
   }));
 }

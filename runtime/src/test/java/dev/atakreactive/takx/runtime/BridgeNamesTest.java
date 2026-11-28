@@ -74,6 +74,22 @@ class BridgeNamesTest
         }
     }
 
+    /** window's prototype is immutable: setMember("__proto__") throws on the FX thread. Refused up front. */
+    @Test
+    void objectPrototypeMembersAreRejected()
+    {
+        for (String n : List.of("__proto__", "constructor", "toString", "valueOf", "hasOwnProperty", "isPrototypeOf",
+                "propertyIsEnumerable", "toLocaleString", "__defineGetter__", "__defineSetter__", "__lookupGetter__",
+                "__lookupSetter__"))
+        {
+            final IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> names.add(n, new NamedBridge("x")), n);
+            assertTrue(e.getMessage().contains("Object.prototype"), e.getMessage());
+        }
+        assertThrows(IllegalArgumentException.class,
+                () -> new BridgeInjector("p", new TestBridge(), Map.of("__proto__", new NamedBridge("x"))));
+    }
+
     @Test
     void aSecondBridgeWithTheSameNameThrowsAndTheFirstIsKept()
     {

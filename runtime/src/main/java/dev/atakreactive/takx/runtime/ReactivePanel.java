@@ -589,14 +589,21 @@ public final class ReactivePanel extends JPanel
          *   <li>{@code name} must be an ASCII JS identifier ({@code [A-Za-z_$][A-Za-z0-9_$]*}, at most 64
          *   characters) and not reserved: not {@code _takx}, {@code _takxPanel}, {@code __atakBridge} or
          *   {@code _atak}, nothing starting with {@code _takx}, {@code __takx} or {@code __atak}, no JS reserved
-         *   word, and no browser global such as {@code window}, {@code location} or {@code fetch}.</li>
+         *   word, no {@code Object.prototype} member ({@code __proto__}, {@code constructor}, {@code toString}, ...)
+         *   and no browser global such as {@code window}, {@code location} or {@code fetch}.</li>
          *   <li>A name can be registered once per panel; a second {@code addBridge} with it throws. Nothing is
          *   ever replaced.</li>
          *   <li>Bridges belong to this panel: another panel (of this or another plugin) using the same name has its
          *   own object, and neither page sees the other's.</li>
          *   <li>{@code bridge} must be an instance of a named public class; WebKit calls its public methods on the
          *   JavaFX thread. The panel keeps a strong reference to it until {@link ReactivePanel#destroy()} and sets
-         *   it on every page load, before {@code takxready}, only into a page on the panel's own origin.</li>
+         *   it on every page load, after {@code window._takx} and before {@code takxready}, only into a page on the
+         *   panel's own origin. If the page won't take it (a throwing or read-only {@code window.<name>}), that is
+         *   logged as an error and everything else is still injected.</li>
+         *   <li><b>The page can call every public method and read every public field of {@code bridge}</b>, its
+         *   superclasses' included, as with {@code window._takx}. Pass a narrow object made for the page, not an
+         *   existing service. (Reflection through {@code getClass()} is limited by the bundled JavaFX 21's WebKit
+         *   allowlist, not by takx-reactive.)</li>
          * </ul>
          *
          * @throws IllegalArgumentException the name is invalid, reserved or already used on this panel, or the

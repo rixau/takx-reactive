@@ -83,6 +83,34 @@ class CustomBridgeFxTest
         }
     }
 
+    /**
+     * A page that owns {@code window.trap} with a throwing setter: that one custom bridge fails, logged, and nothing
+     * else does. {@code _takx} was already set when it was tried, the next custom bridge still arrives, and
+     * {@code takxready} fires.
+     */
+    @Test
+    void oneFailingCustomBridgeNeverStopsTheCoreBridgeOrTheOthers() throws Exception
+    {
+        final TestBridge core = new TestBridge();
+        final ReactivePanel p = onEdt(() -> ReactivePanel.builder("custom-trap", CustomBridgeFxTest.class)
+                .webRoot("trapweb").bridge(core)
+                .addBridge("trap", new NamedBridge("t"))
+                .addBridge("shared", new NamedBridge("s"))
+                .consoleSink((o, pn, m, s, l) -> console.add(o + "/" + pn + "|" + m)).build());
+        try
+        {
+            await("takxready despite the trapped name", () -> !core.ready.isEmpty());
+            final String json = core.ready.get(0);
+            assertTrue(json.contains("\"trapSawTakx\":true"), "the trap was tried before _takx was set: " + json);
+            assertTrue(json.contains("\"sharedAtReady\":\"s\""), "the next custom bridge is missing: " + json);
+            assertEquals(1, p.injections());
+            assertEquals("s", call(p, core));
+        } finally
+        {
+            destroy(p);
+        }
+    }
+
     /** A reload is a new page: the custom bridge is set again, before takxready. */
     @Test
     void customBridgeIsInjectedAgainOnEveryLoadBeforeTakxready() throws Exception
