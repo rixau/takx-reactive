@@ -14,6 +14,9 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.FutureTask;
@@ -26,11 +29,22 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Every wait is a condition with a deadline, never a fixed sleep. Runs on its own thread: it waits on the EDT
  * (never the other way round) and never on the JavaFX thread.
  * <p>
- * Check set {@code all} (default) also stops and starts this plugin once through {@code IAppPluginManager}'s app
- * instance to show the FX runtime survives an app plugin's stop/start, then runs {@link LifecycleChecks} (#8).
- * {@code lifecycle} skips the single restart; {@code popout} only runs the pop-out diagnosis; {@code bridges} only
- * runs the custom bridge checks ({@link BridgeChecks}, #10; also part of {@code all}). #11 extends this into
- * the Phase 1 set.
+ * Check sets ({@code TAKX_REACTIVE_CHECKS}):
+ * <ul>
+ * <li>{@code phase1}: the Phase 1 exit check (#11): panel docked pinned, page from 127.0.0.1, {@code takxready}
+ * received, the version handshake against version.txt, SDK/bridge/runtime compatible, a timed Java -> JS event round
+ * trip, the page's own checks (a timed JS -> Java call and what Home shows, through the {@code run-checks} channel
+ * in {@code example/web/src/checks/}), and that Home shows the error for a mismatched bridge.</li>
+ * <li>{@code wrong-bridge-version}: {@code phase1} with the docked panel's bridge claiming another patch version
+ * (same major.minor, so the runtime accepts it and the SDK must flag it). The handshake and compatibility checks are
+ * expected to fail; that run shows they catch it.</li>
+ * <li>{@code all} (default): {@code phase1}, then the runtime's storage and hardening checks (#6, #7), the custom
+ * bridge checks ({@link BridgeChecks}, #10), one plugin stop/start through the app instance, and
+ * {@link LifecycleChecks} (#8). {@code lifecycle} skips the single restart; {@code no-restart} skips both;
+ * {@code popout} only runs the pop-out diagnosis; {@code bridges} only runs {@link BridgeChecks}.</li>
+ * </ul>
+ * Page checks are registered in the web app and reported back through the custom bridge
+ * {@code window.exampleChecks} ({@link ExampleChecksBridge}); Phase 2's Test page feeds the same channel.
  * <p>
  * In a {@code takx-session.sh --runs N} session (#17) TAKX itself is restarted on the same ProjectData. The first
  * run also stores a session-specific {@code localStorage} value and waits until WebKit has it on disk; later runs
@@ -42,6 +56,11 @@ final class HeadlessChecks
     static final String RESULTS_ID = ExamplePlugin.OWNER;
     private static final AtomicBoolean started = new AtomicBoolean();
     static final long PAGE_DEADLINE_MS = 30_000;
+    static final String SET_PHASE1 = "phase1";
+    static final String SET_WRONG_BRIDGE = HeadlessGate.SET_WRONG_BRIDGE;
+    /** The page checks {@code phase1} must report (example/web/src/checks/phase1.ts). */
+    static final List<String> PHASE1_PAGE_CHECKS = List.of("takxready-received", "js-to-java-call", "home-connected",
+            "home-versions", "home-versions-compatible");
 
     private record Check(String id, String status, String detail, long ms)
     {
@@ -64,13 +83,24 @@ final class HeadlessChecks
         this.set = set;
     }
 
-    /** Starts the checks once per JVM, if a session asked for them. */
+    /** The docked panel's bridge version override: see {@link HeadlessGate#bridgeVersionOverride}. */
+    static String mainBridgeVersionOverride()
+    {
+        return HeadlessGate.bridgeVersionOverride(System.getenv(), ExampleBuildInfo.TAKX_REACTIVE_VERSION);
+    }
+
+    static String sameLineOtherVersion()
+    {
+        return HeadlessGate.sameLineOtherVersion(ExampleBuildInfo.TAKX_REACTIVE_VERSION);
+    }
+
+    /** Starts the checks once per JVM, if a session asked for them ({@link HeadlessGate}: null = interactive). */
     static void startOnce(ExamplePlugin plugin)
     {
-        final String dir = System.getenv("TAKX_REACTIVE_RESULTS_DIR");
-        if (dir == null || dir.isEmpty()) return; // interactive run
+        final String set = HeadlessGate.checkSet(System.getenv());
+        if (set == null) return; // interactive run: no checks, no results
         if (!started.compareAndSet(false, true)) return; // a later start() of the same JVM (the restart check)
-        final String set = System.getenv().getOrDefault("TAKX_REACTIVE_CHECKS", "all");
+        final String dir = HeadlessGate.resultsDir(System.getenv());
         ExamplePlugin.log.info("[example] headless checks '{}' -> {}", set, dir);
         final Thread t = new Thread(() -> new HeadlessChecks(plugin, Path.of(dir), set).run(), "takx-reactive-example-checks");
         t.setDaemon(true);
@@ -96,9 +126,13 @@ final class HeadlessChecks
                 afterTakxRestart();
             } else
             {
-                firstStart();
-                if (!"no-restart".equals(set) && !"lifecycle".equals(set)) restart();
-                if (!"no-restart".equals(set)) new LifecycleChecks(this, plugin).run();
+                final boolean phase1Only = SET_PHASE1.equals(set) || SET_WRONG_BRIDGE.equals(set);
+                firstStart(phase1Only);
+                if (!phase1Only)
+                {
+                    if (!"no-restart".equals(set) && !"lifecycle".equals(set)) restart();
+                    if (!"no-restart".equals(set)) new LifecycleChecks(this, plugin).run();
+                }
                 if (RUNS > 1) prepareTakxRestart();
             }
         } catch (Throwable e)
@@ -108,13 +142,15 @@ final class HeadlessChecks
         write(startedAt);
     }
 
-    private void firstStart()
+    private void firstStart(boolean phase1Only)
     {
         final ReactivePanel[] p = new ReactivePanel[1];
         final ExampleBridge[] b = new ExampleBridge[1];
+        final ExampleChecksBridge[] cb = new ExampleChecksBridge[1];
         check("runtime-initialised-once", () -> {
             p[0] = waitFor("the panel", () -> ExamplePlugin.currentPanel, PAGE_DEADLINE_MS);
             b[0] = ExamplePlugin.currentBridge;
+            cb[0] = ExamplePlugin.currentChecks;
             final ReactiveRuntime.Diagnostics d = ReactiveRuntime.diagnostics();
             expect(d.initCount() == 1, "runtime initialised " + d.initCount() + " times");
             expect(!d.implicitExit(), "Platform implicit exit is on");
@@ -130,48 +166,164 @@ final class HeadlessChecks
             final long t0 = System.nanoTime();
             final String marker = "{\"t\":" + t0 + "}";
             b[0].emit("echo", marker); // TakxBridge.emit -> window.__atakBridge -> the SDK's on('echo') listener
-            waitFor("the echo event back from the page", () -> b[0].events.contains("echo " + marker) ? true : null,
+            final long arrived = waitFor("the echo event back from the page", () -> b[0].eventArrivals.get("echo " + marker),
                     10_000);
-            return "Java emit -> SDK listener -> Java bridge in " + (System.nanoTime() - t0) / 1000 + " us";
+            return "Java emit -> window.__atakBridge -> SDK on('echo') listener -> _takx.eventReceived in "
+                    + (arrived - t0) / 1000 + " us";
         });
-        storageChecks(p[0], b[0]);
-        hardeningChecks(p[0], b[0]);
+        phase1PageChecks(p[0], b[0], cb[0]);
+        mismatchChecks();
         check("console-routed", () -> {
             waitFor("console lines tagged " + ExamplePlugin.OWNER, () -> p[0].consoleLines() > 0 ? true : null, 10_000);
             return p[0].consoleLines() + " console line(s) routed to " + ExamplePlugin.OWNER;
         });
+        if (phase1Only) return;
+        storageChecks(p[0], b[0]);
+        hardeningChecks(p[0], b[0]);
         new BridgeChecks(this, plugin).run();
     }
 
-    /** The version handshake and event subscriptions (#9), from what the page reported on takxready. */
-    private void handshakeChecks(ReactivePanel panel, ExampleBridge bridge)
+    // --- page checks (example/web/src/checks/)
+
+    /** Slack Java adds to each page check's own deadline before it gives up on it. */
+    static final long PAGE_CHECK_SLACK_MS = envLong("TAKX_REACTIVE_PAGE_CHECK_SLACK_MS", 5_000);
+
+    /**
+     * What Home must show, as Java knows it, sent with run-checks so the page compares against Java's values rather
+     * than the SDK's. Real values from Java's own sources, unless the bridge fakes a field.
+     */
+    private Map<String, String> expectedVersions(ExampleBridge bridge)
     {
-        final String expected = ExampleBuildInfo.TAKX_REACTIVE_VERSION; // version.txt, stamped by example/build.gradle
-        check("bridge-version-handshake", () -> {
-            final String json = bridge.ready.isEmpty() ? "" : bridge.ready.get(0);
-            expect(bridge.getBridgeVersion().equals(expected), "bridge reports " + bridge.getBridgeVersion()
-                    + ", version.txt is " + expected);
-            expect(json.contains("\"bridge\":\"" + expected + "\""), "page's getBridgeVersion(): " + json);
-            expect(json.contains("\"sdk\":\"" + expected + "\""), "page's SDK_VERSION: " + json);
-            expect(json.contains("\"runtime\":\"" + ReactiveRuntime.version() + "\""), "page's runtime version: " + json);
-            final String takx = plugin.takxVersion();
-            expect(takx != null && json.contains("\"takx\":\"" + takx + "\""), "page's TAKX version (TAKX: " + takx + "): " + json);
-            expect(json.contains("\"native\":true") && json.contains("\"mismatch\":null"), "page saw a mismatch: " + json);
-            final RuntimeCompatibility.Result r = panel.compatibility();
-            expect(r.status() == RuntimeCompatibility.Status.COMPATIBLE, "runtime check: " + r);
-            final String v = json.replaceAll(".*\"versions\":(\\{[^}]*}).*", "$1");
-            return "version.txt " + expected + "; page reports " + v + "; runtime check " + r.status();
-        });
-        check("event-subscriptions-replayed", () -> {
-            for (String e : List.of("echo", "storage-set", "storage-get"))
+        final Map<String, String> m = new LinkedHashMap<>();
+        m.put("sdk", ExampleBuildInfo.TAKX_REACTIVE_VERSION);
+        m.put("bridge", bridge.getBridgeVersion());
+        m.put("bridgeTakx", bridge.fakes.getOrDefault("bridgeTakx", dev.atakreactive.takx.bridge.BridgeInfo.TAKX_VERSION));
+        m.put("runtime", bridge.fakes.getOrDefault("runtime", ReactiveRuntime.version()));
+        m.put("takx", bridge.fakes.getOrDefault("takx", plugin.takxVersion()));
+        return m;
+    }
+
+    private static String json(Map<String, String> m)
+    {
+        final StringBuilder b = new StringBuilder("{");
+        for (Map.Entry<String, String> e : m.entrySet())
+        {
+            if (b.length() > 1) b.append(',');
+            b.append(str(e.getKey())).append(':').append(str(e.getValue()));
+        }
+        return b.append('}').toString();
+    }
+
+    /**
+     * Asks the page to run its check set {@code set} (event {@code run-checks}) and collects what it reports as it
+     * goes. Waits for progress, not for the whole set ({@link PageCheckRun#stopReason}): each planned check gets its
+     * own deadline plus {@link #PAGE_CHECK_SLACK_MS} after the previous result. Planned checks that never report are
+     * returned as failed. Fails only if the page announces no plan or an empty one.
+     */
+    List<PageCheckRun.Result> runPageChecks(String set, ReactivePanel panel, ExampleBridge bridge,
+            ExampleChecksBridge channel) throws Exception
+    {
+        final String runId = set + "-" + System.nanoTime();
+        panel.emit("run-checks", "{\"set\":" + str(set) + ",\"runId\":" + str(runId) + ",\"expect\":"
+                + json(expectedVersions(bridge)) + "}");
+        final String planText = waitFor("the page's plan for '" + set + "'", () -> channel.plans.get(runId),
+                PAGE_DEADLINE_MS);
+        final List<PageCheckRun.Planned> plan = PageCheckRun.parsePlan(planText);
+        expect(!plan.isEmpty(), "the page has no '" + set + "' checks");
+        long progressAt = System.nanoTime();
+        int reported = 0;
+        String stop;
+        while (true)
+        {
+            final int now = (int) channel.results.stream().filter(c -> c.runId().equals(runId)).count();
+            if (now != reported)
             {
-                waitFor("subscription to " + e, () -> bridge.isSubscribed(e) ? true : null, 10_000);
+                reported = now;
+                progressAt = System.nanoTime();
             }
-            final String json = bridge.ready.isEmpty() ? "" : bridge.ready.get(0);
-            final boolean replayed = json.contains("\"subscribedBeforeBridge\":true");
-            return "Java sees " + bridge.subscriptions() + (replayed
-                    ? ", subscribed before window._takx existed, so they arrived through the takxready replay"
-                    : ", subscribed after injection (direct)");
+            stop = PageCheckRun.stopReason(plan, reported, channel.done.containsKey(runId),
+                    (System.nanoTime() - progressAt) / 1_000_000, PAGE_CHECK_SLACK_MS);
+            if (stop != null) break;
+            Thread.sleep(25);
+        }
+        final List<PageCheckRun.Result> got = channel.results.stream().filter(c -> c.runId().equals(runId)).toList();
+        return PageCheckRun.complete(runId, plan, got, stop);
+    }
+
+    /** Records page results as checks named {@code <prefix><id>}. */
+    private void recordPageChecks(String prefix, List<PageCheckRun.Result> list)
+    {
+        for (PageCheckRun.Result c : list)
+        {
+            final String status = List.of("pass", "fail", "skip").contains(c.status()) ? c.status() : "fail";
+            ExamplePlugin.log.info("[example] check {}{} {} ({} ms): {}", prefix, c.id(), status, c.ms(), c.detail());
+            checks.add(new Check(prefix + c.id(), status, c.detail(), c.ms()));
+        }
+    }
+
+    /** The page's phase1 checks, each recorded as {@code page:<id>}, then the runner's own deadline check. */
+    private void phase1PageChecks(ReactivePanel panel, ExampleBridge bridge, ExampleChecksBridge channel)
+    {
+        final List<PageCheckRun.Result> got = new ArrayList<>();
+        check("page-checks-ran", () -> {
+            got.addAll(runPageChecks(SET_PHASE1, panel, bridge, channel));
+            final List<String> ids = got.stream().map(PageCheckRun.Result::id).toList();
+            expect(ids.containsAll(PHASE1_PAGE_CHECKS), "the page reported " + ids + ", expected " + PHASE1_PAGE_CHECKS);
+            return "the page ran " + ids + " and reported each through window.exampleChecks.reportCheck";
+        });
+        recordPageChecks("page:", got);
+        check("page-runner-deadlines", () -> {
+            // runner-selftest: before-hang passes, hangs never settles (1 s deadline), after-hang passes.
+            final List<PageCheckRun.Result> r = runPageChecks("runner-selftest", panel, bridge, channel);
+            final String seen = r.stream().map(c -> c.id() + "=" + c.status()).toList().toString();
+            expect(r.size() == 3, "got " + seen);
+            expect(r.get(0).id().equals("before-hang") && r.get(0).status().equals("pass"), "got " + seen);
+            expect(r.get(1).id().equals("hangs") && r.get(1).status().equals("fail")
+                    && r.get(1).detail().contains("deadline"), "got " + seen + ": " + r.get(1).detail());
+            expect(r.get(2).id().equals("after-hang") && r.get(2).status().equals("pass"), "got " + seen);
+            return "a check that never settles failed alone after " + r.get(1).ms() + " ms (\"" + r.get(1).detail()
+                    + "\"); the checks before and after it reported pass";
+        });
+    }
+
+    /** A mismatched bridge is shown on Home (SDK check) or refused (runtime check). */
+    private void mismatchChecks()
+    {
+        check("version-mismatch-shown", () -> {
+            // Same major.minor, other patch: the runtime loads the page, and the SDK and Home must flag it.
+            final String version = sameLineOtherVersion();
+            // Every Home row gets a value no other row shows, so a row bound to the wrong field fails home-versions
+            // (in a real session runtime = SDK and bridge TAKX = TAKX). The runtime's own check reads only
+            // getBridgeVersion(), so it still sees a same-line bridge.
+            final ExampleBridge mb = new ExampleBridge(plugin.programEnvironment(), version,
+                    Map.of("bridgeTakx", "5.8.991", "runtime", HeadlessGate.sameLineOtherVersion(version), "takx", "5.8.992"));
+            final Map<String, String> rows = expectedVersions(mb);
+            expect(new HashSet<>(rows.values()).size() == rows.size(), "the mismatch panel's rows are not distinct: " + rows);
+            final ExampleChecksBridge mc = new ExampleChecksBridge();
+            final ReactivePanel other = onEdt(() -> ReactivePanel.builder(ExamplePlugin.OWNER + "-sdk-mismatch",
+                    ExamplePlugin.class).bridge(mb).addBridge(ExampleChecksBridge.NAME, mc).build());
+            try
+            {
+                final RuntimeCompatibility.Result r = other.compatibility();
+                expect(r.status() == RuntimeCompatibility.Status.COMPATIBLE, "the runtime refused " + version + ": " + r);
+                waitFor("the mismatched panel's page", () -> mb.ready.isEmpty() ? null : true, PAGE_DEADLINE_MS);
+                final List<PageCheckRun.Result> got = runPageChecks("home-mismatch", other, mb, mc);
+                recordPageChecks("page:mismatch-panel:", got);
+                final List<String> bad = got.stream().filter(c -> !"pass".equals(c.status()))
+                        .map(c -> c.id() + " " + c.status() + ": " + c.detail()).toList();
+                expect(bad.isEmpty(), String.join("; ", bad));
+                final PageCheckRun.Result shown = got.stream().filter(c -> c.id().equals("home-shows-version-error"))
+                        .findFirst().orElseThrow(() -> new AssertionError("no home-shows-version-error result"));
+                expect(shown.detail().contains("Version mismatch"), "no mismatch text: " + shown.detail());
+                return "bridge " + version + " (runtime " + r.status() + ", SDK " + ExampleBuildInfo.TAKX_REACTIVE_VERSION
+                        + "): every row shows its own distinct value " + rows + " and " + shown.detail();
+            } finally
+            {
+                onEdt(() -> {
+                    other.destroy();
+                    return null;
+                });
+            }
         });
         check("version-mismatch-refused", () -> {
             // A bridge from another runtime line (a plugin built for 9.9.x): the runtime must refuse it loudly.
@@ -192,6 +344,45 @@ final class HeadlessChecks
                     return null;
                 });
             }
+        });
+    }
+
+    /** The version handshake and event subscriptions (#9), from what the page reported on takxready. */
+    private void handshakeChecks(ReactivePanel panel, ExampleBridge bridge)
+    {
+        final String expected = ExampleBuildInfo.TAKX_REACTIVE_VERSION; // version.txt, stamped by example/build.gradle
+        check("bridge-version-handshake", () -> {
+            final String json = bridge.ready.isEmpty() ? "" : bridge.ready.get(0);
+            final String v = json.replaceAll(".*\"versions\":(\\{[^}]*}).*", "$1");
+            expect(bridge.getBridgeVersion().equals(expected), "bridge reports " + bridge.getBridgeVersion()
+                    + ", version.txt is " + expected);
+            expect(json.contains("\"bridge\":\"" + expected + "\""), "page's getBridgeVersion(): " + v);
+            expect(json.contains("\"sdk\":\"" + expected + "\""), "page's SDK_VERSION: " + v);
+            expect(json.contains("\"runtime\":\"" + ReactiveRuntime.version() + "\""), "page's runtime version: " + v);
+            final String takx = plugin.takxVersion();
+            expect(takx != null && json.contains("\"takx\":\"" + takx + "\""), "page's TAKX version (TAKX: " + takx + "): " + v);
+            return "version.txt " + expected + "; getBridgeVersion() in Java and in the page match it; page reports " + v;
+        });
+        check("versions-compatible", () -> {
+            final String json = bridge.ready.isEmpty() ? "" : bridge.ready.get(0);
+            final String v = json.replaceAll(".*\"versions\":(\\{[^}]*}).*", "$1");
+            expect(json.contains("\"native\":true"), "page not connected: " + v);
+            expect(json.contains("\"mismatch\":null"), "the SDK reports a mismatch: " + v);
+            final RuntimeCompatibility.Result r = panel.compatibility();
+            expect(r.status() == RuntimeCompatibility.Status.COMPATIBLE, "runtime check: " + r);
+            return "SDK = bridge (getVersionInfo().mismatch null); bridge " + bridge.getBridgeVersion() + " on runtime "
+                    + ReactiveRuntime.version() + ": " + r.status();
+        });
+        check("event-subscriptions-replayed", () -> {
+            for (String e : List.of("echo", "storage-set", "storage-get"))
+            {
+                waitFor("subscription to " + e, () -> bridge.isSubscribed(e) ? true : null, 10_000);
+            }
+            final String json = bridge.ready.isEmpty() ? "" : bridge.ready.get(0);
+            final boolean replayed = json.contains("\"subscribedBeforeBridge\":true");
+            return "Java sees " + bridge.subscriptions() + (replayed
+                    ? ", subscribed before window._takx existed, so they arrived through the takxready replay"
+                    : ", subscribed after injection (direct)");
         });
     }
 
@@ -695,6 +886,17 @@ final class HeadlessChecks
         });
     }
 
+    private static long envLong(String name, long dflt)
+    {
+        try
+        {
+            return Math.max(0, Long.parseLong(System.getenv().getOrDefault(name, Long.toString(dflt))));
+        } catch (NumberFormatException e)
+        {
+            return dflt;
+        }
+    }
+
     private static int envInt(String name)
     {
         try
@@ -772,6 +974,7 @@ final class HeadlessChecks
                 .append(",\n  \"version\": ").append(str(ExampleBuildInfo.VERSION))
                 .append(",\n  \"runtimeVersion\": ").append(str(ReactiveRuntime.version()))
                 .append(",\n  \"takxVersion\": ").append(str(plugin.takxVersion()))
+                .append(",\n  \"checkSet\": ").append(str(set))
                 .append(",\n  \"startedAt\": ").append(str(startedAt))
                 .append(",\n  \"finishedAt\": ").append(str(Instant.now().toString()))
                 .append(",\n  \"checks\": [");

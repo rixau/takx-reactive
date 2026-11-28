@@ -13,6 +13,16 @@ dependencies {
     compileOnly project(':runtime')
     // The bridge (lib/) is compiled into the plugin jar: each app plugin carries its own bridge version.
     implementation project(':lib')
+
+    // Plain unit tests of the example's pure helpers (HeadlessGate, PageCheckRun); no TAKX, no JavaFX.
+    testImplementation platform('org.junit:junit-bom:5.11.4')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+test {
+    useJUnitPlatform()
+    testLogging { events 'passed', 'failed'; exceptionFormat 'full' }
 }
 
 def webDir = file('web')
@@ -29,6 +39,7 @@ def webBuild = tasks.register('webBuild', Exec) {
     workingDir webDir
     commandLine 'npm', 'run', 'build'
     inputs.dir(new File(webDir, 'src'))
+    inputs.dir(new File(webDir, 'public'))
     // The web app builds the SDK from source and stamps version.txt into it.
     inputs.dir(rootProject.file('sdk/src'))
     inputs.file(rootProject.file('version.txt'))

@@ -1,0 +1,34 @@
+// The example plugin's bridges as the page sees them:
+// - window._takx (ExampleBridge.java): the core bridge plus the probe's report-back methods for the runtime checks;
+// - window.exampleChecks (ExampleChecksBridge.java): the page check channel, a custom bridge (#10).
+export interface ExampleBridge {
+  getBridgeVersion(): string;
+  pageReady(json: string): void;
+  eventReceived(event: string, data: string): void;
+}
+
+export interface ChecksBridge {
+  /** Before a check run: one "<id> <deadline ms>" line per check the page will run. */
+  checksPlanned(runId: string, plan: string): void;
+  /** One page check's result. Every argument is a string, so WebKit's JS -> Java conversion is unambiguous. */
+  reportCheck(runId: string, id: string, status: string, detail: string, ms: string): void;
+  /** The page finished a check run after reporting `count` checks. */
+  checksDone(runId: string, count: string): void;
+}
+
+declare global {
+  interface Window {
+    /** The page check channel (ExampleChecksBridge.NAME). Not a reserved name (#10). */
+    exampleChecks?: ChecksBridge;
+    /** takxready events since the page started, counted by public/takxready-counter.js (runs before the bundle). */
+    __exampleTakxreadyCount?: number;
+  }
+}
+
+export function exampleBridge(): ExampleBridge | undefined {
+  return window._takx as unknown as ExampleBridge | undefined;
+}
+
+export function checksBridge(): ChecksBridge | undefined {
+  return window.exampleChecks;
+}

@@ -4,12 +4,15 @@ import dev.atakreactive.takx.bridge.TakxBridge;
 import gov.takx.api.configuration.IProgramEnvironment;
 
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * The example's {@code window._takx}: the core bridge ({@link TakxBridge}: versions, subscribe/unsubscribe, emit)
- * plus two methods the page uses to report back to the headless checks. WebKit calls them on the JavaFX thread, so
- * they only record what arrived. #10 will let these move to a custom bridge.
+ * plus the probe's methods ({@code example/web/src/runtimeProbe.ts}) the runtime checks of #6-#9 read. WebKit calls
+ * them on the JavaFX thread, so they only record what arrived. The page check channel is a custom bridge of its own
+ * ({@link ExampleChecksBridge}, #10).
  */
 public final class ExampleBridge extends TakxBridge
 {
@@ -17,10 +20,57 @@ public final class ExampleBridge extends TakxBridge
     final List<String> ready = new CopyOnWriteArrayList<>();
     /** Events the page received through the SDK and reported back. */
     final List<String> events = new CopyOnWriteArrayList<>();
+    /** System.nanoTime() when each entry of {@link #events} arrived, keyed by the entry (latest wins). */
+    final Map<String, Long> eventArrivals = new ConcurrentHashMap<>();
+
+    /** Null: the real version.txt. Otherwise the version this bridge claims (headless version-mismatch checks only). */
+    private final String versionOverride;
 
     public ExampleBridge(IProgramEnvironment env)
     {
+        this(env, null);
+    }
+
+    /**
+     * Fake values for {@code bridgeTakx}, {@code runtime} and {@code takx} (headless checks only): they let the Home
+     * page check tell every row apart, since in a real session runtime = SDK and bridge TAKX = TAKX.
+     */
+    final Map<String, String> fakes;
+
+    ExampleBridge(IProgramEnvironment env, String versionOverride)
+    {
+        this(env, versionOverride, Map.of());
+    }
+
+    ExampleBridge(IProgramEnvironment env, String versionOverride, Map<String, String> fakes)
+    {
         super(env);
+        this.versionOverride = versionOverride;
+        this.fakes = Map.copyOf(fakes);
+    }
+
+    @Override
+    public String getBridgeVersion()
+    {
+        return versionOverride != null ? versionOverride : super.getBridgeVersion();
+    }
+
+    @Override
+    public String getBridgeTakxVersion()
+    {
+        return fakes.getOrDefault("bridgeTakx", super.getBridgeTakxVersion());
+    }
+
+    @Override
+    public String getRuntimeVersion()
+    {
+        return fakes.getOrDefault("runtime", super.getRuntimeVersion());
+    }
+
+    @Override
+    public String getTakxVersion()
+    {
+        return fakes.getOrDefault("takx", super.getTakxVersion());
     }
 
     /** Called by the page when it receives {@code takxready}. */
@@ -35,6 +85,8 @@ public final class ExampleBridge extends TakxBridge
     /** Called by the page for each event it receives. */
     public void eventReceived(String event, String data)
     {
-        events.add(event + " " + data);
+        final String entry = event + " " + data;
+        eventArrivals.put(entry, System.nanoTime());
+        events.add(entry);
     }
 }
