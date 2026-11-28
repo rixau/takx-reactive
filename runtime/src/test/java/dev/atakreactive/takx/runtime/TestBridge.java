@@ -4,7 +4,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /** Exposed to the test page as window._takx. Public, as WebKit requires; called on the JavaFX thread. */
-public final class TestBridge
+public class TestBridge
 {
     final List<String> ready = new CopyOnWriteArrayList<>();
     final List<String> events = new CopyOnWriteArrayList<>();

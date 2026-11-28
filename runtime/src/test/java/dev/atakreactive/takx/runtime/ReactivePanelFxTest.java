@@ -131,6 +131,79 @@ class ReactivePanelFxTest
         assertTrue(console.contains("test-plugin|event ping"));
     }
 
+    /**
+     * Event data goes in as a string and the page parses it: a payload that isn't JSON can't run as script, and
+     * quotes, U+2028 and {@code </script>} in the name or the data arrive intact.
+     */
+    @Test
+    @Order(4)
+    void emitCannotRunScriptAndKeepsAwkwardCharacters() throws Exception
+    {
+        panel.emit("evil", "1);window._takx.eventReceived('pwned','x');(1");
+        panel.emit("q\"x", "{\"s\":\"a\u2028</script>\\\"\"}");
+        await("the awkward event", () -> bridge.events.contains("q\"x {\"s\":\"a\u2028</script>\\\"\"}"), LOAD);
+        assertFalse(bridge.events.stream().anyMatch(e -> e.startsWith("pwned") || e.startsWith("evil")), bridge.events.toString());
+    }
+
+    /** The version handshake with a compatible takx-reactive bridge, and the PanelBridge callbacks' order. */
+    @Test
+    @Order(13)
+    void compatibleBridgeIsAttachedAndToldAboutEachPageBeforeTakxready() throws Exception
+    {
+        final TestPanelBridge b = new TestPanelBridge(ReactiveRuntime.version());
+        final ReactivePanel p = onEdt(() -> builder("handshake-ok", b).build(), EDT_BUDGET_MS);
+        try
+        {
+            assertEquals(RuntimeCompatibility.Status.COMPATIBLE, p.compatibility().status());
+            assertEquals(p, b.attached);
+            await("takxready", () -> !b.ready.isEmpty(), LOAD);
+            assertEquals(List.of("attached", "pageLoading " + p.pageUrl() + " readyCalls=0"), b.calls);
+        } finally
+        {
+            dispose(p);
+        }
+    }
+
+    /** A bridge from another runtime line: the page never loads, the panel shows the error instead. */
+    @Test
+    @Order(14)
+    void incompatibleBridgeShowsAnErrorInsteadOfThePage() throws Exception
+    {
+        final TestPanelBridge b = new TestPanelBridge("9.9.0");
+        final ReactivePanel p = onEdt(() -> builder("handshake-bad", b).build(), EDT_BUDGET_MS);
+        try
+        {
+            assertEquals(RuntimeCompatibility.Status.INCOMPATIBLE, p.compatibility().status());
+            await("the error page", () -> fx(() -> {
+                final javafx.scene.web.WebView v = p.webView();
+                if (v == null) return false;
+                final Object t = v.getEngine().executeScript(
+                        "(document.getElementById('takx-version-error') && document.body.textContent) || ''");
+                return String.valueOf(t).contains("9.9.0") && String.valueOf(t).contains(ReactiveRuntime.version());
+            }), LOAD);
+            Thread.sleep(300);
+            assertEquals(0, p.injections(), "bridge injected into the error page");
+            assertTrue(b.ready.isEmpty(), "the plugin's page ran");
+        } finally
+        {
+            dispose(p);
+        }
+    }
+
+    /** Runs {@code c} on the JavaFX thread and waits for it from the test thread (never from the EDT). */
+    private static boolean fx(Callable<Boolean> c)
+    {
+        final FutureTask<Boolean> t = new FutureTask<>(c);
+        Platform.runLater(t);
+        try
+        {
+            return t.get(10, TimeUnit.SECONDS);
+        } catch (Exception e)
+        {
+            return false;
+        }
+    }
+
     @Test
     @Order(5)
     void panelMustBeCreatedOnTheEdt()

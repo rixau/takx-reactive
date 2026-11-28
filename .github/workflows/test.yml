@@ -89,6 +89,20 @@ jobs:
           GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
       - name: Build the bridge jar
         run: ./gradlew :lib:build
+      # Runs BridgeInfo from the built jar: what getBridgeVersion() returns to the SDK. No JS test can catch a
+      # wrong stamp (the SDK tests use a mock bridge), and the JUnit test runs against classes, not the jar.
+      # atak-reactive's bridge reported a hard-coded "0.0.0" until this kind of check (rixau/atak-reactive#9, #10).
+      - name: Bridge reports the version in version.txt
+        run: |
+          EXPECTED=$(tr -d '[:space:]' < version.txt)
+          TAKX=$(sed -n "s/^def takxVersion = '\(.*\)'.*/\1/p" build.gradle)
+          JAR=$(ls lib/build/libs/takx-bridge-*.jar)
+          OUT=$(java -cp "$JAR" dev.atakreactive.takx.bridge.BridgeInfo)
+          echo "$JAR: $OUT"
+          echo "$OUT" | grep -qx "bridge=${EXPECTED}" \
+            || { echo "::error::$JAR reports the wrong version, expected ${EXPECTED}"; exit 1; }
+          echo "$OUT" | grep -qx "takx=${TAKX}" \
+            || { echo "::error::$JAR reports the wrong TAKX version, expected ${TAKX}"; exit 1; }
 
   runtime-compile:
     runs-on: ubuntu-latest
@@ -128,6 +142,16 @@ jobs:
             unzip -l "$JAR" | grep -q "lib/javafx-$m-21.0.5-linux.jar" \
               || { echo "::error::$JAR is missing javafx-$m"; exit 1; }
           done
+      # The runtime's version is the other half of the bridge/runtime compatibility check
+      # (docs/decisions/9-runtime-compatibility-rule.md).
+      - name: Runtime reports the version in version.txt
+        run: |
+          EXPECTED=$(tr -d '[:space:]' < version.txt)
+          JAR=$(ls runtime/build/libs/plugin.takx-reactive-runtime-*.jar)
+          OUT=$(javap -cp "$JAR" -constants dev.atakreactive.takx.runtime.RuntimeBuildInfo | grep 'VERSION')
+          echo "$JAR: $OUT"
+          echo "$OUT" | grep -q "VERSION = \"${EXPECTED}\";" \
+            || { echo "::error::$JAR reports the wrong version, expected ${EXPECTED}"; exit 1; }
       - name: Runtime jar declares jdk.jsobject
         run: |
           JAR=$(ls runtime/build/libs/plugin.takx-reactive-runtime-*.jar)
@@ -163,6 +187,15 @@ jobs:
         run: ./gradlew :example:build
       - name: List the example jar
         run: unzip -l example/build/libs/plugin.takx-reactive-example-*.jar
+      # The bridge a plugin actually ships is the copy inside its jar.
+      - name: Example jar's bridge reports the version in version.txt
+        run: |
+          EXPECTED=$(tr -d '[:space:]' < version.txt)
+          JAR=$(ls example/build/libs/plugin.takx-reactive-example-*.jar)
+          OUT=$(java -cp "$JAR" dev.atakreactive.takx.bridge.BridgeInfo)
+          echo "$JAR: $OUT"
+          echo "$OUT" | grep -qx "bridge=${EXPECTED}" \
+            || { echo "::error::the bridge in $JAR reports the wrong version, expected ${EXPECTED}"; exit 1; }
 
   # Stand-in for the jar jobs on fork PRs, so a skipped compile is visible on
   # the checks page rather than reading as "nothing to check". Warns when Java

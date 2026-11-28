@@ -65,6 +65,7 @@ ext.takxJars = files({
 ext.openjfxModules = ['base', 'graphics', 'controls', 'media', 'web', 'swing']
 ext.openjfxVersion = openjfxVersion
 ext.repoVersion = repoVersion
+ext.takxVersion = takxVersion
 
 subprojects {
     apply plugin: 'java'

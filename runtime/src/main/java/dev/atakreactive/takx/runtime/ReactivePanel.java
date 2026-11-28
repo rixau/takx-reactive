@@ -63,6 +63,7 @@ public final class ReactivePanel extends JPanel
     private volatile NavigationLock navigationLock; // set on the FX thread
     private final ConsoleRouter.Sink consoleSink;
     private final Path webViewDir;
+    private final RuntimeCompatibility.Result compatibility;
     private final long createdAt = System.nanoTime();
     private volatile WebView view; // created on the FX thread
     private volatile boolean disposedForFx; // read on the FX thread
@@ -114,6 +115,7 @@ public final class ReactivePanel extends JPanel
         this.owner = b.owner;
         this.consoleSink = b.consoleSink;
         this.lifecycle = new PanelLifecycle(new LifecycleEffects());
+        this.compatibility = checkCompatibility(b.owner, b.bridge);
         ReactiveRuntime.ensureInitialized(); // implicit exit off and the HTTP/2 flag, before the first JFXPanel
 
         final long t0 = System.nanoTime();
@@ -176,11 +178,56 @@ public final class ReactivePanel extends JPanel
         });
         fxPanel.setScene(new Scene(v));
         view = v;
+        if (!compatibility.compatible())
+        {
+            // The page is never loaded, so the bridge is never injected: show why instead of a blank or half-working
+            // panel. The error is also in the log (checkCompatibility). loadContent has no URL to navigate to, so the
+            // navigation lock allows it, as it does its own fail-closed page.
+            eng.loadContent(VersionErrorPage.html(owner, compatibility));
+            return;
+        }
         ReactiveRuntime.log.info("[takx-reactive] {}: WebView created in {} ms; loading {} (navigation locked to {}{})",
                 owner, (System.nanoTime() - t0) / 1_000_000, SessionToken.redact(pageUrl), navigationPolicy.origin(),
                 navigationLock.policyClientInstalled() ? "" : ", location guard only");
         // Fails closed: a release build doesn't load the page if the navigation lock isn't fully in place.
         navigationLock.load(eng, pageUrl, DevMode.releaseBuild());
+    }
+
+    /** EDT. The bridge/runtime version handshake (docs/decisions/9-runtime-compatibility-rule.md). */
+    private static RuntimeCompatibility.Result checkCompatibility(String owner, Object bridge)
+    {
+        if (!(bridge instanceof PanelBridge pb))
+        {
+            ReactiveRuntime.log.info("[takx-reactive] {}: bridge {} is not a takx-reactive bridge; no version check",
+                    owner, bridge.getClass().getName());
+            return new RuntimeCompatibility.Result(RuntimeCompatibility.Status.SKIPPED, RuntimeCompatibility.UNKNOWN,
+                    ReactiveRuntime.version(), null);
+        }
+        String bridgeVersion;
+        try
+        {
+            bridgeVersion = pb.getBridgeVersion();
+        } catch (RuntimeException | LinkageError e)
+        {
+            bridgeVersion = "unreadable (" + e + ")";
+        }
+        final RuntimeCompatibility.Result r = RuntimeCompatibility.check(bridgeVersion);
+        switch (r.status())
+        {
+            case COMPATIBLE -> ReactiveRuntime.log.info("[takx-reactive] {}: bridge {} on runtime {}: compatible", owner,
+                    r.bridgeVersion(), r.runtimeVersion());
+            case SKIPPED -> ReactiveRuntime.log.warn("[takx-reactive] {}: bridge {} on runtime {}: version check skipped "
+                    + "(a build from source has no version to compare)", owner, r.bridgeVersion(), r.runtimeVersion());
+            case INCOMPATIBLE -> ReactiveRuntime.log.error("[takx-reactive] {}: version mismatch, the page is not loaded: {}",
+                    owner, r.problem());
+        }
+        return r;
+    }
+
+    /** The bridge/runtime version check made when this panel was built. A failed check means no page is loaded. */
+    public RuntimeCompatibility.Result compatibility()
+    {
+        return compatibility;
     }
 
     /** Tests: the WebView, or null before it is created and after {@link #destroy()}. */
@@ -243,10 +290,11 @@ public final class ReactivePanel extends JPanel
     }
 
     /**
-     * Pushes an event to the page ({@code window.__atakBridge.emit(event, data)}). Any thread; queues to the
-     * JavaFX thread and returns at once. Dropped while no page holds the bridge.
+     * Pushes an event to the page ({@code window.__atakBridge.emit(event, JSON.parse(json))}). Any thread; queues to
+     * the JavaFX thread and returns at once. Dropped while no page holds the bridge. JSON that doesn't parse is
+     * logged and dropped; it is never run as script.
      *
-     * @param json the event data as a JSON value
+     * @param json the event data as a JSON text; null sends {@code null}
      */
     public void emit(String event, String json)
     {
@@ -493,7 +541,8 @@ public final class ReactivePanel extends JPanel
 
         /**
          * The object exposed to the page as {@code window._takx}. It must be a public class; WebKit calls its
-         * public methods on the JavaFX thread. The panel keeps a strong reference to it.
+         * public methods on the JavaFX thread. The panel keeps a strong reference to it. A {@link PanelBridge} (the
+         * takx-reactive bridge) has its version checked against the runtime's before the page loads.
          */
         public Builder bridge(Object bridge)
         {
@@ -520,7 +569,19 @@ public final class ReactivePanel extends JPanel
         public ReactivePanel build()
         {
             if (bridge == null) throw new IllegalStateException("bridge(...) is required");
-            return new ReactivePanel(this);
+            final ReactivePanel panel = new ReactivePanel(this);
+            if (bridge instanceof PanelBridge pb)
+            {
+                try
+                {
+                    pb.panelAttached(panel);
+                } catch (RuntimeException e)
+                {
+                    panel.dispose();
+                    throw e;
+                }
+            }
+            return panel;
         }
     }
 }

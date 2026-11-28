@@ -1,9 +1,18 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+
+// The example builds the SDK from source (../../sdk/src), so it always tests current code (#1, "Example plugin").
+const sdkSrc = fileURLToPath(new URL('../../sdk/src/index.ts', import.meta.url));
+// What sdk/tsup.config.ts stamps into the published SDK.
+const repoVersion = readFileSync(fileURLToPath(new URL('../../version.txt', import.meta.url)), 'utf-8').trim();
 
 // Relative base: the runtime serves the bundle from the plugin's web/ folder.
 export default defineConfig({
   base: './',
   plugins: [react()],
+  resolve: { alias: { '@takx-reactive/sdk': sdkSrc } },
+  define: { __SDK_VERSION__: JSON.stringify(repoVersion) },
   server: { host: '127.0.0.1' },
 });

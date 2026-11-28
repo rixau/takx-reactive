@@ -1,19 +1,17 @@
-// Minimal probe of the runtime's page contract (#6) until #9 adds the bridge core and the SDK:
+// Probe of the runtime's page contract and the SDK core (#6, #9) until #11 builds the Home page:
 // - window._takx is injected after every page load, then a `takxready` event is dispatched;
-// - Java -> JS events arrive through window.__atakBridge.emit(event, data).
-// The example plugin's headless checks read what this reports back.
+// - the SDK's on() subscribes through window._takx (replayed on takxready if the bridge wasn't there yet), and
+//   Java -> JS events arrive through window.__atakBridge.emit.
+// The example plugin's headless checks read what this reports back through its own bridge methods.
+import { getVersionInfo, isNative, on } from '@takx-reactive/sdk';
 
 interface ExampleBridge {
   pageReady(json: string): void;
   eventReceived(event: string, data: string): void;
 }
 
-declare global {
-  interface Window {
-    _takx?: ExampleBridge;
-    _takxPanel?: { isVisible(): boolean };
-    __atakBridge?: { emit(event: string, data: unknown): void };
-  }
+function bridge(): ExampleBridge | undefined {
+  return window._takx as unknown as ExampleBridge | undefined;
 }
 
 function storageWorks(): boolean {
@@ -25,12 +23,48 @@ function storageWorks(): boolean {
   }
 }
 
+// Subscribed when the module runs. In a small bundle that is before the bridge exists, so the subscriptions
+// reach Java only through the SDK's takxready replay.
+const subscribedBeforeBridge = !isNative();
+
+on<unknown>('echo', (data) => {
+  console.log('[probe] event echo');
+  bridge()?.eventReceived('echo', JSON.stringify(data));
+});
+
+// storage-set {key, value} / storage-get {key}: the headless checks' localStorage probe.
+function storage(event: string, data: { key: string; value?: string }) {
+  console.log(`[probe] event ${event}`);
+  if (event === 'storage-set' && data.value !== undefined) localStorage.setItem(data.key, data.value);
+  bridge()?.eventReceived('storage', JSON.stringify({ key: data.key, value: localStorage.getItem(data.key) }));
+}
+on<{ key: string; value?: string }>('storage-set', (d) => storage('storage-set', d));
+on<{ key: string; value?: string }>('storage-get', (d) => storage('storage-get', d));
+
 let memo: string | null = null;
+
+// memo-set {value} / memo-get: a value held only in page memory, so a reload would lose it (#8 lifecycle checks).
+function memoEvent(event: string, data: { value?: string }) {
+  console.log(`[probe] event ${event}`);
+  if (event === 'memo-set') memo = data.value ?? null;
+  bridge()?.eventReceived('memo', JSON.stringify(memo));
+}
+on<{ value?: string }>('memo-set', (d) => memoEvent('memo-set', d));
+on<{ value?: string }>('memo-get', (d) => memoEvent('memo-get', d));
+
+// Events the #8 lifecycle checks look for, reported back as received: dropDownVisible (pause/resume) and
+// while-paused (must not arrive while the panel is paused).
+for (const event of ['dropDownVisible', 'while-paused']) {
+  on<unknown>(event, (data) => {
+    console.log(`[probe] event ${event}`);
+    bridge()?.eventReceived(event, JSON.stringify(data));
+  });
+}
 
 // Hardening probe (#7): the headless checks ask the page to try to leave its origin one way at a time; the runtime
 // must block each one. Attempts the page can observe report back as an 'attempt' event.
 function reportAttempt(how: string, result: string) {
-  window._takx?.eventReceived('attempt', JSON.stringify({ how, result }));
+  bridge()?.eventReceived('attempt', JSON.stringify({ how, result }));
 }
 
 // The CSP refuses some attempts (a form post, fetch, script) before the navigation lock is asked; report those too.
@@ -96,30 +130,8 @@ const attempts: Record<string, (url: string) => void> = {
   },
 };
 
-window.__atakBridge = {
-  emit(event, data) {
-    console.log(`[probe] event ${event}`);
-    // memo-set {value} / memo-get: a value held only in page memory, so a reload would lose it (#8 lifecycle checks).
-    if (event === 'memo-set' || event === 'memo-get') {
-      if (event === 'memo-set') memo = (data as { value: string }).value;
-      window._takx?.eventReceived('memo', JSON.stringify(memo));
-      return;
-    }
-    if (event === 'attempt') {
-      const { how, url } = data as { how: string; url: string };
-      attempts[how]?.(url);
-      return;
-    }
-    // storage-set {key, value} / storage-get {key}: the headless checks' localStorage probe.
-    if (event === 'storage-set' || event === 'storage-get') {
-      const { key, value } = data as { key: string; value?: string };
-      if (event === 'storage-set' && value !== undefined) localStorage.setItem(key, value);
-      window._takx?.eventReceived('storage', JSON.stringify({ key, value: localStorage.getItem(key) }));
-      return;
-    }
-    window._takx?.eventReceived(event, JSON.stringify(data));
-  },
-};
+// attempt {how, url}: the #7 hardening checks.
+on<{ how: string; url: string }>('attempt', ({ how, url }) => attempts[how]?.(url));
 
 // JavaFX can report the page loaded (and the runtime inject the bridge and dispatch `takxready`) before a
 // large module bundle has run, so check for an existing bridge at startup as well as listening for the event.
@@ -131,12 +143,14 @@ function onReady(how: string) {
     localStorage: storageWorks(),
     // The panel's state when this code runs (#8): events only report changes after this point.
     visible: window._takxPanel ? window._takxPanel.isVisible() : null,
+    subscribedBeforeBridge,
+    versions: getVersionInfo(),
   };
-  console.log(`[probe] bridge ready (${how}) at ${info.href}`);
-  window._takx?.pageReady(JSON.stringify(info));
+  console.log(`[probe] bridge ready (${how}) at ${info.href}: ${JSON.stringify(info.versions)}`);
+  bridge()?.pageReady(JSON.stringify(info));
 }
 
 window.addEventListener('takxready', () => onReady('takxready'));
-if (window._takx) onReady('already injected');
+if (isNative()) onReady('already injected');
 
 export {};

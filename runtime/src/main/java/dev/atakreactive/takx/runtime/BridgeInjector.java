@@ -29,8 +29,9 @@ final class BridgeInjector
     /** DOM event dispatched on {@code window} after each injection. */
     static final String READY_EVENT = "takxready";
     /**
-     * The global whose {@code emit(event, data)} receives Java -> JS events. The spike and
-     * {@code @atak-reactive/sdk} use {@code __atakBridge}; #9 settles the final name.
+     * The global whose {@code emit(event, data)} receives Java -> JS events. Kept as {@code __atakBridge}, the name
+     * {@code @atak-reactive/sdk} listens on, so the SDK's events code ports unchanged
+     * (docs/decisions/9-event-global-name.md).
      */
     static final String EVENT_GLOBAL = "__atakBridge";
 
@@ -123,6 +124,16 @@ final class BridgeInjector
                     owner, NavigationLock.forLog(location), policy.origin());
             return;
         }
+        if (b instanceof PanelBridge pb)
+        {
+            try
+            {
+                pb.pageLoading(location); // the new page subscribes again; drop the old page's subscriptions
+            } catch (RuntimeException e)
+            {
+                ReactiveRuntime.log.warn("[takx-reactive] {}: bridge pageLoading failed", owner, e);
+            }
+        }
         final JSObject window = (JSObject) eng.executeScript("window");
         window.setMember(BRIDGE_GLOBAL, b);
         final Object info = panelInfo;
@@ -135,9 +146,9 @@ final class BridgeInjector
     }
 
     /**
-     * Pushes an event to the page: {@code window.__atakBridge.emit(event, data)}. Any thread; returns at once.
-     * Dropped if no page currently holds the bridge (before the first injection, or between loads), or if the panel
-     * is paused when the event reaches the JavaFX thread.
+     * Pushes an event to the page: {@code window.__atakBridge.emit(event, JSON.parse(json))}. Any thread; returns
+     * at once. Dropped if no page currently holds the bridge (before the first injection, or between loads), or if
+     * the panel is paused when the event reaches the JavaFX thread.
      *
      * @param event event name
      * @param json  the event's data as a JSON value; null sends {@code null}
@@ -170,9 +181,7 @@ final class BridgeInjector
 
     private void send(String event, String json, boolean gated, Runnable onFxFirst)
     {
-        Objects.requireNonNull(event, "event");
-        final String script = "window." + EVENT_GLOBAL + " && window." + EVENT_GLOBAL + ".emit("
-                + Js.string(event) + "," + (json == null ? "null" : json) + ")";
+        final String script = emitScript(event, json); // every Java -> JS send, visibility included
         Platform.runLater(() -> {
             if (onFxFirst != null) onFxFirst.run();
             final WebEngine eng = engine;
@@ -220,6 +229,19 @@ final class BridgeInjector
     boolean holdsBridge()
     {
         return bridge != null;
+    }
+
+    /**
+     * The script {@link #emit} runs. The event name and the JSON both go in as JS string literals, and the page
+     * parses the JSON with {@code JSON.parse}: whatever the caller passes, it can't run as script. JSON that doesn't
+     * parse throws in the page, and {@link #emit} logs it.
+     */
+    static String emitScript(String event, String json)
+    {
+        Objects.requireNonNull(event, "event");
+        if (event.isEmpty()) throw new IllegalArgumentException("event name is empty");
+        final String data = json == null ? "null" : "JSON.parse(" + Js.string(json) + ")";
+        return "window." + EVENT_GLOBAL + " && window." + EVENT_GLOBAL + ".emit(" + Js.string(event) + "," + data + ")";
     }
 
     /** Stops injecting and emitting (the bridge object stays referenced until this injector is dropped). */
