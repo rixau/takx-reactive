@@ -5,14 +5,22 @@ window.__atakBridge = {
     console.log('event ' + event);
     // storage-set {key, value} / storage-get {key}: reply with the stored value.
     if (event === 'storage-set') localStorage.setItem(data.key, data.value);
+    // memo-set {value} / memo-get: a value kept only in page memory, to show the page wasn't reloaded.
+    if (event === 'memo-set') window.__memo = data.value;
+    if (event === 'memo-set' || event === 'memo-get') {
+      window._takx.eventReceived('memo', JSON.stringify(window.__memo === undefined ? null : window.__memo));
+      return;
+    }
     if (event === 'storage-set' || event === 'storage-get') {
       window._takx.eventReceived('storage', JSON.stringify({ key: data.key, value: localStorage.getItem(data.key) }));
       return;
     }
     window._takx.eventReceived(event, JSON.stringify(data));
+    // What the page would read now from window._takxPanel: must match the event just received.
+    if (event === 'dropDownVisible') window._takx.eventReceived('visible-read', String(window._takxPanel.isVisible()));
   },
 };
-window.addEventListener('takxready', () => {
+function onReady() {
   let storage = false;
   try {
     localStorage.setItem('takx-reactive-test', 'ok');
@@ -26,5 +34,9 @@ window.addEventListener('takxready', () => {
     secureContext: window.isSecureContext === true,
     randomUUID: typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function',
     localStorage: storage,
+    visible: window._takxPanel ? window._takxPanel.isVisible() : null,
   }));
-});
+}
+// JavaFX can report the load (and the runtime inject and dispatch takxready) before this module has run.
+window.addEventListener('takxready', onReady);
+if (window._takx) onReady();

@@ -9,13 +9,19 @@ import javafx.scene.web.WebView;
 
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
+import java.awt.Component;
+import java.awt.Window;
+import java.awt.event.HierarchyEvent;
+import java.awt.event.HierarchyListener;
 import java.awt.BorderLayout;
 import java.awt.Dimension;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * A Swing panel showing an app plugin's bundled React page in a JavaFX WebView. App plugins create it on the EDT
@@ -28,10 +34,21 @@ import java.util.Objects;
  * ReactiveDocking.dock(uiSpaceManager, panel, "My Plugin", iconUrl);
  * // in stop(), on the EDT
  * uiSpaceManager.removeComponent(panel);
- * panel.dispose();
+ * panel.destroy();
  * }</pre>
  *
- * <b>Threading.</b> Construction and {@link #dispose()} run on the EDT; {@link #emit} runs on any thread. None of
+ * <b>Lifecycle: detaching pauses, only the host destroys</b> (spec BHV-HI-24; docs/decisions/8-panel-lifecycle.md).
+ * When TAKX takes the panel off screen (an auto-hide flap collapses, the panel is reparented into a pop-out window,
+ * the dock is rearranged), it <i>pauses</i>: {@link #emit} drops events and the page gets
+ * {@code dropDownVisible false}. The WebView, the page and its JS state are kept; nothing reloads. When it is shown
+ * again it <i>resumes</i> and the page gets {@code dropDownVisible true}. Each detach and re-attach is exactly one
+ * pause and one resume. A host that hides the panel itself calls {@link #pause()} / {@link #resume()}; that is
+ * recorded as its intent, which a detach never changes. Only the host calls {@link #destroy()}, from its
+ * {@code stop()}. Before it is first shown the panel is neither paused nor resumed: the page loads and receives
+ * events.
+ * <p>
+ * <b>Threading.</b> Construction, {@link #pause()}, {@link #resume()} and {@link #destroy()} run on the EDT;
+ * {@link #emit} runs on any thread. None of
  * them ever waits on the JavaFX thread: everything JavaFX-side is queued with {@code Platform.runLater}
  * (docs/decisions/0000-write-contract-sync.md). Bridge methods are called by WebKit on the JavaFX thread.
  */
@@ -46,8 +63,44 @@ public final class ReactivePanel extends JPanel
     private final Path webViewDir;
     private final long createdAt = System.nanoTime();
     private volatile WebView view; // created on the FX thread
-    private boolean disposed; // EDT only
     private volatile boolean disposedForFx; // read on the FX thread
+    private final PanelLifecycle lifecycle; // EDT only
+    private final HierarchyListener showingListener = this::hierarchyChanged;
+    private final List<LifecycleListener> listeners = new CopyOnWriteArrayList<>();
+    // Mirrors of the lifecycle for other threads.
+    private volatile PanelLifecycle.State lifecycleState = PanelLifecycle.State.NEW;
+    private volatile int pauses;
+    private volatile int resumes;
+
+    /**
+     * The event the page gets when the panel is paused or resumed: {@code dropDownVisible} with {@code true} or
+     * {@code false}, the name {@code useDropdownVisible} in {@code @atak-reactive/sdk} listens for. It only reports
+     * changes; the page reads the current value at startup from {@code window._takxPanel.isVisible()}
+     * ({@link PanelInfo}), since in TAKX its bundle usually runs after the load event.
+     */
+    public static final String VISIBLE_EVENT = "dropDownVisible";
+
+    /**
+     * Told about the panel's pause, resume and destroy, on the EDT. This is where an app plugin stops and restarts
+     * the producers of its events (rixau/atak-reactive#88).
+     */
+    public interface LifecycleListener
+    {
+        /** The panel was taken off screen or the host paused it. Events are being dropped. */
+        default void paused()
+        {
+        }
+
+        /** The panel is on screen and running again (also called on its first show). */
+        default void resumed()
+        {
+        }
+
+        /** The host destroyed the panel. Called once. */
+        default void destroyed()
+        {
+        }
+    }
 
     private ReactivePanel(Builder b)
     {
@@ -58,6 +111,7 @@ public final class ReactivePanel extends JPanel
         }
         this.owner = b.owner;
         this.consoleSink = b.consoleSink;
+        this.lifecycle = new PanelLifecycle(new LifecycleEffects());
         ReactiveRuntime.ensureInitialized(); // implicit exit off and the HTTP/2 flag, before the first JFXPanel
 
         final long t0 = System.nanoTime();
@@ -77,9 +131,14 @@ public final class ReactivePanel extends JPanel
         }
         pageUrl = assets.server().indexUrl();
         injector = new BridgeInjector(owner, b.bridge);
+        injector.setPanelInfo(new PanelInfo(injector::visibleOnFx));
 
         add(fxPanel, BorderLayout.CENTER);
         setPreferredSize(new Dimension(b.width, b.height));
+        // SHOWING_CHANGED covers every way TAKX takes the panel off screen: removed from its parent (pop-out
+        // reparenting, removeComponent), or an ancestor hidden (a collapsing flap window).
+        addHierarchyListener(showingListener);
+        ReactiveRuntime.panelOpened();
 
         Platform.runLater(this::createWebView);
     }
@@ -91,6 +150,7 @@ public final class ReactivePanel extends JPanel
         final long t0 = System.nanoTime();
         ConsoleRouter.installOnce(); // before any WebView can log
         final WebView v = new WebView();
+        ReactiveRuntime.webViewCreated(v);
         final WebEngine eng = v.getEngine();
         // The plugin's own WebKit storage (localStorage, IndexedDB, cookies) under ProjectData, instead of the
         // user's shared ~/.java/webview where every plugin and port would mix. Must be set before the first load.
@@ -112,6 +172,12 @@ public final class ReactivePanel extends JPanel
         ReactiveRuntime.log.info("[takx-reactive] {}: WebView created in {} ms; loading {}", owner,
                 (System.nanoTime() - t0) / 1_000_000, pageUrl);
         eng.load(pageUrl);
+    }
+
+    /** Tests: the WebView, or null before it is created and after {@link #destroy()}. */
+    WebView webView()
+    {
+        return view;
     }
 
     /** The plugin this panel belongs to (its log and console tag). */
@@ -162,28 +228,196 @@ public final class ReactivePanel extends JPanel
     }
 
     /**
-     * Releases the page, the bridge and this panel's hold on the asset server (which keeps running, so the plugin's
-     * next panel gets the same origin). EDT; idempotent. Call it after
-     * removing the panel from TAKX. Never calls {@code Platform.exit()}: the FX runtime is shared by every plugin
-     * and can't be restarted in this JVM.
+     * The host wants the panel paused, for example because it hid the panel in its own UI. Recorded as the host's
+     * intent: the panel stays paused across detach and re-attach until {@link #resume()}. EDT.
      */
-    public void dispose()
+    public void pause()
     {
-        if (!SwingUtilities.isEventDispatchThread()) throw new IllegalStateException("dispose() must run on the EDT");
-        if (disposed) return;
-        disposed = true;
+        requireEdt("pause()");
+        lifecycle.hostPause();
+        sync();
+    }
+
+    /**
+     * The host wants the panel running (the default). It resumes as soon as it is also on screen. EDT.
+     */
+    public void resume()
+    {
+        requireEdt("resume()");
+        lifecycle.hostResume();
+        sync();
+    }
+
+    /** Adds a listener for pause, resume and destroy (called on the EDT). Any thread. */
+    public void addLifecycleListener(LifecycleListener l)
+    {
+        listeners.add(Objects.requireNonNull(l, "listener"));
+    }
+
+    /** Removes a listener added with {@link #addLifecycleListener}. Any thread. */
+    public void removeLifecycleListener(LifecycleListener l)
+    {
+        listeners.remove(l);
+    }
+
+    /** True while the panel is paused (off screen, or paused by the host). Any thread. */
+    public boolean isPaused()
+    {
+        return lifecycleState == PanelLifecycle.State.PAUSED;
+    }
+
+    /** True after {@link #destroy()}. Any thread. */
+    public boolean isDestroyed()
+    {
+        return lifecycleState == PanelLifecycle.State.DESTROYED;
+    }
+
+    /** How many times the panel has paused so far. Any thread. */
+    public int pauseCount()
+    {
+        return pauses;
+    }
+
+    /** How many times the panel has resumed so far (its first show counts). Any thread. */
+    public int resumeCount()
+    {
+        return resumes;
+    }
+
+    /** Events {@link #emit} dropped because the panel was paused. Any thread. */
+    public long eventsDroppedWhilePaused()
+    {
+        return injector.droppedWhilePaused();
+    }
+
+    /** True while the panel still references its bridge object (until {@link #destroy()}). Any thread. */
+    public boolean holdsBridge()
+    {
+        return injector.holdsBridge();
+    }
+
+    /**
+     * Destroys the panel: releases the WebView (the page is blanked and the WebView dropped from the panel), the
+     * reference to the bridge object, and this panel's hold on the plugin's asset server (the server keeps running,
+     * so the plugin's next panel gets the same origin). Only the host calls it, from its {@code stop()}, after
+     * removing the panel from TAKX; nothing in the runtime does. EDT; idempotent. Never calls
+     * {@code Platform.exit()}: the FX runtime is shared by every plugin and can't be restarted in this JVM.
+     * <p>
+     * State the page saves in its last second may not reach disk (WebKit writes {@code localStorage} on a ~1 s
+     * timer; docs/decisions/6-asset-server-per-plugin.md).
+     */
+    public void destroy()
+    {
+        requireEdt("destroy()");
+        if (!lifecycle.destroy()) return;
+        sync();
+        removeHierarchyListener(showingListener);
         disposedForFx = true;
-        injector.detach();
+        injector.release();
         Platform.runLater(() -> {
             final WebView v = view;
+            view = null;
             if (v != null)
             {
                 v.getEngine().load(null);
                 ConsoleRouter.instance().unregister(v);
             }
+            // On the FX thread: from the EDT, JFXPanel.setScene would wait for the FX thread.
+            fxPanel.setScene(null);
+            injector.release(); // again, after createWebView has certainly finished attaching
         });
         assets.close();
-        ReactiveRuntime.log.info("[takx-reactive] {}: panel disposed", owner);
+        ReactiveRuntime.panelDestroyed();
+        ReactiveRuntime.log.info("[takx-reactive] {}: panel destroyed (paused {}x, resumed {}x)", owner, pauses,
+                resumes);
+    }
+
+    /**
+     * Same as {@link #destroy()}.
+     *
+     * @deprecated use {@link #destroy()}; kept until the branches written against the #6 name are merged.
+     */
+    @Deprecated
+    public void dispose()
+    {
+        destroy();
+    }
+
+    /** EDT: Swing reports the panel's showing state changed. */
+    private void hierarchyChanged(HierarchyEvent e)
+    {
+        if ((e.getChangeFlags() & HierarchyEvent.SHOWING_CHANGED) == 0) return;
+        lifecycle.showing(isShowing());
+        sync();
+    }
+
+    /** EDT. Applies the lifecycle's state to the event gate and the cross-thread mirrors. */
+    private void sync()
+    {
+        injector.setPaused(lifecycle.eventsBlocked());
+        lifecycleState = lifecycle.state();
+        pauses = lifecycle.pauses();
+        resumes = lifecycle.resumes();
+    }
+
+    private static void requireEdt(String what)
+    {
+        if (!SwingUtilities.isEventDispatchThread()) throw new IllegalStateException(what + " must run on the EDT");
+    }
+
+    /** Where the panel is now, for the log: its window and nearest docking-frames station. EDT. */
+    private String where()
+    {
+        final Window w = SwingUtilities.getWindowAncestor(this);
+        String dock = null;
+        for (Component c = getParent(); c != null && dock == null; c = c.getParent())
+        {
+            final String n = c.getClass().getSimpleName();
+            if (n.contains("Station") || n.contains("Flap") || n.contains("Screen")) dock = n;
+        }
+        return "window=" + (w == null ? "none" : w.getClass().getSimpleName()) + ", dock=" + dock;
+    }
+
+    /** Runs on the EDT, inside the lifecycle calls above. */
+    private final class LifecycleEffects implements PanelLifecycle.Effects
+    {
+        @Override
+        public void paused(PanelLifecycle.Cause cause)
+        {
+            // Tell the page before the gate closes; the visibility event itself is never gated.
+            injector.emitVisibility(VISIBLE_EVENT, false);
+            injector.setPaused(true);
+            ReactiveRuntime.log.info("[takx-reactive] {}: panel paused ({}, pause #{}; {})", owner,
+                    cause.name().toLowerCase(), lifecycle.pauses(), where());
+            for (LifecycleListener l : listeners) call(l::paused);
+        }
+
+        @Override
+        public void resumed(PanelLifecycle.Cause cause)
+        {
+            injector.setPaused(false);
+            injector.emitVisibility(VISIBLE_EVENT, true);
+            ReactiveRuntime.log.info("[takx-reactive] {}: panel resumed ({}, resume #{}; {})", owner,
+                    cause.name().toLowerCase(), lifecycle.resumes(), where());
+            for (LifecycleListener l : listeners) call(l::resumed);
+        }
+
+        @Override
+        public void destroyed()
+        {
+            for (LifecycleListener l : listeners) call(l::destroyed);
+        }
+
+        private void call(Runnable r)
+        {
+            try
+            {
+                r.run();
+            } catch (RuntimeException e)
+            {
+                ReactiveRuntime.log.warn("[takx-reactive] {}: lifecycle listener failed", owner, e);
+            }
+        }
     }
 
     /**

@@ -11,6 +11,7 @@ interface ExampleBridge {
 declare global {
   interface Window {
     _takx?: ExampleBridge;
+    _takxPanel?: { isVisible(): boolean };
     __atakBridge?: { emit(event: string, data: unknown): void };
   }
 }
@@ -24,9 +25,17 @@ function storageWorks(): boolean {
   }
 }
 
+let memo: string | null = null;
+
 window.__atakBridge = {
   emit(event, data) {
     console.log(`[probe] event ${event}`);
+    // memo-set {value} / memo-get: a value held only in page memory, so a reload would lose it (#8 lifecycle checks).
+    if (event === 'memo-set' || event === 'memo-get') {
+      if (event === 'memo-set') memo = (data as { value: string }).value;
+      window._takx?.eventReceived('memo', JSON.stringify(memo));
+      return;
+    }
     // storage-set {key, value} / storage-get {key}: the headless checks' localStorage probe.
     if (event === 'storage-set' || event === 'storage-get') {
       const { key, value } = data as { key: string; value?: string };
@@ -46,6 +55,8 @@ function onReady(how: string) {
     secureContext: window.isSecureContext === true,
     randomUUID: typeof crypto?.randomUUID === 'function',
     localStorage: storageWorks(),
+    // The panel's state when this code runs (#8): events only report changes after this point.
+    visible: window._takxPanel ? window._takxPanel.isVisible() : null,
   };
   console.log(`[probe] bridge ready (${how}) at ${info.href}`);
   window._takx?.pageReady(JSON.stringify(info));

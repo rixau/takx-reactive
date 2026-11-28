@@ -16,6 +16,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.swing.SwingUtilities;
+import java.awt.Rectangle;
 import java.net.URL;
 
 /**
@@ -75,7 +76,9 @@ public class ExamplePlugin extends AAppPlugin
         final ExampleBridge bridge = new ExampleBridge();
         panel = ReactivePanel.builder(OWNER, ExamplePlugin.class).bridge(bridge).build();
         final URL icon = ExamplePlugin.class.getClassLoader().getResource("icons/example.png");
-        ReactiveDocking.dock(uiSpaceManager, panel, TITLE, icon);
+        // Where the panel goes when it is popped out (also what IUISpaceManager.showExternalizedComponent needs).
+        ReactiveDocking.dock(uiSpaceManager, ReactiveDocking.descriptor(panel, TITLE, icon)
+                .setExternalizedRect(new Rectangle(120, 120, 480, 720)).build(), panel);
         currentBridge = bridge;
         currentPanel = panel;
     }
@@ -92,7 +95,8 @@ public class ExamplePlugin extends AAppPlugin
     {
         if (panel == null) return;
         uiSpaceManager.removeComponent(panel);
-        panel.dispose();
+        // Only the host destroys the panel; TAKX moving or hiding it just pauses it (#8).
+        panel.destroy();
         panel = null;
         currentPanel = null;
         currentBridge = null;
@@ -102,6 +106,11 @@ public class ExamplePlugin extends AAppPlugin
     public void shutdown()
     {
         log.info("[example] shutdown()");
+    }
+
+    IUISpaceManager ui()
+    {
+        return uiSpaceManager;
     }
 
     /** This plugin's app instance, for the headless stop/start check. */

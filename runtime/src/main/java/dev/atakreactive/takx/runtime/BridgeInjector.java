@@ -7,6 +7,7 @@ import netscape.javascript.JSObject;
 
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Puts the bridge object into a WebView's page after every load, and pushes events into it.
@@ -23,6 +24,8 @@ final class BridgeInjector
 {
     /** The global the bridge object is exposed as (docs/decisions/0000-sdk-lives-in-takx-reactive.md). */
     static final String BRIDGE_GLOBAL = "_takx";
+    /** The global holding the runtime's own panel object ({@link PanelInfo}), injected next to the bridge. */
+    static final String PANEL_GLOBAL = "_takxPanel";
     /** DOM event dispatched on {@code window} after each injection. */
     static final String READY_EVENT = "takxready";
     /**
@@ -32,8 +35,12 @@ final class BridgeInjector
     static final String EVENT_GLOBAL = "__atakBridge";
 
     private final String owner;
-    private final Object bridge; // strong reference on purpose (gotcha 5)
+    private volatile Object bridge; // strong reference on purpose (gotcha 5); dropped by release()
     private final AtomicInteger injections = new AtomicInteger();
+    private final AtomicLong dropped = new AtomicLong();
+    private volatile boolean paused; // the panel is paused: emit() drops events (#8)
+    private volatile boolean visibleOnFx; // written only on the FX thread, by emitVisibility's task
+    private volatile Object panelInfo; // runtime-owned, injected as window._takxPanel; strong reference (gotcha 5)
     private volatile WebEngine engine; // set and used on the FX thread
     private volatile String injectedLocation; // location of the page currently holding the bridge, or null
     private volatile boolean detached;
@@ -49,6 +56,14 @@ final class BridgeInjector
     {
         requireFx();
         this.engine = eng;
+        // destroy() can run on the EDT while the WebView is being created: once released, never hold the engine
+        // (WebEngine.view keeps the WebView reachable). release() sets detached before clearing engine, so either
+        // order of the two threads ends with engine == null.
+        if (detached)
+        {
+            this.engine = null;
+            return;
+        }
         // A new page means the old bridge is gone until the next injection. Track that by location, not by load
         // state: after SUCCEEDED, a large module bundle that finishes late makes the worker go SCHEDULED -> RUNNING
         // -> CANCELLED -> READY for the same page (seen in TAKX), and that page still holds the bridge.
@@ -67,11 +82,14 @@ final class BridgeInjector
 
     private void inject(WebEngine eng)
     {
-        if (detached) return;
+        final Object b = bridge;
+        if (detached || b == null) return;
         final String location = eng.getLocation();
         if (location == null || location.isEmpty() || location.startsWith("about:")) return; // blanked by dispose
         final JSObject window = (JSObject) eng.executeScript("window");
-        window.setMember(BRIDGE_GLOBAL, bridge);
+        window.setMember(BRIDGE_GLOBAL, b);
+        final Object info = panelInfo;
+        if (info != null) window.setMember(PANEL_GLOBAL, info);
         injectedLocation = location;
         final int n = injections.incrementAndGet();
         eng.executeScript("window.dispatchEvent(new Event('" + READY_EVENT + "'))");
@@ -81,19 +99,52 @@ final class BridgeInjector
 
     /**
      * Pushes an event to the page: {@code window.__atakBridge.emit(event, data)}. Any thread; returns at once.
-     * Dropped if no page currently holds the bridge (before the first injection, or between loads).
+     * Dropped if no page currently holds the bridge (before the first injection, or between loads), or if the panel
+     * is paused when the event reaches the JavaFX thread.
      *
      * @param event event name
      * @param json  the event's data as a JSON value; null sends {@code null}
      */
     void emit(String event, String json)
     {
+        send(event, json, true);
+    }
+
+    /**
+     * Sends the panel's visibility ({@code event} with {@code true}/{@code false}), delivered while paused too. The
+     * same FX task records the value {@link #visibleOnFx()} returns, so what the page reads from
+     * {@code window._takxPanel} always matches the last visibility event delivered to it. Any thread.
+     */
+    void emitVisibility(String event, boolean visible)
+    {
+        send(event, String.valueOf(visible), false, () -> visibleOnFx = visible);
+    }
+
+    /** The visibility of the last {@link #emitVisibility} the FX thread processed (false before any). FX thread. */
+    boolean visibleOnFx()
+    {
+        return visibleOnFx;
+    }
+
+    private void send(String event, String json, boolean gated)
+    {
+        send(event, json, gated, null);
+    }
+
+    private void send(String event, String json, boolean gated, Runnable onFxFirst)
+    {
         Objects.requireNonNull(event, "event");
         final String script = "window." + EVENT_GLOBAL + " && window." + EVENT_GLOBAL + ".emit("
                 + Js.string(event) + "," + (json == null ? "null" : json) + ")";
         Platform.runLater(() -> {
+            if (onFxFirst != null) onFxFirst.run();
             final WebEngine eng = engine;
             if (eng == null || injectedLocation == null || detached) return;
+            if (gated && paused)
+            {
+                dropped.incrementAndGet();
+                return;
+            }
             try
             {
                 eng.executeScript(script);
@@ -104,11 +155,53 @@ final class BridgeInjector
         });
     }
 
+    /** The runtime's panel object to inject as {@code window._takxPanel} with every bridge injection. */
+    void setPanelInfo(Object info)
+    {
+        this.panelInfo = info;
+    }
+
+    /** True while this injector references a WebEngine (and so its WebView). Any thread. */
+    boolean holdsEngine()
+    {
+        return engine != null;
+    }
+
+    /** Pauses or resumes event delivery. Any thread; applies to events that reach the JavaFX thread after it. */
+    void setPaused(boolean paused)
+    {
+        this.paused = paused;
+    }
+
+    /** Events dropped because the panel was paused. Any thread. */
+    long droppedWhilePaused()
+    {
+        return dropped.get();
+    }
+
+    /** True while this injector still references the bridge object. Any thread. */
+    boolean holdsBridge()
+    {
+        return bridge != null;
+    }
+
     /** Stops injecting and emitting (the bridge object stays referenced until this injector is dropped). */
     void detach()
     {
         detached = true;
         injectedLocation = null;
+    }
+
+    /**
+     * {@link #detach()}, and drops the bridge object and the engine, so neither the plugin's bridge nor the WebView
+     * (which {@code WebEngine.view} points back to) stays reachable through the panel.
+     */
+    void release()
+    {
+        detach();
+        bridge = null;
+        panelInfo = null;
+        engine = null;
     }
 
     /** Number of injections so far (one per page load). Any thread. */

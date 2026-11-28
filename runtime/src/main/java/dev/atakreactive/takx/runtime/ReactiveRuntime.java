@@ -5,6 +5,9 @@ import javafx.application.Platform;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -34,6 +37,8 @@ public final class ReactiveRuntime
     private static final AtomicLong firstJfxPanelMillis = new AtomicLong(-1);
     private static final AtomicLong lastJfxPanelMillis = new AtomicLong(-1);
     private static volatile boolean initialized;
+    private static final AtomicInteger openPanels = new AtomicInteger();
+    private static final List<WeakReference<Object>> webViews = new ArrayList<>(); // guarded by itself
 
     private ReactiveRuntime()
     {
@@ -85,6 +90,45 @@ public final class ReactiveRuntime
         lastJfxPanelMillis.set(millis);
         log.info("[takx-reactive] JFXPanel #{} created in {} ms{}", n, millis,
                 n == 1 ? " (JavaFX toolkit started)" : " (JavaFX toolkit already running)");
+    }
+
+    static void panelOpened()
+    {
+        openPanels.incrementAndGet();
+    }
+
+    static void panelDestroyed()
+    {
+        openPanels.decrementAndGet();
+    }
+
+    /** FX thread: tracks {@code webView} weakly, for {@link #liveWebViews()}. */
+    static void webViewCreated(Object webView)
+    {
+        synchronized (webViews)
+        {
+            webViews.removeIf(r -> r.get() == null);
+            webViews.add(new WeakReference<>(webView));
+        }
+    }
+
+    /** Panels created and not yet destroyed, in all plugins. Any thread. */
+    public static int openPanels()
+    {
+        return openPanels.get();
+    }
+
+    /**
+     * WebViews created by the runtime that haven't been garbage collected yet. A destroyed panel's WebView only
+     * leaves this count after a GC, so callers that check for leaks request one first. Any thread.
+     */
+    public static int liveWebViews()
+    {
+        synchronized (webViews)
+        {
+            webViews.removeIf(r -> r.get() == null);
+            return webViews.size();
+        }
     }
 
     /** A snapshot of the runtime's state, for checks and diagnostics. Any thread. */
