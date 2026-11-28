@@ -3,6 +3,12 @@ console.log('test page module ran');
 window.__atakBridge = {
   emit(event, data) {
     console.log('event ' + event);
+    // storage-set {key, value} / storage-get {key}: reply with the stored value.
+    if (event === 'storage-set') localStorage.setItem(data.key, data.value);
+    if (event === 'storage-set' || event === 'storage-get') {
+      window._takx.eventReceived('storage', JSON.stringify({ key: data.key, value: localStorage.getItem(data.key) }));
+      return;
+    }
     window._takx.eventReceived(event, JSON.stringify(data));
   },
 };

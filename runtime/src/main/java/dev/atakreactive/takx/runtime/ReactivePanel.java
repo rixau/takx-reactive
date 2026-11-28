@@ -13,6 +13,8 @@ import java.awt.BorderLayout;
 import java.awt.Dimension;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Objects;
 
 /**
@@ -41,6 +43,7 @@ public final class ReactivePanel extends JPanel
     private final AssetServers.Lease assets;
     private final String pageUrl;
     private final ConsoleRouter.Sink consoleSink;
+    private final Path webViewDir;
     private final long createdAt = System.nanoTime();
     private volatile WebView view; // created on the FX thread
     private boolean disposed; // EDT only
@@ -63,9 +66,11 @@ public final class ReactivePanel extends JPanel
         fxPanel = new JFXPanel();
         ReactiveRuntime.jfxPanelCreated((System.nanoTime() - t0) / 1_000_000);
 
+        webViewDir = RuntimeData.webViewDir(owner);
         try
         {
-            assets = AssetServers.acquire(owner, b.loader, b.webRoot);
+            Files.createDirectories(webViewDir);
+            assets = AssetServers.acquire(owner, b.loader, b.webRoot, RuntimeData.portFile(owner));
         } catch (IOException e)
         {
             throw new UncheckedIOException("could not start the asset server for " + owner, e);
@@ -87,6 +92,9 @@ public final class ReactivePanel extends JPanel
         ConsoleRouter.installOnce(); // before any WebView can log
         final WebView v = new WebView();
         final WebEngine eng = v.getEngine();
+        // The plugin's own WebKit storage (localStorage, IndexedDB, cookies) under ProjectData, instead of the
+        // user's shared ~/.java/webview where every plugin and port would mix. Must be set before the first load.
+        eng.setUserDataDirectory(webViewDir.toFile());
         ConsoleRouter.instance().register(v, owner, consoleSink);
         eng.setOnError(ev -> ReactiveRuntime.log.warn("[takx-reactive] {}: WebEngine error: {}", owner,
                 ev.getMessage()));
@@ -110,6 +118,12 @@ public final class ReactivePanel extends JPanel
     public String owner()
     {
         return owner;
+    }
+
+    /** The plugin's WebView user data directory ({@code <ProjectData>/takx-reactive/<owner>/webview}). */
+    public Path webViewDataDirectory()
+    {
+        return webViewDir;
     }
 
     /** The page this panel loads: {@code http://127.0.0.1:<port>/}. */
@@ -148,7 +162,8 @@ public final class ReactivePanel extends JPanel
     }
 
     /**
-     * Releases the page, the bridge and this panel's hold on the asset server. EDT; idempotent. Call it after
+     * Releases the page, the bridge and this panel's hold on the asset server (which keeps running, so the plugin's
+     * next panel gets the same origin). EDT; idempotent. Call it after
      * removing the panel from TAKX. Never calls {@code Platform.exit()}: the FX runtime is shared by every plugin
      * and can't be restarted in this JVM.
      */
@@ -174,7 +189,9 @@ public final class ReactivePanel extends JPanel
     /**
      * Starts a panel for an app plugin.
      *
-     * @param owner  the plugin's name, used to tag its log and console lines
+     * @param owner  the plugin's id ({@code [A-Za-z0-9._-]}, at most 64): tags its log and console lines, and keys
+     *               its asset server, origin and WebView storage. Keep it the same across versions of the plugin,
+     *               or the page's localStorage starts empty.
      * @param anchor a class of the app plugin; its class loader supplies the bundled {@code web/} files
      */
     public static Builder builder(String owner, Class<?> anchor)
@@ -195,7 +212,10 @@ public final class ReactivePanel extends JPanel
 
         private Builder(String owner, ClassLoader loader)
         {
-            if (owner == null || owner.isBlank()) throw new IllegalArgumentException("owner is required");
+            if (!RuntimeData.validId(owner))
+            {
+                throw new IllegalArgumentException("owner must match [A-Za-z0-9._-]{1,64}: " + owner);
+            }
             this.owner = owner;
             this.loader = Objects.requireNonNull(loader, "class loader");
         }

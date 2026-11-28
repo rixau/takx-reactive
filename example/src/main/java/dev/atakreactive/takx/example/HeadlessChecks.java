@@ -106,9 +106,74 @@ final class HeadlessChecks
                     10_000);
             return "Java emit -> page -> Java bridge in " + (System.nanoTime() - t0) / 1000 + " us";
         });
+        storageChecks(p[0], b[0]);
         check("console-routed", () -> {
             waitFor("console lines tagged " + ExamplePlugin.OWNER, () -> p[0].consoleLines() > 0 ? true : null, 10_000);
             return p[0].consoleLines() + " console line(s) routed to " + ExamplePlugin.OWNER;
+        });
+    }
+
+    static final String STORAGE_KEY = "takx-reactive-check";
+    private final String storageValue = "v-" + System.nanoTime();
+    private String firstOrigin;
+
+    /** Asks the page to set or get a localStorage key; returns the page's reply {"key":..,"value":..}. */
+    private static String storage(ReactivePanel panel, ExampleBridge bridge, String op, String value) throws Exception
+    {
+        final int before = bridge.events.size();
+        panel.emit(op, "{\"key\":\"" + STORAGE_KEY + "\"" + (value == null ? "" : ",\"value\":\"" + value + "\"") + "}");
+        return waitFor("the page's storage reply", () -> {
+            for (int i = before; i < bridge.events.size(); i++)
+            {
+                final String e = bridge.events.get(i);
+                if (e.startsWith("storage ")) return e.substring("storage ".length());
+            }
+            return null;
+        }, 10_000);
+    }
+
+    private void storageChecks(ReactivePanel panel, ExampleBridge bridge)
+    {
+        firstOrigin = panel.pageUrl();
+        check("localstorage-write", () -> {
+            final String reply = storage(panel, bridge, "storage-set", storageValue);
+            expect(reply.contains(storageValue), "read back " + reply);
+            return "wrote " + STORAGE_KEY + "=" + storageValue + " on " + firstOrigin;
+        });
+        check("storage-in-projectdata", () -> {
+            final String pd = plugin.projectDataDirectory();
+            final java.nio.file.Path dir = panel.webViewDataDirectory();
+            expect(pd != null && dir.toAbsolutePath().normalize().startsWith(java.nio.file.Path.of(pd).toAbsolutePath().normalize()),
+                    dir + " is not under ProjectData " + pd);
+            expect(dir.endsWith(java.nio.file.Path.of(ExamplePlugin.OWNER, "webview")), "not keyed by plugin id: " + dir);
+            waitFor("WebKit files in " + dir, () -> {
+                try (var files = java.nio.file.Files.walk(dir))
+                {
+                    return files.anyMatch(java.nio.file.Files::isRegularFile) ? true : null;
+                }
+            }, 10_000);
+            return dir.toString();
+        });
+        check("storage-isolated-between-plugins", () -> {
+            // A second plugin id, same jar and page: it must get its own origin and storage.
+            final String otherId = ExamplePlugin.OWNER + "-isolation";
+            final ExampleBridge ob = new ExampleBridge();
+            final ReactivePanel other = onEdt(() -> ReactivePanel.builder(otherId, ExamplePlugin.class).bridge(ob).build());
+            try
+            {
+                waitFor("the second plugin's page", () -> ob.ready.isEmpty() ? null : true, PAGE_DEADLINE_MS);
+                final String reply = storage(other, ob, "storage-get", null);
+                expect(reply.contains("\"value\":null"), "second plugin read " + reply);
+                expect(!other.pageUrl().equals(panel.pageUrl()), "same origin " + other.pageUrl());
+                expect(!other.webViewDataDirectory().equals(panel.webViewDataDirectory()), "same data dir");
+                return otherId + " on " + other.pageUrl() + " sees no " + STORAGE_KEY + " (" + other.webViewDataDirectory() + ")";
+            } finally
+            {
+                onEdt(() -> {
+                    other.dispose();
+                    return null;
+                });
+            }
         });
     }
 
@@ -154,6 +219,7 @@ final class HeadlessChecks
     private void restart()
     {
         final ReactivePanel before = ExamplePlugin.currentPanel;
+        final int jfxPanelsBefore = ReactiveRuntime.diagnostics().jfxPanels();
         final boolean[] restarted = new boolean[1];
         check("plugin-stop-start", () -> {
             final IImmutableAppInstance app = plugin.appInstance();
@@ -172,11 +238,34 @@ final class HeadlessChecks
         final ReactivePanel panel = ExamplePlugin.currentPanel;
         final ExampleBridge bridge = ExamplePlugin.currentBridge;
         pageChecks("-after-restart", panel, bridge);
+        check("origin-stable-after-restart", () -> {
+            expect(panel.pageUrl().equals(firstOrigin), firstOrigin + " -> " + panel.pageUrl());
+            return panel.pageUrl();
+        });
+        check("localstorage-survived-restart", () -> {
+            final String reply = storage(panel, bridge, "storage-get", null);
+            expect(reply.contains(storageValue), "after stop/start the page read " + reply);
+            return STORAGE_KEY + "=" + storageValue + " still there";
+        });
+        check("no-shared-webview-store", () -> {
+            final java.io.File[] files = new java.io.File(System.getProperty("user.home"), ".java/webview/localstorage")
+                    .listFiles();
+            final String port = firstOrigin.replaceAll(".*:(\\d+)/$", "$1");
+            if (files != null)
+            {
+                for (java.io.File f : files)
+                {
+                    expect(!f.getName().contains("127.0.0.1_" + port + "."), "shared store written: " + f);
+                }
+            }
+            return "nothing for port " + port + " in ~/.java/webview/localstorage";
+        });
         check("fx-runtime-survived-restart", () -> {
             final ReactiveRuntime.Diagnostics d = ReactiveRuntime.diagnostics();
             expect(d.initCount() == 1, "runtime initialised " + d.initCount() + " times");
             expect(!d.implicitExit(), "Platform implicit exit is on");
-            expect(d.jfxPanels() == 2, d.jfxPanels() + " JFXPanels, expected 2");
+            expect(d.jfxPanels() == jfxPanelsBefore + 1,
+                    d.jfxPanels() + " JFXPanels, expected " + (jfxPanelsBefore + 1));
             expect(d.lastJfxPanelMillis() < 1000, "second JFXPanel took " + d.lastJfxPanelMillis() + " ms");
             return "second JFXPanel created in " + d.lastJfxPanelMillis() + " ms (first: " + d.firstJfxPanelMillis()
                     + " ms), runtime still init 1x, page reloaded";

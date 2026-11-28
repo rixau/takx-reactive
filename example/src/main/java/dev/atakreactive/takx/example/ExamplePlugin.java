@@ -110,6 +110,17 @@ public class ExamplePlugin extends AAppPlugin
         return delegate == null ? null : delegate.getMyAppInstance();
     }
 
+    String projectDataDirectory()
+    {
+        try
+        {
+            return programEnvironment.getProjectDataDirectory();
+        } catch (RuntimeException e)
+        {
+            return null;
+        }
+    }
+
     String takxVersion()
     {
         try

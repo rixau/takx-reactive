@@ -27,6 +27,13 @@ function storageWorks(): boolean {
 window.__atakBridge = {
   emit(event, data) {
     console.log(`[probe] event ${event}`);
+    // storage-set {key, value} / storage-get {key}: the headless checks' localStorage probe.
+    if (event === 'storage-set' || event === 'storage-get') {
+      const { key, value } = data as { key: string; value?: string };
+      if (event === 'storage-set' && value !== undefined) localStorage.setItem(key, value);
+      window._takx?.eventReceived('storage', JSON.stringify({ key, value: localStorage.getItem(key) }));
+      return;
+    }
     window._takx?.eventReceived(event, JSON.stringify(data));
   },
 };

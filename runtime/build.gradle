@@ -50,8 +50,12 @@ final class RuntimeBuildInfo
 }
 sourceSets.main.java.srcDir(generateBuildInfo)
 
+def testDataDir = layout.buildDirectory.dir('test-data')
 test {
     useJUnitPlatform()
+    // Per-plugin data (WebView storage, saved ports) goes here, not into ~/.takx-reactive or ~/.java/webview.
+    doFirst { delete testDataDir }
+    systemProperty 'takx.reactive.data.dir', testDataDir.get().asFile.absolutePath
     // JavaFX needs a display: CI runs this under xvfb-run (docs/decisions/6-ci-xvfb-runtime-tests.md).
     testLogging {
         events 'passed', 'skipped', 'failed'

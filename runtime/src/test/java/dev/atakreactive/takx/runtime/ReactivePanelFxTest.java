@@ -265,4 +265,131 @@ class ReactivePanelFxTest
         assertTrue(ReactiveRuntime.diagnostics().lastJfxPanelMillis() < 1_000,
                 "a JFXPanel with the toolkit running should be near-instant");
     }
+
+    private static String storage(ReactivePanel p, TestBridge b, String event, String key, String value)
+            throws InterruptedException
+    {
+        final int before = b.events.size();
+        p.emit(event, "{\"key\":" + Js.string(key) + (value == null ? "" : ",\"value\":" + Js.string(value)) + "}");
+        await("storage reply", () -> b.events.size() > before && b.events.get(b.events.size() - 1).startsWith("storage "),
+                LOAD);
+        return b.events.get(b.events.size() - 1);
+    }
+
+    private static ReactivePanel readyPanel(String owner, TestBridge b) throws Exception
+    {
+        final ReactivePanel p = onEdt(() -> builder(owner, b).build(), EDT_BUDGET_MS);
+        await(owner + " ready", () -> !b.ready.isEmpty(), LOAD);
+        return p;
+    }
+
+    private static void dispose(ReactivePanel p) throws Exception
+    {
+        onEdt(() -> {
+            p.dispose();
+            return null;
+        }, EDT_BUDGET_MS);
+    }
+
+    /**
+     * A plugin's stop/start keeps its origin, so its page's localStorage survives; the storage lives in the
+     * plugin's own data folder, not in the shared ~/.java/webview.
+     */
+    @Test
+    @Order(9)
+    void localStorageSurvivesStopStartInThePluginsOwnFolder() throws Exception
+    {
+        final String value = "v-" + System.nanoTime();
+        final TestBridge b1 = new TestBridge();
+        final ReactivePanel p1 = readyPanel("storage-plugin", b1);
+        assertTrue(storage(p1, b1, "storage-set", "k", value).contains(value));
+        final String origin = p1.pageUrl();
+        dispose(p1); // the plugin's stop()
+
+        final TestBridge b2 = new TestBridge();
+        final ReactivePanel p2 = readyPanel("storage-plugin", b2); // its start()
+        try
+        {
+            assertEquals(origin, p2.pageUrl(), "same origin after stop/start");
+            assertTrue(storage(p2, b2, "storage-get", "k", null).contains(value), "localStorage lost: " + b2.events);
+        } finally
+        {
+            dispose(p2);
+        }
+        assertEquals(RuntimeData.webViewDir("storage-plugin"), p2.webViewDataDirectory());
+        await("WebKit storage file in the plugin's folder", () -> containsFiles(p2.webViewDataDirectory()), LOAD);
+        final String port = origin.replaceAll(".*:(\\d+)/$", "$1");
+        assertFalse(sharedStoreHas(port), "a store for port " + port + " was written to ~/.java/webview");
+    }
+
+    /** Two plugins never see each other's localStorage, even with the same key and page. */
+    @Test
+    @Order(10)
+    void pluginsDoNotShareStorage() throws Exception
+    {
+        final TestBridge ba = new TestBridge();
+        final TestBridge bb = new TestBridge();
+        final ReactivePanel a = readyPanel("iso-a", ba);
+        final ReactivePanel bp = readyPanel("iso-b", bb);
+        try
+        {
+            assertTrue(storage(a, ba, "storage-set", "shared-key", "from-a").contains("from-a"));
+            assertTrue(storage(bp, bb, "storage-get", "shared-key", null).contains("\"value\":null"), bb.events.toString());
+            assertFalse(a.pageUrl().equals(bp.pageUrl()));
+            assertFalse(a.webViewDataDirectory().equals(bp.webViewDataDirectory()));
+        } finally
+        {
+            dispose(a);
+            dispose(bp);
+        }
+    }
+
+    /**
+     * After a "TAKX restart" (every server stopped, the saved port reused), the plugin gets the same origin and
+     * reads what its page stored before. The JVM is the same here, so this proves the port and the folder, not
+     * WebKit's flush to disk; that is checked by the files in the plugin's folder above.
+     */
+    @Test
+    @Order(11)
+    void savedPortGivesTheSameOriginAfterARestart() throws Exception
+    {
+        final TestBridge b1 = new TestBridge();
+        final ReactivePanel p1 = readyPanel("restart-plugin", b1);
+        storage(p1, b1, "storage-set", "k", "kept");
+        dispose(p1);
+        AssetServers.stopAll();
+        final TestBridge b2 = new TestBridge();
+        final ReactivePanel p2 = readyPanel("restart-plugin", b2);
+        try
+        {
+            assertEquals(p1.pageUrl(), p2.pageUrl());
+            assertTrue(storage(p2, b2, "storage-get", "k", null).contains("kept"));
+        } finally
+        {
+            dispose(p2);
+        }
+    }
+
+    private static boolean containsFiles(java.nio.file.Path dir)
+    {
+        try (var s = java.nio.file.Files.walk(dir))
+        {
+            return s.anyMatch(java.nio.file.Files::isRegularFile);
+        } catch (java.io.IOException e)
+        {
+            return false;
+        }
+    }
+
+    private static boolean sharedStoreHas(String port)
+    {
+        final java.io.File[] files = new java.io.File(System.getProperty("user.home"), ".java/webview/localstorage")
+                .listFiles();
+        if (files == null) return false;
+        for (java.io.File f : files)
+        {
+            if (f.getName().contains("127.0.0.1_" + port + ".")) return true;
+        }
+        return false;
+    }
 }

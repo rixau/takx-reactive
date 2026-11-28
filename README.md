@@ -63,6 +63,8 @@ public class MyPlugin extends AAppPlugin {
 }
 ```
 
+The plugin id passed to `builder` keys its origin and its WebView storage (`<ProjectData>/takx-reactive/<id>/`): `localStorage` survives plugin stop/start and TAKX restarts, and plugins never share it.
+
 In Gradle: `compileOnly project(':runtime')` (or the published runtime jar). The page gets `window._takx` after every load, followed by a `takxready` event. A large bundle can run after that event, so pages should also check for `window._takx` at startup.
 
 ## CI
