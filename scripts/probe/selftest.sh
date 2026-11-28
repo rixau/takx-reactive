@@ -1,0 +1,237 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2015,SC2016 # ok() never fails; --cmd strings are expanded by the session, not here
+# Self-test for scripts/takx-session.sh, driven by the probe plugin. Needs the real TAKX install and a
+# DISPLAY; takes ~5 minutes. Every TAKX start/stop goes through takx-session.sh (and so through the lock).
+# Usage: scripts/probe/selftest.sh [scenario...]   (default: all)
+# Scenarios: pass fail cap concurrent lock-timeout crash interrupt stale-out no-expect skip-only two-docs
+#            crash-owner cmd-skip waiter-dirty hold
+set -uo pipefail
+cd "$(dirname "$0")/../.." || exit 1
+S=${TAKX_SESSION_SCRIPT:-scripts/takx-session.sh}
+JAR=$(scripts/probe/build.sh | tail -n1)
+APP='dev.atakreactive.takx.probe/Session Probe'
+PROBE=(--jar "$JAR" --app "$APP" --expect takx-probe)
+ROOT=${SELFTEST_ROOT:-/tmp/takx-reactive-selftest/$(date -u +%Y%m%dT%H%M%SZ)}
+LOCK=${TAKX_LOCK_FILE:-/tmp/takx-reactive.lock}
+PATTERN='^[^ ]*/java .*install4j\.org\.jboss\.modules\.Main_TAKX'
+mkdir -p "$ROOT"
+FAILED=()
+
+note() { printf '\n=== %s\n' "$*"; }
+ok() { printf 'ok   %s\n' "$*"; }
+bad() { printf 'FAIL %s\n' "$*"; FAILED+=("$*"); }
+expect_rc() { if [ "$2" = "$3" ]; then ok "$1: exit $2"; else bad "$1: exit $2, wanted $3"; fi; }
+baseline_ok() {
+  local got want
+  got=$(find /opt/TAKX/plugins -maxdepth 1 -name '*.jar' -printf '%f\n' | sort)
+  want=$(grep -v '^#' scripts/takx-baseline.txt | awk '{print $2}' | sort)
+  if [ "$got" = "$want" ]; then ok "$1: plugins/ matches the baseline"; else bad "$1: plugins/ differs from the baseline"; fi
+}
+no_session_takx() { # no TAKX running on a session's throw-away ProjectData
+  if pgrep -f -- "$PATTERN" | xargs -r -I{} cat /proc/{}/cmdline 2>/dev/null | tr '\0' ' ' | grep -q 'projectdata.dir=.*takx-data'; then
+    bad "$1: a session TAKX is still running"
+  else ok "$1: no session TAKX left running"; fi
+}
+wait_for() { # wait_for FILE REGEX SECONDS
+  local t=0
+  until grep -q -E "$2" "$1" 2>/dev/null; do sleep 0.5; t=$((t + 1)); [ $t -ge $(($3 * 2)) ] && return 1; done
+  return 0
+}
+# Runs a command with SIGINT at its default disposition (background jobs of a script otherwise ignore
+# SIGINT, which a trap cannot undo), the way a terminal runs a foreground job. Start it with setsid so
+# it gets its own process group, as a terminal job would.
+SIGINT_DFL=(python3 -c 'import os,signal,sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])')
+
+scenario_pass() {
+  note "pass: probe passes, test command sees the session env, baseline restored"
+  $S "${PROBE[@]}" --cmd 'test -d "$TAKX_REACTIVE_RESULTS_DIR" && echo "cmd ran in $TAKX_SESSION_DIR"' --out "$ROOT/pass"
+  expect_rc pass $? 0
+  grep -q 'cmd ran in' "$ROOT/pass/cmd.out" && ok "pass: command output collected" || bad "pass: no command output"
+  for f in takx.log error.log output.log results/takx-probe.json summary.json; do
+    [ -s "$ROOT/pass/$f" ] && ok "pass: collected $f" || bad "pass: missing $f"
+  done
+  grep -q '\[takx-probe\] started' "$ROOT/pass/takx.log" && ok "pass: probe auto-started (log line in collected takx.log)" || bad "pass: probe start not in takx.log"
+  baseline_ok pass; no_session_takx pass
+}
+
+scenario_fail() {
+  note "fail: probe reports a failing check"
+  $S "${PROBE[@]}" --checks fail --out "$ROOT/fail"
+  expect_rc fail $? 1
+  baseline_ok fail
+}
+
+scenario_cap() {
+  note "cap: probe never writes results; a 45 s cap stops TAKX and restores the baseline"
+  local t0=$SECONDS
+  $S "${PROBE[@]}" --checks hang --cap 45 --out "$ROOT/cap"
+  expect_rc cap $? 2
+  [ $((SECONDS - t0)) -lt 100 ] && ok "cap: session ended after $((SECONDS - t0))s" || bad "cap: took $((SECONDS - t0))s"
+  grep -q 'hit; results missing: takx-probe' "$ROOT/cap/session.log" && ok "cap: cap hit while waiting for results" || bad "cap: cap not hit in the results wait"
+  baseline_ok cap; no_session_takx cap
+}
+
+scenario_concurrent() {
+  note "concurrent: two sessions started at once; the second waits for the first, and sees a clean map"
+  $S "${PROBE[@]}" --restore always --out "$ROOT/conc-a" >"$ROOT/conc-a.out" 2>&1 & local a=$!
+  $S "${PROBE[@]}" --restore always --out "$ROOT/conc-b" >"$ROOT/conc-b.out" 2>&1 & local b=$!
+  wait $a; local rca=$?; wait $b; local rcb=$?
+  expect_rc concurrent-a $rca 0; expect_rc concurrent-b $rcb 0
+  if grep -q 'waiting up to' "$ROOT/conc-a.out" || grep -q 'waiting up to' "$ROOT/conc-b.out"; then
+    ok "concurrent: one session reported waiting for the lock"
+  else bad "concurrent: neither session waited"; fi
+  # The sessions must not overlap: one's lock acquisition comes after the other's summary line.
+  local a_end b_start b_end a_start
+  a_start=$(stat -c %W "$ROOT/conc-a/session.log"); b_start=$(stat -c %W "$ROOT/conc-b/session.log")
+  a_end=$(stat -c %Y "$ROOT/conc-a/session.log"); b_end=$(stat -c %Y "$ROOT/conc-b/session.log")
+  if [ "$b_start" -ge "$a_end" ] || [ "$a_start" -ge "$b_end" ]; then ok "concurrent: sessions did not overlap"
+  else bad "concurrent: sessions overlapped (a $a_start-$a_end, b $b_start-$b_end)"; fi
+  if grep -q "leaving the owner's TAKX for the last one" "$ROOT/conc-a/session.log" "$ROOT/conc-b/session.log"; then
+    ok "concurrent: first session left the owner's TAKX restart to the waiting one"
+  else bad "concurrent: first session did not leave the owner's TAKX restart to the waiting one"; fi
+  baseline_ok concurrent
+}
+
+scenario_lock_timeout() {
+  note "lock-timeout: lock held elsewhere; --lock-wait 3 gives exit 4 without touching TAKX"
+  local before after
+  before=$(pgrep -f -- "$PATTERN" | tr '\n' ' ')
+  flock "$LOCK" sleep 8 & local holder=$!
+  sleep 1
+  $S "${PROBE[@]}" --lock-wait 3 --out "$ROOT/lock-timeout"
+  expect_rc lock-timeout $? 4
+  after=$(pgrep -f -- "$PATTERN" | tr '\n' ' ')
+  [ "$before" = "$after" ] && ok "lock-timeout: TAKX untouched (pids '$before')" || bad "lock-timeout: TAKX changed ('$before' -> '$after')"
+  wait $holder 2>/dev/null
+}
+
+scenario_crash() {
+  note "crash: SIGKILL the session mid-run; the lock is released and the next session cleans up"
+  $S "${PROBE[@]}" --checks hang --out "$ROOT/crash-a" >"$ROOT/crash-a.out" 2>&1 & local a=$!
+  wait_for "$ROOT/crash-a/session.log" 'TAKX ready' 120 || bad "crash: first session never got ready"
+  kill -KILL $a; wait $a 2>/dev/null
+  # Short-lived children (a 0.5 s sleep, pgrep) share the lock fd, so allow them a moment to exit.
+  if flock -w 2 "$LOCK" true; then ok "crash: lock free within 2 s of SIGKILL"; else bad "crash: lock still held 2 s after SIGKILL"; fi
+  $S "${PROBE[@]}" --lock-wait 5 --out "$ROOT/crash-b"
+  expect_rc crash-next $? 0
+  grep -q 'leftover TAKX from an earlier, crashed session' "$ROOT/crash-b/session.log" && ok "crash: next session stopped the leftover TAKX" || bad "crash: leftover TAKX not reported"
+  grep -q 'removed jar under test' "$ROOT/crash-b/session.log" && ok "crash: next session removed the leftover jar" || bad "crash: leftover jar not removed"
+  baseline_ok crash
+}
+
+scenario_interrupt() {
+  note "interrupt: Ctrl-C (SIGINT to the process group) mid-session restores the baseline"
+  setsid "${SIGINT_DFL[@]}" "$S" "${PROBE[@]}" --checks hang --out "$ROOT/interrupt" >"$ROOT/interrupt.out" 2>&1 & local p=$!
+  wait_for "$ROOT/interrupt/session.log" 'waiting for results' 120 || bad "interrupt: session never got to the results wait"
+  kill -INT -- "-$p"
+  wait $p; expect_rc interrupt $? 130
+  baseline_ok interrupt; no_session_takx interrupt
+}
+
+scenario_hold() {
+  note "hold: --hold takes the lock with TAKX up for manual use; SIGTERM ends it, TAKX keeps running"
+  $S --hold >"$ROOT/hold.out" 2>&1 & local h=$!
+  wait_for "$ROOT/hold.out" 'TAKX is running' 120 || bad "hold: TAKX did not start"
+  if flock -n "$LOCK" true; then bad "hold: lock not held during hold"; else ok "hold: lock held during hold"; fi
+  sleep 5
+  kill -0 $h 2>/dev/null && ok "hold: still holding after 5 s (no cap)" || bad "hold: ended by itself"
+  kill -TERM $h; wait $h; expect_rc hold $? 0
+  if flock -n "$LOCK" true; then ok "hold: lock released"; else bad "hold: lock still held"; fi
+  [ -n "$(pgrep -f -- "$PATTERN")" ] && ok "hold: TAKX left running for the owner" || bad "hold: TAKX not running"
+  baseline_ok hold
+}
+
+owner_takx_running() {
+  pgrep -f -- "$PATTERN" | xargs -r -I{} cat /proc/{}/cmdline 2>/dev/null | tr '\0' ' ' | grep -q -- '-Dprojectdata.dir=/usr/local/TAKX -classpath'
+}
+ensure_owner_takx() { # start the owner's TAKX through the lock (a short --hold) if it isn't running
+  owner_takx_running && return 0
+  $S --hold >"$ROOT/ensure-owner.out" 2>&1 & local h=$!
+  wait_for "$ROOT/ensure-owner.out" 'TAKX is running' 120
+  kill -TERM $h; wait $h
+}
+write_results() { # --cmd that writes a results file by hand (the probe runs with --checks hang, so writes nothing)
+  printf '%s' "printf '%s' '$1' >\"\$TAKX_REACTIVE_RESULTS_DIR/takx-probe.json\""
+}
+
+scenario_stale_out() {
+  note "stale-out: an --out holding an old passing results file is refused, not counted"
+  mkdir -p "$ROOT/stale/results"
+  echo '{"plugin":"takx-probe","checks":[{"id":"old","status":"pass"}]}' >"$ROOT/stale/results/takx-probe.json"
+  $S "${PROBE[@]}" --checks hang --cap 60 --out "$ROOT/stale"
+  expect_rc stale-out $? 64
+}
+
+scenario_no_expect() {
+  note "no-expect: a session with --app but no --expect is refused (it could only pass with 0 checks)"
+  $S --jar "$JAR" --app "$APP" --checks hang --cap 60 --out "$ROOT/no-expect"
+  expect_rc no-expect $? 64
+}
+
+scenario_skip_only() {
+  note "skip-only: results whose only check is skip give exit 2 (no passing evidence)"
+  $S "${PROBE[@]}" --checks hang --cap 120 --out "$ROOT/skip-only" \
+    --cmd "$(write_results '{"plugin":"takx-probe","checks":[{"id":"a","status":"skip"}]}')"
+  expect_rc skip-only $? 2
+}
+
+scenario_two_docs() {
+  note "two-docs: a results file holding two JSON documents is invalid (the second one's fail must not be dropped)"
+  $S "${PROBE[@]}" --checks hang --cap 120 --out "$ROOT/two-docs" \
+    --cmd "$(write_results '{"checks":[{"id":"a","status":"pass"}]}{"checks":[{"id":"b","status":"fail"}]}')"
+  expect_rc two-docs $? 2
+}
+
+scenario_crash_owner() {
+  note "crash-owner: a session that stopped the owner's TAKX is SIGKILLed; the next session restarts the owner's TAKX"
+  ensure_owner_takx
+  owner_takx_running && ok "crash-owner: owner's TAKX running before" || bad "crash-owner: owner's TAKX not running before"
+  $S "${PROBE[@]}" --checks hang --out "$ROOT/crash-owner-a" >"$ROOT/crash-owner-a.out" 2>&1 & local a=$!
+  wait_for "$ROOT/crash-owner-a/session.log" 'TAKX ready' 120 || bad "crash-owner: first session never got ready"
+  kill -KILL $a; wait $a 2>/dev/null
+  $S "${PROBE[@]}" --lock-wait 10 --out "$ROOT/crash-owner-b"
+  expect_rc crash-owner-next $? 0
+  grep -q "restarting the owner's TAKX" "$ROOT/crash-owner-b/session.log" && ok "crash-owner: next session restarted the owner's TAKX" || bad "crash-owner: owner's TAKX not restarted"
+  sleep 2
+  owner_takx_running && ok "crash-owner: owner's TAKX running after" || bad "crash-owner: owner's TAKX not running after"
+  [ ! -e "${TAKX_STATE_DIR:-/tmp/takx-reactive.state}/owner-pending" ] && ok "crash-owner: restart marker cleared" || bad "crash-owner: restart marker left behind"
+  baseline_ok crash-owner
+}
+
+scenario_cmd_skip() {
+  note "cmd-skip: a --cmd-only session (no --app/--expect) whose results are all skip gives exit 2"
+  $S --cap 120 --out "$ROOT/cmd-skip" --cmd "$(write_results '{"checks":[{"id":"a","status":"skip"}]}')"
+  expect_rc cmd-skip $? 2
+}
+
+scenario_waiter_dirty() {
+  note "waiter-dirty: a waiter interrupted while the holder crashes with a jar under test installed restarts the owner's TAKX only on the baseline"
+  ensure_owner_takx
+  local idx=/usr/local/TAKX/ProjectData/indices/plugin.takxprobe-0.1.0.idx
+  rm -f "$idx"
+  # A stops the owner's TAKX, installs the probe, kills its own TAKX and then hangs, so the jar stays in plugins/.
+  $S "${PROBE[@]}" --checks hang --out "$ROOT/waiter-dirty-a" --cmd 'kill -KILL $TAKX_PID; exec sleep 201' >"$ROOT/waiter-dirty-a.out" 2>&1 & local a=$!
+  wait_for "$ROOT/waiter-dirty-a/session.log" 'running test command' 120 || bad "waiter-dirty: holder never ran its command"
+  $S "${PROBE[@]}" --out "$ROOT/waiter-dirty-w" >"$ROOT/waiter-dirty-w.out" 2>&1 & local w=$!
+  wait_for "$ROOT/waiter-dirty-w.out" 'waiting up to' 30 || bad "waiter-dirty: waiter not waiting"
+  kill -TERM $w            # bash runs the trap once flock -w returns, i.e. when the lock frees
+  sleep 1
+  kill -KILL $a; wait $a 2>/dev/null
+  pkill -f 'sleep 201'
+  wait $w; expect_rc waiter-dirty-w $? 130
+  baseline_ok "waiter-dirty (right after the waiter restarted the owner's TAKX)"
+  grep -q "restarting the owner's TAKX" "$ROOT/waiter-dirty-w.out" && ok "waiter-dirty: waiter restarted the owner's TAKX" || bad "waiter-dirty: waiter did not restart the owner's TAKX"
+  sleep 25
+  owner_takx_running && ok "waiter-dirty: owner's TAKX running" || bad "waiter-dirty: owner's TAKX not running"
+  if [ -e "$idx" ]; then bad "waiter-dirty: owner's TAKX indexed the jar under test ($idx)"; rm -f "$idx"
+  else ok "waiter-dirty: owner's ProjectData has no index for the jar under test"; fi
+}
+
+SCENARIOS=("$@")
+[ ${#SCENARIOS[@]} -gt 0 ] || SCENARIOS=(pass fail cap concurrent lock-timeout crash interrupt stale-out no-expect skip-only two-docs crash-owner cmd-skip waiter-dirty hold)
+for s in "${SCENARIOS[@]}"; do "scenario_${s//-/_}"; done
+if grep -l 'sending SIGKILL' "$ROOT"/*/session.log 2>/dev/null; then bad "some session had to SIGKILL TAKX (see files above)"
+else ok "no session needed SIGKILL to stop TAKX"; fi
+printf '\nselftest output: %s\n' "$ROOT"
+if [ ${#FAILED[@]} -gt 0 ]; then printf 'FAILED: %s\n' "${FAILED[@]}"; exit 1; fi
+echo "selftest: all scenarios passed"

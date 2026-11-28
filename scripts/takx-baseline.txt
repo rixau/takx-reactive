@@ -1,0 +1,16 @@
+# Stock TAKX 5.8.0 plugins (/opt/TAKX/plugins), per /opt/TAKX/.install4j/files.log.
+# Format: sha256sum output ("<sha256>  <file>"). scripts/takx-session.sh resets plugins/ to exactly this set.
+f0672f4df99415fb368815fca8b6a1f28cdd8ac90fdd03d2043eff7899bf84cd  plugin.cotinspector-0.3.0.jar
+609f85512808e87ec5e7be6aa201878aeeeb5f255b41da5cdfa8d8448cf3d3ee  plugin.csv-2.4.1.jar
+a87c686545600ea6d8fb9d2e1dcf703f350e80cce6bb972f327bd838bd99410c  plugin.digitalpointer-2.1.3.jar
+edb9f03f26bd680e08ed0f1259fd978291679fe9c44977a64f690cbe35ded347  plugin.ethernetconnection-4.0.0.jar
+78ec01c0eef82a8db66ae0d1e05c44c8d072f89c117dbee9b2a68ea40517ca35  plugin.file-2.3.0.jar
+e71acaa3e7fabae8e6f3f43f4c395e0658fde07b375c5a3d2b4570240bc4c2c5  plugin.georssII-3.2.0.jar
+1304934c4c734117d5a1685661e97b2e8c96fb62f4c3be838d98731429eeb599  plugin.gps-4.4.4.jar
+db4e9fb664bb9d9c435a58ead0fdd93ef05f71930d0466e5a7157a81131d9652  plugin.grg-2.3.0.jar
+306e4bb011cb8d3093012d4c027ee342230d95b7bcf3f03a5023b995ef6c7d0f  plugin.highlow-3.0.1.jar
+b3ac4a468c427727460d95a6f6e4a99e695510ce53c42d5ddaf35ce0261331ba  plugin.lineofsight-3.2.3.jar
+53f3c04a6fb8abcea6f88192f7a80d3aacdacafe876f700ff12d3cd4d02429c2  plugin.sectorselector-3.0.5.jar
+76466d5073a2a2f74828e9167f5dd4f7561e49f59a9867df9dd17e8b573fa576  plugin.serialport-4.3.0.jar
+888dd3aa0deddb8351fa63d2a2ee5485851e770c52723033e5851f37e4599ea2  plugin.virtualprotractor-3.1.0.jar
+ab90af6bed65338342a6511d4066fac0f3c44850542eaf3d4d043c2984fa3edb  plugin.xml-2.4.0.jar
