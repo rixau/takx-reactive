@@ -5,7 +5,7 @@
 # Usage: scripts/probe/selftest.sh [scenario...]   (default: all)
 # Scenarios: pass fail cap concurrent lock-timeout crash interrupt stale-out no-expect skip-only two-docs
 #            crash-owner cmd-skip waiter-dirty hold runs runs-fail runs-cap runs-interrupt runs-usage
-#            runs-sigkill-first runs-takx-dies
+#            runs-sigkill-first runs-takx-dies dump dump-sigquit external-term
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 S=${TAKX_SESSION_SCRIPT:-scripts/takx-session.sh}
@@ -324,6 +324,42 @@ scenario_runs_takx_dies() {
   baseline_ok runs-takx-dies; no_session_takx runs-takx-dies
 }
 
+scenario_dump() {
+  note "dump: a plugin blocks the EDT, asks for a thread dump and never writes results; the session dumps TAKX's threads on the request and at the cap, keeps the partial results and the takx.log tail (#41)"
+  local t0=$SECONDS d=$ROOT/dump
+  $S "${PROBE[@]}" --checks hang-edt --cap 75 --out "$d"
+  expect_rc dump $? 2
+  [ $((SECONDS - t0)) -lt 140 ] && ok "dump: session ended after $((SECONDS - t0))s" || bad "dump: took $((SECONDS - t0))s"
+  grep -q 'thread dump 1 (requested by a plugin: takx-probe: EDT blocked' "$d/session.log" && ok "dump: dumped on the plugin's request" || bad "dump: no dump on the plugin's request"
+  grep -q 'blockEdtForSelftest' "$d/threads-1.txt" 2>/dev/null && ok "dump: threads-1.txt shows the EDT in blockEdtForSelftest" || bad "dump: threads-1.txt doesn't show the blocked EDT"
+  grep -q '"AWT-EventQueue-0".* at .*blockEdtForSelftest\|"AWT-EventQueue-0".*< .*blockEdtForSelftest' "$d/session.log" && ok "dump: session.log names where the EDT is" || bad "dump: session.log doesn't say where the EDT is"
+  grep -q 'thread dump 2 (cap hit, results missing: takx-probe)' "$d/session.log" && [ -s "$d/threads-2.txt" ] && ok "dump: dumped again at the cap, before stopping TAKX" || bad "dump: no dump at the cap"
+  grep -q 'takx-probe' "$d/threads-1.takx-tail.log" 2>/dev/null && ok "dump: takx.log tail saved next to the dump" || bad "dump: no takx.log tail"
+  grep -q 'takx-probe(partial): PASS before-hang' "$d/session.log" && ok "dump: partial results reported" || bad "dump: partial results not reported"
+  jq -e '.results.partial == 1 and .threadDumps == 2 and .externalStop == false' "$d/summary.json" >/dev/null && ok "dump: summary.json counts the partial file and the dumps" || bad "dump: summary.json: $(jq -c '{results, threadDumps, externalStop}' "$d/summary.json")"
+  baseline_ok dump; no_session_takx dump
+}
+
+scenario_dump_sigquit() {
+  note "dump-sigquit: with no jcmd/jstack the dump comes from SIGQUIT via TAKX's stdout (#41)"
+  local d=$ROOT/dump-sigquit
+  TAKX_DUMP_VIA=sigquit $S "${PROBE[@]}" --checks hang-edt --cap 75 --out "$d"
+  expect_rc dump-sigquit $? 2
+  grep -q 'thread dump 1 .* via SIGQUIT' "$d/session.log" && grep -q 'Full thread dump' "$d/threads-1.txt" 2>/dev/null &&
+    grep -q 'blockEdtForSelftest' "$d/threads-1.txt" && ok "dump-sigquit: SIGQUIT dump shows the blocked EDT" || bad "dump-sigquit: no SIGQUIT dump with the blocked EDT"
+  baseline_ok dump-sigquit; no_session_takx dump-sigquit
+}
+
+scenario_external_term() {
+  note "external-term: something else SIGTERMs the session's TAKX; the session says so instead of only 'results missing' (#41)"
+  local d=$ROOT/external-term
+  $S "${PROBE[@]}" --checks hang --cmd 'kill -TERM "$TAKX_PID"' --out "$d"
+  expect_rc external-term $? 2
+  grep -q 'stopped by a SIGTERM this script did not send' "$d/session.log" && ok "external-term: external SIGTERM reported" || bad "external-term: external SIGTERM not reported"
+  jq -e '.externalStop == true' "$d/summary.json" >/dev/null && ok "external-term: summary.json externalStop" || bad "external-term: summary.json externalStop not set"
+  baseline_ok external-term; no_session_takx external-term
+}
+
 scenario_runs_usage() {
   note "runs-usage: --runs outside 1-5, or with --hold, is refused"
   $S "${PROBE[@]}" --runs 0 --out "$ROOT/runs-usage-0"; expect_rc runs-usage-0 $? 64
@@ -333,7 +369,7 @@ scenario_runs_usage() {
 
 SCENARIOS=("$@")
 [ ${#SCENARIOS[@]} -gt 0 ] || SCENARIOS=(pass fail cap concurrent lock-timeout crash interrupt stale-out no-expect skip-only two-docs crash-owner cmd-skip waiter-dirty hold
-  runs runs-fail runs-cap runs-interrupt runs-usage runs-sigkill-first runs-takx-dies)
+  runs runs-fail runs-cap runs-interrupt runs-usage runs-sigkill-first runs-takx-dies dump dump-sigquit external-term)
 for s in "${SCENARIOS[@]}"; do "scenario_${s//-/_}"; done
 # runs-sigkill-first SIGKILLs a stopped TAKX on purpose.
 if grep -l 'sending SIGKILL' "$ROOT"/*/session.log 2>/dev/null | grep -v '/runs-sigkill-first-'; then bad "some session had to SIGKILL TAKX (see files above)"
