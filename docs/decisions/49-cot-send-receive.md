@@ -49,6 +49,10 @@
   its create call, for example TAKX's CoT thread importing network CoT with that uid. Both objects then exist and only
   the bridge's carries the tag; the plugin's next send for the uid is refused, because the other object lacks it. No
   item the plugin didn't create becomes removable.
+- **Residual (TAKX applies asynchronously):** `cotEventReceived` returns at once, and TAKX applies the event on its
+  CoT thread. A `removeMarker` that runs before that import makes TAKX's importer find no item and create its own,
+  untagged. A page that removes a track right after sending it may therefore leave TAKX's copy, which goes when its
+  stale time passes. The Test page waits for TAKX to apply the re-send before its cleanup.
 
 ### 3. Loopback: TAKX doesn't loop internal CoT back to the stream
 - **Source of `cotReceived`:** an `ICotEventListener` on `ICommonCommoManager` (attached on 0 → 1, detached at 0,
