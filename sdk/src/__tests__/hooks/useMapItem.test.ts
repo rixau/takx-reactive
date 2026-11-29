@@ -71,4 +71,46 @@ describe('useMapItem', () => {
 
     expect(result.current).toBeNull();
   });
+
+  // BHV-MI-40 (atak-reactive compared uid/lat/lng/title/visible/type only, so these never reached the hook).
+  it.each([
+    ['iconUri', { iconUri: 'jar:file:/p.jar!/icons/x.png' }],
+    ['remarks', { remarks: 'on station' }],
+    ['alt', { alt: 120 }],
+    ['points', { points: [{ lat: 1, lng: 2 }] }],
+  ])('returns a new object when %s changes', async (_field, change) => {
+    const items = [makeMapItem({ uid: 'm' })];
+    window._takx = createMockBridge({
+      getMapItemsSnapshot: () => JSON.stringify(items),
+    });
+
+    const { useMapItem } = await loadModules();
+    const { result } = renderHook(() => useMapItem('m'));
+    const before = result.current;
+
+    act(() => {
+      emitFromNative('mapItemsChanged', { added: [], removed: [], updated: [makeMapItem({ uid: 'm', ...change })] });
+    });
+
+    expect(result.current).not.toBe(before);
+    expect(result.current).toMatchObject(change);
+  });
+
+  it('keeps the previous object when nothing changed', async () => {
+    const same = makeMapItem({ uid: 'same', remarks: 'r' });
+    const items = [same];
+    window._takx = createMockBridge({
+      getMapItemsSnapshot: () => JSON.stringify(items),
+    });
+
+    const { useMapItem } = await loadModules();
+    const { result } = renderHook(() => useMapItem('same'));
+    const before = result.current;
+
+    act(() => {
+      emitFromNative('mapItemsChanged', { added: [], removed: [], updated: [{ ...same }] });
+    });
+
+    expect(result.current).toBe(before);
+  });
 });

@@ -14,6 +14,8 @@ export interface ChecksBridge {
   reportCheck(runId: string, id: string, status: string, detail: string, ms: string): void;
   /** The page finished a check run after reporting `count` checks. */
   checksDone(runId: string, count: string): void;
+  /** Test page helper (#46): selects map item `uid` through TAKX itself, as a click in TAKX would; '' deselects. */
+  selectMapItem?(uid: string): void;
 }
 
 declare global {

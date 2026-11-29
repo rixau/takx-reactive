@@ -14,4 +14,48 @@ package dev.atakreactive.takx.bridge;
  */
 public interface MapItemsBridge
 {
+    default String getMapItemsSnapshot()
+    {
+        return Domains.of(this).mapItems.getMapItemsSnapshot();
+    }
+
+    default String getMapItem(String uid)
+    {
+        return Domains.of(this).mapItems.getMapItem(uid);
+    }
+
+    default String getPluginMarkers()
+    {
+        return Domains.of(this).mapItems.getPluginMarkers();
+    }
+
+    default void startMapItemStream()
+    {
+        Domains.of(this).mapItems.startMapItemStream();
+    }
+
+    default void stopMapItemStream()
+    {
+        Domains.of(this).mapItems.stopMapItemStream();
+    }
+
+    default String setItemMeta(String uid, String key, String value)
+    {
+        return Domains.of(this).mapItems.setItemMeta(uid, key, value);
+    }
+
+    default String setItemMetaDouble(String uid, String key, double value)
+    {
+        return Domains.of(this).mapItems.setItemMetaDouble(uid, key, value);
+    }
+
+    default String setItemMetaBool(String uid, String key, boolean value)
+    {
+        return Domains.of(this).mapItems.setItemMetaBool(uid, key, value);
+    }
+
+    default String getItemMeta(String uid, String key)
+    {
+        return Domains.of(this).mapItems.getItemMeta(uid, key);
+    }
 }

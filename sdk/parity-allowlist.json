@@ -688,6 +688,60 @@
       "category": "behaviour",
       "reason": "selfLocationChanged is coalesced to the latest fix (250 ms debounce, 1 s deadline), also reports a fix that arrives after subscribing, and is dropped while the panel is paused.",
       "decision": "docs/decisions/45-location-camera-coords.md"
+    },
+    {
+      "export": "useAtakEvent",
+      "category": "behaviour",
+      "reason": "Calls the latest render's callback (atak-reactive kept the first one, defect BHV-HO-46).",
+      "decision": "docs/decisions/46-markers-and-map-items.md"
+    },
+    {
+      "export": "useMapItem",
+      "category": "behaviour",
+      "reason": "Returns a new object whenever any serialized field of the item changed (icon, remarks, alt, shape fields); atak-reactive compared six fields, so setMarkerIcon and setItemMeta changes never reached it (BHV-MI-40).",
+      "decision": "docs/decisions/46-markers-and-map-items.md"
+    },
+    {
+      "export": "addMarker",
+      "category": "behaviour",
+      "reason": "Returns null when the host refuses: a uid already on the map, or a missing, non-finite or out-of-range lat/lng (atak-reactive created a second item or a NaN marker); options.group has no effect (TAKX's group comes from the CoT type).",
+      "decision": "docs/decisions/46-markers-and-map-items.md"
+    },
+    {
+      "export": "removeMarker",
+      "category": "behaviour",
+      "reason": "Removes only markers owned by this plugin (the takx-reactive.owner tag, whichever panel created them); false for another plugin's item, a TAKX user item, network CoT or a shape. atak-reactive removed any map item by uid (BHV-MI-10).",
+      "decision": "docs/decisions/46-markers-and-map-items.md"
+    },
+    {
+      "export": "setMarkerIcon",
+      "category": "behaviour",
+      "reason": "asset://<path> is the plugin jar's resource <path> (its iconUri reads back as that jar: URI); shell:, vfs:, file: and jar: URIs TAKX can load are accepted, anything else returns false; iconColor is ignored (TAKX 5.8 has no tint) (BHV-MI-09).",
+      "decision": "docs/decisions/46-markers-and-map-items.md"
+    },
+    {
+      "export": "updateMarker",
+      "category": "behaviour",
+      "reason": "Returns false for invalid coordinates or an iconUri TAKX can't load.",
+      "decision": "docs/decisions/46-markers-and-map-items.md"
+    },
+    {
+      "export": "getItemMeta",
+      "category": "behaviour",
+      "reason": "Reads any key by its stored type (string, number, boolean), not only string meta (BHV-MI-17); a read after setItemMeta* in the same task sees the new value (BHV-HI-26).",
+      "decision": "docs/decisions/46-markers-and-map-items.md"
+    },
+    {
+      "export": "setItemMeta",
+      "category": "behaviour",
+      "reason": "False for a reserved key (any key starting takx-reactive.); the same for setItemMetaDouble and setItemMetaBool, and setItemMetaDouble refuses a non-finite value.",
+      "decision": "docs/decisions/46-markers-and-map-items.md"
+    },
+    {
+      "export": "useMapEvent",
+      "category": "behaviour",
+      "reason": "On the desktop, mapClick is a left click and mapLongPress a right click on the globe (not on a map marker); itemSelected also fires for TAKX's own selection, and always carries title and type.",
+      "decision": "docs/decisions/46-markers-and-map-items.md"
     }
   ]
 }
