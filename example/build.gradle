@@ -22,6 +22,10 @@ dependencies {
 
 test {
     useJUnitPlatform()
+    // TakxTruthSourceGuardTest reads TakxTruth.java and the bridge's class names from lib/ (#44).
+    systemProperty 'takxReactive.repoRoot', rootProject.projectDir.absolutePath
+    inputs.dir(file('src/main/java')).withPropertyName('mainSources')
+    inputs.dir(rootProject.file('lib/src/main/java')).withPropertyName('libSources')
     testLogging { events 'passed', 'failed'; exceptionFormat 'full' }
 }
 

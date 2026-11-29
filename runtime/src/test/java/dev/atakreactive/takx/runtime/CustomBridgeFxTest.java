@@ -169,6 +169,28 @@ class CustomBridgeFxTest
         assertNull(ref.get(), "the destroyed panel still keeps its custom bridge reachable");
     }
 
+    /**
+     * A JS method that exists only as a default method of a public interface (#44's per-domain bridge layout) is
+     * callable from the page like any other public method.
+     */
+    @Test
+    void defaultInterfaceMethodsAreCallableFromThePage() throws Exception
+    {
+        final DefaultMethodBridge shared = new DefaultMethodBridge("from-default");
+        final TestBridge core = new TestBridge();
+        final ReactivePanel p = panel("custom-default", core, shared);
+        try
+        {
+            await("the page", () -> !core.ready.isEmpty());
+            assertTrue(core.ready.get(0).contains("\"sharedAtReady\":\"from-default\""), core.ready.get(0));
+            assertEquals("from-default", call(p, core));
+            assertEquals(2, shared.calls.get());
+        } finally
+        {
+            destroy(p);
+        }
+    }
+
     /** Asks the page to call window.shared.who() and returns what it got. */
     private static String call(ReactivePanel p, TestBridge core) throws Exception
     {

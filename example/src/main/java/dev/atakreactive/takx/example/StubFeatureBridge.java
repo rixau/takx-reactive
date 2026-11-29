@@ -8,7 +8,7 @@ import gov.takx.api.configuration.IProgramEnvironment;
  * non-fallback constants (a self fix, a map centre, a group, a non-dd coordinate format, an item, a preference
  * value), writes say "true" and change nothing. Run against it, every Test page check except
  * {@link HeadlessChecks#STUB_MAY_PASS} must fail or skip: so no check can pass on a value a bridge simply returns,
- * only on ground truth ({@link TakxTruth}, or a unique value written and read back).
+ * only on ground truth ({@link dev.atakreactive.takx.example.truth.TakxTruth}, or a unique value written and read back).
  * A named public class: WebKit only calls public classes, and TAKX's Jandex indexer refuses anonymous classes
  * declared in lambdas.
  */

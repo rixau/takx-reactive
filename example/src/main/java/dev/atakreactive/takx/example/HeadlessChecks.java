@@ -1,6 +1,7 @@
 package dev.atakreactive.takx.example;
 
 import dev.atakreactive.takx.bridge.TakxBridge;
+import dev.atakreactive.takx.example.truth.TakxTruth;
 import dev.atakreactive.takx.runtime.ReactivePanel;
 import dev.atakreactive.takx.runtime.ReactiveRuntime;
 import dev.atakreactive.takx.runtime.RuntimeCompatibility;

@@ -358,6 +358,37 @@ public final class ReactivePanel extends JPanel
     }
 
     /**
+     * {@link #emit(String, String)}, but delivered only if {@code deliverIf} still returns true when the event
+     * reaches the JavaFX thread; it is called there, once, just before the script would run. For a producer that
+     * can be stopped while its events are queued (a stream the page stopped, a page that was replaced). It must be
+     * quick and must not block.
+     */
+    public void emit(String event, String json, java.util.function.BooleanSupplier deliverIf)
+    {
+        injector.emit(event, json, Objects.requireNonNull(deliverIf, "deliverIf"));
+    }
+
+    /**
+     * Runs {@code task} on the JavaFX thread later, where WebKit calls the bridge, and returns at once: it never
+     * waits, so it is safe on the EDT (docs/decisions/0000-write-contract-sync.md). For a bridge's state that only the
+     * JavaFX thread touches, such as #44's "accepted, not yet applied" create uids, which an EDT task releases this
+     * way. Exceptions are logged. Any thread.
+     */
+    public void runOnFxLater(Runnable task)
+    {
+        Objects.requireNonNull(task, "task");
+        Platform.runLater(() -> {
+            try
+            {
+                task.run();
+            } catch (RuntimeException e)
+            {
+                ReactiveRuntime.log.warn("[takx-reactive] {}: a task posted to the JavaFX thread failed", owner, e);
+            }
+        });
+    }
+
+    /**
      * The host wants the panel paused, for example because it hid the panel in its own UI. Recorded as the host's
      * intent: the panel stays paused across detach and re-attach until {@link #resume()}. EDT.
      */

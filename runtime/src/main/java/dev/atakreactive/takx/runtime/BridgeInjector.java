@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 
 /**
  * Puts the bridge object into a WebView's page after every load, and pushes events into it.
@@ -205,7 +206,17 @@ final class BridgeInjector
      */
     void emit(String event, String json)
     {
-        send(event, json, true);
+        send(event, json, true, null, null);
+    }
+
+    /**
+     * {@link #emit(String, String)}, delivered only if {@code deliverIf} is still true when the event reaches the
+     * JavaFX thread (checked there, after the pause check, just before the script runs). The bridge uses it so a
+     * stream stopped or reset by the page drops events already on their way (spec BHV-TX-06, BHV-CO-04).
+     */
+    void emit(String event, String json, BooleanSupplier deliverIf)
+    {
+        send(event, json, true, null, deliverIf);
     }
 
     /**
@@ -215,7 +226,7 @@ final class BridgeInjector
      */
     void emitVisibility(String event, boolean visible)
     {
-        send(event, String.valueOf(visible), false, () -> visibleOnFx = visible);
+        send(event, String.valueOf(visible), false, () -> visibleOnFx = visible, null);
     }
 
     /** The visibility of the last {@link #emitVisibility} the FX thread processed (false before any). FX thread. */
@@ -224,12 +235,7 @@ final class BridgeInjector
         return visibleOnFx;
     }
 
-    private void send(String event, String json, boolean gated)
-    {
-        send(event, json, gated, null);
-    }
-
-    private void send(String event, String json, boolean gated, Runnable onFxFirst)
+    private void send(String event, String json, boolean gated, Runnable onFxFirst, BooleanSupplier deliverIf)
     {
         final String script = emitScript(event, json); // every Java -> JS send, visibility included
         Platform.runLater(() -> {
@@ -241,6 +247,7 @@ final class BridgeInjector
                 dropped.incrementAndGet();
                 return;
             }
+            if (deliverIf != null && !deliverIf.getAsBoolean()) return;
             try
             {
                 eng.executeScript(script);
