@@ -220,7 +220,6 @@ public final class TakxTruth
     private static void foreignCircle(IMapObject o)
     {
         final IShapeCircleMapObject c = (IShapeCircleMapObject) o;
-        c.getAssociatedShape().setKey(o.getKey());
         c.setRadius(150);
     }
 

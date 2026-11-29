@@ -141,6 +141,7 @@ final class ShapesDomain
             final ShapesHost host = d.shapes();
             final Ownership.StampingInitializer stamp = new Ownership.StampingInitializer(owner, host.setUp(spec));
             final IMapObject made = host.create(spec, stamp);
+            if (made == null) return false; // TAKX failed to create it (logged by the host)
             if (!stamp.createdNew(made))
             {
                 TakxBridge.log.info("[takx-reactive] {}: TAKX returned an existing object for {}; refused, nothing stamped", method, spec.uid);
@@ -153,16 +154,38 @@ final class ShapesDomain
 
     // --- updateShape
 
+    /**
+     * Whether {@code uid} is a shape create this bridge accepted that hasn't run yet. The bridge's pending set is shared
+     * with markers (#46), so a pending marker uid must not take the "answer 'true' now" path of a shape write: it
+     * goes through the read hop and answers from the map ('false': not a shape). JavaFX thread.
+     */
+    private boolean isPendingShape(String uid)
+    {
+        return uid != null && acceptedKinds.containsKey(uid) && ctx.pendingCreates.contains(uid);
+    }
+
+    /**
+     * A guarded write on {@code uid} ({@link BridgeCalls#guardedWrite}): for this bridge's own pending shape create,
+     * answered now and queued behind the create; for anything else, decided by the read hop. JavaFX thread.
+     */
+    private String guarded(String method, String uid, BridgeCalls.VoidBody validate, BridgeCalls.EdtRead<MapItem> resolve,
+            Predicate<MapItem> allowed, BridgeCalls.Act<MapItem> act)
+    {
+        if (isPendingShape(uid)) return ctx.calls.guardedWrite(method, ctx.pendingCreates, uid, validate, resolve, allowed, act);
+        return ctx.calls.guardedWrite(method, validate, resolve, allowed, act);
+    }
+
+
     String updateShape(String uid, String optionsJson)
     {
         final String owner = ctx.owner();
         final ShapeChangeHolder parsed = new ShapeChangeHolder();
-        return ctx.calls.guardedWrite("updateShape", ctx.pendingCreates, uid, () -> {
+        return guarded("updateShape", uid, () -> {
             JsonArgs.nonEmpty("uid", uid);
             if (owner == null) throw new BridgeCalls.InvalidInput("no panel yet");
             parsed.change = ShapeArgs.change(JsonArgs.object(optionsJson));
             // A create still pending: its kind is known here, so a corner count that can't fit answers 'false' now.
-            if (ctx.pendingCreates.contains(uid) && !parsed.change.fits(acceptedKinds.get(uid)))
+            if (isPendingShape(uid) && !parsed.change.fits(acceptedKinds.get(uid)))
             {
                 throw new BridgeCalls.InvalidInput("points don't fit a " + acceptedKinds.get(uid));
             }
@@ -205,7 +228,7 @@ final class ShapesDomain
     {
         final String owner = ctx.owner();
         final Predicate<MapItem> ours = Ownership.ownedBy(owner);
-        return ctx.calls.guardedWrite("removeShape", ctx.pendingCreates, uid, () -> {
+        return guarded("removeShape", uid, () -> {
             JsonArgs.nonEmpty("uid", uid);
             if (owner == null) throw new BridgeCalls.InvalidInput("no panel yet");
         }, () -> ownedShape(uid, owner), ours, m -> {

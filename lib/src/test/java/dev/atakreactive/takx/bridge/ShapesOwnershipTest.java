@@ -216,6 +216,20 @@ class ShapesOwnershipTest
     }
 
     @Test
+    void aMarkerWhoseCreateIsStillPendingIsNotAShape() throws Exception
+    {
+        // Found in TAKX: the pending set is shared with markers, so a marker uid right after addMarker must not take the
+        // shape write's "answer now" path.
+        final ShapesRig r = new ShapesRig();
+        final String m = r.bridge.addMarker("{\"lat\":1,\"lng\":2}");
+        assertTrue(r.ctx.pendingCreates.contains(m));
+        assertEquals("false", r.bridge.removeShape(m));
+        assertEquals("false", r.bridge.updateShape(m, "{\"title\":\"x\"}"));
+        r.settle();
+        assertNotNull(r.map.state(m), "the marker stays");
+    }
+
+    @Test
     void createsQueuedBehindADestroyCreateNothing() throws Exception
     {
         final ShapesRig r = new ShapesRig();

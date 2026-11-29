@@ -142,9 +142,10 @@ final class ShapesTakx implements ShapesHost
         public void accept(IMapObject o)
         {
             final IShapeMapObject<?> s = (IShapeMapObject<?>) o;
-            // As ShapeService.initAndAddShape: the model knows its map object's key; not published to the network.
+            // As ShapeService.initAndAddShape: the model knows its map object's key (the map object's own empty model
+            // already has it; TAKX refuses to change a key once set); not published to the network.
             final IMutableShape model = s.getAssociatedShape();
-            if (model != null) model.setKey(o.getKey());
+            if (model != null && model.getKey() == null) model.setKey(o.getKey());
             s.setPublished(false);
             switch (spec.kind)
             {

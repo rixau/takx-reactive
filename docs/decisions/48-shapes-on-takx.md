@@ -17,7 +17,8 @@
   "takx-reactive-" + UUID).uid(<caller's uid>).name(<title>).location(..).cotType(..).initializer(stamp).build())`.
   - TAKX builds the shape map object (`AShapeMapObject`) with an empty model of the type.
   - The initializer (`ShapesTakx.SetUp`, wrapped by `Ownership.StampingInitializer`) does what the shape service's
-    initializer does: it sets the model's key and `published = false`. Then it sets geometry, colours, line width
+    initializer does: it sets the model's key if it has none (the map object's own empty model already carries
+    it, and TAKX throws `'key' may not be changed`, found in the first TAKX session) and `published = false`. Then it sets geometry, colours, line width
     and editability through the map object's own `IMutable*` setters, and stamps `takx-reactive.owner`.
   - Only API types are used (`gov.takx.api.mapobject.IShape*MapObject`), no `gov.takx.dataservices` classes.
 - **No adoption residual.** TAKX runs the initializer only in `constructMapObject`, for a freshly built object. The
@@ -29,6 +30,9 @@
   create task checks again and creates nothing if the uid has appeared. **Residual:** another thread can create an
   object with the same uid between that check and the create call, inside the one EDT task. Both then exist, and only
   the bridge's carries the tag, so nothing is adopted. This needs a plugin creating off the EDT at that moment.
+- **Pending creates.** The bridge's pending-create set is shared with markers (#44, #46). Only a uid this bridge
+  accepted as a *shape* create takes the pending path ("answer `'true'` now, queue behind the create"); any other uid
+  goes through the read hop. Found in TAKX: `removeShape` on a marker created in the same JS task answered `'true'`.
 - `updateShape`/`removeShape` resolve the shape carrying this plugin's tag, check it in the read hop for the answer,
   and check again in the applying EDT task (`BridgeCalls.guardedWrite`). A marker (even this plugin's), another
   plugin's shape, a TAKX user's shape, a malformed tag or an unknown uid gives `'false'`. Delete is
