@@ -47,6 +47,9 @@ readonly MAX_RUNS=5
 # before calling it a TAKX failure, and the least time the cap must leave for the one retry.
 DISPLAY_WAIT=${TAKX_DISPLAY_WAIT:-120}
 DISPLAY_SETTLE=${TAKX_DISPLAY_SETTLE:-5}
+# An X server that doesn't answer at all (every probe times out) for this long after a failed run counts as lost
+# (frozen or hung); a shorter stall doesn't. Review round 2 on PR #66.
+DISPLAY_FROZEN=${TAKX_DISPLAY_FROZEN:-15}
 RETRY_MIN=${TAKX_RETRY_MIN:-60}
 # After the cap, in cleanup: how long to wait for a lost display before restarting the owner's TAKX on it.
 OWNER_DISPLAY_WAIT=${TAKX_OWNER_DISPLAY_WAIT:-60}
@@ -128,7 +131,7 @@ done
 
 is_int "$CAP" && [ "$CAP" -gt 0 ] || usage_error "--cap must be a positive number of seconds"
 is_int "$LOCK_WAIT" || usage_error "--lock-wait must be a number of seconds"
-for v in DISPLAY_WAIT DISPLAY_SETTLE RETRY_MIN OWNER_DISPLAY_WAIT; do is_int "${!v}" || usage_error "TAKX_${v} must be a number of seconds"; done
+for v in DISPLAY_WAIT DISPLAY_SETTLE DISPLAY_FROZEN RETRY_MIN OWNER_DISPLAY_WAIT; do is_int "${!v}" || usage_error "TAKX_${v} must be a number of seconds"; done
 is_int "$RUNS" && [ "$RUNS" -ge 1 ] && [ "$RUNS" -le "$MAX_RUNS" ] || usage_error "--runs must be 1 to $MAX_RUNS"
 case $APP_MODE in start|background) ;; *) usage_error "--app-mode must be start or background" ;; esac
 case $RESTORE in auto|always|never) ;; *) usage_error "--restore must be auto, always or never" ;; esac
@@ -502,7 +505,8 @@ display_check_server() {
   local sock st wm
   sock=$(display_sock)
   if [ "$sock" != "$(fp_field "$DISPLAY_FP" sock)" ]; then
-    DISPLAY_GONE=1; log "the X server for $DISPLAY went away while TAKX was running${RUN_TAG} (socket $(fp_field "$DISPLAY_FP" sock) -> $sock)"; return 1
+    [ "$DISPLAY_GONE" = 1 ] || log "the X server for $DISPLAY went away while TAKX was running${RUN_TAG} (socket $(fp_field "$DISPLAY_FP" sock) -> $sock)"
+    DISPLAY_GONE=1; return 1
   fi
   st=$(display_state)
   if [ "$st" != yes ]; then
@@ -523,11 +527,23 @@ display_check_server() {
 display_lost_check() {
   local stage=$1 t0 after why=""
   [ -n "$DISPLAY_TOOL" ] && [ -n "$DISPLAY_FP" ] || return 1
-  local refused=0
+  local refused=0 slow_since="" tp
   t0=$(now)
   while :; do
+    tp=$(now)
     after=$(display_fingerprint)
     why=$(display_changed "$DISPLAY_FP" "$after")
+    if [ "$(fp_field "$after" x)" = slow ]; then
+      # No answer at all. A short stall passes; one that lasts DISPLAY_FROZEN seconds is a frozen (hung) X server.
+      [ -n "$slow_since" ] || slow_since=$tp
+      if [ $(($(now) - slow_since)) -ge "$DISPLAY_FROZEN" ]; then
+        why="X server on $DISPLAY not answering: every probe for $(($(now) - slow_since))s timed out (same socket and server: frozen or hung)"
+        break
+      fi
+      [ -z "$why" ] && { sleep 1; continue; }
+    else
+      slow_since=""
+    fi
     if [ "$why" = "refused: $DISPLAY no longer accepts connections" ]; then
       # Only the connection failed (same socket and server): it takes a second failing probe in a row to count.
       refused=$((refused + 1)); [ "$refused" -ge 2 ] && break; why=""
@@ -846,18 +862,20 @@ summary() {
     --argjson missing "$RES_MISSING" --argjson invalid "$RES_INVALID" --argjson capHit "$CAP_HIT" \
     --arg cmdRc "${CMD_RC:-}" --argjson baselineRestored "$BASELINE_OK" --argjson runs "$RUNS" --argjson runsDone "$RUNS_DONE" \
     --argjson partial "$PARTIAL_FILES" --argjson dumps "$DUMPS" --argjson externalStop "$EXTERNAL_STOP" \
-    --argjson displayLost "$DISPLAY_LOST" --argjson attempts "$ATTEMPT" --arg ownerRestart "$OWNER_RESTART" \
+    --argjson displayLost "$DISPLAY_LOST" --argjson attempts "$ATTEMPT" --arg ownerRestart "$OWNER_RESTART" --arg displayAtCap "$DISPLAY_AT_CAP" \
     --argjson displayEvidence "$(printf '%s\n' "${DISPLAY_EVIDENCE[@]+"${DISPLAY_EVIDENCE[@]}"}" | jq -R . | jq -s 'map(select(. != ""))')" \
     '{verdict: $verdict, exit: $exit, out: $out, seconds: $secs, checks: {pass: $pass, fail: $fail, skip: $skip},
       results: {missing: $missing, invalid: $invalid, partial: $partial}, capHit: ($capHit == 1),
       cmdExit: (if $cmdRc == "" then null else ($cmdRc | tonumber) end), baselineRestored: ($baselineRestored == 1),
       runs: $runs, runsCompleted: $runsDone, threadDumps: $dumps, externalStop: ($externalStop == 1),
-      displayLost: $displayLost, attempts: $attempts, displayEvidence: $displayEvidence, ownerRestart: $ownerRestart}' \
+      displayLost: $displayLost, attempts: $attempts, displayEvidence: $displayEvidence, ownerRestart: $ownerRestart,
+      displayAtCap: (if $displayAtCap == "" then null else $displayAtCap end)}' \
     >"$OUT/summary.json" 2>/dev/null
   local line="takx-session: $verdict (exit $FINAL_RC) checks pass=$CHECK_PASS fail=$CHECK_FAIL skip=$CHECK_SKIP missing=$RES_MISSING"
   [ -n "${CMD_RC:-}" ] && line="$line cmd=$CMD_RC"
   [ "$RUNS" != 1 ] && line="$line runs=$RUNS_DONE/$RUNS"
   [ "$CAP_HIT" = 1 ] && line="$line cap-hit"
+  [ -n "$DISPLAY_AT_CAP" ] && [ "$DISPLAY_AT_CAP" != ok ] && line="$line display=$DISPLAY_AT_CAP"
   [ "$PARTIAL_FILES" -gt 0 ] && line="$line partial=$PARTIAL_FILES"
   [ "$DUMPS" -gt 0 ] && line="$line thread-dumps=$DUMPS"
   [ "$EXTERNAL_STOP" = 1 ] && line="$line takx-stopped-externally"
@@ -869,6 +887,7 @@ summary() {
 }
 
 BASELINE_OK=0
+DISPLAY_AT_CAP=""     # ok, unresponsive or gone: the display when the cap was hit
 OWNER_RESTART=none   # none (not due), restarted, left-to-waiter, pending (refused: owner-pending kept)
 TOUCHED=0 # set once we start changing TAKX; before that, cleanup has nothing to undo
 cleanup() {
@@ -886,6 +905,13 @@ cleanup() {
   fi
   STAGE=cleanup
   kill_cmd
+  # A cap hit stays exit 2, but says what the display was doing then (#66 review round 2): a frozen or vanished X
+  # server explains a TAKX that never answered.
+  if [ "$CAP_HIT" = 1 ] && [ -n "$DISPLAY_TOOL" ] && [ -n "$DISPLAY_FP" ]; then
+    case $(display_state) in yes) DISPLAY_AT_CAP=ok ;; slow) DISPLAY_AT_CAP=unresponsive ;; *) DISPLAY_AT_CAP=gone ;; esac
+    [ "$(display_sock)" != "$(fp_field "$DISPLAY_FP" sock)" ] && DISPLAY_AT_CAP=gone
+    log "display $DISPLAY at the cap: $DISPLAY_AT_CAP"
+  fi
   if [ "$TOUCHED" = 0 ]; then rm -f "$STATE_DIR/holder"; summary; exit "$FINAL_RC"; fi
   if [ -n "$TAKX_PID" ] || [ -n "$(takx_pids)" ]; then stop_takx; fi
   collect_logs
