@@ -44,8 +44,10 @@
 - **`iconColor` is accepted and ignored.** TAKX 5.8 has no tint. The only way would be rendering a tinted copy and
   `setExternalIconImage`, which writes it into the project's VFS and replaces the URI with a `vfs:` one, so `iconUri`
   would no longer be what the page set. Logged here; a later version can add it.
-- `iconUri` in `MapItemData` is the icon set on the item, `null` when it shows its type's default (TAKX reports the
-  definition's icon URI for every object, which isn't "a marker with an icon URI").
+- `iconUri` in `MapItemData` is what `getIconImageURI()` reports, `null` when that is the type definition's own icon
+  URI. Seen in TAKX 5.8: a new bridge marker already reports a rendered type icon, `vfs:MapObjectIcons/<hash>.png`,
+  and after `setMarkerIcon('asset://icons/reference_point.png')` it reports
+  `jar:file:/opt/TAKX/plugins/plugin.takx-reactive-example-0.1.0.jar!/icons/reference_point.png`.
 
 ### 4. Serialization (BHV-MI-11..17)
 - `MapItemSerializer` is pure (no TAKX type): `MapItemsTakx.read` fills an `Item` from TAKX on the EDT or the thread
@@ -98,7 +100,12 @@
   by hand, `--hold` and click the globe with the example's event log open.
 - `set-marker-icon` uses `asset://icons/reference_point.png`, now shipped in the example jar.
 
-### 8. SDK
+### 8. A fix in the shared `Ownership` (#44)
+TAKX 5.8's `MapItem.getMetaString(key, default)` throws `NullPointerException` for a `null` default (found in the
+first TAKX session: every create failed inside the stamping initializer). `Ownership` now passes `""` (an empty tag
+already counted as none), and the JUnit fakes (`FakeItems`, `FakeMapItemsHost`) refuse a null default the same way.
+
+### 9. SDK
 - `useAtakEvent` calls the latest render's callback through a ref (BHV-HO-46, as #27 did for `useCotEvent`).
 - `useMapItem` returns a new object when any serialized field changed, by deep equality (BHV-MI-40).
 - Parity `behaviour` entries for both, and for `addMarker`, `removeMarker`, `setMarkerIcon`, `updateMarker`,
