@@ -664,6 +664,30 @@
       "category": "behaviour",
       "reason": "Listeners for dropped AtakEventMap names (backPressed, intentReceived, ...) compile through the custom-name overload but never fire.",
       "decision": "docs/decisions/25-event-map-and-on-off.md"
+    },
+    {
+      "export": "getCoordinateFormat",
+      "category": "behaviour",
+      "reason": "Never 'utm' on TAKX 5.8, whose CoordinateSystem has no UTM (Decimal Degrees, DM, DMS, MGRS map to dd, dm, dms, mgrs); unset, unknown or unreadable reads as 'dd'.",
+      "decision": "docs/decisions/45-location-camera-coords.md"
+    },
+    {
+      "export": "panTo",
+      "category": "behaviour",
+      "reason": "zoom is a web map zoom level: TAKX shows Web Mercator's metres per pixel for that level at the target latitude (<= 0 keeps the zoom); non-finite or out-of-range lat/lng (or a non-finite zoom) is refused and logged; the camera flies there and its heading and tilt reset.",
+      "decision": "docs/decisions/45-location-camera-coords.md"
+    },
+    {
+      "export": "getSelfLocation",
+      "category": "behaviour",
+      "reason": "alt is omitted when TAKX has no HAE altitude (atak-reactive sent it raw); bearing and speed are 0 when unknown, speed in m/s; when TAKX blanks its self marker the location provider's fix is used.",
+      "decision": "docs/decisions/45-location-camera-coords.md"
+    },
+    {
+      "export": "useSelfLocation",
+      "category": "behaviour",
+      "reason": "selfLocationChanged is coalesced to the latest fix (250 ms debounce, 1 s deadline), also reports a fix that arrives after subscribing, and is dropped while the panel is paused.",
+      "decision": "docs/decisions/45-location-camera-coords.md"
     }
   ]
 }

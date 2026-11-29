@@ -40,12 +40,12 @@ methods:
     params:
       - { name: lat, wire: number, notes: "WGS84 degrees, finite, -90..90" }
       - { name: lng, wire: number, notes: "WGS84 degrees, finite, -180..180" }
-      - { name: zoom, wire: number, notes: "<= 0 keeps the current zoom; the SDK sends 0 when the caller leaves it out. Unit: #45 decides and records it (atak-reactive's open question on BHV-HO-45)." }
+      - { name: zoom, wire: number, notes: "<= 0 keeps the current zoom; the SDK sends 0 when the caller leaves it out. Unit: a web map zoom level: the camera distance gives Web Mercator's 40075016.686*cos(lat)/(256*2^zoom) m/px in TAKX's current view (docs/decisions/45-location-camera-coords.md); non-finite is refused." }
     returns: "void"
     side_effects: [ "the camera moves (animated) on the EDT after the call returned" ]
     errors: "never throws; invalid lat/lng (non-finite, out of range) is refused on the JavaFX thread and logged, nothing is queued"
     threading: "validated on the JavaFX thread, queued to the EDT"
-    takx_api: "gov.takx.api.globe.IGlobeDelegate.goTo(double, double, boolean) / goTo(ICameraEye) for a zoom"
+    takx_api: "gov.takx.api.globe.IGlobeDelegate.goTo(double, double, false) to keep the zoom; IGlobeDelegate.getGlobeViewController().goTo(double, double, double) with a zoom (its third argument is the camera distance in metres, derived from the target m/px and the view's fov and height)"
     sdk: [panTo]
     behaviors: [BHV-HO-03, BHV-HO-45, BHV-TX-04]
     fixture: methods/panTo.json
@@ -58,7 +58,7 @@ events:
     trigger: "TAKX's self position changes, including the first fix after the page subscribed"
     gating: "subscription 'selfLocationChanged' (BHV-HO-06)"
     delivery: "coalesced to the latest value with a debounce and a deadline (BHV-TX-09); dropped while the panel is paused, and useSelfLocation re-reads on dropDownVisible true (BHV-TX-07)"
-    takx_api: "CDI gov.takx.api.event.location.LocationChanged, or a listener on the self PointMapItem"
+    takx_api: "a 'Location' PropertyChangeListener on the self PointMapItem (moved by TAKX on every LocationChanged) plus a 1 s poll while subscribed (docs/decisions/45-location-camera-coords.md)"
     sdk: [useSelfLocation]
     behaviors: [BHV-HO-11, BHV-HO-43, BHV-TX-07, BHV-TX-08, BHV-TX-09]
     fixture: events/selfLocationChanged.json

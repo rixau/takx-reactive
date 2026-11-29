@@ -11,6 +11,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
+import java.util.function.DoubleSupplier;
 
 /**
  * The page check channel (#11), a custom bridge (#10) the page sees as {@code window.exampleChecks}: the page's
@@ -45,6 +49,14 @@ public final class ExampleChecksBridge
     {
         this.prefsOwner = prefsOwner;
     }
+
+    /**
+     * Moves TAKX's self position (TakxTruth.moveSelf, on the EDT), set by HeadlessChecks for a headless Test page run;
+     * null otherwise (#45).
+     */
+    volatile BiConsumer<Double, Double> selfMover;
+    /** TAKX's map scale in metres per pixel (TakxTruth.metresPerPixel, run on the EDT), set like {@link #selfMover}. */
+    volatile DoubleSupplier scaleReader;
 
     /** Before a run: one "<id> <deadline ms>" line per check the page will run. */
     public void checksPlanned(String runId, String plan)
@@ -116,5 +128,89 @@ public final class ExampleChecksBridge
             }
         });
         return "true";
+    }
+
+    /**
+     * The Test page's {@code selfLocationChanged} check (#45): asks TAKX, not the bridge under test, to move the self
+     * position to (lat, lng). Queued to the EDT; returns {@code 'true'} if queued, {@code 'false'} outside a headless
+     * run or for invalid input.
+     */
+    public String moveSelfLocation(String lat, String lng)
+    {
+        final BiConsumer<Double, Double> mover = selfMover;
+        if (mover == null) return "false";
+        final double a;
+        final double b;
+        try
+        {
+            a = Double.parseDouble(lat);
+            b = Double.parseDouble(lng);
+        } catch (RuntimeException e)
+        {
+            return "false";
+        }
+        if (!(Math.abs(a) <= 90 && Math.abs(b) <= 180)) return "false";
+        SwingUtilities.invokeLater(new MoveSelf(mover, a, b));
+        return "true";
+    }
+
+    /** {@link #moveSelfLocation}'s EDT task. A named class (Jandex). */
+    static final class MoveSelf implements Runnable
+    {
+        private final BiConsumer<Double, Double> mover;
+        private final double lat;
+        private final double lng;
+
+        MoveSelf(BiConsumer<Double, Double> mover, double lat, double lng)
+        {
+            this.mover = mover;
+            this.lat = lat;
+            this.lng = lng;
+        }
+
+        @Override
+        public void run()
+        {
+            mover.accept(lat, lng);
+        }
+    }
+
+    /**
+     * The Test page's {@code pan-to-zoom} check (#45 review round 1): TAKX's own map scale, in metres per pixel, read
+     * on the EDT (the JavaFX thread waits up to 2 s, like a bridge read; the EDT never waits on it). {@code 'null'}
+     * outside a headless run, without a globe, or on a timeout.
+     */
+    public String metresPerPixel()
+    {
+        final DoubleSupplier reader = scaleReader;
+        if (reader == null) return "null";
+        final FutureTask<Double> task = new FutureTask<>(new ReadScale(reader));
+        SwingUtilities.invokeLater(task);
+        try
+        {
+            final double v = task.get(2, TimeUnit.SECONDS);
+            return Double.isFinite(v) && v > 0 ? Double.toString(v) : "null";
+        } catch (Exception e)
+        {
+            task.cancel(false);
+            return "null";
+        }
+    }
+
+    /** {@link #metresPerPixel}'s EDT read. A named class (Jandex). */
+    static final class ReadScale implements java.util.concurrent.Callable<Double>
+    {
+        private final DoubleSupplier reader;
+
+        ReadScale(DoubleSupplier reader)
+        {
+            this.reader = reader;
+        }
+
+        @Override
+        public Double call()
+        {
+            return reader.getAsDouble();
+        }
     }
 }

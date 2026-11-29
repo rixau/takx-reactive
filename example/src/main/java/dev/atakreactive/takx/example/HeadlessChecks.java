@@ -5,7 +5,11 @@ import dev.atakreactive.takx.example.truth.TakxTruth;
 import dev.atakreactive.takx.runtime.ReactivePanel;
 import dev.atakreactive.takx.runtime.ReactiveRuntime;
 import dev.atakreactive.takx.runtime.RuntimeCompatibility;
+import gov.tak.api.location.ILocationProviderManager;
+import gov.takx.api.globe.IGlobeManager;
+import gov.takx.api.mapobject.IMapObjectManager;
 import gov.takx.api.plugin.app.IImmutableAppInstance;
+import gov.takx.api.preferences.IUserPreferenceManager;
 
 import javax.swing.SwingUtilities;
 import java.io.IOException;
@@ -111,7 +115,9 @@ final class HeadlessChecks
         this.plugin = plugin;
         this.dir = dir;
         this.set = set;
-        this.truth = new TakxTruth(plugin.programEnvironment());
+        this.truth = new TakxTruth(plugin.programEnvironment(), takxService(IMapObjectManager.class),
+                takxService(IGlobeManager.class), takxService(ILocationProviderManager.class),
+                takxService(IUserPreferenceManager.class));
     }
 
     /** The docked panel's bridge version override: see {@link HeadlessGate#bridgeVersionOverride}. */
@@ -284,7 +290,7 @@ final class HeadlessChecks
         final String runId = set + "-" + System.nanoTime();
         final Map<String, String> expected = expectedVersions(bridge);
         // From TAKX, never from the bridge under test (TakxTruth has no access to one).
-        expected.putAll(truth.read());
+        expected.putAll(onEdt(truth::read));
         expected.put("headless", "true");
         panel.emit("run-checks", "{\"set\":" + str(set) + ",\"runId\":" + str(runId) + ",\"expect\":"
                 + json(expected) + "}");
@@ -359,7 +365,13 @@ final class HeadlessChecks
         final Exception[] error = new Exception[1];
         try
         {
-            truth.prepare();
+            onEdt(() -> {
+                truth.prepare();
+                return null;
+            });
+            channel.selfMover = truth::moveSelf;
+            channel.scaleReader = truth::metresPerPixel;
+            waitForStillCamera();
             got.addAll(runPageChecks(SET_TEST_PAGE, panel, bridge, channel));
         } catch (Exception e)
         {
@@ -413,6 +425,8 @@ final class HeadlessChecks
             // Its typed-preference writer writes the main plugin's store, which the stub panel (its own owner, so its
             // own store) doesn't listen to: the typed checks see no event against the stub.
             final ExampleChecksBridge sc = new ExampleChecksBridge();
+            sc.selfMover = truth::moveSelf; // the stub must fail selfLocationChanged on a real move, not on a refusal
+            sc.scaleReader = truth::metresPerPixel; // and pan-to-zoom on TAKX's real scale
             final ReactivePanel other = onEdt(() -> ReactivePanel.builder(ExamplePlugin.OWNER + "-stub-bridge",
                     ExamplePlugin.class).bridge(sb).addBridge(ExampleChecksBridge.NAME, sc).build());
             try
@@ -1232,6 +1246,51 @@ final class HeadlessChecks
                     .append(p.isShowing() ? "[showing]" : "");
         }
         return b.toString();
+    }
+
+    /**
+     * TAKX flies its camera at startup, so the map centre {@link TakxTruth} reads must have stopped moving before the
+     * page compares getMapCenter with it (#45, seen in TAKX: the truth was read mid-flight). Waits until TAKX's centre
+     * has held still for 1 s, at most 20 s; then the check itself reports any difference.
+     */
+    private void waitForStillCamera() throws Exception
+    {
+        final long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        String last = null;
+        long since = System.nanoTime();
+        while (System.nanoTime() < end)
+        {
+            final String c = onEdt(truth::read).get("mapCenter");
+            if (c == null) return;
+            if (!c.equals(last))
+            {
+                last = c;
+                since = System.nanoTime();
+            } else if (System.nanoTime() - since >= TimeUnit.SECONDS.toNanos(1))
+            {
+                return;
+            }
+            Thread.sleep(200);
+        }
+        ExamplePlugin.log.warn("[example] TAKX's map centre was still moving after 20 s: {}", last);
+    }
+
+    /**
+     * A TAKX service from CDI for {@link TakxTruth}, or null (logged) if TAKX has none: the truth's key is then
+     * missing and its checks fail with "Java sent no expected ...". Not through the bridge (32-test-page-port.md 3a).
+     */
+    static <T> T takxService(Class<T> type)
+    {
+        try
+        {
+            final jakarta.enterprise.inject.Instance<T> i = jakarta.enterprise.inject.spi.CDI.current().select(type);
+            if (i.isResolvable()) return i.get();
+            ExamplePlugin.log.warn("[example] TAKX has no {} for the Test page's ground truth", type.getName());
+        } catch (RuntimeException | LinkageError e)
+        {
+            ExamplePlugin.log.warn("[example] looking up {} for the Test page's ground truth failed", type.getName(), e);
+        }
+        return null;
     }
 
     static <T> T onEdt(Callable<T> c) throws Exception
