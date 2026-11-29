@@ -11,7 +11,18 @@ import gov.takx.api.configuration.IProgramEnvironment;
 import gov.takx.api.coordinatesystem.CoordinateSystem;
 import gov.takx.api.globe.IGlobeDelegate;
 import gov.takx.api.globe.IGlobeManager;
+import gov.takx.api.coordinatesystem.ILocation;
+import gov.takx.api.coordinatesystem.RaptorLocation;
+import gov.takx.api.mapobject.IMapObject;
 import gov.takx.api.mapobject.IMapObjectManager;
+import gov.takx.api.mapobject.IShapeCircleMapObject;
+import gov.takx.api.mapobject.IShapeEllipseMapObject;
+import gov.takx.api.mapobject.IShapeMapObject;
+import gov.takx.api.mapobject.IShapePathMapObject;
+import gov.takx.api.mapobject.IShapePolygonMapObject;
+import gov.takx.api.mapobject.IShapeRectangleMapObject;
+import gov.takx.api.mapobject.MapObjectSpec;
+import gov.takx.api.shapes.IIrregularShape;
 import gov.takx.api.preferences.IPreferenceMonitor;
 import gov.takx.api.preferences.IUserPreferenceManager;
 import gov.takx.platform.preferences.UserPreferenceEntry;
@@ -20,7 +31,10 @@ import javax.swing.UIManager;
 import java.awt.Color;
 import java.awt.Font;
 import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * Ground truth for the Test page (#32, testPage.ts {@code truth}), read from TAKX itself. It is built from the
@@ -47,7 +61,10 @@ import java.util.Map;
  * SDK's fallback); {@code coordinateFormat} = TAKX's preference read back through its coordinate system monitor.</li>
  * <li>theme (#52): {@code theme} = {@code {"dark":..,"tokens":{"--takx-…":"…"}}}, read from Swing's {@code UIManager}
  * with this file's own copy of the token table and formats (docs/decisions/52-close-dropdown-and-theme.md), never
- * from the runtime.</li>
+ * from the runtime;</li>
+ * <li>shapes (#48): {@link #shape} describes the shape map object with a uid as TAKX holds it (kind, owner tag,
+ * geometry, colours), for checks made after the page created it; {@link #addForeignShape} puts a circle on the map
+ * the way TAKX's own shape service does, without the bridge, so the page can check that it is not the plugin's.</li>
  * </ul>
  * Every method runs on the EDT (TAKX's object model); the caller hops there. What {@link #prepare} changes lives in
  * the session's throw-away ProjectData (docs/decisions/4-takx-session-throwaway-projectdata.md), so nothing is restored.
@@ -143,6 +160,118 @@ public final class TakxTruth
         {
             monitor.dispose();
         }
+    }
+
+    // --- shapes (#48)
+
+    /**
+     * The shape map object {@code uid} as TAKX holds it, as JSON: {@code kind} (circle, ellipse, rectangle, polygon,
+     * polyline, other), {@code owner} (the {@code takx-reactive.owner} tag, {@code ""} for none), {@code title},
+     * {@code lineColor}/{@code fillColor} ({@code #AARRGGBB}), {@code lineWidth}, and per kind {@code radius},
+     * {@code rings}, {@code semiMajor}, {@code semiMinor}, {@code orientation} or {@code vertices}. {@code "null"} if no
+     * shape has the uid. EDT.
+     */
+    public String shape(String uid)
+    {
+        if (mapObjects == null || uid == null) return "null";
+        for (IMapObject o : mapObjects.getMapObjects())
+        {
+            if (!(o instanceof IShapeMapObject<?> s) || !uid.equals(o.getUid())) continue;
+            final StringBuilder b = new StringBuilder("{");
+            b.append("\"kind\":").append(quote(kind(s)));
+            b.append(",\"owner\":").append(quote(owner(o)));
+            b.append(",\"title\":").append(quote(o.getTitle()));
+            b.append(",\"lineColor\":").append(quote(String.format(Locale.ROOT, "#%08X", s.getLineColor().getRGB())));
+            b.append(",\"fillColor\":").append(quote(String.format(Locale.ROOT, "#%08X", s.getFillColor().getRGB())));
+            b.append(",\"lineWidth\":").append(s.getLineWidth());
+            if (s instanceof IShapeCircleMapObject c)
+            {
+                b.append(",\"radius\":").append(c.getRadius()).append(",\"rings\":").append(c.getRingCount());
+            } else if (s instanceof IShapeEllipseMapObject e)
+            {
+                b.append(",\"semiMajor\":").append(e.getSemiMajorAxis()).append(",\"semiMinor\":").append(e.getSemiMinorAxis())
+                        .append(",\"orientation\":").append(e.getOrientation());
+            } else if (s instanceof IShapeRectangleMapObject r)
+            {
+                b.append(",\"vertices\":").append(size(r.getVertices()));
+            } else if (s instanceof IIrregularShape p)
+            {
+                b.append(",\"vertices\":").append(size(p.getVertices()));
+            }
+            return b.append("}").toString();
+        }
+        return "null";
+    }
+
+    /**
+     * Puts a circle with {@code uid} on the map without the bridge, the way TAKX's own shape service builds one (a
+     * {@code gov.takx.TOOL/Circle} map object from the manager, no owner tag), for the Test page's foreign-shape
+     * check. True if TAKX created it. EDT.
+     */
+    public boolean addForeignShape(String uid, double lat, double lng)
+    {
+        if (mapObjects == null) return false;
+        final IMapObject o = mapObjects.getOrCreateMapObject(MapObjectSpec.builder("gov.takx.TOOL", "Circle", "example-foreign-" + UUID.randomUUID())
+                .uid(uid).name("Foreign circle").location(new RaptorLocation(lat, lng)).cotType("u-d-c-c")
+                .initializer(TakxTruth::foreignCircle).build());
+        return o != null && uid.equals(o.getUid());
+    }
+
+    private static void foreignCircle(IMapObject o)
+    {
+        final IShapeCircleMapObject c = (IShapeCircleMapObject) o;
+        c.getAssociatedShape().setKey(o.getKey());
+        c.setRadius(150);
+    }
+
+    /** Deletes every map object with {@code uid} (cleanup of {@link #addForeignShape}). EDT. */
+    public void deleteForeignShape(String uid)
+    {
+        if (mapObjects == null) return;
+        for (IMapObject o : List.copyOf(mapObjects.getMapObjects()))
+        {
+            if (uid.equals(o.getUid())) mapObjects.deleteMapObject(o);
+        }
+    }
+
+    private static String kind(IShapeMapObject<?> s)
+    {
+        if (s instanceof IShapeCircleMapObject) return "circle";
+        if (s instanceof IShapeEllipseMapObject) return "ellipse";
+        if (s instanceof IShapeRectangleMapObject) return "rectangle";
+        if (s instanceof IShapePolygonMapObject) return "polygon";
+        if (s instanceof IShapePathMapObject<?>) return "polyline";
+        return "other";
+    }
+
+    private static String owner(IMapObject o)
+    {
+        try
+        {
+            return o.getMetaString("takx-reactive.owner", "");
+        } catch (RuntimeException e)
+        {
+            return "<malformed>";
+        }
+    }
+
+    private static int size(List<ILocation> l)
+    {
+        return l == null ? 0 : l.size();
+    }
+
+    /** A JSON string. */
+    private static String quote(String v)
+    {
+        if (v == null) return "null";
+        final StringBuilder b = new StringBuilder("\"");
+        for (char ch : v.toCharArray())
+        {
+            if (ch == '"' || ch == '\\') b.append('\\').append(ch);
+            else if (ch < 0x20 || ch == '<' || ch == '>' || ch == 0x2028 || ch == 0x2029) b.append('\\').append('u').append(String.format(Locale.ROOT, "%04x", (int) ch));
+            else b.append(ch);
+        }
+        return b.append('"').toString();
     }
 
     /** {@code {"lat":..,"lng":..}}, or {@code null} (JSON) for no valid point. */

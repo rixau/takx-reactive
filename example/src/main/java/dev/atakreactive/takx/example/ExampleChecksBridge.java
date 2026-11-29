@@ -1,6 +1,7 @@
 package dev.atakreactive.takx.example;
 
 import dev.atakreactive.takx.bridge.PreferencesStore;
+import dev.atakreactive.takx.example.truth.TakxTruth;
 import gov.takx.api.preferences.IUserPreferenceManager;
 import gov.takx.platform.preferences.PreferencesNode;
 import jakarta.enterprise.inject.spi.CDI;
@@ -57,6 +58,8 @@ public final class ExampleChecksBridge
     volatile BiConsumer<Double, Double> selfMover;
     /** TAKX's map scale in metres per pixel (TakxTruth.metresPerPixel, run on the EDT), set like {@link #selfMover}. */
     volatile DoubleSupplier scaleReader;
+    /** TAKX's own view of shapes and a non-bridge shape maker (TakxTruth, #48), set like {@link #selfMover}. */
+    volatile TakxTruth shapeTruth;
 
     /** Before a run: one "<id> <deadline ms>" line per check the page will run. */
     public void checksPlanned(String runId, String plan)
@@ -211,6 +214,87 @@ public final class ExampleChecksBridge
         public Double call()
         {
             return reader.getAsDouble();
+        }
+    }
+
+    /**
+     * The Test page's shape checks (#48): the shape map object {@code uid} as TAKX holds it ({@link TakxTruth#shape}),
+     * read on the EDT (the JavaFX thread waits up to 2 s, like a bridge read; the EDT never waits on it).
+     * {@code 'null'} outside a headless run, for no such shape, or on a timeout.
+     */
+    public String shapeTruth(String uid)
+    {
+        final TakxTruth t = shapeTruth;
+        if (t == null || uid == null) return "null";
+        final FutureTask<String> task = new FutureTask<>(new ReadShape(t, uid));
+        SwingUtilities.invokeLater(task);
+        try
+        {
+            return task.get(2, TimeUnit.SECONDS);
+        } catch (Exception e)
+        {
+            task.cancel(false);
+            return "null";
+        }
+    }
+
+    /** {@link #shapeTruth}'s EDT read. A named class (Jandex). */
+    static final class ReadShape implements java.util.concurrent.Callable<String>
+    {
+        private final TakxTruth truth;
+        private final String uid;
+
+        ReadShape(TakxTruth truth, String uid)
+        {
+            this.truth = truth;
+            this.uid = uid;
+        }
+
+        @Override
+        public String call()
+        {
+            return truth.shape(uid);
+        }
+    }
+
+    /**
+     * The Test page's foreign-shape check (#48): {@code op = "add"} puts a circle with {@code uid} on the map through
+     * TAKX, not the bridge ({@link TakxTruth#addForeignShape}), {@code "delete"} removes it. Queued to the EDT;
+     * {@code 'true'} if queued, {@code 'false'} outside a headless run or for another op.
+     */
+    public String foreignShape(String op, String uid)
+    {
+        final TakxTruth t = shapeTruth;
+        if (t == null || uid == null || !("add".equals(op) || "delete".equals(op))) return "false";
+        SwingUtilities.invokeLater(new ForeignShape(t, "add".equals(op), uid));
+        return "true";
+    }
+
+    /** {@link #foreignShape}'s EDT task. A named class (Jandex). */
+    static final class ForeignShape implements Runnable
+    {
+        private final TakxTruth truth;
+        private final boolean add;
+        private final String uid;
+
+        ForeignShape(TakxTruth truth, boolean add, String uid)
+        {
+            this.truth = truth;
+            this.add = add;
+            this.uid = uid;
+        }
+
+        @Override
+        public void run()
+        {
+            try
+            {
+                if (add) truth.addForeignShape(uid, 38.8977, -77.0365);
+                else truth.deleteForeignShape(uid);
+            } catch (RuntimeException e)
+            {
+                ExamplePlugin.log.warn("[example] foreignShape {} {} failed", add ? "add" : "delete", uid, e);
+            }
         }
     }
 

@@ -782,13 +782,47 @@ check('map-group-create-remove', async () => {
   return `created, hid and removed ${name}`;
 });
 
-// --- shapes (#27)
+// --- shapes (#27, #48)
 
 const TRIANGLE = [
   { lat: 38.897, lng: -77.036 },
   { lat: 38.898, lng: -77.035 },
   { lat: 38.897, lng: -77.034 },
 ];
+
+/** A shape as TAKX itself holds it (ExampleChecksBridge.shapeTruth: TakxTruth, never the bridge under test). */
+interface TakxShape {
+  kind: string;
+  owner: string;
+  title: string;
+  lineColor: string;
+  fillColor: string;
+  lineWidth: number;
+  radius?: number;
+  rings?: number;
+  semiMajor?: number;
+  semiMinor?: number;
+  orientation?: number;
+  vertices?: number;
+}
+
+/** TAKX's own view of shape `uid`, or null if TAKX has no shape with it. Skips without Java ground truth. */
+function takxShape(ctx: CheckContext, uid: string): TakxShape | null {
+  if (!isNative()) skip('no Java ground truth for shapes outside TAKX');
+  if (ctx.expect.headless !== 'true') skip('no Java ground truth for shapes outside a headless session');
+  const b = checksBridge();
+  if (!b?.shapeTruth) skip('example bridge has no shapeTruth (#48)');
+  const raw = String(b!.shapeTruth!(uid));
+  return raw === 'null' ? null : (JSON.parse(raw) as TakxShape);
+}
+
+/** Waits until TAKX holds `uid` as this plugin's shape of `kind`, and returns it. */
+async function ownedInTakx(ctx: CheckContext, uid: string, kind: string): Promise<TakxShape> {
+  const t = await waitFor(`TAKX to hold ${uid}`, () => takxShape(ctx, uid), WAIT_MS);
+  expect(t.kind === kind, `TAKX holds a ${t.kind}, want ${kind}`);
+  expect(t.owner === NAMESPACE, `TAKX's owner tag is '${t.owner}', want ${NAMESPACE}`);
+  return t;
+}
 
 check('add-shape', () => {
   vals.shapeUpdated = `UPDATED_SHAPE-${nonce()}`;
@@ -805,8 +839,13 @@ check('use-map-items-sees-shape', async (ctx) => {
   need('startMapItemStream', 'getMapItemsSnapshot');
   mockCant('map state');
   const s = await waitFor('the shape in useMapItems', () => inItems(vals.shape), WAIT_MS);
-  expect((s.points?.length ?? 0) >= 3, `points ${JSON.stringify(s.points)}`);
-  return `${s.type}, ${s.points!.length} points, closed ${s.closed}`;
+  const t = await ownedInTakx(ctx, vals.shape, 'polygon');
+  expect(s.points?.length === 3 && t.vertices === 3, `points ${JSON.stringify(s.points)}, TAKX ${t.vertices} vertices`);
+  expect(s.closed === true, `closed ${s.closed}`);
+  expect(s.strokeColor === '#FFFF0000' && t.lineColor === '#FFFF0000', `stroke ${s.strokeColor}, TAKX ${t.lineColor}`);
+  expect(s.fillColor === '#3300FF00' && t.fillColor === '#3300FF00', `fill ${s.fillColor}, TAKX ${t.fillColor}`);
+  expect(s.title === t.title, `title ${s.title}, TAKX ${t.title}`);
+  return `${s.type}, ${s.points!.length} points, closed ${s.closed}; TAKX: this plugin's ${t.kind}`;
 });
 
 check('update-shape', (ctx) => {
@@ -819,7 +858,20 @@ check('shape-update-in-stream', async (ctx) => {
   requires(ctx, 'update-shape', 'use-map-items-sees-shape');
   const s = await waitFor(`${vals.shapeUpdated} in useMapItems`, () =>
     inItems(vals.shape)?.title === vals.shapeUpdated ? inItems(vals.shape) : null, WAIT_MS);
-  return `title ${s.title}, stroke ${s.strokeColor}`;
+  expect(s.strokeColor === '#FF00FF00', `stroke ${s.strokeColor}`);
+  const t = takxShape(ctx, vals.shape);
+  expect(t?.title === vals.shapeUpdated && t?.lineColor === '#FF00FF00', `TAKX: ${JSON.stringify(t)}`);
+  return `title ${s.title}, stroke ${s.strokeColor}; TAKX agrees`;
+});
+
+// BHV-GE-12: one invalid key fails the whole call and applies nothing. A read after the call queues behind it.
+check('update-shape-all-or-nothing', (ctx) => {
+  requires(ctx, 'shape-update-in-stream');
+  expect(updateShape(vals.shape, { title: `NOT_APPLIED-${nonce()}`, strokeColor: 'red' }) === false,
+    'updateShape with an invalid colour returned true');
+  const t = takxShape(ctx, vals.shape);
+  expect(t?.title === vals.shapeUpdated, `TAKX title ${t?.title}, want ${vals.shapeUpdated}`);
+  return "an invalid strokeColor fails the call; TAKX's title is unchanged";
 });
 
 check('plugin-shapes', async (ctx) => {
@@ -827,6 +879,7 @@ check('plugin-shapes', async (ctx) => {
   need('getPluginShapes');
   mockCant('shapes');
   await waitFor('getPluginShapes to list the shape', () => getPluginShapes().some((i) => i.uid === vals.shape), WAIT_MS);
+  await ownedInTakx(ctx, vals.shape, 'polygon');
   return `${getPluginShapes().length} plugin shape(s)`;
 });
 
@@ -840,11 +893,13 @@ check('remove-shape', (ctx) => {
 check('shape-removed-from-stream', async (ctx) => {
   requires(ctx, 'remove-shape', 'use-map-items-sees-shape');
   await waitFor('the shape to leave useMapItems', () => inItems(vals.shape) === null, WAIT_MS);
-  return `${vals.shape} gone`;
+  await waitFor('the shape to leave TAKX', () => takxShape(ctx, vals.shape) === null, WAIT_MS);
+  return `${vals.shape} gone from the stream and from TAKX`;
 });
 
-/** add / in stream / remove / gone, for the circle, ellipse and rectangle. */
-function shapeLifecycle(kind: string, add: () => string | null, verify: (s: MapItemData) => string): void {
+/** add / in stream / remove / gone, for the circle, ellipse and rectangle; `between` registers checks before the removal. */
+function shapeLifecycle(kind: string, add: () => string | null,
+  verify: (s: MapItemData, t: TakxShape) => string, between?: () => void): void {
   const key = kind;
   check(`add-${kind}`, () => {
     const uid = add();
@@ -858,25 +913,45 @@ function shapeLifecycle(kind: string, add: () => string | null, verify: (s: MapI
     need('startMapItemStream', 'getMapItemsSnapshot');
     mockCant('map state');
     const s = await waitFor(`the ${kind} in useMapItems`, () => inItems(vals[key]), WAIT_MS);
-    return verify(s);
+    const t = await ownedInTakx(ctx, vals[key], kind);
+    expect(s.title === t.title, `title ${s.title}, TAKX ${t.title}`);
+    return verify(s, t);
   });
+  between?.();
   check(`remove-${kind}`, async (ctx) => {
     requires(ctx, `add-${kind}`);
     expect(removeShape(vals[key]), 'removeShape returned false');
     removed(vals[key]);
     if (ctx.prior?.find((p) => p.id === `${kind}-in-stream`)?.status !== 'pass') return 'removeShape returned true';
     await waitFor(`the ${kind} to leave useMapItems`, () => inItems(vals[key]) === null, WAIT_MS);
-    return 'removed, gone from the stream';
+    await waitFor(`the ${kind} to leave TAKX`, () => takxShape(ctx, vals[key]) === null, WAIT_MS);
+    return 'removed, gone from the stream and from TAKX';
   });
 }
 
-shapeLifecycle('circle', () => addCircle({ center: { lat: P, lng: L }, radius: 500, title: 'TEST_CIRCLE' }), (s) => {
-  expect(near(s.radius ?? NaN, 500, 1), `radius ${s.radius}`);
-  return `radius ${s.radius} m`;
+shapeLifecycle('circle', () => addCircle({ center: { lat: P, lng: L }, radius: 500, rings: 2, title: 'TEST_CIRCLE' }), (s, t) => {
+  expect(near(s.radius ?? NaN, 500, 1) && near(t.radius ?? NaN, 500, 1e-6), `radius ${s.radius}, TAKX ${t.radius}`);
+  expect(s.rings === 2 && t.rings === 2, `rings ${s.rings}, TAKX ${t.rings}`);
+  expect(near(s.lat ?? NaN, P, 1e-6) && near(s.lng ?? NaN, L, 1e-6), `centre ${s.lat}, ${s.lng}`);
+  return `radius ${s.radius} m, ${s.rings} rings; TAKX agrees`;
+}, () => {
+  // BHV-GE-05: a uid already on the map makes the create fail; nothing is created or adopted.
+  check('shape-duplicate-uid', async (ctx) => {
+    requires(ctx, 'circle-in-stream');
+    const again = addCircle({ uid: vals.circle, center: { lat: P + 0.01, lng: L }, radius: 50, title: 'DUPLICATE' });
+    expect(again === null, `a second addCircle with uid ${vals.circle} returned ${again}`);
+    const t = takxShape(ctx, vals.circle);
+    expect(t?.title === 'TEST_CIRCLE' && near(t?.radius ?? NaN, 500, 1e-6), `TAKX: ${JSON.stringify(t)}`);
+    return `addCircle({uid: ${vals.circle}}) returned null; TAKX's circle unchanged`;
+  });
 });
-shapeLifecycle('ellipse', () => addEllipse({ center: { lat: P, lng: L }, width: 400, length: 200, angle: 30, title: 'TEST_ELLIPSE' }), (s) => {
-  expect(near(s.width ?? NaN, 400, 1) && near(s.length ?? NaN, 200, 1), `width ${s.width}, length ${s.length}`);
-  return `width ${s.width}, length ${s.length}, angle ${s.angle}`;
+shapeLifecycle('ellipse', () => addEllipse({ center: { lat: P, lng: L }, width: 400, length: 200, angle: 30, title: 'TEST_ELLIPSE' }), (s, t) => {
+  expect(near(s.width ?? NaN, 400, 1) && near(s.length ?? NaN, 200, 1) && near(s.angle ?? NaN, 30, 1e-6),
+    `width ${s.width}, length ${s.length}, angle ${s.angle}`);
+  // docs/decisions/48-shapes-on-takx.md: width = 2 x TAKX's semi-major axis, length = 2 x semi-minor, angle = orientation.
+  expect(near((t.semiMajor ?? NaN) * 2, 400, 1e-6) && near((t.semiMinor ?? NaN) * 2, 200, 1e-6) && near(t.orientation ?? NaN, 30, 1e-6),
+    `TAKX: ${JSON.stringify(t)}`);
+  return `width ${s.width}, length ${s.length}, angle ${s.angle}; TAKX agrees`;
 });
 shapeLifecycle('rectangle', () => addRectangle({
   points: [
@@ -886,7 +961,71 @@ shapeLifecycle('rectangle', () => addRectangle({
     { lat: 38.895, lng: -77.037 },
   ],
   title: 'TEST_RECTANGLE',
-}), (s) => `${s.type}, ${s.points?.length ?? 0} points`);
+}), (s, t) => {
+  expect(s.points?.length === 4 && s.closed === true && t.vertices === 4, `points ${JSON.stringify(s.points)}, closed ${s.closed}, TAKX ${t.vertices}`);
+  return `${s.type}, ${s.points!.length} corners; TAKX agrees`;
+});
+
+// BHV-GE-03/04/09: invalid options return null and create nothing.
+check('shape-invalid-refused', () => {
+  mockCant('validation');
+  const bad: Array<[string, () => string | null]> = [
+    ['addCircle radius 0', () => addCircle({ center: { lat: P, lng: L }, radius: 0 })],
+    ["addShape strokeColor 'red'", () => addShape({ points: TRIANGLE, strokeColor: 'red' })],
+    ['addShape lat NaN', () => addShape({ points: [{ lat: NaN, lng: L }, ...TRIANGLE] })],
+    ['addRectangle with 3 corners', () => addRectangle({ points: TRIANGLE as [GeoPoint, GeoPoint, GeoPoint, GeoPoint] })],
+    ['addEllipse length 0', () => addEllipse({ center: { lat: P, lng: L }, width: 10, length: 0 })],
+  ];
+  const wrong: string[] = [];
+  for (const [what, call] of bad) {
+    const uid = call();
+    if (uid !== null) {
+      created.shapes.add(uid);
+      wrong.push(`${what} returned ${uid}`);
+    }
+  }
+  expect(wrong.length === 0, wrong.join('; '));
+  return `${bad.length} invalid creates returned null`;
+});
+
+// BHV-GE-13: removeShape removes shapes only; a marker (even this plugin's) is left alone.
+check('remove-shape-refuses-marker', async () => {
+  need('getMapItem');
+  mockCant('map state');
+  const m = addMarker({ lat: P, lng: L, title: `SHAPE_TEST_MARKER-${nonce()}` });
+  expect(!!m, `addMarker returned ${m}`);
+  created.markers.add(m!);
+  await waitFor('the marker on the map', () => getMapItem(m!), WAIT_MS);
+  const r = removeShape(m!);
+  const still = getMapItem(m!);
+  expect(removeMarker(m!), 'removeMarker returned false');
+  removed(m!);
+  expect(r === false, 'removeShape(<marker uid>) returned true');
+  expect(still !== null, 'the marker was removed by removeShape');
+  return 'removeShape(marker) returned false and the marker stayed';
+});
+
+// BHV-TX-11 / BHV-GE-11, -13, -14: a shape TAKX made without the bridge is not this plugin's.
+check('shape-foreign-refused', async (ctx) => {
+  mockCant('map state');
+  const b = checksBridge();
+  takxShape(ctx, 'probe'); // skips without Java ground truth
+  if (!b?.foreignShape) skip('example bridge has no foreignShape (#48)');
+  const uid = `takx-reactive-test-foreign-${nonce()}`;
+  expect(b!.foreignShape!('add', uid) === 'true', 'foreignShape(add) was not queued');
+  try {
+    const t = await waitFor(`TAKX's own circle ${uid}`, () => takxShape(ctx, uid), WAIT_MS);
+    expect(t.owner === '', `TAKX's circle carries owner '${t.owner}'`);
+    expect(updateShape(uid, { title: 'TAKEN' }) === false, 'updateShape on a TAKX shape returned true');
+    expect(removeShape(uid) === false, 'removeShape on a TAKX shape returned true');
+    expect(!getPluginShapes().some((i) => i.uid === uid), 'getPluginShapes lists a TAKX shape');
+    const after = takxShape(ctx, uid);
+    expect(after !== null && after.title === t.title, `TAKX's circle changed: ${JSON.stringify(after)}`);
+    return `TAKX's circle ${uid}: updateShape and removeShape false, not listed, unchanged`;
+  } finally {
+    b!.foreignShape!('delete', uid);
+  }
+});
 
 // --- CoT (#27)
 

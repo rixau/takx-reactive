@@ -379,6 +379,7 @@ final class HeadlessChecks
             });
             channel.selfMover = truth::moveSelf;
             channel.scaleReader = truth::metresPerPixel;
+            channel.shapeTruth = truth;
             waitForStillCamera();
             got.addAll(runPageChecks(SET_TEST_PAGE, panel, bridge, channel));
         } catch (Exception e)
@@ -438,6 +439,7 @@ final class HeadlessChecks
             final ExampleChecksBridge sc = new ExampleChecksBridge();
             sc.selfMover = truth::moveSelf; // the stub must fail selfLocationChanged on a real move, not on a refusal
             sc.scaleReader = truth::metresPerPixel; // and pan-to-zoom on TAKX's real scale
+            sc.shapeTruth = truth; // and the shape checks on TAKX's real shapes
             final ReactivePanel other = onEdt(() -> ReactivePanel.builder(ExamplePlugin.OWNER + "-stub-bridge",
                     ExamplePlugin.class).bridge(sb).addBridge(ExampleChecksBridge.NAME, sc).build());
             try
@@ -1004,6 +1006,32 @@ final class HeadlessChecks
                     10_000);
             return PREF_RESTART_KEY + "=" + value + " saved in " + file;
         });
+        check("shape-archived-for-takx-restart", () -> {
+            // #48, BHV-GE-10 / BHV-TX-11: an archived shape survives the TAKX restart with its owner tag and the
+            // plugin acts on it again; a non-archived one doesn't come back.
+            final ExampleBridge bridge = ExamplePlugin.currentBridge;
+            final String kept = restartShapeUid();
+            final String temp = kept + "-temp";
+            final String circle = "{\"center\":{\"lat\":38.8977,\"lng\":-77.0365},\"radius\":321,\"title\":\"before\",";
+            expect(kept.equals(bridge.addCircle(circle + "\"uid\":\"" + kept + "\"}")), "addCircle (archived) refused");
+            expect(temp.equals(bridge.addCircle(circle + "\"archive\":false,\"uid\":\"" + temp + "\"}")), "addCircle (not archived) refused");
+            expect("true".equals(bridge.updateShape(kept, "{\"title\":\"" + RESTART_SHAPE_TITLE + "\"}")), "updateShape returned false");
+            final String t = waitFor("TAKX to hold " + kept + " with the updated title and the owner tag", () -> {
+                final String v = onEdt(() -> truth.shape(kept));
+                return v.contains("\"owner\":\"" + ExamplePlugin.OWNER + "\"") && v.contains("\"title\":\"" + RESTART_SHAPE_TITLE + "\"") ? v : null;
+            }, 10_000);
+            expect(!"null".equals(onEdt(() -> truth.shape(temp))), "the non-archived circle isn't on the map");
+            return kept + " (archived) and " + temp + " (not archived) created; TAKX: " + t;
+        });
+    }
+
+    /** The title {@code shape-archived-for-takx-restart} gives its archived circle after creating it (#48). */
+    static final String RESTART_SHAPE_TITLE = "takx-reactive restart circle";
+
+    /** Session-specific uid of that circle. */
+    private static String restartShapeUid() throws Exception
+    {
+        return "takx-reactive-restart-shape-" + restartValue();
     }
 
     /** A preference the bridge writes in run 1 and reads after the TAKX restart (#50); not a Test page key. */
@@ -1086,6 +1114,25 @@ final class HeadlessChecks
             expect("true".equals(bridge.removePreference(PREF_RESTART_KEY)), "removePreference returned false");
             expect("null".equals(bridge.getPreference(PREF_RESTART_KEY)), "still there after removePreference");
             return PREF_RESTART_KEY + "=" + value + " read back after the TAKX restart, then removed";
+        });
+        check("shape-archived-survived-takx-restart", () -> {
+            final String kept = restartShapeUid();
+            final String temp = kept + "-temp";
+            final String t = waitFor("TAKX to reload " + kept, () -> {
+                final String v = onEdt(() -> truth.shape(kept));
+                return "null".equals(v) ? null : v;
+            }, 15_000);
+            expect(t.contains("\"owner\":\"" + ExamplePlugin.OWNER + "\""), "the owner tag didn't survive: " + t);
+            expect(t.contains("\"title\":\"" + RESTART_SHAPE_TITLE + "\""), "the update before the restart was lost: " + t);
+            expect(t.contains("\"radius\":321.0"), "radius: " + t);
+            expect("null".equals(onEdt(() -> truth.shape(temp))), "the non-archived circle came back: " + temp);
+            final String listed = bridge.getPluginShapes();
+            expect(listed.contains("\"uid\":\"" + kept + "\""), "getPluginShapes doesn't list it: " + listed);
+            expect("true".equals(bridge.updateShape(kept, "{\"radius\":222}")), "updateShape returned false");
+            waitFor("TAKX's radius 222", () -> onEdt(() -> truth.shape(kept)).contains("\"radius\":222.0") ? true : null, 5_000);
+            expect("true".equals(bridge.removeShape(kept)), "removeShape returned false");
+            waitFor(kept + " to leave the map", () -> "null".equals(onEdt(() -> truth.shape(kept))) ? true : null, 5_000);
+            return kept + " reloaded with its owner tag and title, listed, updated and removed; " + temp + " gone";
         });
     }
 

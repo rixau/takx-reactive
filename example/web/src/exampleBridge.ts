@@ -16,6 +16,10 @@ export interface ChecksBridge {
   checksDone(runId: string, count: string): void;
   /** Test page helper (#46): selects map item `uid` through TAKX itself, as a click in TAKX would; '' deselects. */
   selectMapItem?(uid: string): void;
+  /** Test page helper (#48): shape `uid` as TAKX holds it (TakxTruth.shape, JSON), or 'null'. */
+  shapeTruth?(uid: string): string;
+  /** Test page helper (#48): 'add' puts a circle `uid` on the map through TAKX, not the bridge; 'delete' removes it. */
+  foreignShape?(op: string, uid: string): string;
 }
 
 declare global {

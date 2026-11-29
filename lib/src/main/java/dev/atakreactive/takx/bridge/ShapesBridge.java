@@ -14,4 +14,45 @@ package dev.atakreactive.takx.bridge;
  */
 public interface ShapesBridge
 {
+    /** {@code addShape(optionsJson)}: the uid (accepted, created on the EDT) or {@code 'null'}. */
+    default String addShape(String optionsJson)
+    {
+        return Domains.of(this).shapes.addShape(optionsJson);
+    }
+
+    /** {@code addCircle(optionsJson)}: the uid or {@code 'null'}. */
+    default String addCircle(String optionsJson)
+    {
+        return Domains.of(this).shapes.addCircle(optionsJson);
+    }
+
+    /** {@code addEllipse(optionsJson)}: the uid or {@code 'null'}. */
+    default String addEllipse(String optionsJson)
+    {
+        return Domains.of(this).shapes.addEllipse(optionsJson);
+    }
+
+    /** {@code addRectangle(optionsJson)}: the uid or {@code 'null'}. */
+    default String addRectangle(String optionsJson)
+    {
+        return Domains.of(this).shapes.addRectangle(optionsJson);
+    }
+
+    /** {@code updateShape(uid, optionsJson)}: {@code 'true'} for this plugin's shape and a valid patch (queued), else {@code 'false'}. */
+    default String updateShape(String uid, String optionsJson)
+    {
+        return Domains.of(this).shapes.updateShape(uid, optionsJson);
+    }
+
+    /** {@code removeShape(uid)}: {@code 'true'} for this plugin's shape (queued), else {@code 'false'}. */
+    default String removeShape(String uid)
+    {
+        return Domains.of(this).shapes.removeShape(uid);
+    }
+
+    /** {@code getPluginShapes()}: JSON {@code MapItemData[]} of this plugin's shapes. */
+    default String getPluginShapes()
+    {
+        return Domains.of(this).shapes.getPluginShapes();
+    }
 }

@@ -778,6 +778,48 @@
       "category": "takx-only",
       "reason": "TAKX's look and feel (FlatLaf UIManager) as CSS custom properties on :root; atak-reactive has no theming.",
       "decision": "docs/decisions/52-close-dropdown-and-theme.md"
+    },
+    {
+      "export": "addShape",
+      "category": "behaviour",
+      "reason": "Returns null when the host refuses: invalid JSON, an invalid or non-finite point, a colour that isn't #RRGGBB/#AARRGGBB, a uid already on the map (any item), or fewer points than TAKX allows (a polygon needs 3, a polyline 2). atak-reactive accepted NaN, decoded bad colours to transparent black and created a second item with the uid (BHV-GE-03/04/05).",
+      "decision": "docs/decisions/48-shapes-on-takx.md"
+    },
+    {
+      "export": "addCircle",
+      "category": "behaviour",
+      "reason": "Returns null for a missing or invalid centre, a radius that isn't above 0, rings outside TAKX's 1-25, an invalid colour or a uid already on the map (BHV-GE-03/05/07).",
+      "decision": "docs/decisions/48-shapes-on-takx.md"
+    },
+    {
+      "export": "addEllipse",
+      "category": "behaviour",
+      "reason": "Returns null for a missing centre, width or length not above 0, an invalid colour or a uid already on the map. In TAKX, width is twice the semi-major axis (across, east-west at angle 0) and length twice the semi-minor axis (along the angle, north-south at angle 0); angle is degrees clockwise from north (BHV-GE-08).",
+      "decision": "docs/decisions/48-shapes-on-takx.md"
+    },
+    {
+      "export": "addRectangle",
+      "category": "behaviour",
+      "reason": "Returns null unless points has exactly 4 valid corners; corners are 2-D and no child map group is created (atak-reactive's ATAK-only sub-group) (BHV-GE-09).",
+      "decision": "docs/decisions/48-shapes-on-takx.md"
+    },
+    {
+      "export": "updateShape",
+      "category": "behaviour",
+      "reason": "Acts only on shapes this plugin owns (any of its panels, also after a restart); false for another plugin's or a TAKX user's shape. Every present key is validated first: one invalid key returns false and applies nothing (atak-reactive applied a prefix). closed is validated and not applied: TAKX can't turn a polygon into a polyline in place (BHV-GE-11/12).",
+      "decision": "docs/decisions/48-shapes-on-takx.md"
+    },
+    {
+      "export": "removeShape",
+      "category": "behaviour",
+      "reason": "Removes only shapes owned by this plugin (the takx-reactive.owner tag, whichever panel created them, archived ones after a restart included); false for a marker, another plugin's or a TAKX user's shape (BHV-GE-13).",
+      "decision": "docs/decisions/48-shapes-on-takx.md"
+    },
+    {
+      "export": "getPluginShapes",
+      "category": "behaviour",
+      "reason": "Lists every shape carrying this plugin's owner tag, archived shapes from before a plugin or TAKX restart included; atak-reactive's set was per bridge instance and lost on any rebuild (BHV-GE-14).",
+      "decision": "docs/decisions/48-shapes-on-takx.md"
     }
   ]
 }
