@@ -1,26 +1,121 @@
-import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
+import { cleanupAll, CLI_DIR, REPO_VERSION, runCli } from './testkit';
 
 // Runs the built CLI (npm test builds first), the same file npm publishes.
-const cliDir = join(__dirname, '..');
-const bin = join(cliDir, 'dist', 'index.cjs');
-const repoVersion = readFileSync(join(cliDir, '..', 'version.txt'), 'utf-8').trim();
+afterAll(cleanupAll);
+
+const BANNER = `takx-reactive v${REPO_VERSION}`;
+const STUBS = ['init', 'dev', 'build', 'preflight'];
 
 describe('takx-reactive CLI', () => {
   it('reports the version from version.txt', () => {
-    expect(execFileSync(process.execPath, [bin, '--version'], { encoding: 'utf-8' }).trim()).toBe(repoVersion);
+    const r = runCli(['--version']);
+    expect(r.status).toBe(0);
+    expect(r.stdout.trim()).toBe(REPO_VERSION);
   });
 
   it('package.json matches version.txt', () => {
-    const pkg = JSON.parse(readFileSync(join(cliDir, 'package.json'), 'utf-8'));
-    expect(pkg.version, 'update cli/package.json to match version.txt').toBe(repoVersion);
+    const pkg = JSON.parse(readFileSync(join(CLI_DIR, 'package.json'), 'utf-8'));
+    expect(pkg.version, 'update cli/package.json to match version.txt').toBe(REPO_VERSION);
   });
 
   it('fails on an unknown command', () => {
-    const r = spawnSync(process.execPath, [bin, 'nope'], { encoding: 'utf-8' });
+    const r = runCli(['nope']);
     expect(r.status).toBe(1);
     expect(r.stderr).toContain('nope');
+  });
+});
+
+describe('version banner', () => {
+  it('-v and --version print the bare version and no banner', () => {
+    for (const flag of ['-v', '--version']) {
+      const r = runCli([flag]);
+      expect(r.status).toBe(0);
+      expect(r.stdout).toBe(`${REPO_VERSION}\n`);
+      expect(r.stderr).toBe('');
+    }
+  });
+
+  it.each(STUBS)('%s prints the banner first, then fails as not implemented', (cmd) => {
+    const r = runCli([cmd]);
+    expect(r.status).toBe(1);
+    expect(r.stderrLines[0]).toBe(BANNER);
+    expect(r.stderr).toContain(`takx-reactive ${cmd} is not implemented yet`);
+    expect(r.stdout).toBe('');
+  });
+
+  it.each([[[]], [['--help']], [['-h']], [['help']]])('top-level help %j: banner first, help on stdout, exit 0', (args) => {
+    const r = runCli(args);
+    expect(r.status).toBe(0);
+    expect(r.stderrLines).toEqual([BANNER]);
+    for (const cmd of STUBS) expect(r.stdout).toMatch(new RegExp(`^  ${cmd} +\\S`, 'm'));
+    expect(r.stdout).toContain('npx @takx-reactive/cli@latest <command>');
+  });
+
+  it.each(STUBS)('%s --help: banner first, the command usage, exit 0, command not run', (cmd) => {
+    for (const args of [[cmd, '--help'], [cmd, '-h'], ['help', cmd]]) {
+      const r = runCli(args);
+      expect(r.status).toBe(0);
+      expect(r.stderrLines).toEqual([BANNER]);
+      expect(r.stdout).toContain(`Usage: takx-reactive ${cmd}`);
+      expect(r.stdout).toContain('--help');
+    }
+  });
+
+  it('errors carry the banner too: unknown command, unknown option, help for an unknown command', () => {
+    for (const args of [['nope'], ['--nope'], ['help', 'nope']]) {
+      const r = runCli(args);
+      expect(r.status, args.join(' ')).toBe(1);
+      expect(r.stderrLines[0]).toBe(BANNER);
+      expect(r.stderr).toContain('nope');
+      expect(r.stderr).toContain('init, dev, build, preflight');
+    }
+  });
+});
+
+describe('flags', () => {
+  it('rejects an unknown flag with the command usage, before running the command', () => {
+    const r = runCli(['build', '--nope']);
+    expect(r.status).toBe(1);
+    expect(r.stderrLines[0]).toBe(BANNER);
+    expect(r.stderr).toContain('Unknown option --nope.');
+    expect(r.stderr).toContain('Usage: takx-reactive build');
+    expect(r.stderr).not.toContain('not implemented');
+  });
+
+  it('rejects a flag another command takes (preflight has no --port)', () => {
+    const r = runCli(['preflight', '--port', '5180']);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('Unknown option --port.');
+    expect(r.stderr).toContain('Usage: takx-reactive preflight');
+  });
+
+  it('rejects a bad --port', () => {
+    for (const bad of ['80', 'abc', '70000', '5180.5']) {
+      const r = runCli(['dev', '--port', bad]);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain(`Invalid --port "${bad}"`);
+    }
+    expect(runCli(['dev', '--port']).stderr).toContain('--port needs a value <n>.');
+  });
+
+  it('accepts valid flags (the stub then reports not implemented)', () => {
+    const r = runCli(['dev', '--port=5180', '--takx', '/tmp/x', '-y']);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('takx-reactive dev is not implemented yet');
+  });
+
+  it('rejects extra positionals', () => {
+    const r = runCli(['init', 'a', 'b']);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('Unexpected argument: b.');
+  });
+
+  it('--help after -- is a positional, not help', () => {
+    const r = runCli(['init', '--', '--help']);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('takx-reactive init is not implemented yet');
   });
 });
