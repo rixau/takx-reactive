@@ -55,6 +55,11 @@
   waits for the whole `__group`. Without that, TAKX's `RolesManager` threw while drawing a team icon whose role wasn't
   set yet, which the first TAKX run of this round showed.
 
+  This removes the error for a `__group` that sets both a team and a role. A `__group` with a team but **no** `role`
+  still makes TAKX's `RolesManager` throw while drawing the icon: the track's data is stored correctly, and TAKX's own
+  import throws the same way for that CoT, so it is TAKX behaviour, not ours. The bridge deliberately does not invent a
+  default role (#67 review round 3).
+
   `cot-resend-moves` checks both in TAKX: the team read back as `Cyan`, and the latest event's time, stale and
   position are the re-send's.
 
