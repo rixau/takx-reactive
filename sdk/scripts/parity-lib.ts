@@ -460,6 +460,7 @@ export function check(
   }
 
   const seen = new Set<string>();
+  const pairs = new Set<string>();
   for (const raw of list) {
     const e = raw as Partial<AllowlistEntry>;
     const problems: string[] = [];
@@ -478,11 +479,20 @@ export function check(
     if (e.category !== 'signature' && (e.atak !== undefined || e.takx !== undefined)) {
       problems.push('only "signature" entries take "atak" and "takx"');
     }
-    if (e.category && e.category !== 'behaviour') {
+    // One entry per (export, category), behaviour included (#79): a second note on the same export is merged into
+    // the first (both reasons kept, the other decision file cited in reason), not listed again.
+    const pair = `${e.export}\u0000${e.category}`;
+    if (typeof e.export === 'string' && pairs.has(pair)) {
+      problems.push(
+        `duplicate entry: ${e.export} (${e.category}) is already listed; merge the two into one entry, ` +
+          `keeping both reasons and citing the other decision file in "reason"`,
+      );
+    } else if (e.category && e.category !== 'behaviour') {
       const id = `${e.export}`;
       if (seen.has(id)) problems.push(`more than one checked entry for ${id}`);
       seen.add(id);
     }
+    pairs.add(pair);
     if (e.category === 'behaviour' && typeof e.export === 'string') {
       const root = e.export.split('.')[0]!;
       if (!opts.takxExports.has(root)) problems.push(`behaviour entry names ${root}, which this SDK doesn't export`);

@@ -29,11 +29,12 @@ What isn't compared: the `declare global` augmentation (`window._atak` vs `windo
   - `behaviour` entries are documentation only, never matched. They must still name an export this SDK has, and their decision file must exist.
 - `decision` must be an existing `docs/decisions/*.md`. `reason` is required.
 - At most one checked entry per key.
+- At most one entry per `(export, category)`, `behaviour` included (#79): a second note on the same export is merged into the first, keeping both reasons, with `decision` the newer file and the older one cited in `reason`.
 
 **4. The check fails on:**
 - any difference without a matching entry;
 - any non-`behaviour` entry that matches no difference (**stale**: the difference is gone, it has another type, or a `signature` entry's `takx` no longer matches);
-- any malformed entry.
+- any malformed entry, including a repeated `(export, category)` (named as `duplicate entry: <export> (<category>)`).
 
 The output names each one, prints both sides' texts, says how to fix it (port it, or allowlist it with a category and a decision file; for a signature the exact `atak` and `takx` strings to paste), and exits 1. `--list` prints every difference, explained or not.
 

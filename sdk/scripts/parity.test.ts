@@ -2,7 +2,7 @@ import { describe, it, expect, afterAll } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { check, compare, describeDts, type Difference } from './parity-lib.ts';
+import { check, compare, describeDts, report, type Difference } from './parity-lib.ts';
 
 /** The parity check's comparison and allowlist rules (#31), on small hand-written declaration files. */
 
@@ -196,6 +196,44 @@ describe('check', () => {
     const r = check(diff(atakBumped, takxSrc), allowlist, opts);
     expect(r.unexplained.map((x) => x.key)).toEqual(['on']);
     expect(r.stale.map((x) => x.entry.export)).toEqual(['on']);
+  });
+
+  it('rejects a repeated (export, category) entry, behaviour notes included, naming both (#79)', () => {
+    const allowlist = {
+      entries: [
+        entry({ export: 'gone', category: 'deferred' }),
+        entry({ export: 'mine', category: 'takx-only' }),
+        entry({ export: 'on', category: 'signature', atak: 'function A', takx: 'function B' }),
+        entry({ export: 'on', category: 'behaviour' }),
+        entry({ export: 'store', category: 'behaviour', reason: 'first note' }),
+      ],
+    };
+    const ok = check(diffs, allowlist, opts);
+    expect(ok.invalid).toEqual([]);
+    expect(ok.behaviour).toBe(2);
+
+    const dup = entry({ export: 'store', category: 'behaviour', reason: 'second note' });
+    const r = check(diffs, { entries: [...allowlist.entries, dup] }, opts);
+    expect(r.invalid).toHaveLength(1);
+    expect(r.invalid[0]!.entry).toBe(dup);
+    expect(r.invalid[0]!.why).toContain('duplicate entry: store (behaviour)');
+    const lines = report(r, 'ref', 'sdk/parity-allowlist.json');
+    expect(lines.some((l) => l.startsWith('INVALID') && l.includes('duplicate entry: store (behaviour)'))).toBe(true);
+
+    const deferredTwice = check(
+      diffs,
+      { entries: [...allowlist.entries, entry({ export: 'gone', category: 'deferred' })] },
+      opts,
+    );
+    expect(deferredTwice.invalid.map((i) => i.why)).toEqual([expect.stringContaining('duplicate entry: gone (deferred)')]);
+  });
+
+  it('has no repeated (export, category) entry in sdk/parity-allowlist.json', () => {
+    const file = path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'parity-allowlist.json');
+    const keys = JSON.parse(fs.readFileSync(file, 'utf8')).entries.map(
+      (e: { export: string; category: string }) => `${e.export} (${e.category})`,
+    );
+    expect(keys.filter((k: string, i: number) => keys.indexOf(k) !== i)).toEqual([]);
   });
 
   it('rejects malformed entries', () => {
