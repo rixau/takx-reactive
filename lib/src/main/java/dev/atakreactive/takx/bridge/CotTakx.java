@@ -122,27 +122,41 @@ final class CotTakx implements CotHost
     public void apply(MapItem track, CotJson.Out out, Object event)
     {
         final PointMapItem p = (PointMapItem) track;
-        p.setPoint(new GeoPoint(out.lat, out.lng, out.alt));
-        if (!out.type.equals(p.getCotType())) p.setCotType(out.type);
-        p.setMetaString("how", out.how);
-        final String callsign = out.callsign();
-        if (callsign != null && !callsign.isEmpty())
+        // As MarkerImporter: "importing" holds TAKX's icon adapter (MarkerIconAdapter.adaptIfNotImporting) until every
+        // field is set; adapting on a half-applied __group (a team before its role) throws in TAKX's RolesManager.
+        p.setMetaBoolean("importing", true);
+        try
         {
-            p.setTitle(callsign);
-            p.setMetaString("callsign", callsign);
-        }
-        // As TAKX's import: the kernel's GroupDetailHandler with __group, MarkerImporter's clearing without it.
-        for (Map.Entry<String, Object> e : CotJson.groupMeta(out, GroupDetailHandler::ensureValidGroup).entrySet())
+            p.setPoint(new GeoPoint(out.lat, out.lng, out.alt));
+            if (!out.type.equals(p.getCotType())) p.setCotType(out.type);
+            p.setMetaString("how", out.how);
+            final String callsign = out.callsign();
+            if (callsign != null && !callsign.isEmpty())
+            {
+                p.setTitle(callsign);
+                p.setMetaString("callsign", callsign);
+            }
+            // As TAKX's import: the kernel's GroupDetailHandler with __group, MarkerImporter's clearing without it.
+            for (Map.Entry<String, Object> e : CotJson.groupMeta(out, GroupDetailHandler::ensureValidGroup).entrySet())
+            {
+                if (e.getValue() == null) p.getAttributeSet().removeAttribute(e.getKey());
+                else if (e.getValue() instanceof Boolean b) p.setMetaBoolean(e.getKey(), b);
+                else p.setMetaString(e.getKey(), (String) e.getValue());
+            }
+            p.setMetaLong("autoStaleDuration", out.staleSeconds * 1000 * 3 / 2);
+            // As MarkerImporter: TAKX's "Last Report" (stale in/for, the report dialog) reads the latest event.
+            p.setLatestCotEvent((CotEvent) event);
+        } finally
         {
-            if (e.getValue() == null) p.getAttributeSet().removeAttribute(e.getKey());
-            else if (e.getValue() instanceof Boolean b) p.setMetaBoolean(e.getKey(), b);
-            else p.setMetaString(e.getKey(), (String) e.getValue());
+            try
+            {
+                p.setMetaBoolean("importing", false); // TAKX adapts the icon now, once
+            } catch (RuntimeException e)
+            {
+                TakxBridge.log.warn("[takx-reactive] sendCot: TAKX's icon update for {} failed; the track is applied", out.uid, e);
+            }
+            p.setMetaLong("lastUpdateTime", CoordinatedTime.currentTimeMillis());
         }
-        final long now = CoordinatedTime.currentTimeMillis();
-        p.setMetaLong("autoStaleDuration", out.staleSeconds * 1000 * 3 / 2);
-        p.setMetaLong("lastUpdateTime", now);
-        // As MarkerImporter: TAKX's "Last Report" (stale in/for, the report dialog) reads the latest event.
-        p.setLatestCotEvent((CotEvent) event);
     }
 
     @Override

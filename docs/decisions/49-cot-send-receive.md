@@ -51,6 +51,10 @@
   - `setLatestCotEvent(event)`, as `MarkerImporter` does on every import (#67 review round 2). TAKX's Last Report
     ("Stale In / Stale For") and its report dialog read that event, so a re-sent live track shows its latest report.
 
+  Like `MarkerImporter`, the apply runs between `importing = true` and `importing = false`, so TAKX's icon adapter
+  waits for the whole `__group`. Without that, TAKX's `RolesManager` threw while drawing a team icon whose role wasn't
+  set yet, which the first TAKX run of this round showed.
+
   `cot-resend-moves` checks both in TAKX: the team read back as `Cyan`, and the latest event's time, stale and
   position are the re-send's.
 
