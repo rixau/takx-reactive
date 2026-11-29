@@ -26,6 +26,7 @@ export type HostEventListener<T = unknown> = (event: HostEvent<T>) => void;
  * Why the runtime refused a publish (`HostEventRefusedError.reason`): `topic` invalid topic, `namespace` not this
  * plugin's namespace or another plugin's `inbox/`, `reserved` the host's `takx/` namespace, `payload` not one
  * complete JSON value, `size` over 64 KiB, `rate` over 100 publishes a second for this panel, `bytes` over 1 MiB of
- * payload a second for this panel, `unknown` a reason this SDK doesn't know (a newer runtime).
+ * payload a second for this panel (both counted as UTF-8 bytes of the canonical, script-safe text that is delivered,
+ * where `<`, `>`, U+2028, U+2029 and control characters are 6-byte `\uXXXX` escapes), `unknown` a reason this SDK doesn't know (a newer runtime).
  */
 export type HostEventRefusal = 'topic' | 'namespace' | 'reserved' | 'payload' | 'size' | 'rate' | 'bytes' | 'unknown';

@@ -403,3 +403,31 @@ describe('hooks', () => {
     expect(String(error.mock.calls[0]![0])).toContain('invalid host event topic');
   });
 });
+
+describe('limits count the delivered (canonical, script-safe) text, as the runtime does', () => {
+  it('deliveredBytes matches the runtime Json.canonical form', async () => {
+    const { deliveredBytes } = await import('../bridge/hostEventRules');
+    expect(deliveredBytes('"<"')).toBe(8); // backslash-u003c in quotes
+    expect(deliveredBytes(' { "a" : [ 1 , 2.50 ] } ')).toBe('{"a":[1,2.5]}'.length);
+    expect(deliveredBytes('"\\b\\u2028\\n"')).toBe(2 + 6 + 6 + 2); // u0008 and u2028 escapes, then backslash-n
+    expect(deliveredBytes('"é"')).toBe(4);
+    expect(deliveredBytes('1e21')).toBe('1e+21'.length);
+  });
+
+  it('a payload of 20,000 "<" is refused as size, by the SDK and by the mock', async () => {
+    const { publishHostEvent } = await load();
+    expect(() => publishHostEvent('my-plugin/x', '<'.repeat(20_000))).toThrow(RangeError);
+    const { hostEventsMock } = await import('../mock/hostEvents');
+    expect(hostEventsMock.publishHostEvent('my-plugin/x', JSON.stringify('<'.repeat(20_000)))).toBe('refused:size');
+    // 10,900 x 6 + 2 = 65,402 bytes delivered: under the cap.
+    expect(hostEventsMock.publishHostEvent('my-plugin/x', JSON.stringify('<'.repeat(10_900)))).toBe('true');
+  });
+
+  it('the byte budget counts delivered bytes: 16 escape-heavy payloads fit in 1 MiB, the 17th does not', async () => {
+    await load();
+    const { hostEventsMock } = await import('../mock/hostEvents');
+    const under = JSON.stringify('>'.repeat(10_900));
+    for (let i = 0; i < 16; i++) expect(hostEventsMock.publishHostEvent('my-plugin/y', under)).toBe('true');
+    expect(hostEventsMock.publishHostEvent('my-plugin/y', under)).toBe('refused:bytes');
+  });
+});

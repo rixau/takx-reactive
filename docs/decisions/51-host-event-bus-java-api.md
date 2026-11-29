@@ -57,8 +57,9 @@ subscriptions (invalid topic, 257th) are logged as warnings for the first five p
   - Java publishes get the same second check.
   - Bound: the emit script at most doubles the canonical text, so the worst case is about 128 KiB of script per event
     and about 2 MiB/s per publishing panel per recipient. `30-…` is updated with these figures.
-  - The SDK's own `RangeError` still counts `JSON.stringify` bytes. A payload heavy in `<`/`>` that passes that check
-    gets `HostEventRefusedError('size')` from the runtime, which is visible and documented.
+  - Round 2: the SDK counts the same way. `deliveredBytes` in `hostEventRules.ts` gives the canonical script-safe
+    size, which both the `RangeError` check and the mock's `size`/`bytes` use. So a page that passes in the browser
+    passes in TAKX. Spec BHV-HE-03/06 now say which text is counted.
 - **`HostEvents.subscribe` racing `close()`.** If the subscription was closed before it was registered, `close()`
   became a no-op, and the registration stayed forever. The undo is now unguarded, as in the panel fix.
   - The leak check now also sweeps the registry when a plugin's last panel is destroyed. It removes and logs any of
