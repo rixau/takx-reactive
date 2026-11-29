@@ -92,7 +92,7 @@ class BatcherTest
     @Test
     void timingsHaveADeadlineAtOrAfterTheDebounce()
     {
-        for (BatchTiming t : BatchTiming.values()) assertTrue(t.deadlineMs >= t.debounceMs, t.name());
+        for (BatchTiming t : BatchTiming.values()) assertTrue(t.deadlineMs >= t.debounceMs, t.toString());
         assertEquals(100, BatchTiming.MAP_ITEMS.debounceMs);
         assertEquals(300, BatchTiming.MAP_ITEMS.deadlineMs);
     }

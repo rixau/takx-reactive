@@ -21,6 +21,8 @@ dependencies {
     testImplementation project(':runtime')
     testImplementation rootProject.takxJars
     testImplementation 'org.slf4j:slf4j-api:2.0.17'
+    // TAKX indexes plugin jars with this Jandex; JandexIndexTest runs it over the bridge's classes (#44).
+    testImplementation 'org.jboss:jandex:2.4.3.Final'
     testRuntimeOnly 'org.slf4j:slf4j-simple:2.0.17'
 }
 
