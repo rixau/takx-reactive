@@ -107,6 +107,11 @@ preference classes were read with `javap` and decompiled (`APreferenceManager`, 
   long" and "text the store can't hold", `removePreference` "key the store can't hold".
 - **New public API:** `PreferencesStore` (`path`, `node`, and the constants `ROOT`, `STORE`, `RESERVED`), so plugin
   code finds its store.
+- **Events are asynchronous** (java.util.prefs' event thread, then the JavaFX queue), as in atak-reactive. A page
+  can get an earlier write's event after a later read. The first TAKX run showed it: the Test page's checks run back
+  to back without yielding to the JavaFX queue, so `preference-changed-event` and `preference-hostile-event` saw the
+  event of the previous check's write to the same key. `collect` in `testPage.ts` now waits for each key's latest
+  event to carry the expected value.
 - **For #48:** the `bridge` node beside the store is free for the owned-uid list (BHV-TX-11).
 - **Reversible.** Moving the store means migrating saved values. The user preferences file holds a page's values in
   plain text, so a page shouldn't store secrets there (neither did atak-reactive's SharedPreferences).
