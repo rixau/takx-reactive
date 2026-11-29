@@ -147,14 +147,17 @@ coordinate conversion and distance moved to the SDK (`28-coordinates-in-typescri
 
 ## Map groups
 
-All four depend on #47 mapping them onto TAKX Explorer groups; otherwise they are deferred
-(`25-sdk-port-scope.md`'s fallback) and these clauses move to "Not in 0.1.0".
+#47 maps them onto TAKX's Explorer only partially (the owner's choice over deferring them,
+`docs/decisions/47-map-groups-spike.md`): TAKX user groups are flat and have no visibility. Each clause's **TAKX**
+line records the difference. `MapItemData.group` is unrelated: it is the item's CoT type (#46).
 
 ### BHV-GE-33 — getMapGroups tree
 - **Rule:** One MapGroupData per root group, in a stable order, recursive: `{name, childGroups, itemCount}`.
   `itemCount` counts items directly in the group, not in subgroups. `'[]'` on error.
-- **TAKX:** the `itemCount` meaning answers atak-reactive's open question. `TakxTruth.mapGroups` reads the same order
-  from TAKX's own API (`32-test-page-port.md`).
+- **TAKX:** the roots are the Explorer's top-level groups (`Markers`, `Shapes`, `Groups`, `Apps`, ...), user groups
+  sit under `Groups`. Every level is sorted by name ignoring case, then name, then TAKX key (TAKX's own order changes
+  between runs). `itemCount` counts map items directly in the group, which answers atak-reactive's open question.
+  `TakxTruth.mapGroups` reads the root names from TAKX's Explorer API (`32-test-page-port.md`).
 - **Verify:** `spec/fixtures/types/MapGroupData.json`.
 - **Refs:** JM-getMapGroups
 
@@ -167,22 +170,33 @@ All four depend on #47 mapping them onto TAKX Explorer groups; otherwise they ar
 - **Refs:** JM-getMapGroups, EV-mapItemsChanged
 
 ### BHV-GE-35 — createMapGroup
-- **Rule:** `'false'` when `name` is empty, this plugin already owns a group with that name, or a non-empty `parentName` matches
-  no group. `''` is the root. Otherwise the group is created (visible in TAKX's Explorer) and `'true'` returned.
-- **TAKX:** TAKX Explorer manual groups (#47).
+- **Rule:** `'false'` when `name` is empty or over 8192 characters, this plugin already owns (or is creating) a
+  group with that name, or `parentName` is not empty. Otherwise a group is created (visible in TAKX's Explorer) and `'true'` returned.
+- **TAKX:** a TAKX user group (`createManualGroup`), which TAKX always lists under `Groups`. TAKX user groups are
+  flat, so any parent is refused (atak-reactive nested under an existing parent); nothing is ever nested, since
+  TAKX's model can't do it consistently. Groups of the same name made by others don't count. The group isn't saved
+  with TAKX's Explorer state, so it lives as long as the panel that made it (BHV-GE-38).
 - **Verify:** `createMapGroup('Ops','')` → `'true'`; again → `'false'`.
 - **Refs:** JM-createMapGroup
 
 ### BHV-GE-36 — removeMapGroup only removes this plugin's groups
 - **Rule:** `'false'` for any group this plugin doesn't own (BHV-TX-11); otherwise the group is removed and `'true'` returned.
-- **TAKX:** as atak-reactive.
+- **TAKX:** ownership is the plugin id's record of created group keys (BHV-TX-11), so another panel of the plugin
+  can remove the group; a group deleted in TAKX meanwhile is not removed again. Names are matched against TAKX's
+  current names: after the user renames the plugin's `Ops` to `Mine`, `Mine` is the plugin's group and `Ops`
+  names nothing of the plugin's (it can be created again).
 - **Verify:** `removeMapGroup(<TAKX group>)` → `'false'`.
 - **Refs:** JM-removeMapGroup
 
 ### BHV-GE-37 — setGroupVisible works on any group
 - **Rule:** `visible` is a string; case-insensitive `'true'` shows, anything else hides. This plugin's groups are
   matched first, then any group by name. `'false'` when none matches.
-- **TAKX:** as atak-reactive.
+- **TAKX:** TAKX groups have no visibility, so the change shows or hides the map items in the group and its
+  subgroups that **this plugin owns** (BHV-TX-11), as they are when the EDT task runs. Other plugins' and the user's
+  items never change, and an item added to the group later keeps its own visibility. "By name" is the first match
+  in `getMapGroups`' order. Nothing restores visibility: `destroy()` doesn't (as atak-reactive), so the plugin's
+  items that outlive the panel (archived shapes, items from its other panels) stay hidden until a page or the user
+  in TAKX's Explorer shows them. Whether a hidden archived shape stays hidden across a TAKX restart is unverified.
 - **Verify:** `setGroupVisible('Ops','false')` → `'true'`, the group hides.
 - **Refs:** JM-setGroupVisible
 

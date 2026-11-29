@@ -18,20 +18,21 @@
       }
     },
     {
-      "name": "under a parent",
+      "name": "under a parent: refused (TAKX user groups are flat)",
       "args": [
         "Team A",
         "Ops"
       ],
-      "returns": "true",
+      "returns": "false",
       "sdk": {
         "call": "createMapGroup",
         "args": [
           "Team A",
           "Ops"
         ],
-        "result": true
-      }
+        "result": false
+      },
+      "given": "Ops exists"
     },
     {
       "name": "already created by this bridge",
@@ -64,6 +65,15 @@
         ""
       ],
       "returns": "false"
+    },
+    {
+      "name": "same name as a group this plugin doesn't own",
+      "given": "TAKX has a group Ops another plugin or the user made",
+      "args": [
+        "Ops",
+        ""
+      ],
+      "returns": "true"
     }
   ]
 }

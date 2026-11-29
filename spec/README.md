@@ -27,7 +27,7 @@ then the domain your ticket implements.
 | `location.yaml` | `LocationBridge` | 3 | `selfLocationChanged` | #45 |
 | `markers.yaml` | `MarkersBridge` | 4 | | #46 |
 | `mapitems.yaml` | `MapItemsBridge` | 9 | `mapItemsChanged`, `itemSelected`, `mapClick`, `mapLongPress` | #46 |
-| `mapgroups.yaml` | `MapGroupsBridge` | 4 | | #47 (or deferred) |
+| `mapgroups.yaml` | `MapGroupsBridge` | 4 | | #47 (partial mapping, `47-map-groups-spike.md`) |
 | `preferences.yaml` | `PreferencesBridge` | 3 | `preferenceChanged` | #50 |
 | `shapes.yaml` | `ShapesBridge` | 7 | | #48 |
 | `cot.yaml` | `CotBridge` | 4 | `cotReceived` | #49 |
@@ -53,8 +53,7 @@ is the `bridge.ts` interface its methods belong to.
 
 **What "TAKX API" means:** the class and method from `javap` on `/opt/TAKX/load/platform-5.8.0.jar` the
 implementation is expected to use. Where none is known it says **OPEN** and names the ticket that decides
-(`mapClick`/`mapLongPress`), and where the decision files name a fallback it is in `fallback:` (map groups →
-deferred, `sendCotToContacts` → an error string).
+(`mapClick`/`mapLongPress`), and where the decision files name a fallback it is in `fallback:` (`sendCotToContacts` → an error string).
 
 ## Golden fixtures
 
@@ -140,7 +139,7 @@ atak-reactive's spec listed what a port must decide rather than copy. The decisi
 
 Each is named in its clause: `panTo`'s zoom unit (#45); `mapClick`/`mapLongPress`'s TAKX source and gesture (try
 the globe's select listener first, BHV-HO-42), icons (`asset://` and `iconColor`, BHV-MI-09), the default marker group,
-which TAKX objects count as map items (#46); whether map groups map onto Explorer groups (#47);
+which TAKX objects count as map items (#46); whether map groups map onto Explorer groups (#47: partially, `47-map-groups-spike.md`);
 ellipse axes and angle, `archive` in TAKX, and whether item meta (the owner tag) persists with an archived shape (#48); the CoT source and the loopback question (#49); where plugin
 preferences live (#50); `closeDropdown` on a popped-out panel (#52); batch timings (#44). A ticket that answers one
 updates the clause in this spec.

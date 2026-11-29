@@ -16,7 +16,8 @@
           false
         ],
         "result": true
-      }
+      },
+      "given": "Ops holds one of this plugin's markers and one of another plugin's: only this plugin's is hidden"
     },
     {
       "name": "show",
@@ -49,6 +50,23 @@
         ],
         "result": false
       }
+    },
+    {
+      "name": "visible is case-insensitive",
+      "given": "Ops exists",
+      "args": [
+        "Ops",
+        "TRUE"
+      ],
+      "returns": "true"
+    },
+    {
+      "name": "empty name",
+      "args": [
+        "",
+        "true"
+      ],
+      "returns": "false"
     }
   ]
 }

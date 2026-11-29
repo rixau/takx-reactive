@@ -838,6 +838,30 @@
       "category": "behaviour",
       "reason": "cotReceived carries CoT TAKX receives from the network only: the plugin's own internal sends never appear (TAKX doesn't loop them back). Events without a valid point are dropped, alt is null when unknown, and batches are coalesced per uid with a deadline (BHV-CO-03/05).",
       "decision": "docs/decisions/49-cot-send-receive.md"
+    },
+    {
+      "export": "getMapGroups",
+      "category": "behaviour",
+      "reason": "The tree is TAKX's Explorer: its top-level groups (Markers, Shapes, Groups, ...) with user groups under Groups, every level sorted by name; itemCount counts map items directly in a group. MapItemData.group is unrelated (the item's CoT type).",
+      "decision": "docs/decisions/47-map-groups-spike.md"
+    },
+    {
+      "export": "createMapGroup",
+      "category": "behaviour",
+      "reason": "Makes a TAKX user group, listed under the Explorer's Groups, not at the root. TAKX user groups are flat: a non-empty parentName returns false.",
+      "decision": "docs/decisions/47-map-groups-spike.md"
+    },
+    {
+      "export": "removeMapGroup",
+      "category": "behaviour",
+      "reason": "Removes only groups this plugin created, tracked by plugin id in its reserved preference node, so it works from any of the plugin's panels. Groups aren't saved with TAKX's Explorer: they live as long as the panel that made them.",
+      "decision": "docs/decisions/47-map-groups-spike.md"
+    },
+    {
+      "export": "setGroupVisible",
+      "category": "behaviour",
+      "reason": "TAKX groups have no visibility: shows or hides only this plugin's own map items in the group and its subgroups, as they are now; other plugins' and the user's items, and items added later, are unchanged.",
+      "decision": "docs/decisions/47-map-groups-spike.md"
     }
   ]
 }

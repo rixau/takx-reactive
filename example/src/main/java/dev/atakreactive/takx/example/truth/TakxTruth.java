@@ -11,6 +11,10 @@ import gov.tak.api.maps.coords.GeoPoint;
 import gov.tak.api.maps.coords.GeoPointMetaData;
 import gov.takx.api.configuration.IProgramEnvironment;
 import gov.takx.api.coordinatesystem.CoordinateSystem;
+import gov.takx.api.explorer.IExplorable;
+import gov.takx.api.explorer.IExplorerDelegate;
+import gov.takx.api.explorer.IExplorerManagerDelegate;
+import gov.takx.api.explorer.IMapObjectExplorable;
 import gov.takx.api.globe.IGlobeDelegate;
 import gov.takx.api.globe.IGlobeManager;
 import gov.takx.api.coordinatesystem.ILocation;
@@ -25,6 +29,9 @@ import gov.takx.api.mapobject.IShapePolygonMapObject;
 import gov.takx.api.mapobject.IShapeRectangleMapObject;
 import gov.takx.api.mapobject.MapObjectSpec;
 import gov.takx.api.shapes.IIrregularShape;
+import gov.takx.api.plugin.IPluginDefinition;
+import gov.takx.api.plugin.IRaptorPlugin;
+import gov.takx.api.pointdropper.PointDropperConfiguration;
 import gov.takx.api.preferences.IPreferenceMonitor;
 import gov.takx.api.preferences.IUserPreferenceManager;
 import gov.takx.platform.preferences.UserPreferenceEntry;
@@ -32,6 +39,9 @@ import gov.takx.platform.preferences.UserPreferenceEntry;
 import javax.swing.UIManager;
 import java.awt.Color;
 import java.awt.Font;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -59,7 +69,9 @@ import java.util.function.Consumer;
  * the marker, the provider's fix); {@code mapCenter} = {@code {"lat":..,"lng":..}} from the primary globe's camera;
  * {@link #moveSelf} moves the self position for the {@code selfLocationChanged} check; {@link #metresPerPixel} is
  * TAKX's map scale for the {@code pan-to-zoom} check;</li>
- * <li>map groups: {@code mapGroups} = root group names, '|'-joined, in the bridge's order;</li>
+ * <li>map groups (#47, docs/decisions/47-map-groups-spike.md): {@code mapGroups} = the names of the top-level groups
+ * of TAKX's default Explorer (its root's child groups), '|'-joined, sorted as the contract says (name ignoring case,
+ * then name, then TAKX key), read through {@code IExplorerManagerDelegate};</li>
  * <li>coordinate format (#45): {@link #prepare} sets TAKX's coordinate display format to MGRS, not {@code dd} (the
  * SDK's fallback); {@code coordinateFormat} = TAKX's preference read back through its coordinate system monitor.</li>
  * <li>theme (#52): {@code theme} = {@code {"dark":..,"tokens":{"--takx-…":"…"}}}, read from Swing's {@code UIManager}
@@ -85,11 +97,13 @@ public final class TakxTruth
     private final IGlobeManager globes;
     private final ILocationProviderManager locations;
     private final IUserPreferenceManager preferences;
+    private final IExplorerManagerDelegate explorers;
 
     /** Each TAKX service may be null if TAKX didn't provide it; the matching key is then missing or {@code null}. */
     public TakxTruth(IProgramEnvironment env, IMapObjectManager mapObjects, IGlobeManager globes,
-            ILocationProviderManager locations, IUserPreferenceManager preferences)
+            ILocationProviderManager locations, IUserPreferenceManager preferences, IExplorerManagerDelegate explorers)
     {
+        this.explorers = explorers;
         this.env = env;
         this.mapObjects = mapObjects;
         this.globes = globes;
@@ -186,7 +200,90 @@ public final class TakxTruth
         }
         if (preferences != null) out.put("coordinateFormat", coordinateFormat());
         out.put("theme", themeOnEdt());
+        if (explorers != null) out.put("mapGroups", mapGroups());
         return out;
+    }
+
+    /**
+     * Puts a friendly marker ({@code a-f-G}, so in TAKX's {@code Markers/CoT 2525/Friendly}) on the map through TAKX's
+     * own API, owned by no plugin: the item {@code setGroupVisible} must never change (#47 review round 1). EDT.
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public boolean addForeignMarker(String uid, double lat, double lng)
+    {
+        if (mapObjects == null) return false;
+        final PointDropperConfiguration cfg = PointDropperConfiguration.builder("a-f-G").build();
+        final IPluginDefinition<? extends IRaptorPlugin> def = (IPluginDefinition) cfg.pluginDefinition();
+        return mapObjects.getOrCreateMapObject(MapObjectSpec.builder(def).uid(uid).geoPoint(new GeoPoint(lat, lng))
+                .cotType("a-f-G").name("Foreign " + uid).build()) != null;
+    }
+
+    /**
+     * Whether TAKX shows the map object {@code uid} ({@code IMapObject.isVisible}), or null if there is none. Found
+     * through the Explorer: {@code IMapObjectManager.getMapObject} isn't keyed by uid (it returned null in TAKX). EDT.
+     */
+    public Boolean isVisible(String uid)
+    {
+        final IMapObject o = byUid(uid);
+        return o == null ? null : o.isVisible();
+    }
+
+    private IMapObject byUid(String uid)
+    {
+        final IExplorerDelegate x = explorers == null ? null : explorers.getDefaultExplorerDelegate();
+        if (x == null) return null;
+        for (IExplorable e : x.getExplorables())
+        {
+            if (e instanceof IMapObjectExplorable m && m.getMapObject() != null && uid.equals(m.getMapObject().getUid()))
+            {
+                return m.getMapObject();
+            }
+        }
+        return null;
+    }
+
+    /** The Explorer group a map object sits in directly (TAKX's tree, not its CoT-type group), or null. EDT. */
+    public String explorerGroupOf(String uid)
+    {
+        if (explorers == null) return null;
+        final IExplorerDelegate x = explorers.getDefaultExplorerDelegate();
+        if (x == null) return null;
+        for (IExplorable e : x.getExplorables())
+        {
+            if (e instanceof IMapObjectExplorable m && m.getMapObject() != null && uid.equals(m.getMapObject().getUid()))
+            {
+                final IExplorable p = x.getParent(e);
+                return p == null ? null : p.getDisplayName();
+            }
+        }
+        return null;
+    }
+
+    /** Deletes the map object {@code uid} through TAKX, if there is one. EDT. */
+    public void deleteMapObject(String uid)
+    {
+        final IMapObject o = mapObjects == null ? null : byUid(uid);
+        if (o != null) mapObjects.deleteMapObject(o);
+    }
+
+    /** The Explorer's top-level group names in the contract's order, '|'-joined ('' without an explorer). */
+    private String mapGroups()
+    {
+        final IExplorerDelegate x = explorers.getDefaultExplorerDelegate();
+        if (x == null) return "";
+        // TAKX doesn't list its root: walk up from any explorable.
+        final Iterator<IExplorable> any = x.getExplorables().iterator();
+        if (!any.hasNext()) return "";
+        IExplorable root = any.next();
+        for (int i = 0; i < 32 && x.getParent(root) != null; i++) root = x.getParent(root);
+        final List<IExplorable> groups = new ArrayList<>();
+        for (IExplorable c : x.getChildren(root)) if (c.isGroup()) groups.add(c);
+        groups.sort(Comparator.comparing(IExplorable::getDisplayName, String.CASE_INSENSITIVE_ORDER)
+                .thenComparing(IExplorable::getDisplayName)
+                .thenComparing(IExplorable::getUniqueKey));
+        final List<String> names = new ArrayList<>();
+        for (IExplorable g : groups) names.add(g.getDisplayName());
+        return String.join("|", names);
     }
 
     private GeoPoint selfPoint()
