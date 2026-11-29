@@ -172,8 +172,11 @@ says how it differs from atak-reactive and why (a decision file, or "as atak-rea
   and long in decimal; float and double as Java's `Float.toString`/`Double.toString` (`1.5`, `1.0`, `1.0E10`);
   a string set as a JSON array string (encoder-built); absent → `null`. Reads use the stored type, never a String
   getter on a non-string value.
-- **TAKX:** as atak-reactive; TAKX's `IPreferenceManager` typed getters (#50). The test page's typed checks write
-  `test.reactive.typed.{bool,int,long,float,set}` through TAKX's API (`32-test-page-port.md` item 5).
+- **TAKX:** as atak-reactive. TAKX stores every preference as text (`put(key, true)` → `"true"`, `put(key, 42)` →
+  `"42"`, `put(key, 1.5f)` → `"1.5"`), which is already this encoding; its only string-set form is a child node of
+  values (`PreferencesNode.putAsValues`), read as the JSON array (#50, `50-plugin-preference-store.md`). The test
+  page's typed checks write `test.reactive.typed.{bool,int,long,float,set}` through TAKX's API
+  (`32-test-page-port.md` item 5).
 - **Verify:** `spec/fixtures/methods/getPreference.json` typed cases.
 - **Refs:** JM-getPreference, EV-preferenceChanged
 
@@ -183,7 +186,10 @@ says how it differs from atak-reactive and why (a decision file, or "as atak-rea
   `'true'`, also for a missing key. `'false'` only when the store is unavailable. A read after a write sees it
   (BHV-TX-04).
 - **TAKX:** writes are queued (`'true'` = accepted). Same drift as atak-reactive: a stored string `"null"` reads as
-  `null` through `getPreference` but arrives as `"null"` in `preferenceChanged`.
+  `null` through `getPreference` but arrives as `"null"` in `preferenceChanged`. `setPreference` also returns
+  `'false'` for text TAKX can't store or save: a key over 80 characters, a value over 8192, or a character outside
+  XML 1.0 (TAKX saves preferences as XML; such a character would break the save, or the next load). `removePreference`
+  of such a key is `'true'` (it can't be there). The store persists: it is saved with TAKX's user preferences (#50).
 - **Verify:** `setPreference('k','v')` then `getPreference('k')` in one task returns `'v'`.
 - **Refs:** JM-getPreference, JM-setPreference, JM-removePreference
 
@@ -192,7 +198,9 @@ says how it differs from atak-reactive and why (a decision file, or "as atak-rea
   `{key, value}` with `value` encoded per BHV-HO-37, `null` on removal. A change notification without a key is
   ignored. One listener per bridge, removed on `destroy()`. Not subscription-gated; dropped while paused. Writing the
   same value again need not produce an event, and pages must not rely on either.
-- **TAKX:** atak-reactive reported every key of ATAK's shared store; TAKX reports the plugin's own store (#50).
+- **TAKX:** atak-reactive reported every key of ATAK's shared store; TAKX reports the plugin's own store (#50). A
+  string set is sent whole, as `getPreference` reads it; a set written into a new node is noticed within about
+  0.5 s (TAKX's preferences don't announce new nodes).
 - **Verify:** Change the plugin's key from Java: the page gets the key and value.
 - **Refs:** EV-preferenceChanged
 

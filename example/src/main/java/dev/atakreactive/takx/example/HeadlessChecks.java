@@ -410,6 +410,8 @@ final class HeadlessChecks
     {
         check("test-page-stub-bridge", () -> {
             final StubFeatureBridge sb = new StubFeatureBridge(plugin.programEnvironment());
+            // Its typed-preference writer writes the main plugin's store, which the stub panel (its own owner, so its
+            // own store) doesn't listen to: the typed checks see no event against the stub.
             final ExampleChecksBridge sc = new ExampleChecksBridge();
             final ReactivePanel other = onEdt(() -> ReactivePanel.builder(ExamplePlugin.OWNER + "-stub-bridge",
                     ExamplePlugin.class).bridge(sb).addBridge(ExampleChecksBridge.NAME, sc).build());
@@ -965,7 +967,22 @@ final class HeadlessChecks
                     () -> fileContaining(dir, value), 15_000);
             return RESTART_KEY + "=" + value + " on " + panel.pageUrl() + ", on disk in " + dir.relativize(file);
         });
+        check("preference-saved-for-takx-restart", () -> {
+            final ExampleBridge bridge = ExamplePlugin.currentBridge;
+            final String value = restartValue();
+            expect("true".equals(bridge.setPreference(PREF_RESTART_KEY, value)), "setPreference returned false");
+            expect(value.equals(bridge.getPreference(PREF_RESTART_KEY)), "the value didn't read back");
+            // The bridge saves TAKX's user preferences a second after a write; TAKX also saves them at exit.
+            final Path file = plugin.programEnvironment().getInstanceUserPreferencesFile().toPath();
+            waitFor("TAKX's user preferences file " + file + " to hold " + value,
+                    () -> Files.isRegularFile(file) && Files.readString(file, StandardCharsets.UTF_8).contains(value) ? true : null,
+                    10_000);
+            return PREF_RESTART_KEY + "=" + value + " saved in " + file;
+        });
     }
+
+    /** A preference the bridge writes in run 1 and reads after the TAKX restart (#50); not a Test page key. */
+    static final String PREF_RESTART_KEY = "takx-reactive.takx-restart";
 
     /** A regular file under {@code dir} holding {@code value} as UTF-16LE or UTF-8 (WebKit's SQLite store), or null. */
     private static Path fileContaining(Path dir, String value) throws IOException
@@ -1036,6 +1053,14 @@ final class HeadlessChecks
             expect(reply.contains("\"value\":\"" + value + "\""), "after the TAKX restart the page read " + reply
                     + ", expected " + value + " (origin " + panel.pageUrl() + ")");
             return RESTART_KEY + "=" + value + " still there on " + panel.pageUrl();
+        });
+        check("preference-survived-takx-restart", () -> {
+            final String value = restartValue();
+            final String read = bridge.getPreference(PREF_RESTART_KEY);
+            expect(value.equals(read), "after the TAKX restart getPreference read " + read + ", expected " + value);
+            expect("true".equals(bridge.removePreference(PREF_RESTART_KEY)), "removePreference returned false");
+            expect("null".equals(bridge.getPreference(PREF_RESTART_KEY)), "still there after removePreference");
+            return PREF_RESTART_KEY + "=" + value + " read back after the TAKX restart, then removed";
         });
     }
 

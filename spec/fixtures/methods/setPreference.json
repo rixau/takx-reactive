@@ -50,6 +50,38 @@
         ],
         "result": false
       }
+    },
+    {
+      "name": "key too long",
+      "args": [
+        "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+        "v"
+      ],
+      "returns": "false",
+      "sdk": {
+        "call": "setPreference",
+        "args": [
+          "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+          "v"
+        ],
+        "result": false
+      }
+    },
+    {
+      "name": "text the store can't hold",
+      "args": [
+        "k",
+        "a\u0001b"
+      ],
+      "returns": "false",
+      "sdk": {
+        "call": "setPreference",
+        "args": [
+          "k",
+          "a\u0001b"
+        ],
+        "result": false
+      }
     }
   ]
 }

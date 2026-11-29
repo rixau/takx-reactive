@@ -1,9 +1,11 @@
 domain: preferences
 interface: PreferencesBridge
 summary: >-
-  String preferences in a store owned by the plugin. #50 decides where the store lives (e.g. a node per plugin id)
-  and whether it persists; whatever it decides, one plugin can't read or clobber another's keys by accident. Keys
-  and values are arbitrary strings, including hostile ones. Typed values TAKX stores read back as strings (BHV-HO-37).
+  String preferences in a store owned by the plugin: the node takx-reactive/<plugin id>/preferences of TAKX's user
+  preferences, saved with them, so it persists across TAKX restarts (docs/decisions/50-plugin-preference-store.md).
+  One plugin can't read or clobber another's keys, or TAKX's, through the bridge. Keys and values are arbitrary
+  strings, including hostile ones, within what TAKX can store (key up to 80 characters, value up to 8192, XML 1.0
+  characters). Typed values TAKX stores read back as strings (BHV-HO-37).
 ticket: "#50"
 
 methods:
@@ -15,7 +17,7 @@ methods:
     returns: "The value encoded per BHV-HO-37 (string as is; boolean 'true'/'false'; int/long decimal; float/double Java toString; string set as a JSON array string), or 'null' when absent or on error."
     errors: "never throws; failure -> 'null'"
     threading: "EdtCall.read, queued behind earlier writes (read-your-writes)"
-    takx_api: "gov.takx.api.preferences.IPreferenceManager.getStringValue / getBooleanValue / getIntegerValue / getLongValue / getFloatValue / getDoubleValue / getValueAs (the stored type, never a String getter on a non-string)"
+    takx_api: "gov.takx.api.preferences.IUserPreferenceManager.node(entry takx-reactive/<plugin id>/preferences) -> java.util.prefs node: the key's text (TAKX stores every type as text), else a child node of values (PreferencesNode.putAsValues) as a string set. A key is never read as a path."
     sdk: [getPreference, usePreference]
     behaviors: [BHV-HO-02, BHV-HO-37, BHV-HO-38, BHV-HI-12, BHV-HI-13]
     fixture: methods/getPreference.json
@@ -27,11 +29,11 @@ methods:
     params:
       - { name: key, wire: string }
       - { name: value, wire: string, notes: "stored as a string" }
-    returns: "'true' when accepted (queued); 'false' when the store is unavailable."
-    side_effects: [ "preferenceChanged after it applies, if the value changed" ]
+    returns: "'true' when accepted (queued); 'false' when the store is unavailable, or the key or value can't be stored (key over 80 characters, value over 8192, a character outside XML 1.0: control characters other than tab/newline/return, unpaired surrogates, U+FFFE/U+FFFF)."
+    side_effects: [ "preferenceChanged after it applies", "TAKX's user preferences saved about 1 s after the last write" ]
     errors: "never throws"
-    threading: "queued to the EDT"
-    takx_api: "gov.takx.api.preferences.IPreferenceManager.put(IPreferenceEntry, String)"
+    threading: "validated on the JavaFX thread, queued to the EDT"
+    takx_api: "java.util.prefs.Preferences.put on the plugin's node (IUserPreferenceManager.node); IUserPreferenceManager.savePreferences"
     sdk: [setPreference, usePreference]
     behaviors: [BHV-HO-38, BHV-HO-39]
     fixture: methods/setPreference.json
@@ -42,11 +44,11 @@ methods:
     kind: write
     params:
       - { name: key, wire: string }
-    returns: "'true' when accepted, also for a missing key; 'false' when the store is unavailable."
-    side_effects: [ "preferenceChanged with value null, if the key existed" ]
+    returns: "'true' when accepted, also for a missing key or one the store can't hold; 'false' when the store is unavailable."
+    side_effects: [ "preferenceChanged with value null, if the key existed", "a string set of that name is removed too" ]
     errors: "never throws"
     threading: "queued to the EDT"
-    takx_api: "gov.takx.api.preferences.IPreferenceManager (remove the entry from the plugin's node)"
+    takx_api: "java.util.prefs.Preferences.remove / removeNode on the plugin's node (IUserPreferenceManager.node)"
     sdk: [removePreference]
     behaviors: [BHV-HO-38, BHV-HO-39]
     fixture: methods/removePreference.json
@@ -59,7 +61,7 @@ events:
     trigger: "a key in this plugin's preference store changes, whoever changed it (the page, the plugin's Java code, TAKX)"
     gating: "none by subscription"
     delivery: "one per change, encoder-built (BHV-TX-03); value encoded per BHV-HO-37, null on removal; a change with a null key is ignored; dropped while paused, usePreference re-reads on dropDownVisible true"
-    takx_api: "gov.takx.api.preferences.IPreferenceManager.addPreferenceEntryChangeListener(IPreferenceEntryChangeListener)"
+    takx_api: "java.util.prefs PreferenceChangeListener/NodeChangeListener on the plugin's node and its string-set nodes, plus a 500 ms scan for new set nodes (TAKX's preferences don't announce new nodes). Not IPreferenceEntryChangeListener: it only hears IPreferenceManager.put of TAKX's own entries."
     sdk: [usePreference]
     behaviors: [BHV-HO-05, BHV-HO-39, BHV-HI-12, BHV-HI-14, BHV-TX-03]
     fixture: events/preferenceChanged.json

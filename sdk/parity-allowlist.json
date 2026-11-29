@@ -540,6 +540,24 @@
       "decision": "docs/decisions/26-core-mapitems-port.md"
     },
     {
+      "export": "getPreference",
+      "category": "behaviour",
+      "reason": "Reads the plugin's own store (TAKX user preferences node takx-reactive/<plugin id>/preferences), not a store shared with TAKX and other plugins; a string set is a TAKX node of values, read as a JSON array. preferenceChanged comes for that store only, from any writer (BHV-HO-39).",
+      "decision": "docs/decisions/50-plugin-preference-store.md"
+    },
+    {
+      "export": "setPreference",
+      "category": "behaviour",
+      "reason": "true means accepted (queued), not applied; false also for a key over 80 characters, a value over 8192, or a character TAKX's XML preference file can't hold (control characters, unpaired surrogates, U+FFFE/U+FFFF). The store is saved with TAKX's user preferences.",
+      "decision": "docs/decisions/50-plugin-preference-store.md"
+    },
+    {
+      "export": "removePreference",
+      "category": "behaviour",
+      "reason": "true means accepted (queued), not applied, also for a key the store can't hold; removes a string set of that name too.",
+      "decision": "docs/decisions/50-plugin-preference-store.md"
+    },
+    {
       "export": "useSelfLocation",
       "category": "behaviour",
       "reason": "Re-reads on takxready and dropDownVisible true.",

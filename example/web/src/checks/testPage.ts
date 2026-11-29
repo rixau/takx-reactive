@@ -161,13 +161,19 @@ function findGroup(groups: MapGroupData[], name: string): MapGroupData | null {
   return null;
 }
 
-/** Waits until every key has had a preferenceChanged event after `trigger`, or the deadline. */
-function collect(keys: string[], trigger: () => void, ms = 5000): Promise<Map<string, string | null>> {
+/**
+ * Waits until every key's latest preferenceChanged event after `trigger` carries `want[key]`, or the deadline, and
+ * returns each key's latest value. Events are asynchronous: an earlier write's event can still be on its way when
+ * the next check starts (the checks don't yield to the JavaFX queue between them), so the first event for a key
+ * isn't necessarily this write's (#50).
+ */
+function collect(keys: string[], trigger: () => void, want: Record<string, string | null>,
+  ms = 5000): Promise<Map<string, string | null>> {
   return new Promise((resolve, reject) => {
     const seen = new Map<string, string | null>();
     const handler = (e: { key: string; value: string | null }) => {
       if (keys.includes(e.key)) seen.set(e.key, e.value);
-      if (seen.size === keys.length) finish();
+      if (keys.every((k) => seen.has(k) && seen.get(k) === want[k])) finish();
     };
     const timer = setTimeout(finish, ms);
     function finish() {
@@ -843,7 +849,7 @@ check('preference-changed-event', async () => {
   need('getPreference', 'setPreference', 'removePreference');
   mockCant('preferenceChanged events');
   const v = `v-${nonce()}`;
-  const got = await collect([PREF_KEY], () => setPreference(PREF_KEY, v));
+  const got = await collect([PREF_KEY], () => setPreference(PREF_KEY, v), { [PREF_KEY]: v });
   removePreference(PREF_KEY);
   expect(got.get(PREF_KEY) === v, `preferenceChanged: ${got.has(PREF_KEY) ? JSON.stringify(got.get(PREF_KEY)) : 'no event'}`);
   return `preferenceChanged ${PREF_KEY} = ${v}`;
@@ -873,7 +879,7 @@ check('preference-hostile-event', async () => {
   mockCant('preferenceChanged events');
   removePreference(HOSTILE_KEY);
   await waitFor('the hostile key to clear', () => getPreference(HOSTILE_KEY) === null, WAIT_MS);
-  const got = await collect([HOSTILE_KEY], () => setPreference(HOSTILE_KEY, HOSTILE_VALUE));
+  const got = await collect([HOSTILE_KEY], () => setPreference(HOSTILE_KEY, HOSTILE_VALUE), { [HOSTILE_KEY]: HOSTILE_VALUE });
   expect(got.get(HOSTILE_KEY) === HOSTILE_VALUE, `preferenceChanged: ${got.has(HOSTILE_KEY) ? JSON.stringify(got.get(HOSTILE_KEY)) : 'no event'}`);
   return 'preferenceChanged delivered the hostile string intact';
 });
@@ -883,7 +889,7 @@ check('preference-crafted-no-injection', async () => {
   mockCant('preferenceChanged events');
   const w = window as unknown as { __prefInjected?: number };
   delete w.__prefInjected;
-  const got = await collect([INJECTION_KEY], () => setPreference(INJECTION_KEY, INJECTION_VALUE));
+  const got = await collect([INJECTION_KEY], () => setPreference(INJECTION_KEY, INJECTION_VALUE), { [INJECTION_KEY]: INJECTION_VALUE });
   const v = got.get(INJECTION_KEY);
   // "Not injected" alone also holds when no event arrived, which proves nothing: the value must have arrived too.
   expect(v === INJECTION_VALUE && w.__prefInjected === undefined,
@@ -896,7 +902,7 @@ check('preference-typed-write', async () => {
   mockCant('natively typed preferences');
   const w = typedWriter();
   if (!w) skip('example bridge has no writeTypedPreferences (Phase 3)');
-  const got = await collect(TYPED_KEYS, () => w('write'));
+  const got = await collect(TYPED_KEYS, () => w('write'), Object.fromEntries(TYPED_KEYS.map((k) => [k, TYPED[k.slice(TYPED_PREFIX.length)]!])));
   vals.typedEvents = JSON.stringify(Object.fromEntries(got));
   const missing = TYPED_KEYS.filter((k) => !got.has(k));
   expect(missing.length === 0, `no preferenceChanged within 5 s for ${missing.join(' ')}`);
@@ -917,7 +923,7 @@ for (const [suffix, want] of Object.entries(TYPED)) {
 
 check('preference-typed-null-on-remove', async (ctx) => {
   requires(ctx, 'preference-typed-write');
-  const got = await collect(TYPED_KEYS, () => typedWriter()!('clear'));
+  const got = await collect(TYPED_KEYS, () => typedWriter()!('clear'), Object.fromEntries(TYPED_KEYS.map((k) => [k, null])));
   const bad = TYPED_KEYS.filter((k) => !(got.has(k) && got.get(k) === null));
   expect(bad.length === 0, `no null event for ${bad.join(' ')}`);
   return 'preferenceChanged reported null for every typed key';

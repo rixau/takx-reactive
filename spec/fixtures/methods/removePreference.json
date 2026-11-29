@@ -29,6 +29,20 @@
         ],
         "result": true
       }
+    },
+    {
+      "name": "key the store can't hold",
+      "args": [
+        "a\u0000b"
+      ],
+      "returns": "true",
+      "sdk": {
+        "call": "removePreference",
+        "args": [
+          "a\u0000b"
+        ],
+        "result": true
+      }
     }
   ]
 }
