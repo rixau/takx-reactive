@@ -55,6 +55,15 @@
         ],
         "result": false
       }
+    },
+    {
+      "name": "any takx-reactive. key is reserved",
+      "args": [
+        "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+        "takx-reactive.future",
+        "x"
+      ],
+      "returns": "false"
     }
   ]
 }

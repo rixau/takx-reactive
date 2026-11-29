@@ -77,7 +77,8 @@ bus (`behavior/hostevents.md`).
 - **Rule:** `dispatch` is exactly `'external'` (network only), `'internal'` (processed locally as if received) or
   `'both'` (external, then internal). The result is exactly `'true'`, or an error string and nothing dispatched:
   `'invalid CoT event: <reason>'`, `'invalid stale: <value>'`, `'invalid dispatch target: <value>'`,
-  `'CoT sending not available'`, checked in that order.
+  `'uid not owned: <uid>'` (`internal`/`both` with the uid of an existing item that lacks this plugin's owner tag,
+  BHV-TX-11), `'CoT sending not available'`, checked in that order.
 - **TAKX:** error strings reworded for TAKX; atak-reactive's open question on a null dispatch is answered by
   BHV-TX-05 (invalid input, an error string).
 - **Verify:** `sendCot(valid,'bogus')` → `'invalid dispatch target: bogus'`.

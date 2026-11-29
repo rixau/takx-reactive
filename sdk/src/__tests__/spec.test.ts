@@ -272,6 +272,20 @@ describe('spec coverage of the 0.1.0 bridge', () => {
     expect(problems).toEqual([]);
   });
 
+  it('pins the ownership rules (BHV-TX-11): reserved meta keys refused by every setter, no takeover through sendCot', () => {
+    const fx = new Map(methodFixtures().map((f) => [f.method, f]));
+    for (const setter of ['setItemMeta', 'setItemMetaDouble', 'setItemMetaBool']) {
+      const refused = fx.get(setter)!.cases.filter((c) => String(c.args[1]).startsWith('takx-reactive.') && c.returns === 'false');
+      expect(refused.map((c) => c.args[1]), setter).toEqual(expect.arrayContaining(['takx-reactive.owner']));
+      expect(refused.some((c) => c.sdk), `${setter}: a reserved-key case decoded through the SDK`).toBe(true);
+      expect(fx.get(setter)!.cases.filter((c) => String(c.args[1]).startsWith('takx-reactive.') && c.returns !== 'false'), setter).toEqual([]);
+    }
+    const takeover = fx.get('sendCot')!.cases.filter((c) => String(c.returns).startsWith('uid not owned: '));
+    expect(takeover.length).toBeGreaterThanOrEqual(2);
+    const removeFx = fx.get('removeMarker')!.cases.find((c) => c.args[0] === 'rally-1' && c.returns === 'false');
+    expect(removeFx, 'removeMarker refuses the item a takeover send targeted').toBeDefined();
+  });
+
   it('encoding.json matches the BHV-TX-03 encoder and round-trips', () => {
     const enc = readJson<{ cases: { name: string; value: string; json: string }[] }>(path.join(specDir, 'fixtures/encoding.json'));
     expect(enc.cases.length).toBeGreaterThan(5);

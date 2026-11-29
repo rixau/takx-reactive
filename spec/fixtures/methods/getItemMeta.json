@@ -21,7 +21,7 @@
     },
     {
       "name": "double value",
-      "given": "setItemMetaDouble(uid,\"range\",1234.5) applied (with its takx-reactive.type.range marker, BHV-MI-17)",
+      "given": "setItemMetaDouble(uid,\"range\",1234.5) applied; the stored type (AttributeSet.getAttributeValueType) is Double",
       "args": [
         "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
         "range"
@@ -38,7 +38,7 @@
     },
     {
       "name": "boolean value",
-      "given": "setItemMetaBool(uid,\"flag\",true) applied (with its type marker)",
+      "given": "setItemMetaBool(uid,\"flag\",true) applied; the stored type is Boolean",
       "args": [
         "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
         "flag"
@@ -70,11 +70,37 @@
       }
     },
     {
-      "name": "typed by someone else, no marker",
-      "given": "TAKX stored double meta \"speedRef\" itself (no takx-reactive.type marker); getMetaString returns nothing",
+      "name": "double stored by TAKX itself",
+      "given": "TAKX (not the bridge) stored double meta \"speedRef\" = 42.5",
       "args": [
         "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
         "speedRef"
+      ],
+      "returns": "42.5",
+      "sdk": {
+        "call": "getItemMeta",
+        "args": [
+          "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+          "speedRef"
+        ],
+        "result": "42.5"
+      }
+    },
+    {
+      "name": "long stored by another plugin",
+      "given": "another plugin stored long meta \"count\" = 9000000000",
+      "args": [
+        "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+        "count"
+      ],
+      "returns": "9000000000"
+    },
+    {
+      "name": "a stored type with no string form",
+      "given": "\"nested\" holds a nested AttributeSet",
+      "args": [
+        "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+        "nested"
       ],
       "returns": "null"
     }

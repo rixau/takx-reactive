@@ -46,11 +46,11 @@ methods:
     signature: "removeMarker(uid: string): string"
     kind: write
     params:
-      - { name: uid, wire: string, notes: "a marker this plugin owns, or the uid of CoT it sent internally" }
-    returns: "'true' when the uid is a marker this plugin owns, or an item TAKX created from CoT this plugin sent internally this session, and the removal is queued; 'false' otherwise (another plugin's item, a TAKX user item, network CoT, a shape, an unknown uid)."
+      - { name: uid, wire: string, notes: "a point item carrying this plugin's owner tag" }
+    returns: "'true' when the uid is a point item carrying this plugin's owner tag (a marker it created, or an item TAKX created from CoT it sent internally with a new uid, BHV-TX-11) and the removal is queued; 'false' otherwise (another plugin's item, a TAKX user item, network CoT, a shape, an unknown uid)."
     side_effects: [ "the uid leaves the created-marker set; mapItemsChanged.removed while the stream runs" ]
     errors: "never throws"
-    threading: "ownership read by EdtCall.read (owner tag) or the plugin's sent-CoT set; removal queued to the EDT"
+    threading: "owner tag read by EdtCall.read; removal queued to the EDT"
     takx_api: "gov.takx.api.mapobject.IMapObjectManager.deleteMapObject(IMapObject)"
     sdk: [removeMarker]
     behaviors: [BHV-MI-03, BHV-MI-10, BHV-MI-34, BHV-TX-11]

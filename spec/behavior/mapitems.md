@@ -79,10 +79,10 @@ Clause ids and titles are atak-reactive's (`behavior/mapitems.md` at 3fb707b); e
 - **Refs:** JM-setMarkerIcon, TY-MarkerIconOptions
 
 ### BHV-MI-10 — removeMarker removes this plugin's markers and its own CoT
-- **Rule:** `removeMarker(uid)` removes, and returns `'true'` for, a marker this plugin owns (BHV-TX-11) or an item TAKX
-  created from CoT this plugin sent with `sendCot(…, 'internal' | 'both')` in this TAKX session. For anything else
-  (another plugin's item, a TAKX user item, network CoT, a shape, an unknown uid) it returns `'false'` and removes
-  nothing.
+- **Rule:** `removeMarker(uid)` removes, and returns `'true'` for, a point item carrying this plugin's owner tag
+  (BHV-TX-11): a marker it created, or an item TAKX created from CoT it sent internally with a new uid. For anything
+  else (another plugin's item, a TAKX user item, network CoT, a shape, an unknown uid) it returns `'false'` and removes
+  nothing. Ownership is the tag only, never "a uid this plugin once sent".
 - **TAKX:** **changed**: atak-reactive removed any map item by uid; it was the SDK's only generic delete. TAKX
   follows the ownership rule #27 set for `removeShape` (BHV-GE-13) and #46's ticket. The cost: 0.1.0 has no way for a
   page to delete another plugin's items, TAKX user items or network CoT (`docs/decisions/43-takx-spec.md`; #46 adds
@@ -134,7 +134,8 @@ Clause ids and titles are atak-reactive's (`behavior/mapitems.md` at 3fb707b); e
 
 ### BHV-MI-15 — Metadata setters report existence
 - **Rule:** `setItemMeta*` return `'true'` when an item with the uid exists (any kind) and the write is queued,
-  `'false'` otherwise. `setItemMetaDouble` with a non-finite value → `'false'`.
+  `'false'` otherwise. `setItemMetaDouble` with a non-finite value → `'false'`. All three return `'false'` for a
+  reserved key (BHV-TX-11) and write nothing.
 - **TAKX:** existence is a read hop (BHV-TX-04).
 - **Verify:** `setItemMeta('nope','k','v')` → `'false'`.
 - **Refs:** JM-setItemMeta, JM-setItemMetaDouble, JM-setItemMetaBool
@@ -147,18 +148,18 @@ Clause ids and titles are atak-reactive's (`behavior/mapitems.md` at 3fb707b); e
 - **Verify:** `setItemMeta(uid,'remarks','x')` → an update with `remarks: 'x'`; `setItemMeta(uid,'foo','y')` → an update without `foo`.
 - **Refs:** JM-setItemMeta, TY-MapItemData
 
-### BHV-MI-17 — getItemMeta reads what the bridge wrote, as a string
-- **Rule:** `getItemMeta(uid, key)` returns the value as a string, or `'null'` when the item or key is absent.
-  `gov.tak.api.maps.MapItem` can't report a key's stored type (only `hasMetaValue` and typed getters with
-  defaults), so the bridge records it: `setItemMetaDouble`/`setItemMetaBool` write the typed value **and** the string
-  meta `takx-reactive.type.<key>` = `double` / `boolean`; `setItemMeta` writes a string and clears that marker.
-  `getItemMeta` uses the marker to pick the getter: a double as Java `Double.toString`, a boolean `'true'`/`'false'`,
-  otherwise `getMetaString(key, null)`. A key that TAKX or another plugin stored as a non-string (no marker) reads
-  as whatever `getMetaString` returns, `'null'` if nothing.
-- **TAKX:** atak-reactive read string meta only (its open question). The marker keys are visible to `getItemMeta`.
-  #46 may choose another mechanism with a decision file; the fixtures' typed cases stay the contract.
-- **Verify:** `setItemMetaBool(uid,'k',true)` then `getItemMeta(uid,'k')` → `'true'`; a double written by TAKX itself
-  with no marker → `'null'` (documented difference).
+### BHV-MI-17 — getItemMeta reads any meta value by its stored type
+- **Rule:** `getItemMeta(uid, key)` returns the value as a string, or `'null'` when the item or key is absent. The
+  bridge asks TAKX for the key's stored type, `MapItem.getAttributeSet().getAttributeValueType(key)`
+  (`gov.tak.api.util.AttributeSet`, the store `MapItem`'s `getMeta*` defaults read), and uses the matching getter:
+  `String` as is; `Double`/`Float` as Java `Double.toString`/`Float.toString`; `Integer`/`Long` in decimal;
+  `Boolean` as `'true'`/`'false'`. Any other stored type (nested attribute sets, arrays, blobs) reads as `'null'`. It
+  never calls a getter of the wrong type, so it can't throw `ClassCastException`. This holds for keys written by TAKX
+  or another plugin as much as by this bridge.
+- **TAKX:** atak-reactive read string meta only (its open question). #46 confirms the concrete `IMapObject` classes
+  don't override `getAttributeSet()` in a way that hides meta written through `setMeta*`.
+- **Verify:** `setItemMetaBool(uid,'k',true)` then `getItemMeta(uid,'k')` → `'true'`; a double 42.5 TAKX stored itself
+  → `'42.5'`.
 - **Refs:** JM-getItemMeta
 
 ## The item stream (Java side)

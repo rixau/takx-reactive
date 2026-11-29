@@ -165,24 +165,34 @@ Every domain relies on them. Terms:
   (`ReactivePanel.builder(owner, …)`), never a panel or a bridge object. Every panel of a plugin sees and acts on the
   same items.
   - **Markers and shapes:** when the bridge creates one, it stamps the string meta `takx-reactive.owner` = plugin id
-    on the item (`gov.tak.api.maps.MapItem.setMetaString`). Every ownership check (`removeMarker`, `updateShape`,
-    `removeShape`) and every plugin list (`getPluginMarkers`, `getPluginShapes`) reads that tag, so a plugin
+    on the item (`gov.tak.api.maps.MapItem.setMetaString`). Ownership comes **only** from that tag, set by the
+    bridge at creation; nothing a page sends can set or change it. Every ownership check (`removeMarker`,
+    `updateShape`, `removeShape`) and every plugin list (`getPluginMarkers`, `getPluginShapes`) reads it, so a plugin
     reclaims its archived shapes after a plugin stop/start or a TAKX restart. #48 checks that TAKX persists item meta
     with an archived shape; if it doesn't, the plugin keeps the uids it owns in its own preference node (#50's
-    store) instead, with the same behaviour. The tag is visible to `getItemMeta`, and a page can't change it:
-    `setItemMeta*` on `takx-reactive.owner` returns `'false'`.
+    store) instead, with the same behaviour.
+  - **Reserved meta keys:** every key that starts with `takx-reactive.` (today only `takx-reactive.owner`). All three
+    metadata setters (`setItemMeta`, `setItemMetaDouble`, `setItemMetaBool`) return `'false'` for a reserved key and
+    write nothing, whatever the item. This is the one definition; every other clause and contract entry refers here.
+    `getItemMeta` may read them.
   - **Map groups:** owned by plugin id too; #47 records how (groups aren't map items), with the same restart rule.
-  - **CoT the plugin sent:** TAKX creates the item for an internally dispatched CoT itself, so it carries no tag.
-    The bridge records, per plugin and for the TAKX session, the uid of every accepted `sendCot` with dispatch
-    `internal` or `both`; `removeMarker` removes such an item (BHV-MI-10). That is how a plugin cleans up its own
-    test or simulated tracks (#49's Test page `cleanup`).
+  - **CoT the plugin sent:** `sendCot` with dispatch `internal` or `both` may only **create** a uid, or update an
+    item this plugin already owns. Before dispatching, the bridge reads (EDT hop) whether an item with that uid
+    exists; if it does and doesn't carry this plugin's owner tag, the send is refused with `'uid not owned: <uid>'`
+    and nothing is dispatched, not even externally (BHV-CO-08). For a new uid the bridge stamps the owner tag on the
+    item TAKX creates from the CoT, as soon as it appears (it keeps the uid pending until then, and drops it if the
+    item doesn't appear within the session). From then on the item is the plugin's like any marker, so `removeMarker`
+    removes it: that is how a plugin cleans up its own test or simulated tracks (#49's Test page `cleanup`). A send
+    can never make another plugin's or TAKX's item removable.
   - **Everything else** (another plugin's items, TAKX user items, network CoT) can be read and, where the contract
     says so, restyled (`updateMarker`, `setMarkerIcon`, `setItemMeta*`, `setGroupVisible`), but not removed. 0.1.0
     has no generic delete; atak-reactive's `removeMarker` was one (BHV-MI-10).
 - **Why:** atak-reactive tracked ownership per bridge instance, so anything that rebuilt the bridge orphaned the
   plugin's archived geometry, which its global-fallback delete then papered over. Ownership on the item survives
   every rebuild without a global delete.
-- **Verify:** Panel A adds a marker, panel B of the same plugin removes it: `'true'`. Add an archived shape, restart
+- **Verify:** Panel A adds a marker, panel B of the same plugin removes it: `'true'`. Plugin B's page sends internal
+  CoT with plugin A's marker uid: `'uid not owned: <uid>'`, and B's `removeMarker(uid)` then returns `'false'`.
+  `setItemMetaBool(<A's shape>, 'takx-reactive.owner', true)` → `'false'`, the tag unchanged. Add an archived shape, restart
   TAKX: `getPluginShapes()` lists it and `updateShape`/`removeShape` act on it. Another plugin's `removeShape` on it: `'false'`.
 - **Refs:** JM-addMarker, JM-removeMarker, JM-addShape, JM-updateShape, JM-removeShape, JM-getPluginMarkers, JM-getPluginShapes, JM-createMapGroup, JM-removeMapGroup, JM-sendCot; BHV-MI-10, BHV-MI-34, BHV-GE-11, BHV-GE-13, BHV-GE-14, BHV-GE-36.
 - **Decision:** `docs/decisions/43-takx-spec.md` §4.

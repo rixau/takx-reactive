@@ -37,6 +37,34 @@
         ],
         "result": false
       }
+    },
+    {
+      "name": "reserved owner key",
+      "given": "uid is another plugin's shape; its owner tag must stay intact",
+      "args": [
+        "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+        "takx-reactive.owner",
+        true
+      ],
+      "returns": "false",
+      "sdk": {
+        "call": "setItemMetaBool",
+        "args": [
+          "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+          "takx-reactive.owner",
+          true
+        ],
+        "result": false
+      }
+    },
+    {
+      "name": "any takx-reactive. key is reserved",
+      "args": [
+        "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+        "takx-reactive.future",
+        false
+      ],
+      "returns": "false"
     }
   ]
 }

@@ -19,7 +19,7 @@
     },
     {
       "name": "CoT this plugin sent internally",
-      "given": "this plugin called sendCot({uid:\"takx-test-1\",…},\"internal\") earlier this session",
+      "given": "this plugin sent sendCot({uid:\"takx-test-1\",…},\"internal\") for a new uid; the bridge stamped the owner tag on the resulting item",
       "args": [
         "takx-test-1"
       ],
@@ -61,6 +61,21 @@
         "nope"
       ],
       "returns": "false"
+    },
+    {
+      "name": "another plugin's marker this page sent CoT for",
+      "given": "rally-1 carries other-plugin's owner tag; this page's sendCot with uid rally-1 was refused ('uid not owned')",
+      "args": [
+        "rally-1"
+      ],
+      "returns": "false",
+      "sdk": {
+        "call": "removeMarker",
+        "args": [
+          "rally-1"
+        ],
+        "result": false
+      }
     }
   ]
 }

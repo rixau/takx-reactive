@@ -88,8 +88,8 @@ methods:
       - { name: uid, wire: string, notes: "any map item" }
       - { name: key, wire: string }
       - { name: value, wire: string }
-    returns: "'true' when an item with that uid existed at the call and the write is queued; 'false' otherwise, and for the reserved keys takx-reactive.owner and takx-reactive.type.* (BHV-TX-11, BHV-MI-17)."
-    side_effects: [ "string metadata written on the EDT (and the key's type marker cleared), then an item update while the stream runs (BHV-MI-05)" ]
+    returns: "'true' when an item with that uid existed at the call and the write is queued; 'false' otherwise, and for a reserved key (any key starting takx-reactive., BHV-TX-11)."
+    side_effects: [ "string metadata written on the EDT, then an item update while the stream runs (BHV-MI-05)" ]
     errors: "never throws"
     threading: "lookup by EdtCall.read; write queued to the EDT. A later getItemMeta queues behind it, so it reads the new value (BHV-HI-26)"
     takx_api: "gov.tak.api.maps.MapItem.setMetaString(String, String)"
@@ -105,12 +105,12 @@ methods:
       - { name: uid, wire: string }
       - { name: key, wire: string }
       - { name: value, wire: "number (double)", notes: "non-finite -> 'false', nothing written" }
-    returns: "'true' when the item exists and value is finite; 'false' otherwise."
+    returns: "'true' when the item exists and value is finite; 'false' otherwise, and for a reserved key (BHV-TX-11)."
     errors: "never throws"
     threading: "as setItemMeta"
-    takx_api: "gov.tak.api.maps.MapItem.setMetaDouble(String, double) + setMetaString(\"takx-reactive.type.<key>\", \"double\") (BHV-MI-17)"
+    takx_api: "gov.tak.api.maps.MapItem.setMetaDouble(String, double)"
     sdk: [setItemMetaDouble]
-    behaviors: [BHV-MI-15, BHV-MI-16, BHV-HI-26]
+    behaviors: [BHV-MI-15, BHV-MI-16, BHV-HI-26, BHV-TX-11]
     fixture: methods/setItemMetaDouble.json
     atak: "JM-setItemMetaDouble; TAKX refuses non-finite values"
 
@@ -121,12 +121,12 @@ methods:
       - { name: uid, wire: string }
       - { name: key, wire: string }
       - { name: value, wire: boolean }
-    returns: "'true' when the item exists; 'false' otherwise."
+    returns: "'true' when the item exists; 'false' otherwise, and for a reserved key (BHV-TX-11)."
     errors: "never throws"
     threading: "as setItemMeta"
-    takx_api: "gov.tak.api.maps.MapItem.setMetaBoolean(String, boolean) + setMetaString(\"takx-reactive.type.<key>\", \"boolean\") (BHV-MI-17)"
+    takx_api: "gov.tak.api.maps.MapItem.setMetaBoolean(String, boolean)"
     sdk: [setItemMetaBool]
-    behaviors: [BHV-MI-15, BHV-MI-16, BHV-HI-26]
+    behaviors: [BHV-MI-15, BHV-MI-16, BHV-HI-26, BHV-TX-11]
     fixture: methods/setItemMetaBool.json
     atak: "JM-setItemMetaBool, unchanged"
 
@@ -136,14 +136,14 @@ methods:
     params:
       - { name: uid, wire: string }
       - { name: key, wire: string }
-    returns: "The value as a string, or 'null' when the item or key is absent. Typed values the bridge wrote read back as Java Double.toString / 'true'/'false' through the type marker; a non-string key written by anyone else reads as getMetaString's answer (BHV-MI-17)."
+    returns: "The value as a string by its stored type (String as is; Double/Float Java toString; Integer/Long decimal; Boolean 'true'/'false'), or 'null' when the item or key is absent or the stored type is something else (BHV-MI-17)."
     errors: "never throws"
     threading: "EdtCall.read, queued behind earlier writes"
-    takx_api: "gov.tak.api.maps.MapItem.hasMetaValue / getMetaString / getMetaDouble / getMetaBoolean; MapItem has no stored-type query, so the type comes from the bridge's takx-reactive.type.<key> marker"
+    takx_api: "gov.tak.api.maps.MapItem.getAttributeSet().getAttributeValueType(String) (gov.tak.api.util.AttributeSet) to pick getMetaString / getMetaDouble / getMetaInteger / getMetaLong / getMetaBoolean"
     sdk: [getItemMeta]
     behaviors: [BHV-MI-17, BHV-HI-26]
     fixture: methods/getItemMeta.json
-    atak: "JM-getItemMeta read string meta only (open question on BHV-MI-17); TAKX stringifies typed values"
+    atak: "JM-getItemMeta read string meta only (open question on BHV-MI-17); TAKX reads by the stored type"
 
 events:
   - id: EV-mapItemsChanged
