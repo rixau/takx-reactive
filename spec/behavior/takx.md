@@ -240,7 +240,8 @@ Every domain relies on them. Terms:
     - **Other types** (`b-…`, `u-…`, …) are handed to TAKX's local processing as they are; whatever TAKX makes of them
       stays untagged, so `removeMarker` returns `'false'` for it and the plugin's next `internal`/`both` send for that
       uid is refused (`'uid not owned: <uid>'`). Such an event is sent once; it goes when its stale time passes.
-    - Nothing is kept pending and nothing waits for the uid to appear. Residual, as for markers (#46): an item created
+    - Nothing is kept pending and nothing waits for the uid to appear: there is no uid-based or time-bound
+      fallback. Residual, as for markers (#46): an item created
       under the uid on another thread between the task's check and its create call (TAKX's CoT thread importing
       network CoT with that uid); both objects then exist, only the bridge's is tagged, and the plugin's next send is
       refused because the other one lacks the tag.
