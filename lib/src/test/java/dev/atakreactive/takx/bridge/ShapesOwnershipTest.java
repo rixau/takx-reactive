@@ -216,6 +216,56 @@ class ShapesOwnershipTest
     }
 
     @Test
+    void aShapeUidReusedForAPendingMarkerIsNotAShape() throws Exception
+    {
+        // Review round 1 on PR #68: the accepted-kinds map was never cleared, so this answered 'true' twice.
+        final ShapesRig r = new ShapesRig();
+        assertEquals("x", polygon(r, "x"));
+        r.settle();
+        assertEquals("true", r.bridge.removeShape("x"));
+        r.settle();
+        assertNull(r.map.state("x"));
+        assertEquals("x", r.bridge.addMarker("{\"uid\":\"x\",\"lat\":1,\"lng\":2}"));
+        assertTrue(r.ctx.pendingCreates.contains("x"));
+        assertEquals("false", r.bridge.removeShape("x"));
+        assertEquals("false", r.bridge.updateShape("x", "{\"title\":\"t\"}"));
+        r.settle();
+        assertNotNull(r.map.state("x"), "the marker stays");
+    }
+
+    @Test
+    void aRefusedShapeCreateLeavesNoStaleKind() throws Exception
+    {
+        final ShapesRig r = new ShapesRig();
+        r.map.afterItems = () -> r.shapes.shape("y", ShapesHost.POLYGON, null); // the uid appears: refused in the task
+        assertEquals("y", polygon(r, "y"));
+        r.settle();
+        Edt.run(() -> r.map.disappear(r.map.state("y")));
+        assertEquals("y", r.bridge.addMarker("{\"uid\":\"y\",\"lat\":1,\"lng\":2}"));
+        assertEquals("false", r.bridge.removeShape("y"));
+        r.settle();
+    }
+
+    @Test
+    void acceptedKindsStayBounded() throws Exception
+    {
+        final ShapesRig r = new ShapesRig();
+        for (int i = 0; i < 200; i++)
+        {
+            polygon(r, null);
+            circle(r, "c" + i, i % 2 == 0);
+        }
+        assertEquals(400, r.bridge.domains.shapes.acceptedKindsSize(), "pending until the creates run");
+        r.settle();
+        assertEquals(0, r.bridge.domains.shapes.acceptedKindsSize(), "forgotten once applied");
+        r.shapes.createReturnsExisting = r.map.state("c0").proxy; // every create refused from now on
+        for (int i = 0; i < 50; i++) polygon(r, null);
+        r.settle();
+        assertEquals(0, r.bridge.domains.shapes.acceptedKindsSize(), "forgotten once refused");
+        assertEquals(0, r.ctx.pendingCreates.size());
+    }
+
+    @Test
     void aMarkerWhoseCreateIsStillPendingIsNotAShape() throws Exception
     {
         // Found in TAKX: the pending set is shared with markers, so a marker uid right after addMarker must not take the

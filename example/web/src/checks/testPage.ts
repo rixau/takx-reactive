@@ -1005,27 +1005,34 @@ check('remove-shape-refuses-marker', async () => {
   return 'removeShape(marker) returned false and the marker stayed';
 });
 
-// BHV-TX-11 / BHV-GE-11, -13, -14: a shape TAKX made without the bridge is not this plugin's.
-check('shape-foreign-refused', async (ctx) => {
-  mockCant('map state');
-  const b = checksBridge();
-  takxShape(ctx, 'probe'); // skips without Java ground truth
-  if (!b?.foreignShape) skip('example bridge has no foreignShape (#48)');
-  const uid = `takx-reactive-test-foreign-${nonce()}`;
-  expect(b!.foreignShape!('add', uid) === 'true', 'foreignShape(add) was not queued');
-  try {
-    const t = await waitFor(`TAKX's own circle ${uid}`, () => takxShape(ctx, uid), WAIT_MS);
-    expect(t.owner === '', `TAKX's circle carries owner '${t.owner}'`);
-    expect(updateShape(uid, { title: 'TAKEN' }) === false, 'updateShape on a TAKX shape returned true');
-    expect(removeShape(uid) === false, 'removeShape on a TAKX shape returned true');
-    expect(!getPluginShapes().some((i) => i.uid === uid), 'getPluginShapes lists a TAKX shape');
-    const after = takxShape(ctx, uid);
-    expect(after !== null && after.title === t.title, `TAKX's circle changed: ${JSON.stringify(after)}`);
-    return `TAKX's circle ${uid}: updateShape and removeShape false, not listed, unchanged`;
-  } finally {
-    b!.foreignShape!('delete', uid);
-  }
-});
+// BHV-TX-11 / BHV-GE-05, -11, -13, -14: a shape TAKX made without the bridge, or one another takx-reactive plugin owns,
+// is not this plugin's: a create with its uid returns null, and nothing adopts, retags, changes or removes it.
+for (const [variant, op, owner] of [['', 'add', ''], ['-other-plugin', 'add-other', 'takx-reactive-other-plugin']] as const) {
+  check(`shape-foreign-refused${variant}`, async (ctx) => {
+    mockCant('map state');
+    const b = checksBridge();
+    takxShape(ctx, 'probe'); // skips without Java ground truth
+    if (!b?.foreignShape) skip('example bridge has no foreignShape (#48)');
+    const uid = `takx-reactive-test-foreign-${nonce()}`;
+    expect(b!.foreignShape!(op, uid) === 'true', `foreignShape(${op}) was not queued`);
+    try {
+      const t = await waitFor(`TAKX's circle ${uid}`, () => takxShape(ctx, uid), WAIT_MS);
+      expect(t.owner === owner, `TAKX's circle carries owner '${t.owner}', want '${owner}'`);
+      const again = addCircle({ uid, center: { lat: P + 0.01, lng: L }, radius: 50, title: 'ADOPTED' });
+      expect(again === null, `addCircle({uid: ${uid}}) returned ${again}`);
+      expect(updateShape(uid, { title: 'TAKEN' }) === false, 'updateShape on it returned true');
+      expect(removeShape(uid) === false, 'removeShape on it returned true');
+      expect(!getPluginShapes().some((i) => i.uid === uid), 'getPluginShapes lists it');
+      // Reads queue behind the calls above on the EDT, so this sees whatever they did.
+      const after = takxShape(ctx, uid);
+      expect(after !== null && after.owner === owner && after.title === t.title && after.radius === t.radius,
+        `TAKX's circle changed: ${JSON.stringify(after)}, was ${JSON.stringify(t)}`);
+      return `${owner || "TAKX's own"} circle ${uid}: addCircle null; updateShape, removeShape false; not listed; unchanged, owner '${owner}'`;
+    } finally {
+      b!.foreignShape!('delete', uid);
+    }
+  });
+}
 
 // --- CoT (#27)
 

@@ -130,6 +130,19 @@ final class ShapesDomain
         @Override
         public boolean create()
         {
+            try
+            {
+                return createNow();
+            } finally
+            {
+                // Applied, refused or failed: forget the kind on the JavaFX thread, posted before BridgeCalls posts the
+                // pending release (FIFO), so a later create of the uid (a marker) is never taken for this shape.
+                d.ctx.events.postToFx(new ForgetKind(d, spec.uid));
+            }
+        }
+
+        private boolean createNow()
+        {
             final String owner = d.ctx.owner();
             if (owner == null || d.ctx.isDestroyed()) return false;
             // Check again in the creating task (BHV-TX-11): if the uid appeared, create and stamp nothing.
@@ -150,6 +163,31 @@ final class ShapesDomain
             if (!spec.archive) d.createdHere.add(spec.uid);
             return true;
         }
+    }
+
+    /** Drops a uid's accepted kind once its create has run. A named class (Jandex). JavaFX thread. */
+    static final class ForgetKind implements Runnable
+    {
+        private final ShapesDomain d;
+        private final String uid;
+
+        ForgetKind(ShapesDomain d, String uid)
+        {
+            this.d = d;
+            this.uid = uid;
+        }
+
+        @Override
+        public void run()
+        {
+            d.acceptedKinds.remove(uid);
+        }
+    }
+
+    /** Uids whose shape create is accepted and hasn't run (tests). JavaFX thread. */
+    int acceptedKindsSize()
+    {
+        return acceptedKinds.size();
     }
 
     // --- updateShape
@@ -228,13 +266,17 @@ final class ShapesDomain
     {
         final String owner = ctx.owner();
         final Predicate<MapItem> ours = Ownership.ownedBy(owner);
-        return guarded("removeShape", uid, () -> {
+        final String answer = guarded("removeShape", uid, () -> {
             JsonArgs.nonEmpty("uid", uid);
             if (owner == null) throw new BridgeCalls.InvalidInput("no panel yet");
         }, () -> ownedShape(uid, owner), ours, m -> {
             shapes().delete(m);
             createdHere.remove(uid);
         });
+        // A removed uid is no longer a pending shape of ours: a later write on it goes through the read hop (queued
+        // behind the create and this removal), which answers from the map.
+        if (uid != null) acceptedKinds.remove(uid);
+        return answer;
     }
 
     // --- getPluginShapes

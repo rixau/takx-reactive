@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 /**
  * Ground truth for the Test page (#32, testPage.ts {@code truth}), read from TAKX itself. It is built from the
@@ -210,17 +211,38 @@ public final class TakxTruth
      */
     public boolean addForeignShape(String uid, double lat, double lng)
     {
+        return addForeignShape(uid, lat, lng, null);
+    }
+
+    /**
+     * {@link #addForeignShape} with the owner tag {@code owner} written in its initializer, as another takx-reactive
+     * plugin's bridge would (null: no tag). EDT.
+     */
+    public boolean addForeignShape(String uid, double lat, double lng, String owner)
+    {
         if (mapObjects == null) return false;
         final IMapObject o = mapObjects.getOrCreateMapObject(MapObjectSpec.builder("gov.takx.TOOL", "Circle", "example-foreign-" + UUID.randomUUID())
                 .uid(uid).name("Foreign circle").location(new RaptorLocation(lat, lng)).cotType("u-d-c-c")
-                .initializer(TakxTruth::foreignCircle).build());
+                .initializer(new ForeignCircle(owner)).build());
         return o != null && uid.equals(o.getUid());
     }
 
-    private static void foreignCircle(IMapObject o)
+    /** {@link #addForeignShape}'s initializer: radius 150 and, if given, an owner tag. */
+    private static final class ForeignCircle implements Consumer<IMapObject>
     {
-        final IShapeCircleMapObject c = (IShapeCircleMapObject) o;
-        c.setRadius(150);
+        private final String owner;
+
+        ForeignCircle(String owner)
+        {
+            this.owner = owner;
+        }
+
+        @Override
+        public void accept(IMapObject o)
+        {
+            ((IShapeCircleMapObject) o).setRadius(150);
+            if (owner != null) o.setMetaString("takx-reactive.owner", owner);
+        }
     }
 
     /** Deletes every map object with {@code uid} (cleanup of {@link #addForeignShape}). EDT. */

@@ -259,28 +259,32 @@ public final class ExampleChecksBridge
 
     /**
      * The Test page's foreign-shape check (#48): {@code op = "add"} puts a circle with {@code uid} on the map through
-     * TAKX, not the bridge ({@link TakxTruth#addForeignShape}), {@code "delete"} removes it. Queued to the EDT;
+     * TAKX, not the bridge ({@link TakxTruth#addForeignShape}); {@code "add-other"} does the same with
+     * {@link #OTHER_PLUGIN}'s owner tag, as another takx-reactive plugin would; {@code "delete"} removes it. Queued to the EDT;
      * {@code 'true'} if queued, {@code 'false'} outside a headless run or for another op.
      */
     public String foreignShape(String op, String uid)
     {
         final TakxTruth t = shapeTruth;
-        if (t == null || uid == null || !("add".equals(op) || "delete".equals(op))) return "false";
-        SwingUtilities.invokeLater(new ForeignShape(t, "add".equals(op), uid));
+        if (t == null || uid == null || !("add".equals(op) || "add-other".equals(op) || "delete".equals(op))) return "false";
+        SwingUtilities.invokeLater(new ForeignShape(t, op, uid));
         return "true";
     }
+
+    /** The plugin id {@code foreignShape("add-other", ...)} tags its circle with: not this plugin's. */
+    static final String OTHER_PLUGIN = "takx-reactive-other-plugin";
 
     /** {@link #foreignShape}'s EDT task. A named class (Jandex). */
     static final class ForeignShape implements Runnable
     {
         private final TakxTruth truth;
-        private final boolean add;
+        private final String op;
         private final String uid;
 
-        ForeignShape(TakxTruth truth, boolean add, String uid)
+        ForeignShape(TakxTruth truth, String op, String uid)
         {
             this.truth = truth;
-            this.add = add;
+            this.op = op;
             this.uid = uid;
         }
 
@@ -289,11 +293,11 @@ public final class ExampleChecksBridge
         {
             try
             {
-                if (add) truth.addForeignShape(uid, 38.8977, -77.0365);
-                else truth.deleteForeignShape(uid);
+                if ("delete".equals(op)) truth.deleteForeignShape(uid);
+                else truth.addForeignShape(uid, 38.8977, -77.0365, "add-other".equals(op) ? OTHER_PLUGIN : null);
             } catch (RuntimeException e)
             {
-                ExamplePlugin.log.warn("[example] foreignShape {} {} failed", add ? "add" : "delete", uid, e);
+                ExamplePlugin.log.warn("[example] foreignShape {} {} failed", op, uid, e);
             }
         }
     }
