@@ -37,9 +37,13 @@ One context per bridge, the only route a domain has to TAKX and the page:
   - `guardedWrite`: answer from a read hop, then the queued task **resolves, checks and acts again in one EDT task**.
   - `run`: `void` methods.
   - Everything is queued with `invokeLater`, FIFO with reads (read-your-writes), and nothing throws into the page.
-- **`Ownership`** (BHV-TX-11 as tightened by #54/PR #56): `stampCreated` tags only the object the bridge's own create
-  call returned, in that task, and never overwrites a tag. `ownedBy` is the check for `guardedWrite`;
-  `isReservedKey` covers `takx-reactive.*`. There is no "look up by uid and tag" helper on purpose.
+- **`Ownership`** (BHV-TX-11 as merged in #56):
+  - `StampingInitializer` is the owner stamp as TAKX's `MapObjectSpec.initializer`, which TAKX runs only for a newly
+    built object. `createdNew(returned)` tells the domain whether the create call returned that new object; if not,
+    the create is refused.
+  - `stampCreated` tags an object the bridge built itself, in the same task.
+  - Neither ever overwrites a tag. There is no "look up by uid and tag" helper on purpose.
+  - `ownedBy` is the re-check for `guardedWrite`, and `isReservedKey` covers `takx-reactive.*`.
 - **`JsonArgs`:** argument validation. JSON `null` options count as absent, wrong types and non-finite numbers are
   invalid, and coordinates are range-checked.
 - **`EventSink`:** subscriptions and every event, see 4.
@@ -106,6 +110,14 @@ atak-reactive escaped U+2028/U+2029 only in `preferenceChanged` (defect 4 in `43
 | `selfLocationChanged` (#45) | 250 ms | 1000 ms | A GPS fix is about 1 Hz; at most one event a second under a fast feed, without lagging a single fix by more than 250 ms |
 
 These live in `BatchTiming`; a feature ticket that measures otherwise changes its own row and says why.
+
+### 7. Every bridge class must index with TAKX's Jandex
+- **What happened:** the first TAKX session of this branch hit the cap with no results. TAKX's Jandex (2.4.3) threw
+  in `IndexWriterV2.writeByteTable` on `BatchTiming`, then an enum whose constructor took arguments, and TAKX refused
+  the whole example jar.
+- **Fix:** `BatchTiming` is now a class of constants.
+- **Guard:** `JandexIndexTest` runs that Jandex version (a test dependency, `org.jboss:jandex:2.4.3.Final`) over
+  every compiled bridge class, so this and the spike's anonymous-class-in-lambda crash fail in CI, not in TAKX.
 
 **Context:** #44, the first implementation ticket of Phase 3 (roadmap #1 "Events", "Tests"). Inputs:
 - the spec (#43, PR #53), and #54/PR #56's BHV-TX-11 changes, relayed by the orchestrator;
