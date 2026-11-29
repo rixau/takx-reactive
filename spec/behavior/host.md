@@ -246,7 +246,9 @@ says how it differs from atak-reactive and why (a decision file, or "as atak-rea
 ### BHV-HO-45 — panTo
 - **Rule:** `panTo(lat, lng, zoom)` moves the camera to (lat, lng) on the EDT; `zoom > 0` also sets the zoom,
   `zoom <= 0` keeps it. Non-finite or out-of-range coordinates are refused and logged.
-- **TAKX:** the unit of `zoom` is #45's decision (atak-reactive's open question).
+- **TAKX:** `zoom` is a web map zoom level (camera distance `40,075,016.686 m / 2^zoom`), answering
+  atak-reactive's open question; a non-finite `zoom` is refused too; the camera flies there and its heading and tilt
+  reset (`45-location-camera-coords.md`).
 - **Verify:** `panTo(10,20)` keeps the zoom; `panTo(10,20,z)` changes it.
 - **Refs:** JM-panTo
 

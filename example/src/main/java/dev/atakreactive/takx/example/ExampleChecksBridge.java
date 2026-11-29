@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BiConsumer;
 
 /**
  * The page check channel (#11), a custom bridge (#10) the page sees as {@code window.exampleChecks}: the page's
@@ -45,6 +46,12 @@ public final class ExampleChecksBridge
     {
         this.prefsOwner = prefsOwner;
     }
+
+    /**
+     * Moves TAKX's self position (TakxTruth.moveSelf, on the EDT), set by HeadlessChecks for a headless Test page run;
+     * null otherwise (#45).
+     */
+    volatile BiConsumer<Double, Double> selfMover;
 
     /** Before a run: one "<id> <deadline ms>" line per check the page will run. */
     public void checksPlanned(String runId, String plan)
@@ -116,5 +123,50 @@ public final class ExampleChecksBridge
             }
         });
         return "true";
+    }
+
+    /**
+     * The Test page's {@code selfLocationChanged} check (#45): asks TAKX, not the bridge under test, to move the self
+     * position to (lat, lng). Queued to the EDT; returns {@code 'true'} if queued, {@code 'false'} outside a headless
+     * run or for invalid input.
+     */
+    public String moveSelfLocation(String lat, String lng)
+    {
+        final BiConsumer<Double, Double> mover = selfMover;
+        if (mover == null) return "false";
+        final double a;
+        final double b;
+        try
+        {
+            a = Double.parseDouble(lat);
+            b = Double.parseDouble(lng);
+        } catch (RuntimeException e)
+        {
+            return "false";
+        }
+        if (!(Math.abs(a) <= 90 && Math.abs(b) <= 180)) return "false";
+        SwingUtilities.invokeLater(new MoveSelf(mover, a, b));
+        return "true";
+    }
+
+    /** {@link #moveSelfLocation}'s EDT task. A named class (Jandex). */
+    static final class MoveSelf implements Runnable
+    {
+        private final BiConsumer<Double, Double> mover;
+        private final double lat;
+        private final double lng;
+
+        MoveSelf(BiConsumer<Double, Double> mover, double lat, double lng)
+        {
+            this.mover = mover;
+            this.lat = lat;
+            this.lng = lng;
+        }
+
+        @Override
+        public void run()
+        {
+            mover.accept(lat, lng);
+        }
     }
 }

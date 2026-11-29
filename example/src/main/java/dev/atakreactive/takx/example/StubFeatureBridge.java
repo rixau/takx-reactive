@@ -25,6 +25,18 @@ public final class StubFeatureBridge extends ExampleBridge
         super(env);
     }
 
+    /**
+     * The stub inherits TakxBridge's real event streams, so it must not let the page subscribe to a feature event:
+     * otherwise TAKX's real selfLocationChanged would reach the stub's page (#45, found in TAKX).
+     */
+    static final java.util.Set<String> STUBBED_EVENTS = java.util.Set.of("selfLocationChanged");
+
+    @Override
+    public void subscribe(String event)
+    {
+        if (!STUBBED_EVENTS.contains(event)) super.subscribe(event);
+    }
+
     // Location and camera
     public String getSelfLocation() { return "{\"lat\":1,\"lng\":2,\"alt\":10,\"bearing\":0,\"speed\":0}"; }
     public String getMapCenter() { return "{\"lat\":3,\"lng\":4}"; }

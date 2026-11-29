@@ -463,6 +463,39 @@ check('use-self-location', async (ctx) => {
   return fmt(hooks().self);
 });
 
+/**
+ * Java's mover for TAKX's self position (ExampleChecksBridge.moveSelfLocation, #45): TakxTruth calls TAKX's
+ * setFixedLocation, not the bridge under test.
+ */
+function selfMover(): ((lat: number, lng: number) => boolean) | null {
+  const b = checksBridge() as unknown as { moveSelfLocation?: (lat: string, lng: string) => unknown } | undefined;
+  return b && typeof b.moveSelfLocation === 'function'
+    ? (lat, lng) => String(b.moveSelfLocation!(String(lat), String(lng))) === 'true'
+    : null;
+}
+
+check('self-location-changed', async (ctx) => {
+  need('getSelfLocation');
+  const from = selfTruth(ctx);
+  const move = selfMover();
+  if (!move) skip('example bridge has no moveSelfLocation (#45)');
+  // A fix the stub's constants can't match: TAKX moves the self marker, Java must report it as an event.
+  const to = { lat: from.lat + 0.0123, lng: from.lng - 0.0123 };
+  let got: GeoPoint | null = null;
+  const listener = (p: GeoPoint) => {
+    if (near(p.lat, to.lat, 1e-6) && near(p.lng, to.lng, 1e-6)) got = p;
+  };
+  on('selfLocationChanged', listener);
+  try {
+    expect(move!(to.lat, to.lng), 'exampleChecks.moveSelfLocation refused the move');
+    const e = await waitFor(`selfLocationChanged at ${fmt(to)}`, () => got, WAIT_MS);
+    return `TAKX moved the self position to ${fmt(to)}; selfLocationChanged reported ${fmt(e)}`;
+  } finally {
+    off('selfLocationChanged', listener);
+    move!(from.lat, from.lng);
+  }
+});
+
 check('get-map-center', (ctx) => {
   need('getMapCenter');
   const want = JSON.parse(truth(ctx, 'mapCenter')) as GeoPoint;

@@ -28,7 +28,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * JDK packages in {@link #JDK_PACKAGES} (review round 2: {@code java.beans.Expression} reflects by string, so not all
  * of {@code java.*}); every type it names is imported that way, a
  * {@code java.lang} type, or its own; no reflection or class loading ({@code Class}, {@code forName},
- * {@code getDeclared*}, {@code .class}, {@code getClass}, ...); no fully qualified names.</li>
+ * {@code getDeclared*}, {@code .class}, {@code getClass}, ...); no fully qualified names; no unicode escapes
+ * ({@code \\u...}, which javac decodes even inside comments and strings, PR #58 review round 3).</li>
  * </ul>
  */
 class TakxTruthSourceGuardTest
@@ -83,6 +84,9 @@ class TakxTruthSourceGuardTest
     {
         final String code = codeOnly(source);
         final List<String> out = new ArrayList<>();
+        // javac decodes unicode escapes before anything else, even in comments and strings, so code could hide there
+        // (PR #58 review round 3): TakxTruth.java has no backslash-u at all.
+        if (source.contains("\\u")) out.add("unicode escape");
         final Set<String> imported = new LinkedHashSet<>();
         final Matcher imp = Pattern.compile("^\\s*import\\s+(static\\s+)?([\\w.]+)(\\.\\*)?\\s*;", Pattern.MULTILINE).matcher(code);
         while (imp.find())
@@ -179,6 +183,9 @@ class TakxTruthSourceGuardTest
         {
             assertFalse(violations("import " + pkg + "; class T { }").isEmpty(), pkg);
         }
+        // PR #58 review round 3: a unicode escape is decoded before comments end, so this comment hides real code.
+        assertFalse(violations("class T { // \\u000a Object b = ExamplePlugin.currentBridge;\n }").isEmpty());
+        assertFalse(violations("class T { String s = \"\\u0041\"; }").isEmpty());
         // What TakxTruth may do: TAKX and JDK types, its own members; comments and strings are not code.
         assertTrue(violations("import gov.takx.api.configuration.IProgramEnvironment;\nimport java.util.Map;\n"
                 + "/** never ExamplePlugin.currentBridge */ final class T { private static final String KEY = \"TakxBridge\";\n"

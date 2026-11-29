@@ -1,50 +1,129 @@
 package dev.atakreactive.takx.example.truth;
 
+import gov.tak.api.location.ILocationProviderManager;
+import gov.tak.api.maps.PointMapItem;
+import gov.tak.api.maps.coords.GeoPoint;
+import gov.tak.api.maps.coords.GeoPointMetaData;
 import gov.takx.api.configuration.IProgramEnvironment;
+import gov.takx.api.coordinatesystem.CoordinateSystem;
+import gov.takx.api.globe.IGlobeDelegate;
+import gov.takx.api.globe.IGlobeManager;
+import gov.takx.api.mapobject.IMapObjectManager;
+import gov.takx.api.preferences.IPreferenceMonitor;
+import gov.takx.api.preferences.IUserPreferenceManager;
+import gov.takx.platform.preferences.UserPreferenceEntry;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
  * Ground truth for the Test page (#32, testPage.ts {@code truth}), read from TAKX itself. It is built from the
- * program environment only and never sees a bridge, so a value can't be copied from what the bridge under test
- * reports (review round 2): don't add a bridge, a panel or {@code ExamplePlugin.currentBridge} to it.
+ * program environment and TAKX's own services only and never sees a bridge, so a value can't be copied from what the
+ * bridge under test reports (review round 2): don't add a bridge, a panel or {@code ExamplePlugin.currentBridge} to
+ * it.
  * <p>
  * It lives in a package of its own (#44 review round 1), so the compiler keeps it away from the example's
  * package-private state ({@code ExamplePlugin.currentBridge}, {@code currentPanel}, {@code currentChecks}: the bridge
  * and what the page reported), and {@code TakxTruthSourceGuardTest} allows it only TAKX and JDK types, with no
- * reflection.
+ * reflection and no unicode escapes.
  * <p>
- * Empty in Phase 2: no bridge has these methods yet, so the page skips before it looks. Inside a headless session a
- * check whose bridge method exists but whose key is missing fails ("Java sent no expected ..."), so each Phase 3
- * ticket below adds its part here, through TAKX's own APIs (docs/decisions/32-test-page-port.md):
+ * Inside a headless session a check whose bridge method exists but whose key is missing fails ("Java sent no expected
+ * ..."), so each Phase 3 ticket adds its part here, through TAKX's own APIs (docs/decisions/32-test-page-port.md):
  * <ul>
- * <li>location and camera: {@link #prepare} sets a known self position (a session's ProjectData has no fix, and a
- * null fix fails); {@code selfLocation} = {@code {"lat":..,"lng":..}} read back from TAKX's self marker;
- * {@code mapCenter} = {@code {"lat":..,"lng":..}} from the map camera;</li>
+ * <li>location and camera (#45, docs/decisions/45-location-camera-coords.md): {@link #prepare} sets a known self
+ * position with {@code ILocationProviderManager.setFixedLocation} (a session's ProjectData has no fix, and a null fix
+ * fails); {@code selfLocation} = {@code {"lat":..,"lng":..}} read back from TAKX's self marker (or, if TAKX blanks
+ * the marker, the provider's fix); {@code mapCenter} = {@code {"lat":..,"lng":..}} from the primary globe's camera;
+ * {@link #moveSelf} moves the self position for the {@code selfLocationChanged} check;</li>
  * <li>map groups: {@code mapGroups} = root group names, '|'-joined, in the bridge's order;</li>
- * <li>coordinate format: {@link #prepare} sets TAKX's coordinate display format to something other than {@code dd}
- * (the SDK's fallback); {@code coordinateFormat} = that format read back from TAKX's preference.</li>
+ * <li>coordinate format (#45): {@link #prepare} sets TAKX's coordinate display format to MGRS, not {@code dd} (the
+ * SDK's fallback); {@code coordinateFormat} = TAKX's preference read back through its coordinate system monitor.</li>
  * </ul>
+ * Every method runs on the EDT (TAKX's object model); the caller hops there. What {@link #prepare} changes lives in
+ * the session's throw-away ProjectData (docs/decisions/4-takx-session-throwaway-projectdata.md), so nothing is restored.
  */
 public final class TakxTruth
 {
-    @SuppressWarnings("unused") // Phase 3 reads TAKX through it
-    private final IProgramEnvironment env;
+    /** The self position {@link #prepare} sets (the spec's fixture point, with a known HAE altitude). */
+    public static final double SELF_LAT = 38.8977;
+    public static final double SELF_LNG = -77.0365;
+    public static final double SELF_HAE = 15.2;
 
-    public TakxTruth(IProgramEnvironment env)
+    @SuppressWarnings("unused") // kept for later truth that needs the program environment
+    private final IProgramEnvironment env;
+    private final IMapObjectManager mapObjects;
+    private final IGlobeManager globes;
+    private final ILocationProviderManager locations;
+    private final IUserPreferenceManager preferences;
+
+    /** Each TAKX service may be null if TAKX didn't provide it; the matching key is then missing or {@code null}. */
+    public TakxTruth(IProgramEnvironment env, IMapObjectManager mapObjects, IGlobeManager globes,
+            ILocationProviderManager locations, IUserPreferenceManager preferences)
     {
         this.env = env;
+        this.mapObjects = mapObjects;
+        this.globes = globes;
+        this.locations = locations;
+        this.preferences = preferences;
     }
 
-    /** Puts TAKX into the known state the Test page checks against (Phase 3: self position, coordinate format). */
+    /** Puts TAKX into the known state the Test page checks against: the self position and the coordinate format. EDT. */
     public void prepare()
     {
+        if (locations != null) locations.setFixedLocation(new GeoPoint(SELF_LAT, SELF_LNG, SELF_HAE));
+        if (preferences != null) preferences.put(UserPreferenceEntry.COORDINATE_SYSTEM, CoordinateSystem.MGRS.getName());
     }
 
-    /** The values the page compares against, as {@code run-checks}' {@code expect} entries. */
+    /** Moves TAKX's self position to (lat, lng), as a new fix would (the {@code selfLocationChanged} check). EDT. */
+    public void moveSelf(double lat, double lng)
+    {
+        if (locations != null) locations.setFixedLocation(new GeoPoint(lat, lng, SELF_HAE));
+    }
+
+    /** The values the page compares against, as {@code run-checks}' {@code expect} entries. EDT. */
     public Map<String, String> read()
     {
-        return new LinkedHashMap<>();
+        final Map<String, String> out = new LinkedHashMap<>();
+        if (mapObjects != null || locations != null) out.put("selfLocation", latLng(selfPoint()));
+        if (globes != null)
+        {
+            final IGlobeDelegate globe = globes.getPrimaryGlobeDelegate();
+            out.put("mapCenter", latLng(globe == null ? null : globe.getCenterLocation()));
+        }
+        if (preferences != null) out.put("coordinateFormat", coordinateFormat());
+        return out;
+    }
+
+    private GeoPoint selfPoint()
+    {
+        final PointMapItem marker = mapObjects == null ? null : mapObjects.getSelfMarker();
+        final GeoPoint onMarker = marker == null ? null : marker.getPoint();
+        if (onMarker != null && onMarker.isValid()) return onMarker;
+        final GeoPointMetaData fix = locations == null ? null : locations.getCurrentLocation();
+        return fix == null ? null : fix.get();
+    }
+
+    private String coordinateFormat()
+    {
+        final IPreferenceMonitor<CoordinateSystem> monitor = preferences.newCoordinateSystemMonitor(cs -> {
+        });
+        try
+        {
+            final CoordinateSystem cs = monitor.getCurrentValue();
+            if (cs == CoordinateSystem.MGRS) return "mgrs";
+            if (cs == CoordinateSystem.DM_DEGREES) return "dm";
+            if (cs == CoordinateSystem.DMS_DEGREES) return "dms";
+            return "dd";
+        } finally
+        {
+            monitor.dispose();
+        }
+    }
+
+    /** {@code {"lat":..,"lng":..}}, or {@code null} (JSON) for no valid point. */
+    private static String latLng(GeoPoint p)
+    {
+        if (p == null || !p.isValid()) return "null";
+        return "{\"lat\":" + p.getLatitude() + ",\"lng\":" + p.getLongitude() + "}";
     }
 }
