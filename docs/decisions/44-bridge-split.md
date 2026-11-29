@@ -143,7 +143,13 @@ These live in `BatchTiming`; a feature ticket that measures otherwise changes it
 - **`TakxTruth`.**
   - It moved to its own package (`example.truth`), so the compiler keeps it from the example's package-private
     `ExamplePlugin.current*`.
-  - The guard is now an allowlist: TAKX and JDK types only, no reflection or class loading, and no qualified names.
+  - The guard is now an allowlist: TAKX types and a short list of JDK packages (`java.util`, `java.util.function`,
+    `java.util.stream`, `java.time`, `java.math`; round 2, because `java.beans.Expression` reflects by string). No
+    reflection or class loading, and no qualified names.
+- **Discrete events (round 2).** `emitIfSubscribed` reads the page generation and the event's subscription epoch
+  before the subscription check, and delivers only if both are unchanged. So an old page's event can't reach a new
+  page, and an event built before an unsubscribe isn't delivered after a re-subscribe (BHV-CO-04). The plugin's own
+  `TakxBridge.emit` stays ungated by design.
 - **Fixture execution is recorded.**
   - Domain fixture tests are named `<Domain>FixturesTest` and run cases through `Fixtures.run`/`runCase`, which
     record each completed case (or `notApplicable` with a reason).

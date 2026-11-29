@@ -24,8 +24,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <ul>
  * <li><b>Structural:</b> it is alone in its own package, and the example's state that holds the bridge, the panel and
  * the page's results ({@code ExamplePlugin.current*}) is not public, so the compiler refuses any reference to it.</li>
- * <li><b>Allowlist</b> over its code (comments and literals removed): imports only from {@code gov.tak*} and
- * {@code java.*} (not {@code java.lang.reflect}/{@code invoke}); every type it names is imported that way, a
+ * <li><b>Allowlist</b> over its code (comments and literals removed): imports only from {@code gov.tak*} and the
+ * JDK packages in {@link #JDK_PACKAGES} (review round 2: {@code java.beans.Expression} reflects by string, so not all
+ * of {@code java.*}); every type it names is imported that way, a
  * {@code java.lang} type, or its own; no reflection or class loading ({@code Class}, {@code forName},
  * {@code getDeclared*}, {@code .class}, {@code getClass}, ...); no fully qualified names.</li>
  * </ul>
@@ -33,6 +34,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class TakxTruthSourceGuardTest
 {
     private static final String TRUTH = "example/src/main/java/dev/atakreactive/takx/example/truth/TakxTruth.java";
+    /**
+     * The JDK packages TakxTruth may import, exactly (not their subpackages). Add one only with a reason: no package
+     * that reaches code by name (java.beans, java.lang.reflect/invoke, java.rmi, javax.*, java.util.ServiceLoader).
+     */
+    static final Set<String> JDK_PACKAGES = Set.of("java.util", "java.util.function", "java.util.stream", "java.time",
+            "java.math");
+    /** Types in those packages that load code by name anyway. */
+    static final Set<String> FORBIDDEN_JDK_TYPES = Set.of("java.util.ServiceLoader", "java.util.ResourceBundle");
     /** java.lang types that reach other code by name or loader. */
     private static final Set<String> FORBIDDEN_JAVA_LANG = Set.of("Class", "ClassLoader", "Module", "ModuleLayer",
             "Runtime", "ProcessBuilder", "StackWalker", "Thread", "ThreadLocal", "InheritableThreadLocal", "System");
@@ -79,8 +88,9 @@ class TakxTruthSourceGuardTest
         while (imp.find())
         {
             final String name = imp.group(2);
-            final boolean allowed = (name.startsWith("gov.tak.") || name.startsWith("gov.takx.") || name.startsWith("java."))
-                    && !name.startsWith("java.lang.reflect") && !name.startsWith("java.lang.invoke");
+            final String pkg = name.contains(".") ? name.substring(0, name.lastIndexOf('.')) : "";
+            final boolean allowed = name.startsWith("gov.tak.") || name.startsWith("gov.takx.")
+                    || (JDK_PACKAGES.contains(pkg) && !FORBIDDEN_JDK_TYPES.contains(name));
             if (!allowed || imp.group(1) != null || imp.group(3) != null) out.add("import " + name + (imp.group(3) != null ? ".*" : ""));
             else imported.add(name.substring(name.lastIndexOf('.') + 1));
         }
@@ -156,6 +166,19 @@ class TakxTruthSourceGuardTest
         assertFalse(violations("class T { Object o = String.class; }").isEmpty());
         assertFalse(violations("class T { Object o = Thread.currentThread().getContextClassLoader(); }").isEmpty());
         assertFalse(violations("import dev.atakreactive.takx.example.*; class T { }").isEmpty());
+        // Review round 2: string-named reflection through java.beans, imported or fully qualified.
+        assertFalse(violations("import java.beans.Expression; class T { Object b() throws Exception {"
+                + " Object cls = new Expression(\"x\", \"getClass\", new Object[0]).getValue();"
+                + " Object p = new Expression(cls, \"forName\", new Object[]{\"dev.atakreactive.takx.example.ExamplePlugin\"}).getValue();"
+                + " Object f = new Expression(p, \"getDeclaredField\", new Object[]{\"currentBridge\"}).getValue();"
+                + " new Expression(f, \"setAccessible\", new Object[]{true}).getValue();"
+                + " return new Expression(f, \"get\", new Object[]{null}).getValue(); } }").isEmpty());
+        assertFalse(violations("class T { Object e = new java.beans.Expression(null, null, null); }").isEmpty());
+        for (String pkg : new String[] {"java.beans.Statement", "java.lang.invoke.MethodHandles", "java.rmi.Naming",
+                "javax.script.ScriptEngineManager", "java.util.ServiceLoader", "java.util.concurrent.Callable", "java.io.File"})
+        {
+            assertFalse(violations("import " + pkg + "; class T { }").isEmpty(), pkg);
+        }
         // What TakxTruth may do: TAKX and JDK types, its own members; comments and strings are not code.
         assertTrue(violations("import gov.takx.api.configuration.IProgramEnvironment;\nimport java.util.Map;\n"
                 + "/** never ExamplePlugin.currentBridge */ final class T { private static final String KEY = \"TakxBridge\";\n"

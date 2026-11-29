@@ -38,8 +38,11 @@ final class EventSink
 
     private final Set<String> subscriptions = ConcurrentHashMap.newKeySet();
     private final Map<String, List<Consumer<Boolean>>> subscriptionListeners = new ConcurrentHashMap<>();
+    private final Map<String, Long> subscriptionEpochs = new ConcurrentHashMap<>();
     private volatile Target target;
     private volatile long page;
+    /** Tests only: runs inside {@link #emitIfSubscribed}'s subscription check, where a racing reload would land. */
+    volatile Runnable duringSubscriptionCheckForTest;
 
     void attach(Target target)
     {
@@ -73,6 +76,7 @@ final class EventSink
         if (event == null || event.isEmpty()) return;
         if (subscriptions.add(event))
         {
+            subscriptionEpochs.merge(event, 1L, Long::sum);
             TakxBridge.log.debug("[takx-reactive] subscribe {}", event);
             notifySubscription(event, true);
         }
@@ -84,6 +88,7 @@ final class EventSink
         if (event == null) return;
         if (subscriptions.remove(event))
         {
+            subscriptionEpochs.merge(event, 1L, Long::sum);
             TakxBridge.log.debug("[takx-reactive] unsubscribe {}", event);
             notifySubscription(event, false);
         }
@@ -131,7 +136,11 @@ final class EventSink
         page++;
         final Set<String> was = Set.copyOf(subscriptions);
         subscriptions.clear();
-        for (String e : was) notifySubscription(e, false);
+        for (String e : was)
+        {
+            subscriptionEpochs.merge(e, 1L, Long::sum);
+            notifySubscription(e, false);
+        }
     }
 
     // --- emitting (any thread; never waits)
@@ -170,15 +179,28 @@ final class EventSink
 
     /**
      * A discrete event ({@code mapClick}, {@code preferenceChanged}, ...): built and sent only while the page is
-     * subscribed to it, and delivered only if that page is still there and still subscribed when it reaches the
-     * JavaFX thread. {@code json} is built here, on the calling thread, with the codec. Returns whether it was sent.
+     * subscribed to it, and delivered only if, when it reaches the JavaFX thread, it is still the same page and the
+     * same subscription (no page load, no unsubscribe or re-subscribe in between). The page generation and the
+     * event's subscription epoch are read <b>before</b> the subscription check (review round 2 on PR #58), so a reload
+     * racing the check can't hand the old page's event the new page's generation. {@code json} is built here, on the
+     * calling thread, with the codec. Returns whether it was sent.
      */
     boolean emitIfSubscribed(String event, Supplier<String> json)
     {
-        if (target == null || !isSubscribed(event)) return false;
+        if (target == null || event == null) return false;
         final long forPage = page;
-        send(event, json.get(), () -> page == forPage && isSubscribed(event));
+        final long forSubscription = subscriptionEpoch(event);
+        final Runnable hook = duringSubscriptionCheckForTest;
+        if (hook != null) hook.run();
+        if (!isSubscribed(event)) return false;
+        send(event, json.get(),
+                () -> page == forPage && subscriptionEpoch(event) == forSubscription && isSubscribed(event));
         return true;
+    }
+
+    private long subscriptionEpoch(String event)
+    {
+        return subscriptionEpochs.getOrDefault(event, 0L);
     }
 
     /**

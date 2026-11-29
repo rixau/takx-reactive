@@ -71,6 +71,35 @@ class EventSinkTest
         assertEquals(List.of(), page.deliver());
     }
 
+    /** Review round 2 on PR #58: a reload (and the new page's subscribe) racing the subscription check. */
+    @Test
+    void aReloadDuringTheSubscriptionCheckDoesNotLetTheOldPagesEventThrough()
+    {
+        sink.attach(page);
+        sink.subscribe("mapClick");
+        sink.duringSubscriptionCheckForTest = () -> {
+            sink.duringSubscriptionCheckForTest = null;
+            sink.pageLoading();
+            sink.subscribe("mapClick"); // the new page subscribes before the old event is delivered
+        };
+        sink.emitIfSubscribed("mapClick", () -> "\"old page click\"");
+        assertEquals(List.of(), page.deliver());
+        sink.emitIfSubscribed("mapClick", () -> "\"new page click\"");
+        assertEquals(List.of("mapClick \"new page click\""), page.deliver());
+    }
+
+    /** An event built before an unsubscribe is not delivered after a re-subscribe on the same page (BHV-CO-04). */
+    @Test
+    void anUnsubscribeAndResubscribeDropsTheEventBuiltBefore()
+    {
+        sink.attach(page);
+        sink.subscribe("itemSelected");
+        sink.emitIfSubscribed("itemSelected", () -> "1");
+        sink.unsubscribe("itemSelected");
+        sink.subscribe("itemSelected");
+        assertEquals(List.of(), page.deliver());
+    }
+
     @Test
     void pageLoadingClearsSubscriptionsAndTellsTheirListeners()
     {
