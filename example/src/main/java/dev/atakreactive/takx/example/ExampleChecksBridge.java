@@ -1,5 +1,12 @@
 package dev.atakreactive.takx.example;
 
+import dev.atakreactive.takx.bridge.PreferencesStore;
+import gov.takx.api.preferences.IUserPreferenceManager;
+import gov.takx.platform.preferences.PreferencesNode;
+import jakarta.enterprise.inject.spi.CDI;
+
+import javax.swing.SwingUtilities;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -11,6 +18,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * then says it is done. WebKit calls these on the JavaFX thread, so they only record what arrived;
  * {@link HeadlessChecks#runPageChecks} reads it. A named public class (WebKit only calls public classes, and TAKX's
  * Jandex indexer refuses an anonymous class declared in a lambda).
+ * <p>
+ * It also plays atak-reactive's {@code PrefTestReceiver} for the Test page's typed-preference checks
+ * ({@link #writeTypedPreferences}, docs/decisions/32-test-page-port.md item 5).
  */
 public final class ExampleChecksBridge
 {
@@ -23,6 +33,18 @@ public final class ExampleChecksBridge
     final Map<String, String> plans = new ConcurrentHashMap<>();
     /** runId -> number of checks the page said it ran. */
     final Map<String, Integer> done = new ConcurrentHashMap<>();
+    /** The plugin id whose preference store {@link #writeTypedPreferences} writes: its panel's owner. */
+    private final String prefsOwner;
+
+    ExampleChecksBridge()
+    {
+        this(ExamplePlugin.OWNER);
+    }
+
+    ExampleChecksBridge(String prefsOwner)
+    {
+        this.prefsOwner = prefsOwner;
+    }
 
     /** Before a run: one "<id> <deadline ms>" line per check the page will run. */
     public void checksPlanned(String runId, String plan)
@@ -54,5 +76,45 @@ public final class ExampleChecksBridge
         {
             done.put(runId, -1);
         }
+    }
+
+    /** The typed-preference keys and the prefix the Test page reads them under (testPage.ts {@code TYPED}). */
+    static final String TYPED_PREFIX = "test.reactive.typed.";
+
+    /**
+     * The Test page's typed-preference fixture (testPage.ts {@code typedWriter}): {@code op = "write"} stores
+     * {@code test.reactive.typed.{bool,int,long,float,set}} as {@code true}, {@code 42}, {@code 9000000000L},
+     * {@code 1.5f} and the string set {@code {"a"}}, typed, through TAKX's own preference API (not the bridge) into
+     * the plugin's store, the one {@code getPreference} reads ({@link PreferencesStore}); {@code "clear"} removes them.
+     * Queued to the EDT (FIFO with the bridge's reads, so a read after it sees it); returns {@code "true"} for a known
+     * op, {@code "false"} otherwise. JavaFX thread.
+     */
+    public String writeTypedPreferences(String op)
+    {
+        final boolean write = "write".equals(op);
+        if (!write && !"clear".equals(op)) return "false";
+        SwingUtilities.invokeLater(() -> {
+            try
+            {
+                final PreferencesNode store = PreferencesStore.node(CDI.current().select(IUserPreferenceManager.class).get(),
+                        prefsOwner);
+                if (write)
+                {
+                    store.put(TYPED_PREFIX + "bool", true);
+                    store.put(TYPED_PREFIX + "int", Integer.valueOf(42));
+                    store.put(TYPED_PREFIX + "long", Long.valueOf(9_000_000_000L));
+                    store.put(TYPED_PREFIX + "float", Float.valueOf(1.5f));
+                    store.node(TYPED_PREFIX + "set").putAsValues(new LinkedHashSet<>(List.of("a")));
+                } else
+                {
+                    for (String k : List.of("bool", "int", "long", "float")) store.remove(TYPED_PREFIX + k);
+                    store.removeChildNode(TYPED_PREFIX + "set");
+                }
+            } catch (RuntimeException e)
+            {
+                ExamplePlugin.log.warn("[example] writeTypedPreferences({}) failed", op, e);
+            }
+        });
+        return "true";
     }
 }
