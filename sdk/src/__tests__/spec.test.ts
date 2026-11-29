@@ -284,6 +284,31 @@ describe('spec coverage of the 0.1.0 bridge', () => {
     expect(takeover.length).toBeGreaterThanOrEqual(2);
     const removeFx = fx.get('removeMarker')!.cases.find((c) => c.args[0] === 'rally-1' && c.returns === 'false');
     expect(removeFx, 'removeMarker refuses the item a takeover send targeted').toBeDefined();
+
+    // #54: another plugin creates the uid first, while this plugin's internal send for it is unapplied. The round-2
+    // clause stamped the sender's tag on the item "as soon as it appears", which made these 'true'/'false' the
+    // other way round.
+    const raceAdd = fx.get('addMarker')!.cases.find((c) => c.returns === 'rally-2' && /sent CoT for/.test(c.name));
+    expect(raceAdd?.sdk, 'addMarker keeps a uid another plugin just sent CoT for').toBeDefined();
+    const raceRemove = fx.get('removeMarker')!.cases.find((c) => c.args[0] === 'rally-2');
+    expect(raceRemove?.returns, "the sender can't remove an item another plugin created first").toBe('false');
+    expect(raceRemove?.sdk?.result).toBe(false);
+    const raceSend = fx.get('sendCot')!.cases.find((c) => c.returns === 'uid not owned: rally-2');
+    expect(raceSend, "the sender's next internal send for that uid is refused").toBeDefined();
+    const tx11 = (fs.readFileSync(path.join(specDir, 'behavior/takx.md'), 'utf8').split('### BHV-TX-11')[1] ?? '').split('\n### ')[0];
+    expect(tx11).toMatch(/stamps only the object its own call created/);
+    expect(tx11).toMatch(/a stamp never overwrites a tag/);
+    expect(tx11).toMatch(/Creates never adopt/);
+    expect(tx11).toMatch(/A refused create releases its uid/);
+    expect(tx11).toMatch(/no uid-based or time-bound\s+fallback/);
+    expect(tx11).toMatch(/initializer/);
+    expect(tx11).not.toMatch(/as soon as it appears|keep the uid pending/);
+
+    // PR #56 review round 1: a create refused on the EDT releases its uid, so later calls answer from the map.
+    const refusedRemove = fx.get('removeMarker')!.cases.find((c) => c.args[0] === 'rally-3');
+    expect(refusedRemove?.returns, 'removeMarker after a refused create').toBe('false');
+    const refusedList = fx.get('getPluginMarkers')!.cases.find((c) => /refused/.test(c.name));
+    expect(refusedList?.returns, 'getPluginMarkers after a refused create').toBe('[]');
   });
 
   it('encoding.json matches the BHV-TX-03 encoder and round-trips', () => {

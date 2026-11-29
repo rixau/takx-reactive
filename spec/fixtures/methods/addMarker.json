@@ -64,6 +64,42 @@
       }
     },
     {
+      "name": "a uid another plugin just sent CoT for (created first here)",
+      "args": [
+        {
+          "json": {
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "title": "Rally point",
+            "type": "a-f-G",
+            "uid": "rally-2",
+            "iconUri": "asset://icons/rally.png",
+            "iconColor": -16711936,
+            "group": "Ops"
+          },
+          "schema": "MarkerOptions"
+        }
+      ],
+      "returns": "rally-2",
+      "sdk": {
+        "call": "addMarker",
+        "args": [
+          {
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "title": "Rally point",
+            "type": "a-f-G",
+            "uid": "rally-2",
+            "iconUri": "asset://icons/rally.png",
+            "iconColor": -16711936,
+            "group": "Ops"
+          }
+        ],
+        "result": "rally-2"
+      },
+      "given": "other-plugin's page called sendCot({uid:'rally-2',…},'internal') for a new uid and got 'true'; TAKX had not yet created an item from that CoT; no item with uid rally-2 is on the map. This plugin's create runs first: rally-2 gets this plugin's owner tag, and the other plugin's send never stamps it (BHV-TX-11)"
+    },
+    {
       "name": "latitude out of range",
       "args": [
         {

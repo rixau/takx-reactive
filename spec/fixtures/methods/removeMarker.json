@@ -19,7 +19,7 @@
     },
     {
       "name": "CoT this plugin sent internally",
-      "given": "this plugin sent sendCot({uid:\"takx-test-1\",…},\"internal\") for a new uid; the bridge stamped the owner tag on the resulting item",
+      "given": "this plugin sent sendCot({uid:\"takx-test-1\",…},\"internal\") for a new uid, and #49's local path (getOrCreateMapObject with a stamping initializer) created and stamped the item. If #49 records that path as unworkable, this case changes to 'false' with its decision file",
       "args": [
         "takx-test-1"
       ],
@@ -73,6 +73,36 @@
         "call": "removeMarker",
         "args": [
           "rally-1"
+        ],
+        "result": false
+      }
+    },
+    {
+      "name": "a uid this page sent CoT for, created first by another plugin",
+      "given": "this page called sendCot({uid:'rally-2',…},'internal') for a new uid and got 'true'; before TAKX created an item from that CoT, other-plugin's addMarker({uid:'rally-2'}) created it with other-plugin's owner tag. The bridge stamps only an item with no owner tag and never overwrites one, so rally-2 keeps other-plugin's tag (BHV-TX-11)",
+      "args": [
+        "rally-2"
+      ],
+      "returns": "false",
+      "sdk": {
+        "call": "removeMarker",
+        "args": [
+          "rally-2"
+        ],
+        "result": false
+      }
+    },
+    {
+      "name": "a uid whose create was refused when it ran",
+      "given": "this plugin's addMarker({uid:'rally-3'}) returned 'rally-3', but when its create ran on the EDT another plugin's item already held rally-3, so nothing was created or stamped and the uid was released from the pending set; rally-3 carries other-plugin's owner tag",
+      "args": [
+        "rally-3"
+      ],
+      "returns": "false",
+      "sdk": {
+        "call": "removeMarker",
+        "args": [
+          "rally-3"
         ],
         "result": false
       }

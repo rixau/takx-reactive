@@ -78,7 +78,10 @@ bus (`behavior/hostevents.md`).
   `'both'` (external, then internal). The result is exactly `'true'`, or an error string and nothing dispatched:
   `'invalid CoT event: <reason>'`, `'invalid stale: <value>'`, `'invalid dispatch target: <value>'`,
   `'uid not owned: <uid>'` (`internal`/`both` with the uid of an existing item that lacks this plugin's owner tag,
-  BHV-TX-11), `'CoT sending not available'`, checked in that order.
+  BHV-TX-11), `'CoT sending not available'`, checked in that order. An internal track the plugin sent is its own
+  only if #49's initializer stamping path works (BHV-TX-11); if it doesn't, the item stays untagged and the
+  plugin's next `internal`/`both` send for that uid is refused, so each internal track can be sent once (no moves,
+  no short-stale expiry), a difference #49 records.
 - **TAKX:** error strings reworded for TAKX; atak-reactive's open question on a null dispatch is answered by
   BHV-TX-05 (invalid input, an error string).
 - **Verify:** `sendCot(valid,'bogus')` → `'invalid dispatch target: bogus'`.
