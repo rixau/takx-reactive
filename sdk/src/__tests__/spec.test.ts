@@ -295,7 +295,7 @@ describe('spec coverage of the 0.1.0 bridge', () => {
     expect(raceRemove?.sdk?.result).toBe(false);
     const raceSend = fx.get('sendCot')!.cases.find((c) => c.returns === 'uid not owned: rally-2');
     expect(raceSend, "the sender's next internal send for that uid is refused").toBeDefined();
-    const tx11 = fs.readFileSync(path.join(specDir, 'behavior/takx.md'), 'utf8').split('### BHV-TX-11')[1].split('\n### ')[0];
+    const tx11 = (fs.readFileSync(path.join(specDir, 'behavior/takx.md'), 'utf8').split('### BHV-TX-11')[1] ?? '').split('\n### ')[0];
     expect(tx11).toMatch(/never stamps an item it didn't create/);
     expect(tx11).toMatch(/A stamp never overwrites a tag/);
     expect(tx11).toMatch(/Check and act in one EDT task/);
