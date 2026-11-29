@@ -137,7 +137,12 @@ final class PanelHostEvents implements HostEventBus.Subscriber
         }
         topics.add(topic);
         bus.add(topic, this);
-        if (destroyed) dropAll(); // raced destroy() on the EDT: leave nothing in the registry
+        if (destroyed)
+        {
+            // Raced destroy() on the EDT, whose sweep may have run between the two adds above: undo this one.
+            topics.remove(topic);
+            bus.remove(topic, this);
+        }
     }
 
     /** Logs an ignored subscription: the first few of each page as warnings, the rest at debug (a page can't flood the log). */
