@@ -120,15 +120,16 @@ public final class ReactivePanel extends JPanel
         this.consoleSink = b.consoleSink;
         this.lifecycle = new PanelLifecycle(new LifecycleEffects());
         this.compatibility = checkCompatibility(b.owner, b.bridge);
-        // Implicit exit off, the HTTP/2 flag, and Node/NodeHelper initialised here on the EDT, before the first JFXPanel:
-        // docking (EDT) and the first WebView (FX thread) would otherwise race to initialise them and deadlock (#41).
-        ReactiveRuntime.ensureInitialized();
+        ReactiveRuntime.ensureInitialized(); // implicit exit off and the HTTP/2 flag, before the first JFXPanel
 
         final long t0 = System.nanoTime();
         // The first JFXPanel starts the FX toolkit. JavaFX does that on a helper thread and keeps the EDT pumping
         // events meanwhile (a secondary loop), so the EDT isn't blocked on the FX thread here.
         fxPanel = new JFXPanel();
         ReactiveRuntime.jfxPanelCreated((System.nanoTime() - t0) / 1_000_000);
+        // With the toolkit up, before anything is queued to the FX thread or the panel is docked: Node/NodeHelper
+        // initialised here, so docking (EDT) and the first WebView (FX thread) can't deadlock initialising them (#41).
+        ReactiveRuntime.initializeSceneGraphClasses();
 
         webViewDir = RuntimeData.webViewDir(owner);
         try
