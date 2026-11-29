@@ -16,3 +16,6 @@ dist/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Python wheels (e.g. from `pip download`) never belong in the repo
+*.whl
