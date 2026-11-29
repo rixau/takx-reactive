@@ -1,0 +1,126 @@
+{
+  "method": "addShape",
+  "contract": "JM-addShape",
+  "cases": [
+    {
+      "name": "polygon",
+      "given": "uid generated as shown",
+      "args": [
+        {
+          "json": {
+            "points": [
+              {
+                "lat": 38.897,
+                "lng": -77.036,
+                "alt": 15
+              },
+              {
+                "lat": 38.898,
+                "lng": -77.035,
+                "alt": 15
+              },
+              {
+                "lat": 38.897,
+                "lng": -77.034,
+                "alt": 15
+              }
+            ],
+            "title": "Area"
+          },
+          "schema": "ShapeOptions"
+        }
+      ],
+      "returns": "shape-1",
+      "sdk": {
+        "call": "addShape",
+        "args": [
+          {
+            "points": [
+              {
+                "lat": 38.897,
+                "lng": -77.036,
+                "alt": 15
+              },
+              {
+                "lat": 38.898,
+                "lng": -77.035,
+                "alt": 15
+              },
+              {
+                "lat": 38.897,
+                "lng": -77.034,
+                "alt": 15
+              }
+            ],
+            "title": "Area"
+          }
+        ],
+        "result": "shape-1"
+      }
+    },
+    {
+      "name": "empty points",
+      "args": [
+        {
+          "json": {
+            "points": []
+          },
+          "schema": "ShapeOptions"
+        }
+      ],
+      "returns": "null",
+      "sdk": {
+        "call": "addShape",
+        "args": [
+          {
+            "points": []
+          }
+        ],
+        "result": null
+      }
+    },
+    {
+      "name": "invalid colour",
+      "args": [
+        {
+          "json": {
+            "points": [
+              {
+                "lat": 38.897,
+                "lng": -77.036,
+                "alt": 15
+              },
+              {
+                "lat": 38.898,
+                "lng": -77.035,
+                "alt": 15
+              },
+              {
+                "lat": 38.897,
+                "lng": -77.034,
+                "alt": 15
+              }
+            ],
+            "strokeColor": "red"
+          },
+          "schema": "ShapeOptions"
+        }
+      ],
+      "returns": "null"
+    },
+    {
+      "name": "non-numeric point",
+      "args": [
+        "{\"points\":[{\"lat\":\"x\",\"lng\":2}]}"
+      ],
+      "returns": "null"
+    },
+    {
+      "name": "invalid JSON",
+      "args": [
+        "{"
+      ],
+      "returns": "null"
+    }
+  ]
+}

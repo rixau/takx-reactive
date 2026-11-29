@@ -1,0 +1,48 @@
+{
+  "event": "preferenceChanged",
+  "contract": "EV-preferenceChanged",
+  "schema": "AtakEventMap['preferenceChanged']",
+  "cases": [
+    {
+      "name": "set",
+      "payload": {
+        "key": "k",
+        "value": "v"
+      },
+      "sdk": {
+        "listen": "on"
+      }
+    },
+    {
+      "name": "removed",
+      "payload": {
+        "key": "k",
+        "value": null
+      },
+      "sdk": {
+        "listen": "on"
+      }
+    },
+    {
+      "name": "typed int",
+      "payload": {
+        "key": "test.reactive.typed.int",
+        "value": "42"
+      },
+      "sdk": {
+        "listen": "on"
+      },
+      "given": "TAKX stored int 42"
+    },
+    {
+      "name": "hostile key and value",
+      "payload": {
+        "key": "a\"b\\c\nd\u2028e\u2029f</script><!--'); alert(1);//",
+        "value": "a\"b\\c\nd\u2028e\u2029f</script><!--'); alert(1);//"
+      },
+      "sdk": {
+        "listen": "on"
+      }
+    }
+  ]
+}

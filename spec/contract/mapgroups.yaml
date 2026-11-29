@@ -1,0 +1,75 @@
+domain: mapgroups
+interface: MapGroupsBridge
+summary: >-
+  The map group tree. Kept for 0.1.0 on the assumption that TAKX Explorer user groups are the counterpart of ATAK's
+  map groups (docs/decisions/25-sdk-port-scope.md). #47 checks that first; if any of the four methods can't be
+  mapped, all four and useMapGroups/MapGroupData move to `deferred` and this file is removed from the 0.1.0 spec.
+ticket: "#47"
+fallback: "deferred (25-sdk-port-scope.md, 'Map groups deferred' fallback)"
+
+methods:
+  - id: JM-getMapGroups
+    signature: "getMapGroups(): string"
+    kind: read
+    params: []
+    returns: "JSON MapGroupData[], one per root group in a stable order (recursive); '[]' when none or on error."
+    returns_schema: "MapGroupData[]"
+    errors: "never throws"
+    threading: "EdtCall.read"
+    takx_api: "gov.takx.api.explorer.IExplorerManagerDelegate / IExplorerDelegate (explorable groups), gov.takx.api.explorer.IUserExplorableGroup; gov.takx.api.mapobject.MapObjectGroupNames"
+    sdk: [getMapGroups, useMapGroups]
+    behaviors: [BHV-GE-33, BHV-GE-34]
+    fixture: methods/getMapGroups.json
+    atak: "JM-getMapGroups; itemCount counts direct items only (atak-reactive's open question on BHV-GE-33)"
+
+  - id: JM-createMapGroup
+    signature: "createMapGroup(name: string, parentName: string): string"
+    kind: write
+    params:
+      - { name: name, wire: string, notes: "non-empty" }
+      - { name: parentName, wire: string, notes: "'' = root; else an existing group's name" }
+    returns: "'true' when accepted; 'false' when name is empty, this plugin already owns a group with that name, or the parent doesn't exist."
+    errors: "never throws"
+    threading: "validated on the JavaFX thread; parent lookup by EdtCall.read; creation queued to the EDT"
+    takx_api: "gov.takx.api.explorer.IExplorerDelegate.createManualGroup(String) / getOrAddExplorableGroup(String, List<String>, BufferedImage)"
+    sdk: [createMapGroup]
+    behaviors: [BHV-GE-02, BHV-GE-35, BHV-TX-11]
+    fixture: methods/createMapGroup.json
+    atak: "JM-createMapGroup, unchanged"
+
+  - id: JM-removeMapGroup
+    signature: "removeMapGroup(name: string): string"
+    kind: write
+    params:
+      - { name: name, wire: string }
+    returns: "'true' only for a group this plugin owns (BHV-TX-11); 'false' otherwise."
+    errors: "never throws"
+    threading: "ownership check (plugin id), then removal queued to the EDT"
+    takx_api: "IExplorerDelegate (remove the manual group)"
+    sdk: [removeMapGroup]
+    behaviors: [BHV-GE-36, BHV-TX-11]
+    fixture: methods/removeMapGroup.json
+    atak: "JM-removeMapGroup, unchanged"
+
+  - id: JM-setGroupVisible
+    signature: "setGroupVisible(name: string, visible: string): string"
+    kind: write
+    params:
+      - { name: name, wire: string, notes: "this plugin's groups first, then any group by name" }
+      - { name: visible, wire: string, notes: "case-insensitive 'true' = visible; anything else hides" }
+    returns: "'true' when a group matched and the change is queued; 'false' otherwise."
+    errors: "never throws"
+    threading: "lookup by EdtCall.read; change queued to the EDT"
+    takx_api: "gov.takx.api.explorer.IExplorable visibility / IExplorerDelegate"
+    sdk: [setGroupVisible]
+    behaviors: [BHV-GE-37]
+    fixture: methods/setGroupVisible.json
+    atak: "JM-setGroupVisible, unchanged"
+
+types:
+  - id: TY-MapGroupData
+    fields:
+      - { name: name, type: string, required: true, notes: "the group's display name" }
+      - { name: childGroups, type: "MapGroupData[]", required: true, notes: "[] when none" }
+      - { name: itemCount, type: number, required: true, notes: "items directly in this group, not in subgroups" }
+    fixture: types/MapGroupData.json

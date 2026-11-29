@@ -1,0 +1,18 @@
+{
+  "type": "MarkerUpdateOptions",
+  "cases": [
+    {
+      "name": "title only",
+      "value": {
+        "title": "B"
+      }
+    },
+    {
+      "name": "move",
+      "value": {
+        "lat": 38.9,
+        "lng": -77.04
+      }
+    }
+  ]
+}

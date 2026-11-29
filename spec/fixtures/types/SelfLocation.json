@@ -1,0 +1,26 @@
+{
+  "type": "SelfLocation",
+  "cases": [
+    {
+      "name": "fix",
+      "given": "self marker at 38.8977,-77.0365, HAE 15.2 m, heading 45, 1.5 m/s",
+      "value": {
+        "lat": 38.8977,
+        "lng": -77.0365,
+        "alt": 15.2,
+        "bearing": 45,
+        "speed": 1.5
+      }
+    },
+    {
+      "name": "unknown altitude, no heading or speed",
+      "given": "self position with NaN altitude, no heading, no speed",
+      "value": {
+        "lat": 38.8977,
+        "lng": -77.0365,
+        "bearing": 0,
+        "speed": 0
+      }
+    }
+  ]
+}

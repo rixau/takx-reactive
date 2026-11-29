@@ -1,0 +1,355 @@
+{
+  "method": "sendCot",
+  "contract": "JM-sendCot",
+  "cases": [
+    {
+      "name": "internal",
+      "args": [
+        {
+          "json": {
+            "uid": "takx-test-1",
+            "type": "a-f-G",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "how": "h-g-i-g-o",
+            "time": 0,
+            "stale": 300,
+            "callsign": "",
+            "team": "",
+            "detail": {
+              "contact": {
+                "callsign": "TEST-1"
+              },
+              "__group": {
+                "name": "Cyan",
+                "role": "Team Member"
+              }
+            }
+          },
+          "schema": "CotEventData"
+        },
+        "internal"
+      ],
+      "returns": "true",
+      "sdk": {
+        "call": "sendCot",
+        "args": [
+          {
+            "uid": "takx-test-1",
+            "type": "a-f-G",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "how": "h-g-i-g-o",
+            "time": 0,
+            "stale": 300,
+            "callsign": "",
+            "team": "",
+            "detail": {
+              "contact": {
+                "callsign": "TEST-1"
+              },
+              "__group": {
+                "name": "Cyan",
+                "role": "Team Member"
+              }
+            }
+          },
+          "internal"
+        ],
+        "result": true
+      }
+    },
+    {
+      "name": "external",
+      "args": [
+        {
+          "json": {
+            "uid": "takx-test-1",
+            "type": "a-f-G",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "how": "h-g-i-g-o",
+            "time": 0,
+            "stale": 300,
+            "callsign": "",
+            "team": "",
+            "detail": {
+              "contact": {
+                "callsign": "TEST-1"
+              },
+              "__group": {
+                "name": "Cyan",
+                "role": "Team Member"
+              }
+            }
+          },
+          "schema": "CotEventData"
+        },
+        "external"
+      ],
+      "returns": "true",
+      "sdk": {
+        "call": "sendCot",
+        "args": [
+          {
+            "uid": "takx-test-1",
+            "type": "a-f-G",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "how": "h-g-i-g-o",
+            "time": 0,
+            "stale": 300,
+            "callsign": "",
+            "team": "",
+            "detail": {
+              "contact": {
+                "callsign": "TEST-1"
+              },
+              "__group": {
+                "name": "Cyan",
+                "role": "Team Member"
+              }
+            }
+          },
+          "external"
+        ],
+        "result": true
+      }
+    },
+    {
+      "name": "epoch stale refused",
+      "args": [
+        {
+          "json": {
+            "uid": "takx-test-1",
+            "type": "a-f-G",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "how": "h-g-i-g-o",
+            "time": 0,
+            "stale": 1764288300000,
+            "callsign": "",
+            "team": "",
+            "detail": {
+              "contact": {
+                "callsign": "TEST-1"
+              },
+              "__group": {
+                "name": "Cyan",
+                "role": "Team Member"
+              }
+            }
+          },
+          "schema": "CotEventData"
+        },
+        "both"
+      ],
+      "returns": "invalid stale: 1764288300000",
+      "sdk": {
+        "call": "sendCot",
+        "args": [
+          {
+            "uid": "takx-test-1",
+            "type": "a-f-G",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "how": "h-g-i-g-o",
+            "time": 0,
+            "stale": 1764288300000,
+            "callsign": "",
+            "team": "",
+            "detail": {
+              "contact": {
+                "callsign": "TEST-1"
+              },
+              "__group": {
+                "name": "Cyan",
+                "role": "Team Member"
+              }
+            }
+          },
+          "both"
+        ],
+        "result": false
+      }
+    },
+    {
+      "name": "unknown dispatch target",
+      "args": [
+        {
+          "json": {
+            "uid": "takx-test-1",
+            "type": "a-f-G",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "how": "h-g-i-g-o",
+            "time": 0,
+            "stale": 300,
+            "callsign": "",
+            "team": "",
+            "detail": {
+              "contact": {
+                "callsign": "TEST-1"
+              },
+              "__group": {
+                "name": "Cyan",
+                "role": "Team Member"
+              }
+            }
+          },
+          "schema": "CotEventData"
+        },
+        "bogus"
+      ],
+      "returns": "invalid dispatch target: bogus"
+    },
+    {
+      "name": "internal CoT with another plugin's uid (takeover attempt)",
+      "given": "rally-1 exists and carries other-plugin's owner tag",
+      "args": [
+        {
+          "json": {
+            "uid": "rally-1",
+            "type": "a-f-G",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "how": "h-g-i-g-o",
+            "time": 0,
+            "stale": 300,
+            "callsign": "",
+            "team": "",
+            "detail": {
+              "contact": {
+                "callsign": "TEST-1"
+              },
+              "__group": {
+                "name": "Cyan",
+                "role": "Team Member"
+              }
+            }
+          },
+          "schema": "CotEventData"
+        },
+        "internal"
+      ],
+      "returns": "uid not owned: rally-1",
+      "sdk": {
+        "call": "sendCot",
+        "args": [
+          {
+            "uid": "rally-1",
+            "type": "a-f-G",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "how": "h-g-i-g-o",
+            "time": 0,
+            "stale": 300,
+            "callsign": "",
+            "team": "",
+            "detail": {
+              "contact": {
+                "callsign": "TEST-1"
+              },
+              "__group": {
+                "name": "Cyan",
+                "role": "Team Member"
+              }
+            }
+          },
+          "internal"
+        ],
+        "result": false
+      }
+    },
+    {
+      "name": "both, with a TAKX user marker uid",
+      "given": "user-marker-1 is a marker the TAKX user dropped (no owner tag); nothing is sent, not even externally",
+      "args": [
+        {
+          "json": {
+            "uid": "user-marker-1",
+            "type": "a-f-G",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "how": "h-g-i-g-o",
+            "time": 0,
+            "stale": 300,
+            "callsign": "",
+            "team": "",
+            "detail": {
+              "contact": {
+                "callsign": "TEST-1"
+              },
+              "__group": {
+                "name": "Cyan",
+                "role": "Team Member"
+              }
+            }
+          },
+          "schema": "CotEventData"
+        },
+        "both"
+      ],
+      "returns": "uid not owned: user-marker-1"
+    },
+    {
+      "name": "internal update of a track this plugin owns",
+      "given": "takx-test-1 carries this plugin's owner tag",
+      "args": [
+        {
+          "json": {
+            "uid": "takx-test-1",
+            "type": "a-f-G",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "how": "h-g-i-g-o",
+            "time": 0,
+            "stale": 300,
+            "callsign": "",
+            "team": "",
+            "detail": {
+              "contact": {
+                "callsign": "TEST-1"
+              },
+              "__group": {
+                "name": "Cyan",
+                "role": "Team Member"
+              }
+            }
+          },
+          "schema": "CotEventData"
+        },
+        "both"
+      ],
+      "returns": "true"
+    },
+    {
+      "name": "missing uid",
+      "args": [
+        "{\"type\":\"a-f-G\",\"lat\":1,\"lng\":2}",
+        "internal"
+      ],
+      "returns": "invalid CoT event: ",
+      "match": "prefix"
+    },
+    {
+      "name": "stale defaults to 300 when absent",
+      "args": [
+        "{\"uid\":\"u\",\"type\":\"a-f-G\",\"lat\":1,\"lng\":2}",
+        "internal"
+      ],
+      "returns": "true"
+    }
+  ]
+}

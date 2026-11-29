@@ -1,0 +1,20 @@
+domain: coords
+interface: CoordsBridge
+summary: >-
+  TAKX's coordinate display preference. Conversions, formatting and distance are pure TypeScript in the SDK
+  (docs/decisions/28-coordinates-in-typescript.md); the bridge has no conversion methods.
+ticket: "#45"
+
+methods:
+  - id: JM-getCoordinateFormat
+    signature: "getCoordinateFormat(): string"
+    kind: read
+    params: []
+    returns: "One of 'dd' | 'dm' | 'dms' | 'mgrs' | 'utm', lower case. TAKX 5.8's CoordinateSystem has DECIMAL_DEGREES -> 'dd', DM_DEGREES -> 'dm', DMS_DEGREES -> 'dms', MGRS -> 'mgrs' and no UTM, so 'utm' never occurs on 5.8. Anything unknown, unset or unreadable -> 'dd'."
+    errors: "never throws; failure -> 'dd'"
+    threading: "EdtCall.read (or a value cached from the monitor, updated on the EDT)"
+    takx_api: "gov.takx.api.preferences.IUserPreferenceManager.newCoordinateSystemMonitor(Consumer<CoordinateSystem>); gov.takx.api.coordinatesystem.CoordinateSystem"
+    sdk: [getCoordinateFormat, useCoordinateFormat, formatCoordinate]
+    behaviors: [BHV-GE-29, BHV-GE-32]
+    fixture: methods/getCoordinateFormat.json
+    atak: "JM-getCoordinateFormat returned the raw preference unvalidated; TAKX validates. toMGRS, toUTM, fromMGRS, fromUTM, formatCoordinate, distanceTo are not bridge methods (BHV-GE-27, -28, -30, -31 moved to the SDK)"

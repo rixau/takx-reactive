@@ -1,0 +1,55 @@
+# Host event bus behaviour (BHV-HE)
+
+TAKX-only; replaces atak-reactive's intents (BHV-CO-25..27, Android-only). The full design, reasons and rejected
+options are in `docs/decisions/30-host-event-bus.md`; these clauses are its testable rules. #51 builds the Java side.
+
+### BHV-HE-01 — Topic grammar
+- **Rule:** A topic is `<namespace>/<name>`, at most 200 characters. The namespace follows the runtime's plugin-id
+  grammar (`RuntimeData.validId`: `[a-z0-9._-]{1,64}`, not `.` or `..`). The name is ASCII letters, digits and
+  `. _ - : /`, with no empty segment. Matching is exact; no wildcards. Anything else is `refused:topic` (the SDK
+  throws a `TypeError` before calling).
+- **Verify:** `spec/fixtures/methods/publishHostEvent.json` `topic` case; runtime JUnit.
+- **Refs:** JM-publishHostEvent, JM-subscribeHostEvent
+
+### BHV-HE-02 — Who may publish where
+- **Rule:** A page may publish on its own plugin's namespace (`<own id>/...`) and on another plugin's inbox
+  (`<other id>/inbox/...`). Anything else is `refused:namespace`. `takx/...` is `refused:reserved` (the SDK throws
+  first). The plugin ids `takx` and `unknown` are reserved: `ReactivePanel.Builder` refuses them as owners and the bus
+  refuses them too. A plugin's Java code publishes through a `HostEvents` handle bound to its id, with the same rules.
+- **Verify:** Runtime JUnit: `other/x` refused, `other/inbox/x` accepted, `takx/x` reserved.
+- **Refs:** JM-publishHostEvent
+
+### BHV-HE-03 — The runtime stamps the sender; the payload is re-serialised
+- **Rule:** The payload must be exactly one JSON value (RFC 8259, depth ≤ 64, then only whitespace), at most 64 KiB
+  of UTF-8, else `refused:payload` / `refused:size`. The runtime re-serialises it from a strict parse and only that
+  text goes into the envelope. The envelope is `{"payload":<canonical>,"topic":…,"from":…,"panel":…,"self":…}`,
+  payload first: `from` is the publisher's plugin id (or `takx`), `panel` its panel name or `null` for Java, `self`
+  true only in the copy delivered to the publishing page. Payload keys named `from`/`panel`/`self` stay inside
+  `payload`.
+- **Verify:** Splice payloads (`1,"from":"x"`, `{"a":1}}`, `{"a":1},{"from":"x"}`) → `refused:payload`;
+  `spec/fixtures/events/__takxHostEvent.json`.
+- **Refs:** JM-publishHostEvent, EV-__takxHostEvent, TY-HostEvent
+
+### BHV-HE-04 — Delivery is asynchronous, FIFO per publisher, pause-gated
+- **Rule:** `publishHostEvent` returns before any delivery, the publisher's own included. Each recipient page gets
+  its own `Platform.runLater`; each Java listener its own `SwingUtilities.invokeLater`. Order is FIFO per publisher
+  and recipient, none across publishers. A paused panel drops the event (BHV-TX-07); there is no replay or sticky
+  value. Delivery uses a package-private path; `ReactivePanel.emit`/`TakxBridge.emit` refuse names starting with
+  `__takx`. Nothing waits; no lock is held across `runLater`/`invokeLater`.
+- **Verify:** Two-panel FX test: A → B with `from: A`; B paused drops it; A gets `self: true`.
+- **Refs:** EV-__takxHostEvent
+
+### BHV-HE-05 — Subscriptions are per page, exact, and end at the next page load
+- **Rule:** `subscribeHostEvent`/`unsubscribeHostEvent` are idempotent. A page may hold at most 256 topics; the
+  runtime ignores and logs the 257th (the SDK throws `RangeError` first). `pageLoading` and `destroy()` drop the
+  page's topics; the SDK re-subscribes on `takxready`.
+- **Verify:** Runtime JUnit: the 257th topic; a page-load drop.
+- **Refs:** JM-subscribeHostEvent, JM-unsubscribeHostEvent
+
+### BHV-HE-06 — Flood limits are visible to the publisher
+- **Rule:** Per panel: at most 100 publishes and 1 MiB of payload per second (`refused:rate`, `refused:bytes`),
+  counted on the JavaFX thread. Java handle publishes are unmetered. Refusals are counted per panel and logged at
+  most once a second. The SDK maps an unknown reason to `unknown`. The limits are API: raising them is compatible,
+  lowering isn't.
+- **Verify:** The 101st publish and 1 MiB + 1 byte within one second.
+- **Refs:** JM-publishHostEvent

@@ -1,0 +1,103 @@
+{
+  "type": "CotEventData",
+  "cases": [
+    {
+      "name": "received, full detail",
+      "given": "a received CoT event with contact, __group and remarks",
+      "value": {
+        "uid": "ANDROID-358240051111110",
+        "type": "a-f-G-U-C",
+        "lat": 38.9012,
+        "lng": -77.0401,
+        "alt": 120.5,
+        "how": "m-g",
+        "time": 1764288000000,
+        "stale": 1764288300000,
+        "callsign": "ALPHA-1",
+        "team": "Cyan",
+        "detail": {
+          "contact": {
+            "callsign": "ALPHA-1",
+            "endpoint": "*:-1:stcp"
+          },
+          "__group": {
+            "name": "Cyan",
+            "role": "Team Member"
+          },
+          "remarks": {
+            "_text": "on station"
+          }
+        }
+      }
+    },
+    {
+      "name": "received, unknown altitude, no detail",
+      "given": "hae=\"9999999.0\" and no <detail>",
+      "value": {
+        "uid": "sensor-42",
+        "type": "a-u-G",
+        "lat": 0.5,
+        "lng": 10.25,
+        "alt": null,
+        "how": "h-e",
+        "time": 1764288000000,
+        "stale": 1764288060000,
+        "callsign": "",
+        "team": "",
+        "detail": {}
+      }
+    },
+    {
+      "name": "received, hostile and non-ASCII strings",
+      "given": "callsign, contact@callsign and <remarks> hold the hostile string; a detail element with a non-ASCII name",
+      "value": {
+        "uid": "hostile-cot",
+        "type": "a-u-G",
+        "lat": 0.5,
+        "lng": 10.25,
+        "alt": null,
+        "how": "h-e",
+        "time": 1764288000000,
+        "stale": 1764288060000,
+        "callsign": "a\"b\\c\nd\u2028e\u2029f</script><!--'); alert(1);//",
+        "team": "Zürich 東京 🛰 ‎",
+        "detail": {
+          "contact": {
+            "callsign": "a\"b\\c\nd\u2028e\u2029f</script><!--'); alert(1);//"
+          },
+          "remarks": {
+            "_text": "a\"b\\c\nd\u2028e\u2029f</script><!--'); alert(1);//"
+          },
+          "Zürich 東京 🛰 ‎": {
+            "k": "Zürich 東京 🛰 ‎"
+          }
+        }
+      }
+    },
+    {
+      "name": "outbound (sendCot argument)",
+      "given": "stale is seconds from now; time, callsign and team are ignored",
+      "value": {
+        "uid": "takx-test-1",
+        "type": "a-f-G",
+        "lat": 38.8977,
+        "lng": -77.0365,
+        "alt": null,
+        "how": "h-g-i-g-o",
+        "time": 0,
+        "stale": 300,
+        "callsign": "",
+        "team": "",
+        "detail": {
+          "contact": {
+            "callsign": "TEST-1"
+          },
+          "__group": {
+            "name": "Cyan",
+            "role": "Team Member"
+          }
+        }
+      }
+    }
+  ]
+}

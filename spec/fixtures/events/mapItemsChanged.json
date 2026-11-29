@@ -1,0 +1,559 @@
+{
+  "event": "mapItemsChanged",
+  "contract": "EV-mapItemsChanged",
+  "schema": "AtakEventMap['mapItemsChanged']",
+  "cases": [
+    {
+      "name": "added",
+      "payload": {
+        "added": [
+          {
+            "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+            "type": "a-u-G",
+            "title": "Rally point",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "visible": true,
+            "group": "Markers",
+            "callsign": "",
+            "team": "",
+            "speed": 0,
+            "bearing": 0,
+            "remarks": "",
+            "how": "h-g-i-g-o",
+            "editable": true,
+            "movable": true,
+            "iconUri": null
+          }
+        ],
+        "removed": [],
+        "updated": []
+      },
+      "sdk": {
+        "listen": "mapItemStore",
+        "seed": [
+          {
+            "uid": "ANDROID-358240051111110",
+            "type": "a-f-G-U-C",
+            "title": "ALPHA-1",
+            "lat": 38.9012,
+            "lng": -77.0401,
+            "alt": 120.5,
+            "visible": true,
+            "group": "Cyan",
+            "callsign": "ALPHA-1",
+            "team": "Cyan",
+            "speed": 4.2,
+            "bearing": 87.5,
+            "remarks": "",
+            "how": "m-g",
+            "editable": false,
+            "movable": false,
+            "iconUri": null
+          }
+        ],
+        "expect": [
+          {
+            "uid": "ANDROID-358240051111110",
+            "type": "a-f-G-U-C",
+            "title": "ALPHA-1",
+            "lat": 38.9012,
+            "lng": -77.0401,
+            "alt": 120.5,
+            "visible": true,
+            "group": "Cyan",
+            "callsign": "ALPHA-1",
+            "team": "Cyan",
+            "speed": 4.2,
+            "bearing": 87.5,
+            "remarks": "",
+            "how": "m-g",
+            "editable": false,
+            "movable": false,
+            "iconUri": null
+          },
+          {
+            "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+            "type": "a-u-G",
+            "title": "Rally point",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "visible": true,
+            "group": "Markers",
+            "callsign": "",
+            "team": "",
+            "speed": 0,
+            "bearing": 0,
+            "remarks": "",
+            "how": "h-g-i-g-o",
+            "editable": true,
+            "movable": true,
+            "iconUri": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "updated",
+      "payload": {
+        "added": [],
+        "removed": [],
+        "updated": [
+          {
+            "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+            "type": "a-u-G",
+            "title": "Rally point",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "visible": true,
+            "group": "Markers",
+            "callsign": "",
+            "team": "",
+            "speed": 0,
+            "bearing": 0,
+            "remarks": "on station",
+            "how": "h-g-i-g-o",
+            "editable": true,
+            "movable": true,
+            "iconUri": "jar:file:/opt/TAKX/plugins/example.jar!/icons/rally.png"
+          }
+        ]
+      },
+      "sdk": {
+        "listen": "mapItemStore",
+        "seed": [
+          {
+            "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+            "type": "a-u-G",
+            "title": "Rally point",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "visible": true,
+            "group": "Markers",
+            "callsign": "",
+            "team": "",
+            "speed": 0,
+            "bearing": 0,
+            "remarks": "",
+            "how": "h-g-i-g-o",
+            "editable": true,
+            "movable": true,
+            "iconUri": null
+          },
+          {
+            "uid": "ANDROID-358240051111110",
+            "type": "a-f-G-U-C",
+            "title": "ALPHA-1",
+            "lat": 38.9012,
+            "lng": -77.0401,
+            "alt": 120.5,
+            "visible": true,
+            "group": "Cyan",
+            "callsign": "ALPHA-1",
+            "team": "Cyan",
+            "speed": 4.2,
+            "bearing": 87.5,
+            "remarks": "",
+            "how": "m-g",
+            "editable": false,
+            "movable": false,
+            "iconUri": null
+          }
+        ],
+        "expect": [
+          {
+            "uid": "ANDROID-358240051111110",
+            "type": "a-f-G-U-C",
+            "title": "ALPHA-1",
+            "lat": 38.9012,
+            "lng": -77.0401,
+            "alt": 120.5,
+            "visible": true,
+            "group": "Cyan",
+            "callsign": "ALPHA-1",
+            "team": "Cyan",
+            "speed": 4.2,
+            "bearing": 87.5,
+            "remarks": "",
+            "how": "m-g",
+            "editable": false,
+            "movable": false,
+            "iconUri": null
+          },
+          {
+            "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+            "type": "a-u-G",
+            "title": "Rally point",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "visible": true,
+            "group": "Markers",
+            "callsign": "",
+            "team": "",
+            "speed": 0,
+            "bearing": 0,
+            "remarks": "on station",
+            "how": "h-g-i-g-o",
+            "editable": true,
+            "movable": true,
+            "iconUri": "jar:file:/opt/TAKX/plugins/example.jar!/icons/rally.png"
+          }
+        ]
+      }
+    },
+    {
+      "name": "removed",
+      "payload": {
+        "added": [],
+        "removed": [
+          "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17"
+        ],
+        "updated": []
+      },
+      "sdk": {
+        "listen": "mapItemStore",
+        "seed": [
+          {
+            "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+            "type": "a-u-G",
+            "title": "Rally point",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "visible": true,
+            "group": "Markers",
+            "callsign": "",
+            "team": "",
+            "speed": 0,
+            "bearing": 0,
+            "remarks": "",
+            "how": "h-g-i-g-o",
+            "editable": true,
+            "movable": true,
+            "iconUri": null
+          },
+          {
+            "uid": "ANDROID-358240051111110",
+            "type": "a-f-G-U-C",
+            "title": "ALPHA-1",
+            "lat": 38.9012,
+            "lng": -77.0401,
+            "alt": 120.5,
+            "visible": true,
+            "group": "Cyan",
+            "callsign": "ALPHA-1",
+            "team": "Cyan",
+            "speed": 4.2,
+            "bearing": 87.5,
+            "remarks": "",
+            "how": "m-g",
+            "editable": false,
+            "movable": false,
+            "iconUri": null
+          }
+        ],
+        "expect": [
+          {
+            "uid": "ANDROID-358240051111110",
+            "type": "a-f-G-U-C",
+            "title": "ALPHA-1",
+            "lat": 38.9012,
+            "lng": -77.0401,
+            "alt": 120.5,
+            "visible": true,
+            "group": "Cyan",
+            "callsign": "ALPHA-1",
+            "team": "Cyan",
+            "speed": 4.2,
+            "bearing": 87.5,
+            "remarks": "",
+            "how": "m-g",
+            "editable": false,
+            "movable": false,
+            "iconUri": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "removed and re-added in one batch (apply removed first)",
+      "payload": {
+        "added": [
+          {
+            "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+            "type": "a-u-G",
+            "title": "Rally point",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "visible": true,
+            "group": "Markers",
+            "callsign": "",
+            "team": "",
+            "speed": 0,
+            "bearing": 0,
+            "remarks": "",
+            "how": "h-g-i-g-o",
+            "editable": true,
+            "movable": true,
+            "iconUri": null
+          }
+        ],
+        "removed": [
+          "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17"
+        ],
+        "updated": []
+      },
+      "sdk": {
+        "listen": "mapItemStore",
+        "seed": [
+          {
+            "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+            "type": "a-u-G",
+            "title": "Old title",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "visible": true,
+            "group": "Markers",
+            "callsign": "",
+            "team": "",
+            "speed": 0,
+            "bearing": 0,
+            "remarks": "",
+            "how": "h-g-i-g-o",
+            "editable": true,
+            "movable": true,
+            "iconUri": null
+          }
+        ],
+        "expect": [
+          {
+            "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+            "type": "a-u-G",
+            "title": "Rally point",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "visible": true,
+            "group": "Markers",
+            "callsign": "",
+            "team": "",
+            "speed": 0,
+            "bearing": 0,
+            "remarks": "",
+            "how": "h-g-i-g-o",
+            "editable": true,
+            "movable": true,
+            "iconUri": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "update of an unknown uid inserts it",
+      "payload": {
+        "added": [],
+        "removed": [],
+        "updated": [
+          {
+            "uid": "ANDROID-358240051111110",
+            "type": "a-f-G-U-C",
+            "title": "ALPHA-1",
+            "lat": 38.9012,
+            "lng": -77.0401,
+            "alt": 120.5,
+            "visible": true,
+            "group": "Cyan",
+            "callsign": "ALPHA-1",
+            "team": "Cyan",
+            "speed": 4.2,
+            "bearing": 87.5,
+            "remarks": "",
+            "how": "m-g",
+            "editable": false,
+            "movable": false,
+            "iconUri": null
+          }
+        ]
+      },
+      "sdk": {
+        "listen": "mapItemStore",
+        "seed": [
+          {
+            "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+            "type": "a-u-G",
+            "title": "Rally point",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "visible": true,
+            "group": "Markers",
+            "callsign": "",
+            "team": "",
+            "speed": 0,
+            "bearing": 0,
+            "remarks": "",
+            "how": "h-g-i-g-o",
+            "editable": true,
+            "movable": true,
+            "iconUri": null
+          }
+        ],
+        "expect": [
+          {
+            "uid": "ANDROID-358240051111110",
+            "type": "a-f-G-U-C",
+            "title": "ALPHA-1",
+            "lat": 38.9012,
+            "lng": -77.0401,
+            "alt": 120.5,
+            "visible": true,
+            "group": "Cyan",
+            "callsign": "ALPHA-1",
+            "team": "Cyan",
+            "speed": 4.2,
+            "bearing": 87.5,
+            "remarks": "",
+            "how": "m-g",
+            "editable": false,
+            "movable": false,
+            "iconUri": null
+          },
+          {
+            "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+            "type": "a-u-G",
+            "title": "Rally point",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "visible": true,
+            "group": "Markers",
+            "callsign": "",
+            "team": "",
+            "speed": 0,
+            "bearing": 0,
+            "remarks": "",
+            "how": "h-g-i-g-o",
+            "editable": true,
+            "movable": true,
+            "iconUri": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "removal of an unknown uid is ignored",
+      "payload": {
+        "added": [],
+        "removed": [
+          "never-seen"
+        ],
+        "updated": []
+      },
+      "sdk": {
+        "listen": "mapItemStore",
+        "seed": [
+          {
+            "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+            "type": "a-u-G",
+            "title": "Rally point",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "visible": true,
+            "group": "Markers",
+            "callsign": "",
+            "team": "",
+            "speed": 0,
+            "bearing": 0,
+            "remarks": "",
+            "how": "h-g-i-g-o",
+            "editable": true,
+            "movable": true,
+            "iconUri": null
+          }
+        ],
+        "expect": [
+          {
+            "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+            "type": "a-u-G",
+            "title": "Rally point",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "visible": true,
+            "group": "Markers",
+            "callsign": "",
+            "team": "",
+            "speed": 0,
+            "bearing": 0,
+            "remarks": "",
+            "how": "h-g-i-g-o",
+            "editable": true,
+            "movable": true,
+            "iconUri": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "hostile strings",
+      "payload": {
+        "added": [
+          {
+            "uid": "hostile-1",
+            "type": "a-u-G",
+            "title": "a\"b\\c\nd\u2028e\u2029f</script><!--'); alert(1);//",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "visible": true,
+            "group": "Zürich 東京 🛰 ‎",
+            "callsign": "Zürich 東京 🛰 ‎",
+            "team": "",
+            "speed": 0,
+            "bearing": 0,
+            "remarks": "a\"b\\c\nd\u2028e\u2029f</script><!--'); alert(1);//",
+            "how": "h-g-i-g-o",
+            "editable": true,
+            "movable": true,
+            "iconUri": null
+          }
+        ],
+        "removed": [],
+        "updated": []
+      },
+      "sdk": {
+        "listen": "mapItemStore",
+        "seed": [],
+        "expect": [
+          {
+            "uid": "hostile-1",
+            "type": "a-u-G",
+            "title": "a\"b\\c\nd\u2028e\u2029f</script><!--'); alert(1);//",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "visible": true,
+            "group": "Zürich 東京 🛰 ‎",
+            "callsign": "Zürich 東京 🛰 ‎",
+            "team": "",
+            "speed": 0,
+            "bearing": 0,
+            "remarks": "a\"b\\c\nd\u2028e\u2029f</script><!--'); alert(1);//",
+            "how": "h-g-i-g-o",
+            "editable": true,
+            "movable": true,
+            "iconUri": null
+          }
+        ]
+      }
+    }
+  ]
+}

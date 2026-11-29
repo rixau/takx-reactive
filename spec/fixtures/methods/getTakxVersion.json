@@ -1,0 +1,33 @@
+{
+  "method": "getTakxVersion",
+  "contract": "JM-getTakxVersion",
+  "cases": [
+    {
+      "name": "TAKX 5.8.0",
+      "args": [],
+      "returns": "5.8.0",
+      "sdk": {
+        "call": "getVersionInfo",
+        "args": [],
+        "result": {
+          "takx": "5.8.0"
+        },
+        "partial": true
+      }
+    },
+    {
+      "name": "EDT did not answer",
+      "given": "the EDT read timed out",
+      "args": [],
+      "returns": "unknown",
+      "sdk": {
+        "call": "getVersionInfo",
+        "args": [],
+        "result": {
+          "takx": "unknown"
+        },
+        "partial": true
+      }
+    }
+  ]
+}

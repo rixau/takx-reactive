@@ -1,0 +1,19 @@
+{
+  "method": "getBridgeTakxVersion",
+  "contract": "JM-getBridgeTakxVersion",
+  "cases": [
+    {
+      "name": "built against 5.8.0",
+      "args": [],
+      "returns": "5.8.0",
+      "sdk": {
+        "call": "getVersionInfo",
+        "args": [],
+        "result": {
+          "bridgeTakx": "5.8.0"
+        },
+        "partial": true
+      }
+    }
+  ]
+}

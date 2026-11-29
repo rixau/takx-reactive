@@ -1,0 +1,17 @@
+{
+  "type": "EllipseOptions",
+  "cases": [
+    {
+      "name": "ellipse",
+      "value": {
+        "center": {
+          "lat": 38.8977,
+          "lng": -77.0365
+        },
+        "width": 400,
+        "length": 200,
+        "angle": 30
+      }
+    }
+  ]
+}

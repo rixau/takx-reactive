@@ -1,0 +1,69 @@
+{
+  "method": "setItemMeta",
+  "contract": "JM-setItemMeta",
+  "cases": [
+    {
+      "name": "existing item",
+      "args": [
+        "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+        "remarks",
+        "on station"
+      ],
+      "returns": "true",
+      "sdk": {
+        "call": "setItemMeta",
+        "args": [
+          "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+          "remarks",
+          "on station"
+        ],
+        "result": true
+      }
+    },
+    {
+      "name": "unknown uid",
+      "args": [
+        "nope",
+        "k",
+        "v"
+      ],
+      "returns": "false",
+      "sdk": {
+        "call": "setItemMeta",
+        "args": [
+          "nope",
+          "k",
+          "v"
+        ],
+        "result": false
+      }
+    },
+    {
+      "name": "reserved owner key",
+      "args": [
+        "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+        "takx-reactive.owner",
+        "other-plugin"
+      ],
+      "returns": "false",
+      "sdk": {
+        "call": "setItemMeta",
+        "args": [
+          "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+          "takx-reactive.owner",
+          "other-plugin"
+        ],
+        "result": false
+      }
+    },
+    {
+      "name": "any takx-reactive. key is reserved",
+      "args": [
+        "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+        "takx-reactive.future",
+        "x"
+      ],
+      "returns": "false"
+    }
+  ]
+}

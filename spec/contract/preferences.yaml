@@ -1,0 +1,66 @@
+domain: preferences
+interface: PreferencesBridge
+summary: >-
+  String preferences in a store owned by the plugin. #50 decides where the store lives (e.g. a node per plugin id)
+  and whether it persists; whatever it decides, one plugin can't read or clobber another's keys by accident. Keys
+  and values are arbitrary strings, including hostile ones. Typed values TAKX stores read back as strings (BHV-HO-37).
+ticket: "#50"
+
+methods:
+  - id: JM-getPreference
+    signature: "getPreference(key: string): string"
+    kind: read
+    params:
+      - { name: key, wire: string }
+    returns: "The value encoded per BHV-HO-37 (string as is; boolean 'true'/'false'; int/long decimal; float/double Java toString; string set as a JSON array string), or 'null' when absent or on error."
+    errors: "never throws; failure -> 'null'"
+    threading: "EdtCall.read, queued behind earlier writes (read-your-writes)"
+    takx_api: "gov.takx.api.preferences.IPreferenceManager.getStringValue / getBooleanValue / getIntegerValue / getLongValue / getFloatValue / getDoubleValue / getValueAs (the stored type, never a String getter on a non-string)"
+    sdk: [getPreference, usePreference]
+    behaviors: [BHV-HO-02, BHV-HO-37, BHV-HO-38, BHV-HI-12, BHV-HI-13]
+    fixture: methods/getPreference.json
+    atak: "JM-getPreference; same drift for a stored string 'null' (BHV-HO-38)"
+
+  - id: JM-setPreference
+    signature: "setPreference(key: string, value: string): string"
+    kind: write
+    params:
+      - { name: key, wire: string }
+      - { name: value, wire: string, notes: "stored as a string" }
+    returns: "'true' when accepted (queued); 'false' when the store is unavailable."
+    side_effects: [ "preferenceChanged after it applies, if the value changed" ]
+    errors: "never throws"
+    threading: "queued to the EDT"
+    takx_api: "gov.takx.api.preferences.IPreferenceManager.put(IPreferenceEntry, String)"
+    sdk: [setPreference, usePreference]
+    behaviors: [BHV-HO-38, BHV-HO-39]
+    fixture: methods/setPreference.json
+    atak: "JM-setPreference; 'true' now means accepted, not applied"
+
+  - id: JM-removePreference
+    signature: "removePreference(key: string): string"
+    kind: write
+    params:
+      - { name: key, wire: string }
+    returns: "'true' when accepted, also for a missing key; 'false' when the store is unavailable."
+    side_effects: [ "preferenceChanged with value null, if the key existed" ]
+    errors: "never throws"
+    threading: "queued to the EDT"
+    takx_api: "gov.takx.api.preferences.IPreferenceManager (remove the entry from the plugin's node)"
+    sdk: [removePreference]
+    behaviors: [BHV-HO-38, BHV-HO-39]
+    fixture: methods/removePreference.json
+    atak: "JM-removePreference, unchanged"
+
+events:
+  - id: EV-preferenceChanged
+    payload: "{ key: string, value: string | null }"
+    schema: "AtakEventMap['preferenceChanged']"
+    trigger: "a key in this plugin's preference store changes, whoever changed it (the page, the plugin's Java code, TAKX)"
+    gating: "none by subscription"
+    delivery: "one per change, encoder-built (BHV-TX-03); value encoded per BHV-HO-37, null on removal; a change with a null key is ignored; dropped while paused, usePreference re-reads on dropDownVisible true"
+    takx_api: "gov.takx.api.preferences.IPreferenceManager.addPreferenceEntryChangeListener(IPreferenceEntryChangeListener)"
+    sdk: [usePreference]
+    behaviors: [BHV-HO-05, BHV-HO-39, BHV-HI-12, BHV-HI-14, BHV-TX-03]
+    fixture: events/preferenceChanged.json
+    atak: "EV-preferenceChanged fired for every key of ATAK's shared store; TAKX fires for the plugin's own store"

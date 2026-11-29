@@ -1,0 +1,17 @@
+{
+  "event": "mapClick",
+  "contract": "EV-mapClick",
+  "schema": "AtakEventMap['mapClick']",
+  "cases": [
+    {
+      "name": "click",
+      "payload": {
+        "lat": 38.8977,
+        "lng": -77.0365
+      },
+      "sdk": {
+        "listen": "on"
+      }
+    }
+  ]
+}

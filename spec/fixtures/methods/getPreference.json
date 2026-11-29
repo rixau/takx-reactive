@@ -1,0 +1,124 @@
+{
+  "method": "getPreference",
+  "contract": "JM-getPreference",
+  "cases": [
+    {
+      "name": "string",
+      "args": [
+        "k"
+      ],
+      "returns": "v",
+      "sdk": {
+        "call": "getPreference",
+        "args": [
+          "k"
+        ],
+        "result": "v"
+      }
+    },
+    {
+      "name": "absent",
+      "args": [
+        "definitely-unset"
+      ],
+      "returns": "null",
+      "sdk": {
+        "call": "getPreference",
+        "args": [
+          "definitely-unset"
+        ],
+        "result": null
+      }
+    },
+    {
+      "name": "typed boolean",
+      "given": "TAKX stored boolean true",
+      "args": [
+        "test.reactive.typed.bool"
+      ],
+      "returns": "true",
+      "sdk": {
+        "call": "getPreference",
+        "args": [
+          "test.reactive.typed.bool"
+        ],
+        "result": "true"
+      }
+    },
+    {
+      "name": "typed int",
+      "given": "TAKX stored int 42",
+      "args": [
+        "test.reactive.typed.int"
+      ],
+      "returns": "42",
+      "sdk": {
+        "call": "getPreference",
+        "args": [
+          "test.reactive.typed.int"
+        ],
+        "result": "42"
+      }
+    },
+    {
+      "name": "typed long",
+      "given": "TAKX stored long 9000000000",
+      "args": [
+        "test.reactive.typed.long"
+      ],
+      "returns": "9000000000",
+      "sdk": {
+        "call": "getPreference",
+        "args": [
+          "test.reactive.typed.long"
+        ],
+        "result": "9000000000"
+      }
+    },
+    {
+      "name": "typed float",
+      "given": "TAKX stored float 1.5f",
+      "args": [
+        "test.reactive.typed.float"
+      ],
+      "returns": "1.5",
+      "sdk": {
+        "call": "getPreference",
+        "args": [
+          "test.reactive.typed.float"
+        ],
+        "result": "1.5"
+      }
+    },
+    {
+      "name": "typed string set",
+      "given": "TAKX stored the string set {\"a\"}",
+      "args": [
+        "test.reactive.typed.set"
+      ],
+      "returns": "[\"a\"]",
+      "sdk": {
+        "call": "getPreference",
+        "args": [
+          "test.reactive.typed.set"
+        ],
+        "result": "[\"a\"]"
+      }
+    },
+    {
+      "name": "hostile value",
+      "given": "setPreference(\"hostile\", <the value>) applied",
+      "args": [
+        "hostile"
+      ],
+      "returns": "a\"b\\c\nd\u2028e\u2029f</script><!--'); alert(1);//",
+      "sdk": {
+        "call": "getPreference",
+        "args": [
+          "hostile"
+        ],
+        "result": "a\"b\\c\nd\u2028e\u2029f</script><!--'); alert(1);//"
+      }
+    }
+  ]
+}

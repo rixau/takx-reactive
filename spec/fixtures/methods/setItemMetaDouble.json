@@ -1,0 +1,70 @@
+{
+  "method": "setItemMetaDouble",
+  "contract": "JM-setItemMetaDouble",
+  "cases": [
+    {
+      "name": "existing item",
+      "args": [
+        "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+        "range",
+        1234.5
+      ],
+      "returns": "true",
+      "sdk": {
+        "call": "setItemMetaDouble",
+        "args": [
+          "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+          "range",
+          1234.5
+        ],
+        "result": true
+      }
+    },
+    {
+      "name": "unknown uid",
+      "args": [
+        "nope",
+        "range",
+        1
+      ],
+      "returns": "false",
+      "sdk": {
+        "call": "setItemMetaDouble",
+        "args": [
+          "nope",
+          "range",
+          1
+        ],
+        "result": false
+      }
+    },
+    {
+      "name": "reserved owner key",
+      "given": "uid is another plugin's shape; its owner tag must stay intact",
+      "args": [
+        "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+        "takx-reactive.owner",
+        1
+      ],
+      "returns": "false",
+      "sdk": {
+        "call": "setItemMetaDouble",
+        "args": [
+          "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+          "takx-reactive.owner",
+          1
+        ],
+        "result": false
+      }
+    },
+    {
+      "name": "any takx-reactive. key is reserved",
+      "args": [
+        "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+        "takx-reactive.future",
+        1
+      ],
+      "returns": "false"
+    }
+  ]
+}

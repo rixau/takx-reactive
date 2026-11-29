@@ -1,0 +1,28 @@
+{
+  "type": "ShapeOptions",
+  "cases": [
+    {
+      "name": "polygon",
+      "value": {
+        "points": [
+          {
+            "lat": 38.897,
+            "lng": -77.036,
+            "alt": 15
+          },
+          {
+            "lat": 38.898,
+            "lng": -77.035,
+            "alt": 15
+          },
+          {
+            "lat": 38.897,
+            "lng": -77.034,
+            "alt": 15
+          }
+        ],
+        "title": "Area"
+      }
+    }
+  ]
+}

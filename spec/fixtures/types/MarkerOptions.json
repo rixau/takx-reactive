@@ -1,0 +1,26 @@
+{
+  "type": "MarkerOptions",
+  "cases": [
+    {
+      "name": "minimal",
+      "value": {
+        "lat": 38.8977,
+        "lng": -77.0365,
+        "title": "Rally point"
+      }
+    },
+    {
+      "name": "full",
+      "value": {
+        "lat": 38.8977,
+        "lng": -77.0365,
+        "title": "Rally point",
+        "type": "a-f-G",
+        "uid": "rally-1",
+        "iconUri": "asset://icons/rally.png",
+        "iconColor": -16711936,
+        "group": "Ops"
+      }
+    }
+  ]
+}

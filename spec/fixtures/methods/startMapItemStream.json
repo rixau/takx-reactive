@@ -1,0 +1,14 @@
+{
+  "method": "startMapItemStream",
+  "contract": "JM-startMapItemStream",
+  "cases": [
+    {
+      "name": "start",
+      "args": [],
+      "sdk": {
+        "call": "startMapItemStream",
+        "args": []
+      }
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "method": "subscribe",
+  "contract": "JM-subscribe",
+  "cases": [
+    {
+      "name": "first listener subscribes",
+      "args": [
+        "mapClick"
+      ],
+      "sdk": {
+        "call": "on",
+        "args": [
+          "mapClick",
+          {
+            "$fn": "a"
+          }
+        ]
+      }
+    }
+  ]
+}

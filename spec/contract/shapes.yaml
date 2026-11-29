@@ -1,0 +1,175 @@
+domain: shapes
+interface: ShapesBridge
+summary: >-
+  Polylines/polygons, circles, ellipses and rectangles the plugin draws, per docs/decisions/27-shapes-and-cot-port.md's
+  host contract. Each add validates its JSON on the JavaFX thread and returns the new uid synchronously; the shape is
+  created on the EDT through TAKX's shape service. updateShape and removeShape act only on shapes this plugin owns (BHV-TX-11).
+  Shapes appear in the item stream and snapshot with MapItemData's shape fields.
+ticket: "#48"
+
+methods:
+  - id: JM-addShape
+    signature: "addShape(optionsJson: string): string"
+    kind: write
+    params:
+      - { name: optionsJson, wire: string, schema: ShapeOptions }
+    returns: "The new uid, or 'null' (invalid JSON, empty points, an invalid point or colour, a uid already on the map)."
+    side_effects: [ "the shape is stamped with the plugin's owner tag (BHV-TX-11); mapItemsChanged.added while the stream runs" ]
+    errors: "never throws"
+    threading: "validated on the JavaFX thread; created on the EDT"
+    takx_api: "gov.takx.api.shapes.IShapeService.createPolygonMapObject(IMutablePolygon, ShapeOptions) when closed, createPolylineMapObject(IMutablePolyline, ShapeOptions) when not"
+    sdk: [addShape, getManagedShapeUids]
+    behaviors: [BHV-GE-01, BHV-GE-02, BHV-GE-03, BHV-GE-04, BHV-GE-05, BHV-GE-06, BHV-GE-10, BHV-TX-11]
+    fixture: methods/addShape.json
+    atak: "JM-addShape; TAKX refuses non-finite points and duplicate uids"
+
+  - id: JM-addCircle
+    signature: "addCircle(optionsJson: string): string"
+    kind: write
+    params:
+      - { name: optionsJson, wire: string, schema: CircleOptions }
+    returns: "The new uid, or 'null' (invalid JSON, missing/invalid center, radius <= 0 or non-finite, invalid colour, duplicate uid)."
+    errors: "never throws"
+    threading: "as addShape"
+    takx_api: "gov.takx.api.shapes.IShapeService.createCircleMapObject(IMutableCircle, ShapeOptions)"
+    sdk: [addCircle]
+    behaviors: [BHV-GE-01, BHV-GE-02, BHV-GE-03, BHV-GE-05, BHV-GE-07, BHV-GE-10]
+    fixture: methods/addCircle.json
+    atak: "JM-addCircle, unchanged apart from validation"
+
+  - id: JM-addEllipse
+    signature: "addEllipse(optionsJson: string): string"
+    kind: write
+    params:
+      - { name: optionsJson, wire: string, schema: EllipseOptions }
+    returns: "The new uid, or 'null' (invalid JSON, missing center, width or length <= 0, invalid colour, duplicate uid)."
+    errors: "never throws"
+    threading: "as addShape"
+    takx_api: "gov.takx.api.shapes.IShapeService.createEllipseMapObject(IMutableEllipse, ShapeOptions)"
+    sdk: [addEllipse]
+    behaviors: [BHV-GE-01, BHV-GE-02, BHV-GE-03, BHV-GE-05, BHV-GE-08, BHV-GE-10]
+    fixture: methods/addEllipse.json
+    atak: "JM-addEllipse; #48 records TAKX's axis and angle convention (atak-reactive's open question on BHV-GE-08)"
+
+  - id: JM-addRectangle
+    signature: "addRectangle(optionsJson: string): string"
+    kind: write
+    params:
+      - { name: optionsJson, wire: string, schema: RectangleOptions }
+    returns: "The new uid, or 'null' unless points has exactly 4 valid corners (and the other checks of addShape)."
+    errors: "never throws"
+    threading: "as addShape; no child group is created (atak-reactive's ATAK-only side effect)"
+    takx_api: "gov.takx.api.shapes.IShapeService.createRectangleMapObject(IMutableRectangle, ShapeOptions)"
+    sdk: [addRectangle]
+    behaviors: [BHV-GE-01, BHV-GE-02, BHV-GE-03, BHV-GE-05, BHV-GE-09, BHV-GE-10]
+    fixture: methods/addRectangle.json
+    atak: "JM-addRectangle; no sub-group"
+
+  - id: JM-updateShape
+    signature: "updateShape(uid: string, optionsJson: string): string"
+    kind: write
+    params:
+      - { name: uid, wire: string, notes: "a shape this plugin owns" }
+      - { name: optionsJson, wire: string, schema: ShapeUpdateOptions, notes: "partial, type-directed (BHV-GE-12); every present key is validated before anything is applied" }
+    returns: "'true' when the uid is a shape this plugin owns and every present key is valid (the patch is queued); 'false' otherwise. Keys that don't apply to the shape's kind are ignored, not errors."
+    side_effects: [ "an item update while the stream runs" ]
+    errors: "never throws; a key that fails validation fails the whole call and applies nothing (atak-reactive applied a prefix)"
+    threading: "validated on the JavaFX thread; queued to the EDT"
+    takx_api: "gov.takx.api.shapes.IShapeService.getShape(String) -> IMutableShape (IMutableCircle/Ellipse/Rectangle/Polygon/Polyline setters)"
+    sdk: [updateShape]
+    behaviors: [BHV-GE-02, BHV-GE-03, BHV-GE-11, BHV-GE-12, BHV-HI-06, BHV-HI-11, BHV-TX-11]
+    fixture: methods/updateShape.json
+    atak: "JM-updateShape matched any shape on the map; TAKX limits it to this plugin's shapes (#48)"
+
+  - id: JM-removeShape
+    signature: "removeShape(uid: string): string"
+    kind: write
+    params:
+      - { name: uid, wire: string }
+    returns: "'true' when the uid is a shape this plugin owns and the removal is queued; 'false' for a marker, route, another plugin's or TAKX's shape, or an unknown uid."
+    side_effects: [ "mapItemsChanged.removed while the stream runs" ]
+    errors: "never throws"
+    threading: "JavaFX thread checks the set; removal queued to the EDT"
+    takx_api: "gov.takx.api.shapes.IShapeService.deleteShape(String)"
+    sdk: [removeShape]
+    behaviors: [BHV-GE-13, BHV-GE-15, BHV-TX-11]
+    fixture: methods/removeShape.json
+    atak: "JM-removeShape removed ANY item (defect BHV-GE-13); fixed by docs/decisions/27-shapes-and-cot-port.md"
+
+  - id: JM-getPluginShapes
+    signature: "getPluginShapes(): string"
+    kind: read
+    params: []
+    returns: "JSON MapItemData[] for each shape this plugin owns still on the map, archived ones from before a restart included; '[]' when none or on error."
+    returns_schema: "MapItemData[]"
+    errors: "never throws"
+    threading: "EdtCall.read"
+    takx_api: "gov.takx.api.shapes.IShapeService.getShapes() filtered by the owner tag (gov.tak.api.maps.MapItem.getMetaString)"
+    sdk: [getPluginShapes]
+    behaviors: [BHV-GE-14, BHV-TX-11]
+    fixture: methods/getPluginShapes.json
+    atak: "JM-getPluginShapes, unchanged"
+
+types:
+  - id: TY-ShapeOptions
+    fields:
+      - { name: points, type: "GeoPoint[]", required: true, notes: "non-empty, every point finite and in range; alt honoured" }
+      - { name: closed, type: boolean, required: false, notes: "default true (polygon)" }
+      - { name: title, type: string, required: false, notes: "default 'Shape'" }
+      - { name: strokeColor, type: string, required: false, notes: "'#AARRGGBB' or '#RRGGBB', # optional; default '#FFFF0000'" }
+      - { name: fillColor, type: string, required: false, notes: "default '#33FF0000'" }
+      - { name: strokeWeight, type: number, required: false, notes: "default 1" }
+      - { name: editable, type: boolean, required: false, notes: "default true" }
+      - { name: archive, type: boolean, required: false, notes: "default true: persisted like a user-drawn shape (#48 maps it)" }
+      - { name: uid, type: string, required: false }
+    fixture: types/ShapeOptions.json
+  - id: TY-CircleOptions
+    fields:
+      - { name: center, type: GeoPoint, required: true }
+      - { name: radius, type: number, required: true, notes: "metres, > 0" }
+      - { name: title, type: string, required: false, notes: "default 'Circle'" }
+      - { name: strokeColor, type: string, required: false, notes: "default '#FFFF0000'" }
+      - { name: fillColor, type: string, required: false, notes: "default '#33000000'" }
+      - { name: rings, type: number, required: false, notes: "default 1" }
+      - { name: editable, type: boolean, required: false }
+      - { name: archive, type: boolean, required: false }
+      - { name: uid, type: string, required: false }
+    fixture: types/CircleOptions.json
+  - id: TY-EllipseOptions
+    fields:
+      - { name: center, type: GeoPoint, required: true }
+      - { name: width, type: number, required: true, notes: "metres, > 0" }
+      - { name: length, type: number, required: true, notes: "metres, > 0" }
+      - { name: angle, type: number, required: false, notes: "degrees, default 0" }
+      - { name: title, type: string, required: false, notes: "default 'Ellipse'" }
+      - { name: strokeColor, type: string, required: false, notes: "default '#FF00FF00'" }
+      - { name: fillColor, type: string, required: false, notes: "default '#33FFFF00'" }
+      - { name: editable, type: boolean, required: false }
+      - { name: archive, type: boolean, required: false }
+      - { name: uid, type: string, required: false }
+    fixture: types/EllipseOptions.json
+  - id: TY-RectangleOptions
+    fields:
+      - { name: points, type: "[GeoPoint, GeoPoint, GeoPoint, GeoPoint]", required: true, notes: "exactly 4 corners in perimeter order" }
+      - { name: title, type: string, required: false, notes: "default 'Rectangle'" }
+      - { name: strokeColor, type: string, required: false, notes: "default '#FFFFFFFF'" }
+      - { name: fillColor, type: string, required: false, notes: "default '#00000000'" }
+      - { name: editable, type: boolean, required: false }
+      - { name: archive, type: boolean, required: false }
+      - { name: uid, type: string, required: false }
+    fixture: types/RectangleOptions.json
+  - id: TY-ShapeUpdateOptions
+    fields:
+      - { name: points, type: "GeoPoint[]", required: false, notes: "polyline/polygon: replaces all; rectangle: exactly 4, else the call is 'false'" }
+      - { name: closed, type: boolean, required: false }
+      - { name: title, type: string, required: false }
+      - { name: strokeColor, type: string, required: false }
+      - { name: fillColor, type: string, required: false }
+      - { name: strokeWeight, type: number, required: false }
+      - { name: center, type: GeoPoint, required: false, notes: "circle, ellipse" }
+      - { name: radius, type: number, required: false, notes: "circle, > 0" }
+      - { name: rings, type: number, required: false, notes: "circle" }
+      - { name: width, type: number, required: false, notes: "ellipse, > 0" }
+      - { name: length, type: number, required: false, notes: "ellipse, > 0" }
+      - { name: angle, type: number, required: false, notes: "ellipse" }
+    fixture: types/ShapeUpdateOptions.json

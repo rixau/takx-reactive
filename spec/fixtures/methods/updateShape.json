@@ -1,0 +1,93 @@
+{
+  "method": "updateShape",
+  "contract": "JM-updateShape",
+  "cases": [
+    {
+      "name": "circle radius, ellipse key ignored",
+      "given": "circle-1 is this bridge's circle",
+      "args": [
+        "circle-1",
+        {
+          "json": {
+            "radius": 900,
+            "width": 5
+          },
+          "schema": "ShapeUpdateOptions"
+        }
+      ],
+      "returns": "true",
+      "sdk": {
+        "call": "updateShape",
+        "args": [
+          "circle-1",
+          {
+            "radius": 900,
+            "width": 5
+          }
+        ],
+        "result": true
+      }
+    },
+    {
+      "name": "a shape this bridge didn't create",
+      "given": "user-1 is a shape drawn in TAKX",
+      "args": [
+        "user-1",
+        {
+          "json": {
+            "title": "x"
+          },
+          "schema": "ShapeUpdateOptions"
+        }
+      ],
+      "returns": "false",
+      "sdk": {
+        "call": "updateShape",
+        "args": [
+          "user-1",
+          {
+            "title": "x"
+          }
+        ],
+        "result": false
+      }
+    },
+    {
+      "name": "invalid colour: nothing applied",
+      "args": [
+        "circle-1",
+        {
+          "json": {
+            "title": "x",
+            "strokeColor": "red"
+          },
+          "schema": "ShapeUpdateOptions"
+        }
+      ],
+      "returns": "false"
+    },
+    {
+      "name": "rectangle with two points",
+      "given": "rect-1 is this bridge's rectangle",
+      "args": [
+        "rect-1",
+        {
+          "json": {
+            "points": [
+              {
+                "lat": 1,
+                "lng": 1
+              },
+              {
+                "lat": 2,
+                "lng": 2
+              }
+            ]
+          },
+          "schema": "ShapeUpdateOptions"
+        }
+      ],
+      "returns": "false"
+    }
+  ]
+}

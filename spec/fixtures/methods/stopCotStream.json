@@ -1,0 +1,25 @@
+{
+  "method": "stopCotStream",
+  "contract": "JM-stopCotStream",
+  "cases": [
+    {
+      "name": "last subscriber stops it",
+      "args": [],
+      "sdk": {
+        "steps": [
+          {
+            "call": "cotStore.subscribeRaw",
+            "args": [
+              {
+                "$fn": "a"
+              }
+            ],
+            "as": "unsubscribe"
+          }
+        ],
+        "call": "$unsubscribe",
+        "args": []
+      }
+    }
+  ]
+}

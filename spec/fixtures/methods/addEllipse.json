@@ -1,0 +1,57 @@
+{
+  "method": "addEllipse",
+  "contract": "JM-addEllipse",
+  "cases": [
+    {
+      "name": "ellipse",
+      "given": "uid generated as shown",
+      "args": [
+        {
+          "json": {
+            "center": {
+              "lat": 38.8977,
+              "lng": -77.0365
+            },
+            "width": 400,
+            "length": 200,
+            "angle": 30
+          },
+          "schema": "EllipseOptions"
+        }
+      ],
+      "returns": "ellipse-1",
+      "sdk": {
+        "call": "addEllipse",
+        "args": [
+          {
+            "center": {
+              "lat": 38.8977,
+              "lng": -77.0365
+            },
+            "width": 400,
+            "length": 200,
+            "angle": 30
+          }
+        ],
+        "result": "ellipse-1"
+      }
+    },
+    {
+      "name": "length 0",
+      "args": [
+        {
+          "json": {
+            "center": {
+              "lat": 0,
+              "lng": 0
+            },
+            "width": 10,
+            "length": 0
+          },
+          "schema": "EllipseOptions"
+        }
+      ],
+      "returns": "null"
+    }
+  ]
+}

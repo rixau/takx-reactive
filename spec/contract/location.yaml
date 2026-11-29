@@ -1,0 +1,81 @@
+domain: location
+interface: LocationBridge
+summary: >-
+  The device's own position, the map centre and moving the camera. Reads hop to the EDT (EdtCall.read); panTo is a
+  queued write. selfLocationChanged is subscription-gated and goes through the shared stream rules (BHV-TX-09).
+ticket: "#45"
+
+methods:
+  - id: JM-getSelfLocation
+    signature: "getSelfLocation(): string"
+    kind: read
+    params: []
+    returns: "JSON SelfLocation, or 'null' when TAKX has no self position."
+    returns_schema: SelfLocation
+    errors: "never throws; any failure -> 'null'"
+    threading: "EdtCall.read"
+    takx_api: "gov.takx.api.mapobject.IMapObjectManager.getSelfMarker() (gov.tak.api.maps.PointMapItem: point, getHeading(), getSpeedInMps()); fallback gov.tak.api.location.ILocationProviderManager.getCurrentLocation()"
+    sdk: [getSelfLocation, useSelfLocation]
+    behaviors: [BHV-HO-02, BHV-HO-43, BHV-TX-02]
+    fixture: methods/getSelfLocation.json
+    atak: "JM-getSelfLocation; an unknown altitude omits alt instead of failing the whole read (atak-reactive's open question on BHV-HO-43)"
+
+  - id: JM-getMapCenter
+    signature: "getMapCenter(): string"
+    kind: read
+    params: []
+    returns: "JSON GeoPoint {lat, lng} (no alt), or 'null' on any error."
+    returns_schema: GeoPoint
+    errors: "never throws; failure -> 'null'"
+    threading: "EdtCall.read"
+    takx_api: "gov.takx.api.globe.IGlobeManager.getPrimaryGlobeDelegate().getCenterLocation() (gov.takx.api.globe.IGlobeDelegate)"
+    sdk: [getMapCenter]
+    behaviors: [BHV-HO-44]
+    fixture: methods/getMapCenter.json
+    atak: "JM-getMapCenter, unchanged"
+
+  - id: JM-panTo
+    signature: "panTo(lat: number, lng: number, zoom: number): void"
+    kind: write
+    params:
+      - { name: lat, wire: number, notes: "WGS84 degrees, finite, -90..90" }
+      - { name: lng, wire: number, notes: "WGS84 degrees, finite, -180..180" }
+      - { name: zoom, wire: number, notes: "<= 0 keeps the current zoom; the SDK sends 0 when the caller leaves it out. Unit: #45 decides and records it (atak-reactive's open question on BHV-HO-45)." }
+    returns: "void"
+    side_effects: [ "the camera moves (animated) on the EDT after the call returned" ]
+    errors: "never throws; invalid lat/lng (non-finite, out of range) is refused on the JavaFX thread and logged, nothing is queued"
+    threading: "validated on the JavaFX thread, queued to the EDT"
+    takx_api: "gov.takx.api.globe.IGlobeDelegate.goTo(double, double, boolean) / goTo(ICameraEye) for a zoom"
+    sdk: [panTo]
+    behaviors: [BHV-HO-03, BHV-HO-45, BHV-TX-04]
+    fixture: methods/panTo.json
+    atak: "JM-panTo; TAKX validates the coordinates"
+
+events:
+  - id: EV-selfLocationChanged
+    payload: SelfLocation
+    schema: "AtakEventMap['selfLocationChanged']"
+    trigger: "TAKX's self position changes, including the first fix after the page subscribed"
+    gating: "subscription 'selfLocationChanged' (BHV-HO-06)"
+    delivery: "coalesced to the latest value with a debounce and a deadline (BHV-TX-09); dropped while the panel is paused, and useSelfLocation re-reads on dropDownVisible true (BHV-TX-07)"
+    takx_api: "CDI gov.takx.api.event.location.LocationChanged, or a listener on the self PointMapItem"
+    sdk: [useSelfLocation]
+    behaviors: [BHV-HO-11, BHV-HO-43, BHV-TX-07, BHV-TX-08, BHV-TX-09]
+    fixture: events/selfLocationChanged.json
+    atak: "EV-selfLocationChanged; TAKX coalesces instead of one event per point change, and reports a fix that arrives after subscribing (BHV-HO-11)"
+
+types:
+  - id: TY-GeoPoint
+    fields:
+      - { name: lat, type: number, required: true, notes: "WGS84 degrees, finite" }
+      - { name: lng, type: number, required: true, notes: "WGS84 degrees, finite" }
+      - { name: alt, type: number, required: false, notes: "metres HAE; omitted (never null) when unknown; getMapCenter never sends it" }
+    fixture: types/GeoPoint.json
+  - id: TY-SelfLocation
+    fields:
+      - { name: lat, type: number, required: true }
+      - { name: lng, type: number, required: true }
+      - { name: alt, type: number, required: false, notes: "omitted when unknown" }
+      - { name: bearing, type: number, required: true, notes: "degrees true, 0..360; 0 when unknown" }
+      - { name: speed, type: number, required: true, notes: "metres per second (TAKX getSpeedInMps); 0 when unknown (answers atak-reactive's open question on the unit)" }
+    fixture: types/SelfLocation.json

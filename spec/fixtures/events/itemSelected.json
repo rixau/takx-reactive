@@ -1,0 +1,57 @@
+{
+  "event": "itemSelected",
+  "contract": "EV-itemSelected",
+  "schema": "AtakEventMap['itemSelected']",
+  "cases": [
+    {
+      "name": "point item",
+      "payload": {
+        "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+        "type": "a-u-G",
+        "title": "Rally point",
+        "lat": 38.8977,
+        "lng": -77.0365
+      },
+      "sdk": {
+        "listen": "on"
+      }
+    },
+    {
+      "name": "untitled shape",
+      "payload": {
+        "uid": "line-1",
+        "type": "",
+        "title": ""
+      },
+      "sdk": {
+        "listen": "on"
+      },
+      "given": "a polyline with no title and no point position"
+    },
+    {
+      "name": "hostile title",
+      "payload": {
+        "uid": "hostile-1",
+        "type": "a-u-G",
+        "title": "a\"b\\c\nd\u2028e\u2029f</script><!--'); alert(1);//",
+        "lat": 38.8977,
+        "lng": -77.0365
+      },
+      "sdk": {
+        "listen": "on"
+      }
+    },
+    {
+      "name": "non-finite position omits lat/lng",
+      "payload": {
+        "uid": "orphan-1",
+        "type": "b-m-p-s-m",
+        "title": ""
+      },
+      "sdk": {
+        "listen": "on"
+      },
+      "given": "a point item whose position is NaN"
+    }
+  ]
+}

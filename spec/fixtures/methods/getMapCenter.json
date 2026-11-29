@@ -1,0 +1,36 @@
+{
+  "method": "getMapCenter",
+  "contract": "JM-getMapCenter",
+  "cases": [
+    {
+      "name": "centre",
+      "args": [],
+      "returns": {
+        "json": {
+          "lat": 38.8977,
+          "lng": -77.0365
+        },
+        "schema": "GeoPoint"
+      },
+      "sdk": {
+        "call": "getMapCenter",
+        "args": [],
+        "result": {
+          "lat": 38.8977,
+          "lng": -77.0365
+        }
+      }
+    },
+    {
+      "name": "no globe",
+      "given": "no primary globe, or the EDT read timed out",
+      "args": [],
+      "returns": "null",
+      "sdk": {
+        "call": "getMapCenter",
+        "args": [],
+        "result": null
+      }
+    }
+  ]
+}

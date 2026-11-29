@@ -1,0 +1,54 @@
+{
+  "method": "setGroupVisible",
+  "contract": "JM-setGroupVisible",
+  "cases": [
+    {
+      "name": "hide",
+      "args": [
+        "Ops",
+        "false"
+      ],
+      "returns": "true",
+      "sdk": {
+        "call": "setGroupVisible",
+        "args": [
+          "Ops",
+          false
+        ],
+        "result": true
+      }
+    },
+    {
+      "name": "show",
+      "args": [
+        "Ops",
+        "true"
+      ],
+      "returns": "true",
+      "sdk": {
+        "call": "setGroupVisible",
+        "args": [
+          "Ops",
+          true
+        ],
+        "result": true
+      }
+    },
+    {
+      "name": "unknown group",
+      "args": [
+        "NoSuchGroup",
+        "true"
+      ],
+      "returns": "false",
+      "sdk": {
+        "call": "setGroupVisible",
+        "args": [
+          "NoSuchGroup",
+          true
+        ],
+        "result": false
+      }
+    }
+  ]
+}

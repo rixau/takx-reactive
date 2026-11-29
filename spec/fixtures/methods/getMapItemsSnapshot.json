@@ -1,0 +1,236 @@
+{
+  "method": "getMapItemsSnapshot",
+  "contract": "JM-getMapItemsSnapshot",
+  "cases": [
+    {
+      "name": "items",
+      "given": "the items of types/MapItemData.json \"marker\", \"CoT track\", \"polygon\", \"circle\"",
+      "args": [],
+      "returns": {
+        "json": [
+          {
+            "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+            "type": "a-u-G",
+            "title": "Rally point",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "visible": true,
+            "group": "Markers",
+            "callsign": "",
+            "team": "",
+            "speed": 0,
+            "bearing": 0,
+            "remarks": "",
+            "how": "h-g-i-g-o",
+            "editable": true,
+            "movable": true,
+            "iconUri": null
+          },
+          {
+            "uid": "ANDROID-358240051111110",
+            "type": "a-f-G-U-C",
+            "title": "ALPHA-1",
+            "lat": 38.9012,
+            "lng": -77.0401,
+            "alt": 120.5,
+            "visible": true,
+            "group": "Cyan",
+            "callsign": "ALPHA-1",
+            "team": "Cyan",
+            "speed": 4.2,
+            "bearing": 87.5,
+            "remarks": "",
+            "how": "m-g",
+            "editable": false,
+            "movable": false,
+            "iconUri": null
+          },
+          {
+            "alt": null,
+            "visible": true,
+            "group": "Drawing Objects",
+            "callsign": "",
+            "team": "",
+            "speed": 0,
+            "bearing": 0,
+            "remarks": "",
+            "how": "",
+            "editable": true,
+            "movable": true,
+            "iconUri": null,
+            "uid": "shape-1",
+            "type": "u-d-f",
+            "title": "Area",
+            "lat": null,
+            "lng": null,
+            "points": [
+              {
+                "lat": 38.897,
+                "lng": -77.036,
+                "alt": 15
+              },
+              {
+                "lat": 38.898,
+                "lng": -77.035,
+                "alt": 15
+              },
+              {
+                "lat": 38.897,
+                "lng": -77.034,
+                "alt": 15
+              }
+            ],
+            "closed": true,
+            "strokeColor": "#FFFF0000",
+            "fillColor": "#33FF0000",
+            "strokeWeight": 1
+          },
+          {
+            "alt": null,
+            "visible": true,
+            "group": "Drawing Objects",
+            "callsign": "",
+            "team": "",
+            "speed": 0,
+            "bearing": 0,
+            "remarks": "",
+            "how": "",
+            "editable": true,
+            "movable": true,
+            "iconUri": null,
+            "uid": "circle-1",
+            "type": "u-d-c-c",
+            "title": "Circle",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "radius": 500,
+            "rings": 1,
+            "strokeColor": "#FFFF0000",
+            "fillColor": "#33000000",
+            "strokeWeight": 1
+          }
+        ],
+        "schema": "MapItemData[]"
+      },
+      "sdk": {
+        "call": "getMapItemsSnapshot",
+        "args": [],
+        "result": [
+          {
+            "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+            "type": "a-u-G",
+            "title": "Rally point",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "visible": true,
+            "group": "Markers",
+            "callsign": "",
+            "team": "",
+            "speed": 0,
+            "bearing": 0,
+            "remarks": "",
+            "how": "h-g-i-g-o",
+            "editable": true,
+            "movable": true,
+            "iconUri": null
+          },
+          {
+            "uid": "ANDROID-358240051111110",
+            "type": "a-f-G-U-C",
+            "title": "ALPHA-1",
+            "lat": 38.9012,
+            "lng": -77.0401,
+            "alt": 120.5,
+            "visible": true,
+            "group": "Cyan",
+            "callsign": "ALPHA-1",
+            "team": "Cyan",
+            "speed": 4.2,
+            "bearing": 87.5,
+            "remarks": "",
+            "how": "m-g",
+            "editable": false,
+            "movable": false,
+            "iconUri": null
+          },
+          {
+            "alt": null,
+            "visible": true,
+            "group": "Drawing Objects",
+            "callsign": "",
+            "team": "",
+            "speed": 0,
+            "bearing": 0,
+            "remarks": "",
+            "how": "",
+            "editable": true,
+            "movable": true,
+            "iconUri": null,
+            "uid": "shape-1",
+            "type": "u-d-f",
+            "title": "Area",
+            "lat": null,
+            "lng": null,
+            "points": [
+              {
+                "lat": 38.897,
+                "lng": -77.036,
+                "alt": 15
+              },
+              {
+                "lat": 38.898,
+                "lng": -77.035,
+                "alt": 15
+              },
+              {
+                "lat": 38.897,
+                "lng": -77.034,
+                "alt": 15
+              }
+            ],
+            "closed": true,
+            "strokeColor": "#FFFF0000",
+            "fillColor": "#33FF0000",
+            "strokeWeight": 1
+          },
+          {
+            "alt": null,
+            "visible": true,
+            "group": "Drawing Objects",
+            "callsign": "",
+            "team": "",
+            "speed": 0,
+            "bearing": 0,
+            "remarks": "",
+            "how": "",
+            "editable": true,
+            "movable": true,
+            "iconUri": null,
+            "uid": "circle-1",
+            "type": "u-d-c-c",
+            "title": "Circle",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "radius": 500,
+            "rings": 1,
+            "strokeColor": "#FFFF0000",
+            "fillColor": "#33000000",
+            "strokeWeight": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "empty map",
+      "args": [],
+      "returns": "[]",
+      "sdk": {
+        "call": "getMapItemsSnapshot",
+        "args": [],
+        "result": []
+      }
+    }
+  ]
+}

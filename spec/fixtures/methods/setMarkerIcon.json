@@ -1,0 +1,76 @@
+{
+  "method": "setMarkerIcon",
+  "contract": "JM-setMarkerIcon",
+  "cases": [
+    {
+      "name": "icon",
+      "given": "uid is a marker; the result for an asset:// URI and iconColor depends on #46 (BHV-MI-09, OPEN)",
+      "args": [
+        "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+        {
+          "json": {
+            "iconUri": "asset://icons/rally.png",
+            "iconColor": 4294901760
+          },
+          "schema": "MarkerIconOptions"
+        }
+      ],
+      "returns": "true",
+      "sdk": {
+        "call": "setMarkerIcon",
+        "args": [
+          "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+          {
+            "iconUri": "asset://icons/rally.png",
+            "iconColor": 4294901760
+          }
+        ],
+        "result": true
+      }
+    },
+    {
+      "name": "no iconUri",
+      "args": [
+        "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+        "{}"
+      ],
+      "returns": "false"
+    },
+    {
+      "name": "a scheme TAKX cannot load",
+      "args": [
+        "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+        {
+          "json": {
+            "iconUri": "http://example.com/x.png"
+          },
+          "schema": "MarkerIconOptions"
+        }
+      ],
+      "returns": "false"
+    },
+    {
+      "name": "unknown uid",
+      "args": [
+        "nope",
+        {
+          "json": {
+            "iconUri": "asset://x.png"
+          },
+          "schema": "MarkerIconOptions"
+        }
+      ],
+      "returns": "false",
+      "sdk": {
+        "call": "setMarkerIcon",
+        "args": [
+          "nope",
+          {
+            "iconUri": "asset://x.png"
+          }
+        ],
+        "result": false
+      }
+    }
+  ]
+}

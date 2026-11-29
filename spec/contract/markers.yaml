@@ -1,0 +1,102 @@
+domain: markers
+interface: MarkersBridge
+summary: >-
+  Point markers the plugin creates and changes. Every method is a write: input is validated on the JavaFX thread,
+  a target lookup (when the result reports one) is a read hop, and the change itself is queued to the EDT, so a
+  uid or 'true' means "accepted", not "applied" (docs/decisions/0000-write-contract-sync.md, BHV-TX-04). Markers are
+  owned by the plugin id (BHV-TX-11) for getPluginMarkers and removal; destroy() removes those its panel created.
+ticket: "#46"
+
+methods:
+  - id: JM-addMarker
+    signature: "addMarker(optionsJson: string): string"
+    kind: write
+    params:
+      - { name: optionsJson, wire: string, schema: MarkerOptions, notes: "JSON object. Defaults: uid -> random UUID, title -> 'Marker', type -> 'a-u-G', group -> TAKX's default group for user markers, iconUri -> TAKX's icon for the type, iconColor -> 0 (no tint). JSON null counts as absent." }
+    returns: "The uid actually used (the caller's uid when given, else a generated one), or 'null' when the JSON is invalid, lat/lng are missing, non-finite or out of range, or the uid is already on the map."
+    side_effects:
+      - "the uid is generated on the JavaFX thread and returned at once; the marker is created on the EDT afterwards (BHV-MI-03)"
+      - "the marker is stamped with the plugin's owner tag (BHV-TX-11)"
+      - "while the item stream runs, the add arrives in mapItemsChanged.added"
+    errors: "never throws; refusal -> 'null'"
+    threading: "validated and uid generated on the JavaFX thread; created on the EDT"
+    takx_api: "gov.takx.api.mapobject.IMapObjectManager.getOrCreateMapObject(MapObjectSpec) (or gov.takx.api.pointdropper.IPointDropperService); gov.tak.api.maps.MapItem.setTitle / setCotType; icon: gov.takx.api.mapobject.IMapObject.setIconImage(URI) (OPEN for iconUri/iconColor, see JM-setMarkerIcon)"
+    sdk: [addMarker, getManagedUids]
+    behaviors: [BHV-MI-01, BHV-MI-02, BHV-MI-03, BHV-MI-04, BHV-MI-34, BHV-GE-05, BHV-TX-04, BHV-TX-11]
+    fixture: methods/addMarker.json
+    atak: "JM-addMarker; TAKX refuses invalid coordinates and a duplicate uid (atak-reactive accepted NaN and created a second item)"
+
+  - id: JM-updateMarker
+    signature: "updateMarker(uid: string, optionsJson: string): string"
+    kind: write
+    params:
+      - { name: uid, wire: string, notes: "any point marker on the map, not only this plugin's (BHV-MI-08)" }
+      - { name: optionsJson, wire: string, schema: MarkerUpdateOptions, notes: "partial: only keys present apply; lat/lng only when both are present; iconColor only with iconUri (BHV-MI-07)" }
+    returns: "'true' when a marker with that uid existed at the call and the change is queued; 'false' for an unknown uid, a non-marker uid, invalid JSON or invalid coordinates."
+    side_effects: [ "one mapItemsChanged update for the uid while the stream runs, whatever changed (BHV-MI-05)" ]
+    errors: "never throws"
+    threading: "validated on the JavaFX thread; lookup by EdtCall.read; change queued to the EDT"
+    takx_api: "gov.takx.api.mapobject.IMapObjectManager.getMapObject(String); IMapObject / gov.tak.api.maps.PointMapItem setters"
+    sdk: [updateMarker]
+    behaviors: [BHV-MI-03, BHV-MI-05, BHV-MI-06, BHV-MI-07, BHV-MI-08, BHV-HI-06]
+    fixture: methods/updateMarker.json
+    atak: "JM-updateMarker, unchanged apart from coordinate validation"
+
+  - id: JM-removeMarker
+    signature: "removeMarker(uid: string): string"
+    kind: write
+    params:
+      - { name: uid, wire: string, notes: "a point item carrying this plugin's owner tag" }
+    returns: "'true' when the uid is a point item carrying this plugin's owner tag (a marker it created, or an item TAKX created from CoT it sent internally with a new uid, BHV-TX-11) and the removal is queued; 'false' otherwise (another plugin's item, a TAKX user item, network CoT, a shape, an unknown uid)."
+    side_effects: [ "the uid leaves the created-marker set; mapItemsChanged.removed while the stream runs" ]
+    errors: "never throws"
+    threading: "owner tag read by EdtCall.read; removal queued to the EDT"
+    takx_api: "gov.takx.api.mapobject.IMapObjectManager.deleteMapObject(IMapObject)"
+    sdk: [removeMarker]
+    behaviors: [BHV-MI-03, BHV-MI-10, BHV-MI-34, BHV-TX-11]
+    fixture: methods/removeMarker.json
+    atak: "JM-removeMarker removed ANY map item by uid (BHV-MI-10). TAKX removes only this plugin's markers, as #27 decided for removeShape (docs/decisions/43-takx-spec.md)"
+
+  - id: JM-setMarkerIcon
+    signature: "setMarkerIcon(uid: string, optionsJson: string): string"
+    kind: write
+    params:
+      - { name: uid, wire: string, notes: "any point marker" }
+      - { name: optionsJson, wire: string, schema: MarkerIconOptions, notes: "iconUri required; iconColor optional 32-bit ARGB, 0/absent = no tint (TAKX 5.8 has no tint API, see takx_api)" }
+    returns: "'true' when the marker exists and iconUri is given and loadable (see takx_api); 'false' for an unknown or non-marker uid, a missing or unsupported iconUri, or invalid JSON."
+    side_effects: [ "a mapItemsChanged update for the uid while the stream runs; its iconUri equals the given URI" ]
+    errors: "never throws"
+    threading: "as updateMarker"
+    takx_api: "gov.takx.api.mapobject.IMapObject.setIconImage(URI), read back with getIconImageURI(); resetIconImage() for the type's default. TAKX resolves the schemes in IIconMapObject.PROTOCOL_SCHEME_* (shell, vfs, file, jar); there is no tint API (the only other setter, setExternalIconImage(BufferedImage), drops the URI). OPEN for #46: how ATAK-style asset:// URIs map (e.g. onto the plugin jar's resources as a jar: URI) or are refused, and whether iconColor is ignored or rendered into a BufferedImage. Each choice is a parity behaviour entry."
+    sdk: [setMarkerIcon]
+    behaviors: [BHV-MI-05, BHV-MI-06, BHV-MI-09]
+    open: "#46: asset:// mapping and iconColor (see takx_api)"
+    fixture: methods/setMarkerIcon.json
+    atak: "JM-setMarkerIcon, unchanged"
+
+types:
+  - id: TY-MarkerOptions
+    fields:
+      - { name: lat, type: number, required: true, notes: "finite, -90..90; else addMarker returns 'null'" }
+      - { name: lng, type: number, required: true, notes: "finite, -180..180" }
+      - { name: title, type: string, required: true, notes: "TS-required; host default 'Marker'" }
+      - { name: type, type: string, required: false, notes: "CoT type; default 'a-u-G'" }
+      - { name: uid, type: string, required: false, notes: "default random UUID; one already on the map -> 'null'" }
+      - { name: iconUri, type: string, required: false, notes: "a URI TAKX can load (shell, vfs, file, jar); asset:// is OPEN for #46" }
+      - { name: iconColor, type: number, required: false, notes: "32-bit ARGB, signed or unsigned form; only with iconUri; TAKX 5.8 has no tint API (OPEN for #46)" }
+      - { name: group, type: string, required: false, notes: "TAKX group name; unknown -> the default group, never created (BHV-MI-02)" }
+    fixture: types/MarkerOptions.json
+  - id: TY-MarkerUpdateOptions
+    fields:
+      - { name: lat, type: number, required: false, notes: "applied only with lng" }
+      - { name: lng, type: number, required: false, notes: "applied only with lat" }
+      - { name: title, type: string, required: false }
+      - { name: type, type: string, required: false }
+      - { name: iconUri, type: string, required: false }
+      - { name: iconColor, type: number, required: false, notes: "ignored without iconUri" }
+    fixture: types/MarkerUpdateOptions.json
+  - id: TY-MarkerIconOptions
+    fields:
+      - { name: iconUri, type: string, required: true }
+      - { name: iconColor, type: number, required: false }
+    fixture: types/MarkerIconOptions.json

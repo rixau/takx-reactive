@@ -1,0 +1,54 @@
+{
+  "method": "getMapGroups",
+  "contract": "JM-getMapGroups",
+  "cases": [
+    {
+      "name": "tree",
+      "given": "Explorer group Ops (1 item) containing Team A (2 items)",
+      "args": [],
+      "returns": {
+        "json": [
+          {
+            "name": "Ops",
+            "childGroups": [
+              {
+                "name": "Team A",
+                "childGroups": [],
+                "itemCount": 2
+              }
+            ],
+            "itemCount": 1
+          }
+        ],
+        "schema": "MapGroupData[]"
+      },
+      "sdk": {
+        "call": "getMapGroups",
+        "args": [],
+        "result": [
+          {
+            "name": "Ops",
+            "childGroups": [
+              {
+                "name": "Team A",
+                "childGroups": [],
+                "itemCount": 2
+              }
+            ],
+            "itemCount": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "no groups",
+      "args": [],
+      "returns": "[]",
+      "sdk": {
+        "call": "getMapGroups",
+        "args": [],
+        "result": []
+      }
+    }
+  ]
+}

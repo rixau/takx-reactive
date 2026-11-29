@@ -1,0 +1,159 @@
+{
+  "method": "getPluginShapes",
+  "contract": "JM-getPluginShapes",
+  "cases": [
+    {
+      "name": "two shapes",
+      "args": [],
+      "returns": {
+        "json": [
+          {
+            "alt": null,
+            "visible": true,
+            "group": "Drawing Objects",
+            "callsign": "",
+            "team": "",
+            "speed": 0,
+            "bearing": 0,
+            "remarks": "",
+            "how": "",
+            "editable": true,
+            "movable": true,
+            "iconUri": null,
+            "uid": "shape-1",
+            "type": "u-d-f",
+            "title": "Area",
+            "lat": null,
+            "lng": null,
+            "points": [
+              {
+                "lat": 38.897,
+                "lng": -77.036,
+                "alt": 15
+              },
+              {
+                "lat": 38.898,
+                "lng": -77.035,
+                "alt": 15
+              },
+              {
+                "lat": 38.897,
+                "lng": -77.034,
+                "alt": 15
+              }
+            ],
+            "closed": true,
+            "strokeColor": "#FFFF0000",
+            "fillColor": "#33FF0000",
+            "strokeWeight": 1
+          },
+          {
+            "alt": null,
+            "visible": true,
+            "group": "Drawing Objects",
+            "callsign": "",
+            "team": "",
+            "speed": 0,
+            "bearing": 0,
+            "remarks": "",
+            "how": "",
+            "editable": true,
+            "movable": true,
+            "iconUri": null,
+            "uid": "circle-1",
+            "type": "u-d-c-c",
+            "title": "Circle",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "radius": 500,
+            "rings": 1,
+            "strokeColor": "#FFFF0000",
+            "fillColor": "#33000000",
+            "strokeWeight": 1
+          }
+        ],
+        "schema": "MapItemData[]"
+      },
+      "sdk": {
+        "call": "getPluginShapes",
+        "args": [],
+        "result": [
+          {
+            "alt": null,
+            "visible": true,
+            "group": "Drawing Objects",
+            "callsign": "",
+            "team": "",
+            "speed": 0,
+            "bearing": 0,
+            "remarks": "",
+            "how": "",
+            "editable": true,
+            "movable": true,
+            "iconUri": null,
+            "uid": "shape-1",
+            "type": "u-d-f",
+            "title": "Area",
+            "lat": null,
+            "lng": null,
+            "points": [
+              {
+                "lat": 38.897,
+                "lng": -77.036,
+                "alt": 15
+              },
+              {
+                "lat": 38.898,
+                "lng": -77.035,
+                "alt": 15
+              },
+              {
+                "lat": 38.897,
+                "lng": -77.034,
+                "alt": 15
+              }
+            ],
+            "closed": true,
+            "strokeColor": "#FFFF0000",
+            "fillColor": "#33FF0000",
+            "strokeWeight": 1
+          },
+          {
+            "alt": null,
+            "visible": true,
+            "group": "Drawing Objects",
+            "callsign": "",
+            "team": "",
+            "speed": 0,
+            "bearing": 0,
+            "remarks": "",
+            "how": "",
+            "editable": true,
+            "movable": true,
+            "iconUri": null,
+            "uid": "circle-1",
+            "type": "u-d-c-c",
+            "title": "Circle",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "radius": 500,
+            "rings": 1,
+            "strokeColor": "#FFFF0000",
+            "fillColor": "#33000000",
+            "strokeWeight": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "none",
+      "args": [],
+      "returns": "[]",
+      "sdk": {
+        "call": "getPluginShapes",
+        "args": [],
+        "result": []
+      }
+    }
+  ]
+}

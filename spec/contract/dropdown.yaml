@@ -1,0 +1,22 @@
+domain: dropdown
+interface: DropdownBridge
+summary: >-
+  Closing the panel the page runs in. Panel visibility is window._takxPanel.isVisible() and the dropDownVisible
+  event (core.yaml). Drop-down sizing is deferred (docs/decisions/25-sdk-port-scope.md).
+ticket: "#52"
+
+methods:
+  - id: JM-closeDropdown
+    signature: "closeDropdown(): void"
+    kind: write
+    params: []
+    returns: "void"
+    side_effects:
+      - "posts one task to the EDT and returns at once; the task hides the panel only if the bridge is bound to a panel that is !isDestroyed() && isShowing() when the task runs; the panel then sends dropDownVisible false"
+    errors: "never throws into the page; exceptions on the EDT are logged"
+    threading: "queued to the EDT; the EDT never waits on the JavaFX thread"
+    takx_api: "gov.takx.api.ui.IUISpaceManager.hideComponent(Component)"
+    sdk: [closeDropdown]
+    behaviors: [BHV-HO-21]
+    fixture: methods/closeDropdown.json
+    atak: "JM-closeDropdown; TAKX hides (never destroys) and is idempotent per docs/decisions/29-panel-hooks.md"

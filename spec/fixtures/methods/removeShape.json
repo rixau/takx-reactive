@@ -1,0 +1,58 @@
+{
+  "method": "removeShape",
+  "contract": "JM-removeShape",
+  "cases": [
+    {
+      "name": "this bridge's shape",
+      "args": [
+        "shape-1"
+      ],
+      "returns": "true",
+      "sdk": {
+        "call": "removeShape",
+        "args": [
+          "shape-1"
+        ],
+        "result": true
+      }
+    },
+    {
+      "name": "a marker uid",
+      "given": "uid is a marker",
+      "args": [
+        "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17"
+      ],
+      "returns": "false",
+      "sdk": {
+        "call": "removeShape",
+        "args": [
+          "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17"
+        ],
+        "result": false
+      }
+    },
+    {
+      "name": "archived shape from before a TAKX restart",
+      "given": "shape-old was created by this plugin with archive:true before TAKX restarted; it carries the owner tag",
+      "args": [
+        "shape-old"
+      ],
+      "returns": "true"
+    },
+    {
+      "name": "another plugin's shape",
+      "given": "shape-x carries takx-reactive.owner = other-plugin",
+      "args": [
+        "shape-x"
+      ],
+      "returns": "false"
+    },
+    {
+      "name": "unknown uid",
+      "args": [
+        "nope"
+      ],
+      "returns": "false"
+    }
+  ]
+}

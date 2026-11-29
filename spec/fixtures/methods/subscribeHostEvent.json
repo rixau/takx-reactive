@@ -1,0 +1,21 @@
+{
+  "method": "subscribeHostEvent",
+  "contract": "JM-subscribeHostEvent",
+  "cases": [
+    {
+      "name": "first listener for a topic",
+      "args": [
+        "my-plugin/target-picked"
+      ],
+      "sdk": {
+        "call": "subscribeHostEvent",
+        "args": [
+          "my-plugin/target-picked",
+          {
+            "$fn": "a"
+          }
+        ]
+      }
+    }
+  ]
+}
