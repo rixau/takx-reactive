@@ -10,7 +10,7 @@
 - **POMs** carry name, description, URL, SCM, developer and a **license placeholder** (`PENDING: license not chosen yet`) until the owner picks a license, plus sources and javadoc jars (Central requires all of these). They declare **no dependencies**: the TAKX jars are compileOnly, OpenJFX is bundled inside the runtime jar under `lib/`, and the bridge's compileOnly runtime is declared by the consumer. No remote repository and no signing are configured.
 - **Local install path, before Phase 5:**
   - Jars: `./gradlew publishToMavenLocal` in a checkout, then `mavenLocal()` in the plugin's `repositories` (scoped with `content { includeGroup 'dev.atakreactive' }`). `scripts/check-local-consumer.sh` builds such a plugin outside the repo's build and checks its jar; `--example` builds the example plugin that way.
-  - SDK: `npm pack` in `sdk/` (a `prepack` script builds `dist/` first) gives `takx-reactive-sdk-<v>.tgz`, used as `"@takx-reactive/sdk": "file:<path>/takx-reactive-sdk-<v>.tgz"`. `init` (#72) uses both when told to use a local checkout.
+  - SDK: `npm pack` in `sdk/` (a `prepack` script builds `dist/` first) gives `takx-reactive-sdk-<v>.tgz`, used as `"@takx-reactive/sdk": "file:<path>/takx-reactive-sdk-<v>.tgz"`. `init` (#72) uses both when told to use a local checkout. `scripts/check-local-consumer.sh` (run in CI) packs the SDK and builds a scratch web app against the tarball, so a broken `files`, `exports`, `types` or `prepack` fails CI.
 
 **Context:** #71; `7-release-build.md` (Consequences: `dev` needs a dev runtime); `6-runtime-library-plugin.md` (jar-name prefix matching, compileOnly runtime, bridge merged into the plugin); `0000-package-names.md`.
 
@@ -22,7 +22,7 @@
 - **`npm link` / workspace links for the SDK.** Rejected as the documented path: a link follows the checkout's working tree and needs `dist/` built; a tarball is what npm will serve after Phase 5.
 
 **Consequences:**
-- **Phase 5's `publish.yml` must publish `takx-runtime-dev` as well**, and replace the license placeholder before the first publish (noted on #1's Phase 5).
+- **Phase 5's `publish.yml` must publish `takx-runtime-dev` as well**, and replace the license placeholder before the first publish (the orchestrator added both to #1's Phase 5 during review). The install-name rule is noted on #74 and #76.
 - Every runtime build compiles the sources twice (a few seconds).
 - `takx-runtime-dev` must never be installed in a fielded TAKX; its POM description says so. `preflight` (Phase 4) can read `TAKX-Reactive-Build` from the installed jar's manifest to warn.
 - `~/.m2` artifacts are whatever the checkout last built; a plugin built against them carries that checkout's bridge.

@@ -90,7 +90,7 @@ Nothing is on Maven Central or npm yet (Phase 5). Until then, install them from 
 ```sh
 ./gradlew publishToMavenLocal          # all three jars into ~/.m2 (sources, javadoc and POMs included)
 (cd sdk && npm ci && npm pack)         # sdk/takx-reactive-sdk-<v>.tgz (prepack builds dist/)
-./scripts/check-local-consumer.sh      # optional: builds a scratch plugin against ~/.m2 and checks its jar
+./scripts/check-local-consumer.sh      # optional: builds a scratch plugin against ~/.m2 and the packed SDK, and checks its jar
 ```
 
 The plugin's `build.gradle`:

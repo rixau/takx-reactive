@@ -8,12 +8,14 @@
 # then checks the plugin jar carries the bridge and no runtime, JavaFX or TAKX classes.
 #
 # Usage: scripts/check-local-consumer.sh [--example] [--out DIR]
-#   (default)  a one-class plugin that uses ReactivePanel and TakxBridge; compile and jar checks only.
+#   (default)  a one-class plugin that uses ReactivePanel and TakxBridge, plus a web app that depends on the SDK
+#              as an `npm pack` tarball (`file:` dependency), typechecked and built with Vite into the jar's web/.
 #   --example  the example plugin's sources and its built web bundle (example/web/dist), giving an installable
 #              plugin.takx-reactive-example-<v>.jar in DIR/build/libs (for scripts/takx-session.sh).
 #   --out DIR  where to create the scratch project (default: a new temp dir). Must not exist or be empty.
 #
-# Prerequisite: ./gradlew publishToMavenLocal. TAKX jars are found like the repo's build: $TAKX_PLATFORM_JAR,
+# Prerequisite: ./gradlew publishToMavenLocal, and Node/npm for the SDK (sdk/node_modules is installed if missing).
+# TAKX jars are found like the repo's build: $TAKX_PLATFORM_JAR,
 # $TAKX_KERNEL_ENGINE_JAR, $TAKX_KERNEL_SHARED_JAR, then takx/ in the repo, then /opt/TAKX.
 set -euo pipefail
 
@@ -102,6 +104,71 @@ public final class ScratchPanel
     }
 }
 EOF
+
+  # The SDK the way a plugin outside the repo gets it before npm: `npm pack` (prepack builds dist/), then a file:
+  # dependency. Typechecking and bundling against the installed package catch a broken files/exports/types/prepack.
+  [ -d "$REPO/sdk/node_modules" ] || (cd "$REPO/sdk" && npm ci --no-audit --no-fund >/dev/null)
+  TGZ=$(cd "$REPO/sdk" && npm pack --silent --pack-destination "$OUT" | tail -1)
+  [ -f "$OUT/$TGZ" ] || { echo "npm pack in sdk/ produced no tarball" >&2; exit 1; }
+  WEB=$OUT/web
+  mkdir -p "$WEB/src"
+  cat > "$WEB/package.json" <<WEBEOF
+{
+  "name": "scratch-consumer-web",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "tsc --noEmit && vite build" },
+  "dependencies": {
+    "@takx-reactive/sdk": "file:../$TGZ",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.4.1",
+    "typescript": "~5.8.3",
+    "vite": "^6.3.5"
+  }
+}
+WEBEOF
+  cat > "$WEB/tsconfig.json" <<'WEBEOF'
+{
+  "compilerOptions": {
+    "target": "ES2020", "lib": ["ES2020", "DOM"], "module": "ESNext", "moduleResolution": "bundler",
+    "jsx": "react-jsx", "strict": true, "noEmit": true, "isolatedModules": true
+  },
+  "include": ["src"]
+}
+WEBEOF
+  cat > "$WEB/vite.config.ts" <<'WEBEOF'
+import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+
+export default defineConfig({ base: './', plugins: [react()] });
+WEBEOF
+  cat > "$WEB/index.html" <<'WEBEOF'
+<!doctype html>
+<html><head><meta charset="UTF-8" /><title>scratch</title></head>
+<body><div id="root"></div><script type="module" src="./src/main.tsx"></script></body></html>
+WEBEOF
+  cat > "$WEB/src/main.tsx" <<'WEBEOF'
+import { createRoot } from 'react-dom/client';
+import { getVersionInfo, useDropdownVisible } from '@takx-reactive/sdk';
+
+function App() {
+  const visible: boolean = useDropdownVisible();
+  return <p>{visible ? 'visible' : 'hidden'} {JSON.stringify(getVersionInfo())}</p>;
+}
+
+createRoot(document.getElementById('root')!).render(<App />);
+WEBEOF
+  (cd "$WEB" && npm install --no-audit --no-fund --loglevel=error >/dev/null && npm run --silent build >/dev/null) \
+    || { echo "the scratch web app did not build against $TGZ" >&2; exit 1; }
+  grep -qF "\"$VERSION\"" "$WEB"/dist/assets/*.js \
+    || { echo "the bundle does not carry SDK version $VERSION" >&2; exit 1; }
+  mkdir -p "$OUT/src/main/resources/web"
+  cp -r "$WEB/dist/." "$OUT/src/main/resources/web/"
 fi
 
 cat > "$OUT/settings.gradle" <<'EOF'
@@ -154,9 +221,7 @@ grep -qx 'dev/atakreactive/takx/bridge/TakxBridge.class' <<<"$LIST" \
   || { echo "$JAR does not carry the bridge" >&2; exit 1; }
 BAD=$(grep -E '^dev/atakreactive/takx/runtime/|^javafx/|javafx-.*\.jar$|(platform|client|bootstrap|takkernel-.*)-[0-9.]+\.jar$' <<<"$LIST" || true)
 [ -z "$BAD" ] || { echo "$JAR bundles the runtime, JavaFX or TAKX jars:" >&2; head -5 <<<"$BAD" >&2; exit 1; }
-if [ "$MODE" = example ]; then
-  grep -qx 'web/index.html' <<<"$LIST" || { echo "$JAR has no web/index.html" >&2; exit 1; }
-fi
+grep -qx 'web/index.html' <<<"$LIST" || { echo "$JAR has no web/index.html" >&2; exit 1; }
 OUT_BRIDGE=$(java -cp "$JAR" dev.atakreactive.takx.bridge.BridgeInfo)
 grep -qx "bridge=$VERSION" <<<"$OUT_BRIDGE" || { echo "bridge in $JAR reports: $OUT_BRIDGE" >&2; exit 1; }
-echo "OK: $JAR (bridge $VERSION merged in; no runtime, JavaFX or TAKX classes)"
+echo "OK: $JAR (bridge $VERSION merged in; no runtime, JavaFX or TAKX classes${TGZ:+; web/ built against $TGZ})"

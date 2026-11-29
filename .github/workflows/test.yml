@@ -199,8 +199,15 @@ jobs:
             || { echo "::error::takx-runtime-dev is not a dev build"; exit 1; }
           unzip -Z1 "$M2/takx-runtime-dev/$V/takx-runtime-dev-$V.jar" | grep -qx 'lib/javafx-web-21.0.5-linux.jar' \
             || { echo "::error::takx-runtime-dev does not bundle OpenJFX"; exit 1; }
-      # A plugin outside the repo compiles against them: bridge `implementation`, runtime `compileOnly`, mavenLocal().
-      - name: Scratch plugin builds against the installed artifacts
+      # The scratch plugin's web app installs the SDK from its `npm pack` tarball.
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: sdk/package-lock.json
+      # A plugin outside the repo builds against them: bridge `implementation`, runtime `compileOnly`, mavenLocal(),
+      # and a web app with the SDK as a `file:` dependency on its `npm pack` tarball.
+      - name: Scratch plugin builds against the installed artifacts and the packed SDK
         run: ./scripts/check-local-consumer.sh
 
   # Builds the example TAKX plugin jar, web bundle included, so a break in the
