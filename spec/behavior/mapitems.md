@@ -76,7 +76,8 @@ Clause ids and titles are atak-reactive's (`behavior/mapitems.md` at 3fb707b); e
 - **TAKX:** **a difference, decided by #46** (`docs/decisions/46-markers-and-map-items.md` §3). TAKX loads icons from
   `shell:`, `vfs:`, `file:` and `jar:` URIs (`IIconMapObject.PROTOCOL_SCHEME_*`), not ATAK's `asset://`, and has no
   tint API. `asset://<path>` is the plugin jar's resource `<path>`: the bridge sets the `jar:file:…!/<path>` URI, which
-  is also what `iconUri` then reports. `shell:`/`vfs:` pass through, `file:` must exist, `jar:` must open; anything
+  is also what `iconUri` then reports; only an entry of the plugin's own jar counts (never a parent loader's), and
+  only image files. `shell:`/`vfs:` pass through, `file:` must exist, `jar:` must open; anything
   else is `'false'`. `iconColor` is accepted and ignored. Parity `behaviour` entry on `setMarkerIcon`.
 - **Verify:** `setMarkerIcon(uid,{})` → `'false'`.
 - **Refs:** JM-setMarkerIcon, TY-MarkerIconOptions
@@ -251,7 +252,8 @@ Clause ids and titles are atak-reactive's (`behavior/mapitems.md` at 3fb707b); e
 - **Refs:** TY-MapItemsChangedEvent
 
 ### BHV-MI-41 — An update never follows a removal of the same uid in one batch
-- **Rule:** Once a uid's removal is in the pending batch, a later update for it does not go into `updated` unless the
+- **Rule:** An update observed before a removal is never delivered after it, in that batch or a later one (#46:
+  check, serialize and append under one lock with the removal's append). Once a uid's removal is in the pending batch, a later update for it does not go into `updated` unless the
   uid was re-added in the same batch (then it replaces the `added` entry). The check runs under the same lock as the
   removal, after serialization: an update notification serialized before the removal and appended after it is
   discarded.
