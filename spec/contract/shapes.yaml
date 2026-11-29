@@ -17,7 +17,7 @@ methods:
     side_effects: [ "the shape is stamped with the plugin's owner tag in the EDT task that creates it, on the object that call created (never an existing item a get-or-create returns); if the uid is taken by then, nothing is created or stamped and the uid is released (BHV-TX-11); mapItemsChanged.added while the stream runs" ]
     errors: "never throws"
     threading: "validated on the JavaFX thread; created on the EDT"
-    takx_api: "gov.takx.api.shapes.IShapeService.createPolygonMapObject(IMutablePolygon, ShapeOptions) when closed, createPolylineMapObject(IMutablePolyline, ShapeOptions) when not"
+    takx_api: "gov.takx.api.shapes.IShapeService.createPolygonMapObject(IMutablePolygon, ShapeOptions) when closed, createPolylineMapObject(IMutablePolyline, ShapeOptions) when not; not create-only: returns an existing or database-reloaded object under its key, so #48 creates through getOrCreateMapObject with a stamping initializer or refuses unless an identity check by key (and IMapObjectPersist.findMapObject) found nothing, recording the residual (BHV-TX-11)"
     sdk: [addShape, getManagedShapeUids]
     behaviors: [BHV-GE-01, BHV-GE-02, BHV-GE-03, BHV-GE-04, BHV-GE-05, BHV-GE-06, BHV-GE-10, BHV-TX-11]
     fixture: methods/addShape.json
@@ -32,7 +32,7 @@ methods:
     side_effects: [ "the shape is stamped with the plugin's owner tag in the EDT task that creates it, on the object that call created (never an existing item a get-or-create returns); if the uid is taken by then, nothing is created or stamped and the uid is released (BHV-TX-11); mapItemsChanged.added while the stream runs" ]
     errors: "never throws"
     threading: "as addShape"
-    takx_api: "gov.takx.api.shapes.IShapeService.createCircleMapObject(IMutableCircle, ShapeOptions)"
+    takx_api: "gov.takx.api.shapes.IShapeService.createCircleMapObject(IMutableCircle, ShapeOptions); not create-only, see JM-addShape (BHV-TX-11)"
     sdk: [addCircle]
     behaviors: [BHV-GE-01, BHV-GE-02, BHV-GE-03, BHV-GE-05, BHV-GE-07, BHV-GE-10, BHV-TX-11]
     fixture: methods/addCircle.json
@@ -47,7 +47,7 @@ methods:
     side_effects: [ "the shape is stamped with the plugin's owner tag in the EDT task that creates it, on the object that call created (never an existing item a get-or-create returns); if the uid is taken by then, nothing is created or stamped and the uid is released (BHV-TX-11); mapItemsChanged.added while the stream runs" ]
     errors: "never throws"
     threading: "as addShape"
-    takx_api: "gov.takx.api.shapes.IShapeService.createEllipseMapObject(IMutableEllipse, ShapeOptions)"
+    takx_api: "gov.takx.api.shapes.IShapeService.createEllipseMapObject(IMutableEllipse, ShapeOptions); not create-only, see JM-addShape (BHV-TX-11)"
     sdk: [addEllipse]
     behaviors: [BHV-GE-01, BHV-GE-02, BHV-GE-03, BHV-GE-05, BHV-GE-08, BHV-GE-10, BHV-TX-11]
     fixture: methods/addEllipse.json
@@ -62,7 +62,7 @@ methods:
     side_effects: [ "the shape is stamped with the plugin's owner tag in the EDT task that creates it, on the object that call created (never an existing item a get-or-create returns); if the uid is taken by then, nothing is created or stamped and the uid is released (BHV-TX-11); mapItemsChanged.added while the stream runs" ]
     errors: "never throws"
     threading: "as addShape; no child group is created (atak-reactive's ATAK-only side effect)"
-    takx_api: "gov.takx.api.shapes.IShapeService.createRectangleMapObject(IMutableRectangle, ShapeOptions)"
+    takx_api: "gov.takx.api.shapes.IShapeService.createRectangleMapObject(IMutableRectangle, ShapeOptions); not create-only, see JM-addShape (BHV-TX-11)"
     sdk: [addRectangle]
     behaviors: [BHV-GE-01, BHV-GE-02, BHV-GE-03, BHV-GE-05, BHV-GE-09, BHV-GE-10, BHV-TX-11]
     fixture: methods/addRectangle.json

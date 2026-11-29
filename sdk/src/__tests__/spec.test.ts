@@ -300,7 +300,8 @@ describe('spec coverage of the 0.1.0 bridge', () => {
     expect(tx11).toMatch(/a stamp never overwrites a tag/);
     expect(tx11).toMatch(/Creates never adopt/);
     expect(tx11).toMatch(/A refused create releases its uid/);
-    expect(tx11).toMatch(/no uid-based or time-bound fallback/);
+    expect(tx11).toMatch(/no uid-based or time-bound\s+fallback/);
+    expect(tx11).toMatch(/initializer/);
     expect(tx11).not.toMatch(/as soon as it appears|keep the uid pending/);
 
     // PR #56 review round 1: a create refused on the EDT releases its uid, so later calls answer from the map.

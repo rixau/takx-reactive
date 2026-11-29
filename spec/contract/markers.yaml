@@ -20,7 +20,7 @@ methods:
       - "while the item stream runs, the add arrives in mapItemsChanged.added"
     errors: "never throws; refusal -> 'null'"
     threading: "validated and uid generated on the JavaFX thread; created on the EDT"
-    takx_api: "gov.takx.api.mapobject.IMapObjectManager.getOrCreateMapObject(MapObjectSpec) (or gov.takx.api.pointdropper.IPointDropperService); gov.tak.api.maps.MapItem.setTitle / setCotType; icon: gov.takx.api.mapobject.IMapObject.setIconImage(URI) (OPEN for iconUri/iconColor, see JM-setMarkerIcon)"
+    takx_api: "gov.takx.api.mapobject.IMapObjectManager.getOrCreateMapObject(MapObjectSpec) with MapObjectSpec.Builder.uid(uid) and .initializer(stamp): the initializer runs only for a newly built object, so the owner tag is set there and a create whose initializer didn't run is refused (BHV-TX-11; IPointDropperService.dropPoint only for generated uids, it can't set a uid); gov.tak.api.maps.MapItem.setTitle / setCotType; icon: gov.takx.api.mapobject.IMapObject.setIconImage(URI) (OPEN for iconUri/iconColor, see JM-setMarkerIcon)"
     sdk: [addMarker, getManagedUids]
     behaviors: [BHV-MI-01, BHV-MI-02, BHV-MI-03, BHV-MI-04, BHV-MI-34, BHV-GE-05, BHV-TX-04, BHV-TX-11]
     fixture: methods/addMarker.json
@@ -47,7 +47,7 @@ methods:
     kind: write
     params:
       - { name: uid, wire: string, notes: "a point item carrying this plugin's owner tag" }
-    returns: "'true' when the uid is a point item carrying this plugin's owner tag (a marker it created, or an item TAKX created from CoT it sent internally with a new uid, BHV-TX-11) and the removal is queued; 'false' otherwise (another plugin's item, a TAKX user item, network CoT, a shape, an unknown uid)."
+    returns: "'true' when the uid is a point item carrying this plugin's owner tag (a marker it created, or, if #49's stamping path works, an item created from CoT it sent internally with a new uid, BHV-TX-11) and the removal is queued; 'false' otherwise (another plugin's item, a TAKX user item, network CoT, a shape, an unknown uid)."
     side_effects: [ "the removal task re-reads the owner tag and removes the item only if it still carries this plugin's tag (BHV-TX-11); if a panel of this plugin created it, the uid leaves that panel's destroy() list (BHV-TX-10); mapItemsChanged.removed while the stream runs" ]
     errors: "never throws"
     threading: "owner tag read by EdtCall.read for the result; removal queued to the EDT, which checks the tag again in the same task"

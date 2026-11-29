@@ -86,13 +86,18 @@ entry where an SDK caller can see the difference.
   - the bridge stamps only the object its own TAKX call created, identified by reference and reported as new, never
     by uid lookup or timing, and only if it has no tag yet; a tag is never overwritten. TAKX may create items on any
     thread (BHV-MI-26), so "one EDT task" alone is not relied on;
-  - creates never adopt an existing item (create-only call, or an identity check against the object found under the
-    uid just before, with the residual recorded by #46/#48 if only get-or-create exists); a refused create creates
-    and stamps nothing and releases its uid from the pending set, so later calls answer from the map;
+  - creates never adopt an existing item (review round 2, from `javap` on TAKX 5.8): markers stamp inside
+    `MapObjectSpec.Builder.initializer`, which TAKX runs only for a newly built object (never an existing or
+    database-reloaded one), and a create whose initializer didn't run is refused, with no residual. Shapes'
+    `IShapeService.create*MapObject` returns existing objects, so #48 uses its own initializer through
+    `getOrCreateMapObject` or an identity check by manager key plus the persistence lookup, and records the
+    residual. A refused create creates and stamps nothing and releases its uid from the pending set;
   - `removeMarker`, `updateShape`, `removeShape` and `destroy()` re-check the tag in their EDT task;
-  - `sendCot` keeps nothing pending and stamps only the object TAKX's local processing reports creating. If #49
-    finds no such call, nothing is stamped: the plugin's internally sent tracks are not removable through the
-    bridge, recorded by #49 as a difference. No uid-based or time-bound fallback.
+  - `sendCot` keeps nothing pending. TAKX's local CoT paths return no object, so #49 first tries creating the item
+    with `getOrCreateMapObject` (uid, `cotEvent`, stamping initializer). If that doesn't count as local processing,
+    nothing is stamped and #49 records the difference: the track isn't removable, and the plugin's next internal
+    send for the uid is refused, so each internal track is sent once (no moves, no short-stale expiry). No uid-based
+    or time-bound fallback.
 
   Fixtures: `addMarker.json`, `removeMarker.json` and `sendCot.json` cover "another plugin creates the uid first"
   (rally-2); under the old clause the sender's `removeMarker` would return `'true'`. `removeMarker.json` and
@@ -185,23 +190,25 @@ and null encoding follows atak-reactive's spec, after the Phase 3 defect triage"
     (BHV-HO-45); `selfLocationChanged` coalesced with a deadline and fixes arriving after subscribe (BHV-HO-11,
     BHV-TX-09); unknown altitude omits `alt` (BHV-HO-43); speed in m/s.
   - **#46:** `useAtakEvent` latest callback and `useMapItem` full comparison (SDK changes); since #54, `addMarker`'s
-    create never adopts an existing item and stamps only the object it created (#46 confirms the TAKX call, or
-    records the get-or-create residual); a refused create releases its uid; `removeMarker`'s task re-checks the tag
+    create stamps inside `MapObjectSpec.Builder.initializer` and is refused if the initializer didn't run (an existing
+    or database-reloaded object); a refused create releases its uid; `removeMarker`'s task re-checks the tag
     (BHV-TX-11); plugin ownership and
     `removeMarker`'s narrower reach (owner tag only, BHV-TX-11, BHV-MI-10); reserved meta keys in all three setters; invalid coordinates and duplicate
     uids refused by `addMarker` (BHV-MI-01); icons (BHV-MI-09, OPEN); typed `getItemMeta` by stored type (BHV-MI-17); `itemSelected` encoding
     (BHV-MI-30); `mapClick` source (BHV-HO-42); BHV-MI-41; read-your-writes (BHV-HI-26).
   - **#47:** plugin ownership of groups across restarts (BHV-TX-11); `itemCount` = direct items (BHV-GE-33).
   - **#48:** since #54, the same create, release and re-check rules for `add*`, `updateShape`, `removeShape` and
-    `destroy()`
+    `destroy()`; `IShapeService.create*MapObject` isn't create-only, so use `getOrCreateMapObject` with a stamping
+    initializer, or an identity check by key plus `IMapObjectPersist.findMapObject` and a recorded residual
     (BHV-TX-11); `updateShape`/`removeShape` on the plugin's shapes only, incl. archived ones after a restart, and whether
     TAKX persists the owner tag (BHV-TX-11, BHV-GE-11/13/14); archived shapes survive `destroy()` (BHV-TX-10);
     strict colours, points and duplicate uids, all-or-nothing `updateShape` (BHV-GE-03/04/05/12); circle/ellipse
     centre and rectangle corners in `MapItemData` (BHV-MI-13).
   - **#49:** internal/`both` `sendCot` refuses an existing uid the plugin doesn't own (`'uid not owned: <uid>'`) and
-    tags the item a new uid creates, so `removeMarker` can remove it (BHV-TX-11, BHV-CO-08); since #54: stamps only
-    the object TAKX's local processing reports creating (by reference, new, untagged), nothing pending; #49 confirms
-    such a call exists, or records that sent tracks stay untagged and not removable (a parity difference); empty uid
+    tags the item a new uid creates (BHV-TX-11, BHV-CO-08); since #54: nothing pending; try
+    `getOrCreateMapObject` with `cotEvent` and a stamping initializer as the local path, and check loopback and
+    `cot-stream-receives`; if it doesn't work, record the difference (untagged, not removable, one internal send per
+    uid: no moves or short-stale expiry); empty uid
     list refused (BHV-CO-09); received `alt: null` for 9999999 and point-less CoT dropped (BHV-CO-05); `stale` bound.
   - **#50:** `preferenceChanged` limited to the plugin's own store (BHV-HO-39).
 - The fixtures are a best guess until TAKX runs them; a ticket that changes one records why.

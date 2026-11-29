@@ -187,13 +187,26 @@ Every domain relies on them. Terms:
     object with no owner tag (a stamp never overwrites a tag), in the EDT task that made the call, never in a
     listener callback or a later task. Nothing is ever stamped because of when or where a uid appears, so thread
     timing doesn't matter: TAKX or another plugin may create items on any thread (BHV-MI-26).
-  - **Creates never adopt.** `addMarker`/`add*` use a TAKX call that creates a new object and fails, or reports it,
-    when the uid exists (or build the object, stamp it, and add it with a call that refuses an existing uid). If the
-    only call available is get-or-create, the bridge treats a returned object as new only if it is not the object
-    `getMapObject(uid)` returned just before in the same task, and records the residual (an item created under the
-    uid on another thread between those two calls would be adopted) in the implementing ticket's decision file.
-    A create whose uid exists creates and stamps nothing and logs it. **Assumption for #46/#48:** confirm which TAKX
-    create call is used and whether it can tell a new object from an existing one.
+  - **Creates never adopt.** A create whose uid is taken creates and stamps nothing and logs it. How, per kind (from
+    `javap` on TAKX 5.8's `platform`/`client` jars, PR #56 review round 2):
+    - **Markers (#46):** `IMapObjectManager.getOrCreateMapObject(MapObjectSpec.builder(…).uid(uid)…
+      .initializer(stamp).build())`. TAKX calls the `initializer` only in `constructMapObject`, on a freshly built
+      object before its controller is registered, and never for an existing controller's object or one reloaded from
+      its database (`IMapObjectPersist.findMapObject`). The stamp goes inside the initializer and the bridge records
+      there that it ran; if it didn't run, the returned object is existing, so the create is refused (nothing
+      stamped, the uid released, the object left as it was). No residual. `IPointDropperService.dropPoint` also takes
+      an initializer but can't set a caller's uid, so it is usable only for generated uids.
+    - **Shapes (#48):** `IShapeService.create*MapObject` is not create-only: it throws
+      `ShapeAlreadyExistsException` only for a name the plugin's own `ShapeService` already holds, and otherwise
+      returns whatever `getOrCreateMapObject` finds under its key (an existing or database-reloaded object included),
+      with TAKX's own initializer, which the bridge can't extend. #48 either creates shapes through
+      `getOrCreateMapObject` with its own stamping initializer (if it can reproduce the shape service's setup), which
+      closes it as for markers, or uses `create*MapObject` with an identity check and records the residual in its
+      decision file. The identity check looks the object up **by manager key** (`MapObjectSpec.getKey()`,
+      `family/type/unitId`; `getMapObject(String)` takes that key, not the uid) just before the call, and also asks
+      the persistence layer (`IMapObjectPersist.findMapObject(key)`); the returned object counts as new only if
+      neither found it. Residual: an object created under that key on another thread between the check and the call.
+    - **No other path** reads "new" from a uid lookup or from timing.
   - **Acting on owned items re-checks.** A write's read hop only decides its return value (BHV-TX-04). `removeMarker`,
     `updateShape`, `removeShape` and `destroy()` (BHV-TX-10) act in their EDT task only if the item still carries this
     plugin's tag then, so an item deleted and re-created by someone else in between is untouched.
@@ -209,19 +222,24 @@ Every domain relies on them. Terms:
     item this plugin already owns. The read hop answers `'uid not owned: <uid>'` when an item with that uid exists
     and doesn't carry this plugin's owner tag, and nothing is dispatched, not even externally (BHV-CO-08). The
     dispatch task checks again (if it now fails, it sends nothing, external part included, and logs it), sends
-    externally (`both`), and hands the CoT to TAKX's local processing. The item is stamped **only** if that local
-    processing call returns, or otherwise identifies by object reference, the object it created from this CoT and
-    reports it as new; the stamp then follows the rule above. Nothing is kept pending and nothing waits for the uid to
-    appear. Such an item is the plugin's like any marker, so `removeMarker` removes it: that is how a plugin cleans up
-    its own test or simulated tracks (#49's Test page `cleanup`).
-  - **Assumption for #49:** confirm that TAKX's local CoT processing has a call that identifies the object it
-    created (and that it was new). If none does, `sendCot` stamps nothing: items TAKX creates from the plugin's CoT
-    stay untagged and `removeMarker` returns `'false'` for them. #49 records that as a difference from atak-reactive
-    in its decision file, with its parity entry, and its Test page `cleanup` removes such tracks some other way (or
-    lets them go stale). There is no uid-based or time-bound fallback.
+    externally (`both`), then processes the CoT locally. TAKX's own local paths return no object
+    (`ICotEventReceiver.cotEventReceived` → `CompletableFuture<ImportResult>`, `CotEventImporter.importData` →
+    `ImportResult`), so they can't be stamped. **#49 evaluates first:** the local part creates the item itself with
+    `IMapObjectManager.getOrCreateMapObject(MapObjectSpec.builder(…).uid(uid).cotEvent(event).initializer(stamp)
+    .build())`, stamping in the initializer exactly as for markers (a new object only; an existing one, i.e. this
+    plugin's own track, is updated from the event without a stamp). #49 checks that this counts as "processed locally
+    as if received": it appears on the CoT stream (loopback) and the Test page's `cot-stream-receives` passes. Nothing
+    is kept pending and nothing waits for the uid to appear. A stamped item is the plugin's like any marker, so the
+    plugin can re-send its uid to move or expire it (short `stale`), and `removeMarker` removes it.
+  - **If that path doesn't work in TAKX**, `sendCot` stamps nothing, and #49 records the difference from
+    atak-reactive in its decision file with a parity entry: items TAKX creates from the plugin's internal CoT stay
+    untagged, so `removeMarker` returns `'false'` for them **and the plugin's next `internal`/`both` send for that uid
+    is refused** (`'uid not owned: <uid>'`). A plugin can send each internal track once: it can't move it or expire it
+    with a short-stale resend; the track goes when its stale time passes. There is no uid-based or time-bound
+    fallback.
   - So no send or create can make an item the plugin didn't create removable: another plugin's (takx-reactive or
     raw TAKX API), a TAKX user item or network CoT, whoever creates the uid first and on whatever thread, except
-    for the get-or-create residual above if #46/#48 have to record one.
+    for the shape identity-check residual above if #48 has to record one.
   - **Everything else** (another plugin's items, TAKX user items, network CoT) can be read and, where the contract
     says so, restyled (`updateMarker`, `setMarkerIcon`, `setItemMeta*`, `setGroupVisible`), but not removed. 0.1.0
     has no generic delete; atak-reactive's `removeMarker` was one (BHV-MI-10).
