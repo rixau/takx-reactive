@@ -491,6 +491,8 @@ class ReactivePanelFxTest
     @Order(9)
     void localStorageSurvivesStopStartInThePluginsOwnFolder() throws Exception
     {
+        // Old stores from before #6 may already be there, for any port; only a write by this run counts (#80).
+        final java.util.Map<String, String> sharedBefore = SharedWebViewStore.snapshot(SharedWebViewStore.defaultDir());
         final String value = "v-" + System.nanoTime();
         final TestBridge b1 = new TestBridge();
         final ReactivePanel p1 = readyPanel("storage-plugin", b1);
@@ -509,9 +511,14 @@ class ReactivePanelFxTest
             dispose(p2);
         }
         assertEquals(RuntimeData.webViewDir("storage-plugin"), p2.webViewDataDirectory());
-        await("WebKit storage file in the plugin's folder", () -> containsFiles(p2.webViewDataDirectory()), LOAD);
+        // WebKit writes localStorage on a ~1 s timer: wait for that write, wherever it goes, then check where.
         final String port = origin.replaceAll(".*:(\\d+)$", "$1");
-        assertFalse(sharedStoreHas(port), "a store for port " + port + " was written to ~/.java/webview");
+        final BooleanSupplier shared =
+                () -> SharedWebViewStore.writtenSince(SharedWebViewStore.defaultDir(), port, sharedBefore);
+        await("WebKit storage file written", () -> containsFiles(p2.webViewDataDirectory()) || shared.getAsBoolean(),
+                LOAD);
+        assertFalse(shared.getAsBoolean(), "a store for port " + port + " was written to ~/.java/webview");
+        assertTrue(containsFiles(p2.webViewDataDirectory()), "no WebKit storage file in the plugin's folder");
     }
 
     /** Two plugins never see each other's localStorage, even with the same key and page. */
@@ -572,17 +579,5 @@ class ReactivePanelFxTest
         {
             return false;
         }
-    }
-
-    private static boolean sharedStoreHas(String port)
-    {
-        final java.io.File[] files = new java.io.File(System.getProperty("user.home"), ".java/webview/localstorage")
-                .listFiles();
-        if (files == null) return false;
-        for (java.io.File f : files)
-        {
-            if (f.getName().contains("127.0.0.1_" + port + ".")) return true;
-        }
-        return false;
     }
 }
