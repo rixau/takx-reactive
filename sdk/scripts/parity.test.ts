@@ -2,7 +2,7 @@ import { describe, it, expect, afterAll } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { check, compare, describeDts, report, type Difference } from './parity-lib.ts';
+import { check, compare, describeDts, keysOf, report, type Difference } from './parity-lib.ts';
 
 /** The parity check's comparison and allowlist rules (#31), on small hand-written declaration files. */
 
@@ -116,7 +116,7 @@ describe('check', () => {
   fs.mkdirSync(path.join(dir, 'docs', 'decisions'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'docs', 'decisions', '1-x.md'), '# x\n');
   const decision = 'docs/decisions/1-x.md';
-  const opts = { repoRoot, takxExports: new Set(['on', 'store']), atakExports: new Set(['on', 'gone']) };
+  const opts = { repoRoot, takxExports: new Set(['on', 'store', 'store.subscribe']), atakExports: new Set(['on', 'gone']) };
   const diffs: Difference[] = [
     { type: 'missing', key: 'gone', atak: 'function () => void' },
     { type: 'extra', key: 'mine', takx: 'function () => void' },
@@ -226,6 +226,27 @@ describe('check', () => {
       opts,
     );
     expect(deferredTwice.invalid.map((i) => i.why)).toEqual([expect.stringContaining('duplicate entry: gone (deferred)')]);
+  });
+
+  it('rejects a behaviour note on a near-duplicate or nonexistent key (#81 review)', () => {
+    const base = [entry({ export: 'store', category: 'behaviour' }), entry({ export: 'store.subscribe', category: 'behaviour' })];
+    expect(check(diffs, { entries: base }, opts).invalid).toEqual([]);
+    for (const variant of ['store.', 'store. ', 'store.x', 'store.subscribe ', 'store..subscribe']) {
+      const r = check(diffs, { entries: [...base, entry({ export: variant, category: 'behaviour' })] }, opts);
+      expect(r.invalid, variant).toHaveLength(1);
+      expect(r.behaviour, variant).toBe(2);
+    }
+    const lone = check(diffs, { entries: [entry({ export: 'store.x', category: 'behaviour' })] }, opts);
+    expect(lone.invalid[0]!.why).toContain(`"store.x", which isn't store or one of its members`);
+    const dotted = check(diffs, { entries: [...base, entry({ export: 'store.', category: 'behaviour' })] }, opts);
+    expect(dotted.invalid[0]!.why).toContain('duplicate entry: store. (behaviour)');
+  });
+
+  it('keysOf lists exports and their members', () => {
+    expect([...keysOf(describeDts(dts(BASE)))]).toEqual(
+      expect.arrayContaining(['store', 'store.subscribe', 'store.reset', 'GeoPoint.lat', 'find']),
+    );
+    expect(keysOf(describeDts(dts(BASE))).has('store.items')).toBe(false);
   });
 
   it('has no repeated (export, category) entry in sdk/parity-allowlist.json', () => {
