@@ -205,7 +205,7 @@ public final class TakxTruth
         for (char c : s.toCharArray())
         {
             if (c == '"' || c == '\\') b.append('\\').append(c);
-            else if (c < 0x20) b.append(String.format("\\u%04x", (int) c));
+            else if (c < 0x20) b.append('\\').append('u').append(String.format("%04x", (int) c)); // no unicode escape in this source
             else b.append(c);
         }
         return b.append('"').toString();
