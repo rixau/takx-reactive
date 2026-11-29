@@ -19,7 +19,8 @@ import java.util.Objects;
  * only when TAKX knows an HAE altitude, {@code bearing}/{@code speed} 0 when unknown.</li>
  * <li><b>Map centre</b>: the primary globe's centre, {@code {lat, lng}} only.</li>
  * <li><b>panTo</b>: validated on the JavaFX thread (non-finite or out-of-range input is a logged no-op), then queued
- * to the EDT. {@code zoom} is a web map zoom level; see {@link #rangeForZoom}.</li>
+ * to the EDT. {@code zoom} is a web map zoom level: the same metres per pixel as Web Mercator level {@code zoom} at the
+ * target latitude; see {@link #rangeForZoom}.</li>
  * <li><b>{@code selfLocationChanged}</b>: a subscription stream ({@link BridgeContext#subscribedStream}) with
  * {@link BatchTiming#SELF_LOCATION}. While subscribed, a listener on the self marker's {@code Location} property
  * (fired by TAKX on every move, from any thread) and a {@value #SELF_POLL_MS} ms poll on the EDT (for a blanked or
@@ -36,9 +37,9 @@ final class LocationDomain
 
     /** How often the self position is polled while {@code selfLocationChanged} is subscribed. */
     static final long SELF_POLL_MS = 1_000;
-    /** The equator's length (WGS84), the camera distance of zoom level 0. */
+    /** The equator's length (WGS84): Web Mercator's world width in metres. */
     static final double EARTH_CIRCUMFERENCE_M = 40_075_016.686;
-    /** The highest zoom level {@link #rangeForZoom} distinguishes; TAKX clamps the camera distance anyway. */
+    /** The highest zoom level {@link #metresPerPixel} distinguishes; TAKX clamps the camera distance anyway. */
     static final double MAX_ZOOM = 30;
 
     private final BridgeContext ctx;
@@ -79,7 +80,7 @@ final class LocationDomain
             JsonArgs.latitude(lat);
             JsonArgs.longitude(lng);
             if (!Double.isFinite(zoom)) throw new BridgeCalls.InvalidInput("zoom is not a finite number: " + zoom);
-            ctx.calls.queue("panTo", new PanTask(takx, lat, lng, zoom > 0 ? rangeForZoom(zoom) : 0));
+            ctx.calls.queue("panTo", new PanTask(takx, lat, lng, zoom > 0 ? zoom : 0));
         });
     }
 
@@ -118,36 +119,69 @@ final class LocationDomain
         return Json.obj().number("lat", c.lat(), 0).number("lng", c.lng(), 0).text();
     }
 
+    /** Web map tiles are 256 pixels wide. */
+    static final double TILE_PX = 256;
+    /** The shortest camera distance {@link #rangeForZoom} asks for (at the poles a web map's scale goes to 0). */
+    static final double MIN_RANGE_M = 1;
+
     /**
-     * The camera distance, in metres, for a web map zoom level (the unit of {@code panTo}'s {@code zoom},
-     * docs/decisions/45-location-camera-coords.md): zoom 0 is the equator's length away, and each level halves it
-     * (zoom 12 ≈ 9.8 km, 16 ≈ 610 m). Levels above {@link #MAX_ZOOM} count as {@link #MAX_ZOOM}; TAKX clamps the
-     * distance to its own limits.
+     * A web map zoom level's scale at {@code lat}, in metres per pixel: {@code C·cos(lat) / (256·2^zoom)}, as in
+     * Web Mercator (OSM, Google, Mapbox, Leaflet). Levels above {@link #MAX_ZOOM} count as {@link #MAX_ZOOM}.
      */
-    static double rangeForZoom(double zoom)
+    static double metresPerPixel(double zoom, double lat)
     {
-        return EARTH_CIRCUMFERENCE_M / Math.pow(2, Math.min(zoom, MAX_ZOOM));
+        return EARTH_CIRCUMFERENCE_M * Math.cos(Math.toRadians(lat)) / (TILE_PX * Math.pow(2, Math.min(zoom, MAX_ZOOM)));
     }
 
-    /** {@code panTo}'s queued EDT work. A named class (Jandex). */
+    /**
+     * The camera distance, in metres, that gives web map zoom level {@code zoom} at {@code lat} in a view with
+     * {@code view}'s field of view and pixel height (docs/decisions/45-location-camera-coords.md). TAKX turns a camera
+     * distance {@code d} into metres per pixel as {@code 2·d·tan(fov/2) / height} ({@code MapSceneModel.gsd}, which
+     * {@code GlobeViewController.goTo(lat, lng, zoom)} applies), so {@code d = mpp·(height/2) / tan(fov/2)}. TAKX
+     * clamps the result to its own limits.
+     */
+    static double rangeForZoom(double zoom, double lat, LocationTakx.View view)
+    {
+        final double range = metresPerPixel(zoom, lat) * (view.heightPx() / 2.0)
+                / Math.tan(Math.toRadians(view.fovDegrees()) / 2);
+        return Math.max(MIN_RANGE_M, range);
+    }
+
+    /**
+     * {@code panTo}'s queued EDT work: with a zoom, reads TAKX's view (field of view, height) and converts the level
+     * to a camera distance at the target latitude; without one (or without a view, logged), keeps the zoom. A named
+     * class (Jandex).
+     */
     static final class PanTask implements BridgeCalls.EdtTask
     {
         private final LocationTakx takx;
         final double lat;
         final double lng;
-        final double range;
+        final double zoom;
 
-        PanTask(LocationTakx takx, double lat, double lng, double range)
+        PanTask(LocationTakx takx, double lat, double lng, double zoom)
         {
             this.takx = takx;
             this.lat = lat;
             this.lng = lng;
-            this.range = range;
+            this.zoom = zoom;
         }
 
         @Override
         public void run()
         {
+            double range = 0;
+            if (zoom > 0)
+            {
+                final LocationTakx.View view = takx.view();
+                if (view == null || !view.usable())
+                {
+                    TakxBridge.log.info("[takx-reactive] panTo: TAKX's globe has no view size yet; keeping the zoom");
+                } else
+                {
+                    range = rangeForZoom(zoom, lat, view);
+                }
+            }
             takx.flyTo(lat, lng, range);
         }
     }

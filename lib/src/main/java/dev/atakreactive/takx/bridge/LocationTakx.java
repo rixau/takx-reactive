@@ -20,6 +20,18 @@ interface LocationTakx
         }
     }
 
+    /** The primary globe's view: its camera's vertical field of view in degrees, and its height in pixels. */
+    record View(double fovDegrees, int heightPx)
+    {
+        boolean usable()
+        {
+            return Double.isFinite(fovDegrees) && fovDegrees > 0 && fovDegrees < 180 && heightPx > 0;
+        }
+    }
+
+    /** The primary globe's current view, or null without a globe. */
+    View view();
+
     /** TAKX's self marker, or null; used as a listener target and compared by identity. */
     Object selfMarker();
 

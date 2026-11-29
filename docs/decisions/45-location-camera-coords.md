@@ -32,16 +32,27 @@
 - **Why the poll:** the marker listener alone misses a blank marker ("show self marker" off) and a replaced marker.
   Its cost is one EDT read per second, only while a page is subscribed.
 
-### 3. `panTo`: `zoom` is a web map zoom level
-- `zoom > 0` is a slippy-map zoom level, mapped to TAKX's camera distance as `40,075,016.686 m / 2^zoom` (zoom 0 =
-  the equator's length, 12 ≈ 9.8 km, 16 ≈ 610 m; levels above 30 count as 30; TAKX clamps the distance to its own
-  limits). `zoom <= 0` keeps the current distance.
-- TAKX calls: `IGlobeViewController.goTo(lat, lng, zoom)` (its zoom is the camera's distance to the centre in metres,
-  `GlobeViewController.zoomToGsd`) with a zoom; `IGlobeDelegate.goTo(lat, lng, false)` without one (`true` would cap
-  the distance at a hundredth of the globe's radius). Both fly there animated and **reset heading and tilt** to 0.
+### 3. `panTo`: `zoom` is a web map zoom level, matched in metres per pixel
+- `zoom > 0` means the scale of Web Mercator level `zoom` (OSM, Google, Mapbox, Leaflet) at the target latitude:
+  `mpp = 40,075,016.686 · cos(lat) / (256 · 2^zoom)` metres per pixel (levels above 30 count as 30).
+- TAKX zooms by camera distance: `IGlobeViewController.goTo(lat, lng, d)` turns `d` into metres per pixel with
+  `MapSceneModel.gsd(d, fov, height)` = `2·d·tan(fov/2)/height` (`GlobeViewController.goTo(DDD)` → `zoomToGsd`). So
+  the queued EDT task reads the primary globe's view, the scene model `GlobeViewController` itself uses
+  (`getPortableMapRenderer().getMapSceneModel(false, UpperLeft)`: `camera.fov` in degrees and `height` in pixels),
+  and flies to `d = mpp · (height/2) / tan(fov/2)` (at least 1 m; TAKX clamps to its own limits). Zoom `z` in TAKX
+  then shows the same metres per pixel as zoom `z` in a web map at that latitude, whatever the globe's size.
+- Without a usable view (no globe, zero height) the zoom is kept and that is logged. `zoom <= 0` keeps the current
+  distance (`IGlobeDelegate.goTo(lat, lng, false)`; `true` would cap the distance at a hundredth of the globe's
+  radius). Both fly there animated and **reset heading and tilt** to 0.
 - Non-finite or out-of-range `lat`/`lng`, or a non-finite `zoom`, is refused on the JavaFX thread (logged, nothing
   queued); otherwise the call returns at once and the camera moves on the EDT (BHV-TX-04).
 - This answers atak-reactive's open question on `panTo`'s zoom (BHV-HO-45). ATAK's `zoomTo` took a map scale.
+- **Review round 1 on PR #61:** the first version used `d = C/2^z`, which ignored the field of view and the globe's
+  height. In a 900 px tall globe at 38.9° that is about 1.5–2 levels more zoomed in than a web map, and the gap
+  changes with the panel's height. Since the unit is fixed once released, it is now matched in metres per pixel.
+- **Verified in TAKX:** the Test page check `pan-to-zoom` pans with a zoom and compares TAKX's own scale
+  (`MapSceneModel.gsd` of the primary globe, read by `TakxTruth.metresPerPixel` through
+  `exampleChecks.metresPerPixel`, not the bridge) with the web map value, within 5 %.
 
 ### 4. `getCoordinateFormat`: TAKX 5.8's four systems, never `utm`
 - A read on the EDT: `IUserPreferenceManager.newCoordinateSystemMonitor(..)`, `getCurrentValue()`, `dispose()`, so
@@ -86,6 +97,8 @@
 - *Emit the current position once on subscribe.* Rejected: not a change; `useSelfLocation` reads on mount anyway.
 - *`zoom` as TAKX's camera distance in metres.* Rejected: the SDK's fixtures and callers pass small numbers like 12,
   which is a usable web map level and a useless 12 m distance; web map levels are what React map users expect.
+- *`zoom` as camera distance `C/2^z`* (this PR's first version). Rejected in review: not a web map level, and its
+  scale depends on the panel's height.
 - *`zoom` as ATAK's map scale.* Rejected: TAKX has no such scale on its API.
 - *Keep a coordinate system monitor for the bridge's life.* Rejected: a listener to dispose on destroy, for a value
   read twice per page.
@@ -93,7 +106,7 @@
 
 **Consequences:**
 - Parity allowlist (`sdk/parity-allowlist.json`) `behaviour` entries: `getCoordinateFormat` (never `utm` on 5.8),
-  `panTo` (zoom unit, validation, heading/tilt reset), `getSelfLocation` (payload, provider fallback),
+  `panTo` (zoom = a web map level's metres per pixel, validation, heading/tilt reset), `getSelfLocation` (payload, provider fallback),
   `useSelfLocation` (coalesced event, late fix, paused drop).
 - **Limitations:** no `utm` on TAKX 5.8; `panTo` resets heading and tilt and always animates; a lost fix sends no
   event; an AGL altitude is not converted to HAE (omitted); a change between a page's first read and its

@@ -1,5 +1,8 @@
 package dev.atakreactive.takx.bridge;
 
+import gov.tak.api.engine.map.IMapRendererEnums;
+import gov.tak.api.engine.map.MapRenderer;
+import gov.tak.api.engine.map.MapSceneModel;
 import gov.tak.api.engine.map.coords.IGeoPoint;
 import gov.tak.api.location.ILocationProviderManager;
 import gov.tak.api.maps.PointMapItem;
@@ -86,6 +89,21 @@ final class LocationTakxServices implements LocationTakx
         final IGlobeDelegate globe = services.get(IGlobeManager.class).getPrimaryGlobeDelegate();
         final GeoPoint c = globe == null ? null : globe.getCenterLocation();
         return c == null || !c.isValid() ? null : Fix.at(c.getLatitude(), c.getLongitude());
+    }
+
+    /**
+     * The scene model {@code GlobeViewController.goTo(lat, lng, zoom)} itself uses
+     * ({@code getMapSceneModel(false, UpperLeft)}): its camera's {@code fov} (degrees) and its {@code height}.
+     */
+    @Override
+    public View view()
+    {
+        final IGlobeDelegate globe = services.get(IGlobeManager.class).getPrimaryGlobeDelegate();
+        final MapRenderer<?> renderer = globe == null ? null : globe.getPortableMapRenderer();
+        final MapSceneModel scene = renderer == null ? null
+                : renderer.getMapSceneModel(false, IMapRendererEnums.DisplayOrigin.UpperLeft);
+        if (scene == null || scene.camera == null) return null;
+        return new View(scene.camera.fov, scene.height);
     }
 
     @Override

@@ -88,7 +88,7 @@ class LocationFixturesTest
             } else
             {
                 assertEquals(1, takx.flights.size());
-                assertArrayEquals(new double[] {lat, lng, zoom > 0 ? LocationDomain.rangeForZoom(zoom) : 0},
+                assertArrayEquals(new double[] {lat, lng, zoom > 0 ? LocationDomain.rangeForZoom(zoom, lat, takx.view) : 0},
                         takx.flights.get(0));
             }
         });

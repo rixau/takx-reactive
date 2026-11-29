@@ -27,6 +27,8 @@ final class FakeLocation implements LocationTakx
     /** The primary globe's centre; null without one. */
     volatile Fix center;
     final List<double[]> flights = new CopyOnWriteArrayList<>();
+    /** The primary globe's view: TAK's 45 degree field of view, 900 px tall; null without a globe. */
+    volatile View view = new View(45, 900);
     /** The coordinate system preference; null when unset. */
     volatile CoordinateSystem coordinateSystem;
     final AtomicInteger monitorsOpen = new AtomicInteger();
@@ -91,6 +93,13 @@ final class FakeLocation implements LocationTakx
     {
         edtOnly("mapCenter");
         return center;
+    }
+
+    @Override
+    public View view()
+    {
+        edtOnly("view");
+        return view;
     }
 
     @Override

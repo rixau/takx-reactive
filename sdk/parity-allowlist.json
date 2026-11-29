@@ -674,7 +674,7 @@
     {
       "export": "panTo",
       "category": "behaviour",
-      "reason": "zoom is a web map zoom level (TAKX camera distance = 40,075,016.686 m / 2^zoom; <= 0 keeps the zoom); non-finite or out-of-range lat/lng (or a non-finite zoom) is refused and logged; the camera flies there and its heading and tilt reset.",
+      "reason": "zoom is a web map zoom level: TAKX shows Web Mercator's metres per pixel for that level at the target latitude (<= 0 keeps the zoom); non-finite or out-of-range lat/lng (or a non-finite zoom) is refused and logged; the camera flies there and its heading and tilt reset.",
       "decision": "docs/decisions/45-location-camera-coords.md"
     },
     {

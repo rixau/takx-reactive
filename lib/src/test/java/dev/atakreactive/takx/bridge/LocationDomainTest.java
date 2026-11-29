@@ -72,13 +72,54 @@ class LocationDomainTest
         assertEquals(1, takx.flights.size());
     }
 
-    @Test
-    void zoomIsAWebMapZoomLevel()
+    /** TAK's metres per pixel for camera distance d: MapSceneModel.gsd = 2·d·tan(fov/2) / height. */
+    private static double takxMetresPerPixel(double range, LocationTakx.View v)
     {
-        assertEquals(LocationDomain.EARTH_CIRCUMFERENCE_M, LocationDomain.rangeForZoom(0), 1e-6);
-        assertEquals(9783.94, LocationDomain.rangeForZoom(12), 0.01);
-        assertEquals(LocationDomain.rangeForZoom(12) / 2, LocationDomain.rangeForZoom(13), 1e-9);
-        assertEquals(LocationDomain.rangeForZoom(30), LocationDomain.rangeForZoom(1000), 0, "capped");
+        return 2 * range * Math.tan(Math.toRadians(v.fovDegrees()) / 2) / v.heightPx();
+    }
+
+    @Test
+    void zoomGivesAWebMapLevelsMetresPerPixelInTakxsView()
+    {
+        // Web Mercator: level 0 is 156,543 m/px at the equator; each level halves it; cos(lat) away from it.
+        assertEquals(156_543.034, LocationDomain.metresPerPixel(0, 0), 0.001);
+        assertEquals(LocationDomain.metresPerPixel(12, 0) / 2, LocationDomain.metresPerPixel(13, 0), 1e-9);
+        assertEquals(LocationDomain.metresPerPixel(12, 0) * Math.cos(Math.toRadians(60)), LocationDomain.metresPerPixel(12, 60), 1e-9);
+        assertEquals(LocationDomain.metresPerPixel(30, 0), LocationDomain.metresPerPixel(1000, 0), 0, "capped");
+        // Whatever TAKX's view, the distance gives TAKX that level's metres per pixel at the target latitude.
+        for (LocationTakx.View v : List.of(new LocationTakx.View(45, 900), new LocationTakx.View(45, 400),
+                new LocationTakx.View(60, 1600)))
+        {
+            for (double lat : new double[] {0, 38.9, -70})
+            {
+                for (double z : new double[] {3, 12, 17.5})
+                {
+                    final double want = LocationDomain.metresPerPixel(z, lat);
+                    assertEquals(want, takxMetresPerPixel(LocationDomain.rangeForZoom(z, lat, v), v), want * 1e-9,
+                            "zoom " + z + " at " + lat + " in " + v);
+                }
+            }
+        }
+        // A taller globe needs a longer distance for the same scale (the old C/2^z ignored it).
+        assertEquals(2 * LocationDomain.rangeForZoom(12, 38.9, new LocationTakx.View(45, 450)),
+                LocationDomain.rangeForZoom(12, 38.9, new LocationTakx.View(45, 900)), 1e-6);
+        assertEquals(LocationDomain.MIN_RANGE_M, LocationDomain.rangeForZoom(12, 90, new LocationTakx.View(45, 900)), 0, "pole");
+    }
+
+    @Test
+    void panToReadsTakxsViewOnTheEdtAndKeepsTheZoomWithoutOne() throws Exception
+    {
+        takx.view = new LocationTakx.View(45, 600);
+        location.panTo(38.9, -77, 12);
+        Edt.drain();
+        assertEquals(LocationDomain.rangeForZoom(12, 38.9, takx.view), takx.flights.get(0)[2], 1e-9);
+        takx.view = null;
+        location.panTo(38.9, -77, 12);
+        takx.view = new LocationTakx.View(45, 0);
+        location.panTo(38.9, -77, 12);
+        Edt.drain();
+        assertEquals(0, takx.flights.get(1)[2], "no globe view: the zoom is kept, not guessed");
+        assertEquals(0, takx.flights.get(2)[2], "a view with no height: the zoom is kept");
     }
 
     // --- selfLocationChanged

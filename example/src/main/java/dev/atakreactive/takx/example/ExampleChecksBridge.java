@@ -11,7 +11,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
+import java.util.function.DoubleSupplier;
 
 /**
  * The page check channel (#11), a custom bridge (#10) the page sees as {@code window.exampleChecks}: the page's
@@ -52,6 +55,8 @@ public final class ExampleChecksBridge
      * null otherwise (#45).
      */
     volatile BiConsumer<Double, Double> selfMover;
+    /** TAKX's map scale in metres per pixel (TakxTruth.metresPerPixel, run on the EDT), set like {@link #selfMover}. */
+    volatile DoubleSupplier scaleReader;
 
     /** Before a run: one "<id> <deadline ms>" line per check the page will run. */
     public void checksPlanned(String runId, String plan)
@@ -167,6 +172,45 @@ public final class ExampleChecksBridge
         public void run()
         {
             mover.accept(lat, lng);
+        }
+    }
+
+    /**
+     * The Test page's {@code pan-to-zoom} check (#45 review round 1): TAKX's own map scale, in metres per pixel, read
+     * on the EDT (the JavaFX thread waits up to 2 s, like a bridge read; the EDT never waits on it). {@code 'null'}
+     * outside a headless run, without a globe, or on a timeout.
+     */
+    public String metresPerPixel()
+    {
+        final DoubleSupplier reader = scaleReader;
+        if (reader == null) return "null";
+        final FutureTask<Double> task = new FutureTask<>(new ReadScale(reader));
+        SwingUtilities.invokeLater(task);
+        try
+        {
+            final double v = task.get(2, TimeUnit.SECONDS);
+            return Double.isFinite(v) && v > 0 ? Double.toString(v) : "null";
+        } catch (Exception e)
+        {
+            task.cancel(false);
+            return "null";
+        }
+    }
+
+    /** {@link #metresPerPixel}'s EDT read. A named class (Jandex). */
+    static final class ReadScale implements java.util.concurrent.Callable<Double>
+    {
+        private final DoubleSupplier reader;
+
+        ReadScale(DoubleSupplier reader)
+        {
+            this.reader = reader;
+        }
+
+        @Override
+        public Double call()
+        {
+            return reader.getAsDouble();
         }
     }
 }

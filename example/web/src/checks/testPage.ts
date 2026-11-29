@@ -523,6 +523,43 @@ check('pan-to', async (ctx) => {
   return `centre moved ${fmt(from)} -> ${fmt(to)}, panned back`;
 });
 
+/** TAKX's own map scale in metres per pixel (ExampleChecksBridge.metresPerPixel: TakxTruth, not the bridge), or null. */
+function takxScale(): number | null {
+  const b = checksBridge() as unknown as { metresPerPixel?: () => unknown } | undefined;
+  if (!b || typeof b.metresPerPixel !== 'function') return null;
+  const v = Number(String(b.metresPerPixel()));
+  return Number.isFinite(v) && v > 0 ? v : null;
+}
+
+/** A web map (Web Mercator, 256 px tiles) zoom level's metres per pixel at `lat`. */
+const webScale = (zoom: number, lat: number) => (40_075_016.686 * Math.cos((lat * Math.PI) / 180)) / (256 * 2 ** zoom);
+
+check('pan-to-zoom', async (ctx) => {
+  need('panTo', 'getMapCenter');
+  requires(ctx, 'pan-to');
+  mockCant('camera');
+  truth(ctx, 'mapCenter'); // Java's ground truth only exists in a headless TAKX run
+  const b = checksBridge() as unknown as { metresPerPixel?: () => unknown } | undefined;
+  if (!b || typeof b.metresPerPixel !== 'function') skip('example bridge has no metresPerPixel (#45)');
+  const from = JSON.parse(vals.center) as GeoPoint;
+  const before = takxScale();
+  expect(before !== null, "TAKX's map scale could not be read");
+  // A level well away from the current one, so a panTo that ignores zoom can't match by chance.
+  const current = Math.log2(webScale(0, from.lat) / before!);
+  const zoom = current > 10 ? 6 : 14;
+  const want = webScale(zoom, from.lat);
+  panTo(from.lat, from.lng, zoom);
+  try {
+    const got = await waitFor(`TAKX's scale to reach web map zoom ${zoom} (${want.toFixed(2)} m/px)`, () => {
+      const s = takxScale();
+      return s !== null && Math.abs(s / want - 1) <= 0.05 ? s : null;
+    }, WAIT_MS);
+    return `panTo(…, ${zoom}): TAKX ${got.toFixed(3)} m/px, web map ${want.toFixed(3)} m/px at ${from.lat.toFixed(4)}°`;
+  } finally {
+    panTo(from.lat, from.lng, current);
+  }
+});
+
 // --- markers, map item stream, metadata, icons (#26)
 
 check('add-marker', () => {

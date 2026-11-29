@@ -370,6 +370,7 @@ final class HeadlessChecks
                 return null;
             });
             channel.selfMover = truth::moveSelf;
+            channel.scaleReader = truth::metresPerPixel;
             waitForStillCamera();
             got.addAll(runPageChecks(SET_TEST_PAGE, panel, bridge, channel));
         } catch (Exception e)
@@ -425,6 +426,7 @@ final class HeadlessChecks
             // own store) doesn't listen to: the typed checks see no event against the stub.
             final ExampleChecksBridge sc = new ExampleChecksBridge();
             sc.selfMover = truth::moveSelf; // the stub must fail selfLocationChanged on a real move, not on a refusal
+            sc.scaleReader = truth::metresPerPixel; // and pan-to-zoom on TAKX's real scale
             final ReactivePanel other = onEdt(() -> ReactivePanel.builder(ExamplePlugin.OWNER + "-stub-bridge",
                     ExamplePlugin.class).bridge(sb).addBridge(ExampleChecksBridge.NAME, sc).build());
             try

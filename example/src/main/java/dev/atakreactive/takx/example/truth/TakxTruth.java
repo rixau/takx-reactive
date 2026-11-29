@@ -1,5 +1,8 @@
 package dev.atakreactive.takx.example.truth;
 
+import gov.tak.api.engine.map.IMapRendererEnums;
+import gov.tak.api.engine.map.MapRenderer;
+import gov.tak.api.engine.map.MapSceneModel;
 import gov.tak.api.location.ILocationProviderManager;
 import gov.tak.api.maps.PointMapItem;
 import gov.tak.api.maps.coords.GeoPoint;
@@ -34,7 +37,8 @@ import java.util.Map;
  * position with {@code ILocationProviderManager.setFixedLocation} (a session's ProjectData has no fix, and a null fix
  * fails); {@code selfLocation} = {@code {"lat":..,"lng":..}} read back from TAKX's self marker (or, if TAKX blanks
  * the marker, the provider's fix); {@code mapCenter} = {@code {"lat":..,"lng":..}} from the primary globe's camera;
- * {@link #moveSelf} moves the self position for the {@code selfLocationChanged} check;</li>
+ * {@link #moveSelf} moves the self position for the {@code selfLocationChanged} check; {@link #metresPerPixel} is
+ * TAKX's map scale for the {@code pan-to-zoom} check;</li>
  * <li>map groups: {@code mapGroups} = root group names, '|'-joined, in the bridge's order;</li>
  * <li>coordinate format (#45): {@link #prepare} sets TAKX's coordinate display format to MGRS, not {@code dd} (the
  * SDK's fallback); {@code coordinateFormat} = TAKX's preference read back through its coordinate system monitor.</li>
@@ -78,6 +82,20 @@ public final class TakxTruth
     public void moveSelf(double lat, double lng)
     {
         if (locations != null) locations.setFixedLocation(new GeoPoint(lat, lng, SELF_HAE));
+    }
+
+    /**
+     * TAKX's own map scale now, in metres per pixel ({@code MapSceneModel.gsd} of the primary globe's scene, the model
+     * TAKX's {@code GlobeViewController} zooms with), or NaN without a globe. For the {@code pan-to-zoom} check (#45
+     * review round 1). EDT.
+     */
+    public double metresPerPixel()
+    {
+        final IGlobeDelegate globe = globes == null ? null : globes.getPrimaryGlobeDelegate();
+        final MapRenderer<?> renderer = globe == null ? null : globe.getPortableMapRenderer();
+        final MapSceneModel scene = renderer == null ? null
+                : renderer.getMapSceneModel(false, IMapRendererEnums.DisplayOrigin.UpperLeft);
+        return scene == null ? Double.NaN : scene.gsd;
     }
 
     /** The values the page compares against, as {@code run-checks}' {@code expect} entries. EDT. */
