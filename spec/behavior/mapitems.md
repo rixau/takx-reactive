@@ -25,7 +25,9 @@ Clause ids and titles are atak-reactive's (`behavior/mapitems.md` at 3fb707b); e
 - **Rule:** See BHV-TX-04. `addMarker`, `updateMarker`, `setMarkerIcon`, `removeMarker` and `setItemMeta*` return at
   once and apply on the EDT in call order. A uid or `'true'` means accepted. `getMapItem` right after `addMarker` may
   return `'null'`. A uid from `addMarker` is usable by `updateMarker`/`setMarkerIcon`/`removeMarker` in the same JS
-  task, before the marker is on the map.
+  task, before the marker is on the map. A returned uid may never be created: if another item holds the uid when
+  the create runs, nothing is created, the uid is released, and a later `getMapItem(uid)` returns `'null'` or the
+  other item, `getPluginMarkers` doesn't list it and `removeMarker(uid)` returns `'false'` (BHV-TX-11).
 - **TAKX:** lookups also run on the EDT (atak-reactive's open question on binder-thread reads).
 - **Verify:** `addMarker` then `updateMarker(uid,{title:'B'})` in one task: `'true'`, and the item ends up titled `B`.
 - **Refs:** JM-addMarker, JM-updateMarker, JM-setMarkerIcon, JM-removeMarker, JM-setItemMeta
@@ -81,7 +83,8 @@ Clause ids and titles are atak-reactive's (`behavior/mapitems.md` at 3fb707b); e
 ### BHV-MI-10 — removeMarker removes this plugin's markers and its own CoT
 - **Rule:** `removeMarker(uid)` removes, and returns `'true'` for, a point item carrying this plugin's owner tag
   (BHV-TX-11): a marker it created, or an item TAKX created from CoT it sent internally with a new uid and the bridge
-  stamped (never one another plugin created first). For anything
+  stamped (only the object TAKX's local processing reported creating from that send, never one another plugin, TAKX
+  or the network created). For anything
   else (another plugin's item, a TAKX user item, network CoT, a shape, an unknown uid) it returns `'false'` and removes
   nothing. Ownership is the tag only, never "a uid this plugin once sent".
 - **TAKX:** **changed**: atak-reactive removed any map item by uid; it was the SDK's only generic delete. TAKX

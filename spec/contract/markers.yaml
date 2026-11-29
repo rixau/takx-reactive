@@ -16,7 +16,7 @@ methods:
     returns: "The uid actually used (the caller's uid when given, else a generated one), or 'null' when the JSON is invalid, lat/lng are missing, non-finite or out of range, or the uid is already on the map."
     side_effects:
       - "the uid is generated on the JavaFX thread and returned at once; the marker is created on the EDT afterwards (BHV-MI-03)"
-      - "the marker is stamped with the plugin's owner tag in the EDT task that creates it; if the uid is on the map by the time that task runs, nothing is created or stamped (BHV-TX-11)"
+      - "the marker is stamped with the plugin's owner tag in the EDT task that creates it, on the object that call created (never an existing item a get-or-create returns); if the uid is taken by then, nothing is created or stamped and the uid is released (BHV-TX-11)"
       - "while the item stream runs, the add arrives in mapItemsChanged.added"
     errors: "never throws; refusal -> 'null'"
     threading: "validated and uid generated on the JavaFX thread; created on the EDT"

@@ -14,7 +14,7 @@ methods:
     params:
       - { name: optionsJson, wire: string, schema: ShapeOptions }
     returns: "The new uid, or 'null' (invalid JSON, empty points, an invalid point or colour, a uid already on the map)."
-    side_effects: [ "the shape is stamped with the plugin's owner tag in the EDT task that creates it; if the uid is on the map by the time that task runs, nothing is created or stamped (BHV-TX-11); mapItemsChanged.added while the stream runs" ]
+    side_effects: [ "the shape is stamped with the plugin's owner tag in the EDT task that creates it, on the object that call created (never an existing item a get-or-create returns); if the uid is taken by then, nothing is created or stamped and the uid is released (BHV-TX-11); mapItemsChanged.added while the stream runs" ]
     errors: "never throws"
     threading: "validated on the JavaFX thread; created on the EDT"
     takx_api: "gov.takx.api.shapes.IShapeService.createPolygonMapObject(IMutablePolygon, ShapeOptions) when closed, createPolylineMapObject(IMutablePolyline, ShapeOptions) when not"
@@ -29,7 +29,7 @@ methods:
     params:
       - { name: optionsJson, wire: string, schema: CircleOptions }
     returns: "The new uid, or 'null' (invalid JSON, missing/invalid center, radius <= 0 or non-finite, invalid colour, duplicate uid)."
-    side_effects: [ "the shape is stamped with the plugin's owner tag in the EDT task that creates it; if the uid is on the map by the time that task runs, nothing is created or stamped (BHV-TX-11); mapItemsChanged.added while the stream runs" ]
+    side_effects: [ "the shape is stamped with the plugin's owner tag in the EDT task that creates it, on the object that call created (never an existing item a get-or-create returns); if the uid is taken by then, nothing is created or stamped and the uid is released (BHV-TX-11); mapItemsChanged.added while the stream runs" ]
     errors: "never throws"
     threading: "as addShape"
     takx_api: "gov.takx.api.shapes.IShapeService.createCircleMapObject(IMutableCircle, ShapeOptions)"
@@ -44,7 +44,7 @@ methods:
     params:
       - { name: optionsJson, wire: string, schema: EllipseOptions }
     returns: "The new uid, or 'null' (invalid JSON, missing center, width or length <= 0, invalid colour, duplicate uid)."
-    side_effects: [ "the shape is stamped with the plugin's owner tag in the EDT task that creates it; if the uid is on the map by the time that task runs, nothing is created or stamped (BHV-TX-11); mapItemsChanged.added while the stream runs" ]
+    side_effects: [ "the shape is stamped with the plugin's owner tag in the EDT task that creates it, on the object that call created (never an existing item a get-or-create returns); if the uid is taken by then, nothing is created or stamped and the uid is released (BHV-TX-11); mapItemsChanged.added while the stream runs" ]
     errors: "never throws"
     threading: "as addShape"
     takx_api: "gov.takx.api.shapes.IShapeService.createEllipseMapObject(IMutableEllipse, ShapeOptions)"
@@ -59,7 +59,7 @@ methods:
     params:
       - { name: optionsJson, wire: string, schema: RectangleOptions }
     returns: "The new uid, or 'null' unless points has exactly 4 valid corners (and the other checks of addShape)."
-    side_effects: [ "the shape is stamped with the plugin's owner tag in the EDT task that creates it; if the uid is on the map by the time that task runs, nothing is created or stamped (BHV-TX-11); mapItemsChanged.added while the stream runs" ]
+    side_effects: [ "the shape is stamped with the plugin's owner tag in the EDT task that creates it, on the object that call created (never an existing item a get-or-create returns); if the uid is taken by then, nothing is created or stamped and the uid is released (BHV-TX-11); mapItemsChanged.added while the stream runs" ]
     errors: "never throws"
     threading: "as addShape; no child group is created (atak-reactive's ATAK-only side effect)"
     takx_api: "gov.takx.api.shapes.IShapeService.createRectangleMapObject(IMutableRectangle, ShapeOptions)"

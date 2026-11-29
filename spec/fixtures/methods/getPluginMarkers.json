@@ -64,6 +64,17 @@
         "args": [],
         "result": []
       }
+    },
+    {
+      "name": "a create that was refused when it ran",
+      "args": [],
+      "returns": "[]",
+      "sdk": {
+        "call": "getPluginMarkers",
+        "args": [],
+        "result": []
+      },
+      "given": "this plugin's addMarker({uid:'rally-3'}) returned 'rally-3', but when its create ran on the EDT another plugin's item already held rally-3, so nothing was created or stamped and the uid was released from the pending set; this plugin has no other markers"
     }
   ]
 }

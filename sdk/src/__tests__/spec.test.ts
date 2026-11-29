@@ -296,10 +296,18 @@ describe('spec coverage of the 0.1.0 bridge', () => {
     const raceSend = fx.get('sendCot')!.cases.find((c) => c.returns === 'uid not owned: rally-2');
     expect(raceSend, "the sender's next internal send for that uid is refused").toBeDefined();
     const tx11 = (fs.readFileSync(path.join(specDir, 'behavior/takx.md'), 'utf8').split('### BHV-TX-11')[1] ?? '').split('\n### ')[0];
-    expect(tx11).toMatch(/never stamps an item it didn't create/);
-    expect(tx11).toMatch(/A stamp never overwrites a tag/);
-    expect(tx11).toMatch(/Check and act in one EDT task/);
-    expect(tx11).not.toMatch(/as soon as it appears/);
+    expect(tx11).toMatch(/stamps only the object its own call created/);
+    expect(tx11).toMatch(/a stamp never overwrites a tag/);
+    expect(tx11).toMatch(/Creates never adopt/);
+    expect(tx11).toMatch(/A refused create releases its uid/);
+    expect(tx11).toMatch(/no uid-based or time-bound fallback/);
+    expect(tx11).not.toMatch(/as soon as it appears|keep the uid pending/);
+
+    // PR #56 review round 1: a create refused on the EDT releases its uid, so later calls answer from the map.
+    const refusedRemove = fx.get('removeMarker')!.cases.find((c) => c.args[0] === 'rally-3');
+    expect(refusedRemove?.returns, 'removeMarker after a refused create').toBe('false');
+    const refusedList = fx.get('getPluginMarkers')!.cases.find((c) => /refused/.test(c.name));
+    expect(refusedList?.returns, 'getPluginMarkers after a refused create').toBe('[]');
   });
 
   it('encoding.json matches the BHV-TX-03 encoder and round-trips', () => {
