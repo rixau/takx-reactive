@@ -20,7 +20,7 @@ final class FakeItems
                 (proxy, m, args) -> switch (m.getName())
                 {
                     case "getUid" -> uid;
-                    case "getMetaString" -> meta.getOrDefault((String) args[0], (String) args[1]);
+                    case "getMetaString" -> meta.getOrDefault((String) args[0], java.util.Objects.requireNonNull((String) args[1], "'param1' must not be null (as TAKX)"));
                     case "setMetaString" -> {
                         meta.put((String) args[0], (String) args[1]);
                         yield null;

@@ -7,7 +7,6 @@ import gov.takx.api.coordinatesystem.ILocation;
 import gov.takx.api.coordinatesystem.RaptorLocation;
 import gov.takx.api.globe.IGlobeDelegate;
 import gov.takx.api.globe.IGlobeManager;
-import gov.takx.api.mapobject.CreationFailedException;
 import gov.takx.api.mapobject.IMapObject;
 import gov.takx.api.mapobject.IMapObjectController;
 import gov.takx.api.mapobject.IMapObjectManager;
@@ -262,8 +261,9 @@ final class MapItemsTakx implements MapItemsHost
         try
         {
             return manager().getOrCreateMapObject(s);
-        } catch (CreationFailedException e)
+        } catch (RuntimeException e)
         {
+            // CreationFailedException is a RuntimeException; TAKX's aspects may also wrap it in another.
             TakxBridge.log.warn("[takx-reactive] addMarker: TAKX failed to create {}", spec.uid, e);
             return null;
         }

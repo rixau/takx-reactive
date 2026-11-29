@@ -31,7 +31,7 @@ final class MapItemsMeta
     static String text(Class<?> t, MapItem item, String key)
     {
         if (t == null) return null;
-        if (t == String.class) return item.getMetaString(key, null);
+        if (t == String.class) return item.getMetaString(key, ""); // TAKX refuses a null default
         if (t == Double.class || t == Float.class) return Double.toString(item.getMetaDouble(key, Double.NaN));
         if (t == Integer.class) return Integer.toString(item.getMetaInteger(key, 0));
         if (t == Long.class) return Long.toString(item.getMetaLong(key, 0L));

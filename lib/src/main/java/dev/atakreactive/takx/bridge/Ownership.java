@@ -60,7 +60,7 @@ final class Ownership
     static String ownerOf(MapItem item)
     {
         requireEdt();
-        final String v = item.getMetaString(OWNER_KEY, null);
+        final String v = item.getMetaString(OWNER_KEY, "");
         return v == null || v.isEmpty() ? null : v;
     }
 
@@ -120,7 +120,7 @@ final class Ownership
         public void accept(IMapObject created)
         {
             if (then != null) then.accept(created);
-            final String current = created.getMetaString(OWNER_KEY, null);
+            final String current = created.getMetaString(OWNER_KEY, "");
             if (current == null || current.isEmpty())
             {
                 created.setMetaString(OWNER_KEY, plugin);

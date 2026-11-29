@@ -127,7 +127,7 @@ final class FakeMapItemsHost implements MapItemsHost
                     case "getUid" -> s.uid;
                     case "getCotType" -> s.type;
                     case "getTitle" -> s.title;
-                    case "getMetaString" -> s.meta.get(a[0]) instanceof String v ? v : (String) a[1];
+                    case "getMetaString" -> s.meta.get(a[0]) instanceof String v ? v : java.util.Objects.requireNonNull((String) a[1], "'param1' must not be null (as TAKX)");
                     case "setMetaString" -> {
                         s.meta.put((String) a[0], a[1]);
                         yield null;
