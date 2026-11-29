@@ -11,15 +11,14 @@ import java.util.regex.Pattern;
 
 /**
  * A fake of TAKX's CoT services for the CoT domain (#49), on a {@link FakeMapItemsHost} map. Events are the CoT XML
- * the bridge built. {@link #importLocally} plays TAKX's importer ({@code MarkerImporter}): it finds the item by uid
- * and moves it, or, for an atom type, creates an untagged one, as TAKX does for CoT it receives.
+ * the bridge built; {@link #apply} records the fields on the fake item.
  */
 final class FakeCotHost implements CotHost
 {
     final FakeMapItemsHost map;
-    /** Every TAKX call, in order: "broadcast uid", "sendTo uid [a, b]", "import uid", "create uid". */
+    /** Every TAKX call, in order: "broadcast uid", "sendTo uid [a, b]", "create uid", "apply uid". */
     final List<String> calls = new CopyOnWriteArrayList<>();
-    /** The events handed to TAKX, network or local, as XML. */
+    /** The events sent to the network, as XML. */
     final List<String> sent = new CopyOnWriteArrayList<>();
     final List<Listener> listeners = new CopyOnWriteArrayList<>();
     volatile long now = 1_764_288_000_000L;
@@ -90,26 +89,24 @@ final class FakeCotHost implements CotHost
     }
 
     @Override
-    public void importLocally(Object event)
+    public void apply(gov.tak.api.maps.MapItem track, CotJson.Out out)
     {
-        final String uid = attr(event, "uid");
-        calls.add("import " + uid);
-        sent.add((String) event);
-        final double lat = Double.parseDouble(attr(event, "lat"));
-        final double lng = Double.parseDouble(attr(event, "lon"));
-        final String type = attr(event, "type");
-        FakeMapItemsHost.State found = null;
-        for (FakeMapItemsHost.State s : map.items) if (s.uid.equals(uid)) found = s;
-        if (found != null)
+        final FakeMapItemsHost.State s = map.state(track);
+        calls.add("apply " + out.uid);
+        s.lat = out.lat;
+        s.lng = out.lng;
+        s.alt = out.alt;
+        s.type = out.type;
+        s.meta.put("how", out.how);
+        final String callsign = out.callsign();
+        if (callsign != null && !callsign.isEmpty())
         {
-            found.lat = lat;
-            found.lng = lng;
-            found.type = type;
-            map.change(found);
-        } else if (CotDomain.ownableType(type))
-        {
-            map.appear(map.marker(uid, lat, lng, uid)); // TAKX's own, untagged
+            s.title = callsign;
+            s.meta.put("callsign", callsign);
         }
+        s.meta.put("team", out.group == null ? null : out.group.get("name"));
+        s.meta.put("autoStaleDuration", out.staleSeconds * 1500);
+        if (map.items.contains(s)) map.change(s);
     }
 
     @Override
@@ -130,7 +127,7 @@ final class FakeCotHost implements CotHost
         for (Listener l : listeners) l.received(e);
     }
 
-    /** Calls of one kind ("broadcast", "import", "create", "sendTo"). */
+    /** Calls of one kind ("broadcast", "create", "apply", "sendTo"). */
     long count(String kind)
     {
         return calls.stream().filter(c -> c.startsWith(kind + " ")).count();

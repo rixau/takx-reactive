@@ -14,16 +14,14 @@ import java.util.function.Consumer;
  * methods. TAKX is reached through {@link CotHost} ({@link CotTakx} in TAKX) and the map through {@link MapItemsHost}.
  * <ul>
  * <li><b>{@code sendCot}</b> (BHV-CO-07/08, BHV-TX-11): on the JavaFX thread the event, then {@code stale}, then
- * {@code dispatch} are checked ({@link CotJson}); then one read hop builds TAKX's event at the host's time and, for
- * {@code internal}/{@code both}, checks the uid: every item with it must carry this plugin's owner tag, else
- * {@code 'uid not owned: <uid>'}. The answer is then {@code 'true'} and one EDT task ({@link Dispatch}) checks the
- * ownership again, creates and stamps a new track if the uid has none, sends to the network ({@code external},
- * {@code both}) and hands the event to TAKX's local processing ({@code internal}, {@code both}), which moves an
- * existing track in place. If the re-check or the create fails, nothing is sent, the network part included.</li>
- * <li><b>Tracks the plugin owns:</b> for an atom type ({@code a-…}, which TAKX imports as a marker) the bridge creates
- * the track itself, keyed by the uid, stamping the owner tag in TAKX's initializer
- * ({@link Ownership.StampingInitializer}); a create whose initializer didn't run is refused. Other types are handed to
- * TAKX as they are and whatever TAKX makes of them stays untagged.</li>
+ * {@code dispatch} are checked ({@link CotJson}), and internal CoT must be an atom type ({@code a-…}); then one read
+ * hop builds TAKX's event at the host's time and, for {@code internal}/{@code both}, checks the uid: every item with it
+ * must carry this plugin's owner tag, else {@code 'uid not owned: <uid>'}. The answer is then {@code 'true'} and one
+ * EDT task ({@link Dispatch}) checks the ownership again and, in that task, creates the track for a new uid (keyed by
+ * the uid, stamped and filled in TAKX's initializer) or applies the event to the point marker carrying this plugin's
+ * tag, and sends to the network ({@code external}, {@code both}). If the re-check or the create fails, nothing is
+ * sent, the network part included. TAKX's asynchronous import ({@code ICotEventReceiver}) is never used: it would
+ * apply the event later to whatever item holds the uid then (#67 review round 1).</li>
  * <li><b>{@code sendCotToContacts}</b> (BHV-CO-09): network only, addressed; no ownership check.</li>
  * <li><b>{@code cotReceived}</b>: a refcounted stream ({@link BatchTiming#COT}) fed by TAKX's commo CoT listener,
  * coalesced by uid at flush ({@link CotJson#batch}); page loads, pausing and destroy follow #44's stream rules.</li>
@@ -102,6 +100,10 @@ final class CotDomain
                 out = CotJson.outbound(o);
                 out.staleSeconds = CotJson.staleSeconds(o);
                 target = Target.of(dispatch);
+                if (target.internal && !ownableType(out.type))
+                {
+                    throw CotJson.Refused.invalidEvent("only atom types (a-…) can be sent internally, not " + out.type);
+                }
             } catch (CotJson.Refused r)
             {
                 return BridgeCalls.Write.refused(r.result);
@@ -142,6 +144,11 @@ final class CotDomain
                 return new Prepared("invalid CoT event: uid " + out.uid + " has characters TAKX removes from a local uid", null);
             }
             if (!ownable(out.uid, owner)) return new Prepared("uid not owned: " + out.uid, null);
+            final List<MapItem> existing = itemsWith(out.uid);
+            if (!existing.isEmpty() && pointMarker(existing) == null)
+            {
+                return new Prepared("invalid CoT event: uid " + out.uid + " is not a point item", null);
+            }
         }
         if (!h.available(target.external, target.internal)) return Prepared.UNAVAILABLE;
         return new Prepared(null, event);
@@ -152,6 +159,14 @@ final class CotDomain
     {
         for (MapItem i : itemsWith(uid)) if (!Ownership.isOwnedBy(i, owner)) return false;
         return true;
+    }
+
+    /** The first point marker among {@code items}, or null. EDT. */
+    private MapItem pointMarker(List<MapItem> items)
+    {
+        final MapItemsHost m = map();
+        for (MapItem i : items) if (m.isPointMarker(i)) return i;
+        return null;
     }
 
     private List<MapItem> itemsWith(String uid)
@@ -185,6 +200,7 @@ final class CotDomain
         public void run()
         {
             final CotHost h = d.host();
+            MapItem track = null;
             if (target.internal)
             {
                 final List<MapItem> existing = d.itemsWith(out.uid);
@@ -196,16 +212,30 @@ final class CotDomain
                         return;
                     }
                 }
-                if (existing.isEmpty() && ownableType(out.type) && !createTrack(h)) return;
+                if (existing.isEmpty())
+                {
+                    // The new track is built, stamped and given the event's fields inside TAKX's create call.
+                    if (!createTrack(h)) return;
+                } else
+                {
+                    track = d.pointMarker(existing);
+                    if (track == null)
+                    {
+                        TakxBridge.log.info("[takx-reactive] sendCot: {} is not a point item; nothing sent", out.uid);
+                        return;
+                    }
+                }
             }
             if (target.external) h.broadcast(event);
-            if (target.internal) h.importLocally(event);
+            // A re-send: applied here, to the object that carries this plugin's tag now (BHV-TX-11), never through
+            // TAKX's asynchronous import, which would update whatever holds the uid when it runs (#67 review round 1).
+            if (track != null) h.apply(track, out);
         }
 
         /** Creates and stamps the new track; false (nothing sent) if TAKX returned an object it already had. */
         private boolean createTrack(CotHost h)
         {
-            final Ownership.StampingInitializer stamp = new Ownership.StampingInitializer(owner, new SetUp(h, out.how));
+            final Ownership.StampingInitializer stamp = new Ownership.StampingInitializer(owner, new SetUp(h, out));
             final IMapObject made = h.createTrack(out, event, stamp);
             if (stamp.createdNew(made)) return true;
             TakxBridge.log.info("[takx-reactive] sendCot: TAKX returned an existing object for {}; refused, nothing sent", out.uid);
@@ -213,22 +243,23 @@ final class CotDomain
         }
     }
 
-    /** A new track's initial properties, before TAKX registers it. A named class (Jandex). */
+    /** A new track's initial properties and the event's fields, before TAKX registers it. A named class (Jandex). */
     static final class SetUp implements Consumer<IMapObject>
     {
         private final CotHost host;
-        private final String how;
+        private final CotJson.Out out;
 
-        SetUp(CotHost host, String how)
+        SetUp(CotHost host, CotJson.Out out)
         {
             this.host = host;
-            this.how = how;
+            this.out = out;
         }
 
         @Override
         public void accept(IMapObject o)
         {
-            host.initialize(o, how);
+            host.initialize(o, out.how);
+            host.apply(o, out);
         }
     }
 

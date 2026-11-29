@@ -11,7 +11,8 @@ import java.util.function.Consumer;
  * Everything the CoT domain (#49) does to TAKX, in one seam: TAKX's CoT services in a real session ({@link CotTakx}),
  * a fake in JUnit (TAKX's {@code CotEvent} needs TAKX's XML stack). Items on the map, and the owner tag on them, are
  * read through {@link MapItemsHost} (#46), so ownership is checked on TAKX's real objects. Every method is EDT-only,
- * except where it says otherwise. Events are opaque here: whatever {@link #event} returned (a TAKX
+ * except where it says otherwise. Internal CoT is applied by the bridge itself ({@link #apply}), never through
+ * TAKX's asynchronous import. Events are opaque here: whatever {@link #event} returned (a TAKX
  * {@code CotEvent}).
  */
 interface CotHost
@@ -54,11 +55,11 @@ interface CotHost
     void sendTo(Object event, Collection<String> uids);
 
     /**
-     * Hands {@code event} to TAKX's local CoT processing, as if received: TAKX finds the item by uid and applies the
-     * event to it (position, type, how, details, stale), or creates one. Returns at once; TAKX applies it on its CoT
-     * thread.
+     * Applies an outbound event to {@code track}, a point item, as TAKX's CoT marker importer would ({@code
+     * MarkerImporter}, {@code ContactDetailHandler}): position, CoT type, how, callsign and title, team and role, stale
+     * duration. On the calling (EDT) thread, at once; also inside the create initializer for a new track.
      */
-    void importLocally(Object event);
+    void apply(gov.tak.api.maps.MapItem track, CotJson.Out out);
 
     /** Starts telling {@code l} about CoT TAKX receives from the network. */
     void listen(Listener l);

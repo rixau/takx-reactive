@@ -29,15 +29,15 @@ class CotDomainTest
         assertEquals(1, r.map.items.size());
         final FakeMapItemsHost.State s = r.map.state("t-1");
         assertEquals(CotRig.PLUGIN, s.meta.get(Ownership.OWNER_KEY));
-        assertEquals(List.of("create t-1", "import t-1"), r.cot.calls, "created and stamped, then TAKX applies the event");
+        assertEquals(List.of("create t-1", "apply t-1"), r.cot.calls, "created, stamped and filled in one create call");
 
-        // Re-send: TAKX's import moves the one track; no second create, no duplicate.
+        // Re-send: the bridge moves the one track it owns, in its task; no second create, no duplicate.
         assertEquals("true", r.bridge.sendCot(CotRig.cot("t-1", "a-f-G", P + 0.01, L), "internal"));
         r.settle();
         assertEquals(1, r.map.items.size(), "no duplicate");
         assertEquals(P + 0.01, s.lat);
         assertEquals(1, r.cot.count("create"));
-        assertEquals(2, r.cot.count("import"));
+        assertEquals(2, r.cot.count("apply"));
 
         // Another panel of the plugin sees and removes it; another plugin can neither send for it nor remove it.
         final CotRig other = new CotRig(r.cot, CotRig.OTHER);
@@ -76,20 +76,68 @@ class CotDomainTest
     }
 
     @Test
-    void otherTypesGoToTakxUntaggedSoTheyCanBeSentOnce() throws Exception
+    void internalCotMustBeAnAtomType() throws Exception
     {
         final CotRig r = new CotRig();
-        // A type TAKX doesn't import as a marker the bridge can own: handed to TAKX as it is.
-        assertEquals("true", r.bridge.sendCot(CotRig.cot("spot-1", "b-m-p-s-m", P, L), "internal"));
+        // Only atoms are applied as tracks; anything else would need TAKX's asynchronous import (#67 review round 1).
+        for (String type : new String[] {"b-m-p-s-m", "b-m-p-w", "u-d-c-c", "t-x-d-d", "a-u-X", "a-f-G-E-S-rad-x"})
+        {
+            for (String dispatch : new String[] {"internal", "both"})
+            {
+                assertEquals("invalid CoT event: only atom types (a-…) can be sent internally, not " + type,
+                        r.bridge.sendCot(CotRig.cot("x-1", type, P, L), dispatch));
+            }
+        }
+        assertEquals("true", r.bridge.sendCot(CotRig.cot("x-1", "b-m-p-s-m", P, L), "external"), "the network takes any type");
         r.settle();
-        assertEquals(List.of("import spot-1"), r.cot.calls);
-        assertEquals(0, r.map.items.size(), "the fake importer makes nothing of it; TAKX's may, untagged");
-        // Had TAKX made an item, it is untagged: a second send is refused and removeMarker is false.
-        r.map.marker("spot-1", P, L, "TAKX's");
-        assertEquals("uid not owned: spot-1", r.bridge.sendCot(CotRig.cot("spot-1", "b-m-p-s-m", P, L), "internal"));
-        assertEquals("false", r.bridge.removeMarker("spot-1"));
-        assertTrue(CotDomain.ownableType("a-f-G-U-C") && !CotDomain.ownableType("a-u-X") && !CotDomain.ownableType("a-f-G-E-S-rad-x")
-                && !CotDomain.ownableType("u-d-c-c"));
+        assertEquals(List.of("broadcast x-1"), r.cot.calls);
+    }
+
+    @Test
+    void rally2AnotherPluginCreatesTheUidAfterTheSendWasAccepted() throws Exception
+    {
+        // BHV-TX-11's rally-2 Verify case: B's internal send for a new uid is accepted; before B's task runs, A's
+        // addMarker creates the uid. B's task must not touch A's marker, then or later.
+        final CotRig b = new CotRig();
+        final CotRig a = new CotRig(b.cot, CotRig.OTHER);
+        b.map.afterItems = () -> {
+            // A's create lands between B's read hop and B's task.
+            try
+            {
+                assertEquals("rally-2", a.bridge.addMarker("{\"uid\":\"rally-2\",\"lat\":1,\"lng\":2,\"title\":\"A\"}"));
+            } catch (Exception e)
+            {
+                throw new AssertionError(e);
+            }
+        };
+        assertEquals("true", b.bridge.sendCot(CotRig.cot("rally-2", "a-f-G", P, L), "both"));
+        b.settle();
+        a.settle();
+        final FakeMapItemsHost.State m = b.map.state("rally-2");
+        assertEquals(CotRig.OTHER, m.meta.get(Ownership.OWNER_KEY));
+        assertEquals(1.0, m.lat, "A's marker never moved by B's event");
+        assertEquals("A", m.title);
+        assertEquals(1, b.map.items.size(), "no duplicate");
+        assertEquals(List.of(), b.cot.calls, "nothing sent, the network part included, and nothing queued for later");
+        assertEquals("false", b.bridge.removeMarker("rally-2"));
+        assertEquals("uid not owned: rally-2", b.bridge.sendCot(CotRig.cot("rally-2", "a-f-G", P, L), "internal"));
+        assertEquals("true", a.bridge.removeMarker("rally-2"));
+    }
+
+    @Test
+    void removeMarkerRightAfterASendLeavesNothing() throws Exception
+    {
+        final CotRig r = new CotRig();
+        assertEquals("true", r.bridge.sendCot(CotRig.cot("t-4", "a-f-G", P, L), "internal"));
+        assertEquals("true", r.bridge.removeMarker("t-4"), "the create is applied in FIFO order before the removal");
+        assertEquals("true", r.bridge.sendCot(CotRig.cot("t-4", "a-f-G", P + 0.01, L), "internal"));
+        r.settle();
+        assertEquals(1, r.map.items.size(), "the second send created a new owned track; no untagged copy");
+        assertEquals(CotRig.PLUGIN, r.map.state("t-4").meta.get(Ownership.OWNER_KEY));
+        assertEquals("true", r.bridge.sendCot(CotRig.cot("t-4", "a-f-G", P, L), "internal"));
+        assertEquals("true", r.bridge.removeMarker("t-4"));
+        r.settle();
+        assertEquals(0, r.map.items.size(), "a removal right after a re-send leaves nothing behind");
     }
 
     @Test
@@ -109,23 +157,23 @@ class CotDomainTest
         MapItemsRig.owned(r.map.marker("theirs", 1, 2, "t"), CotRig.OTHER);
         // Event before stale before dispatch before ownership before availability.
         assertTrue(r.bridge.sendCot("{\"uid\":\"u\",\"stale\":0}", "bogus").startsWith("invalid CoT event: "));
-        assertEquals("invalid stale: 0", r.bridge.sendCot("{\"uid\":\"u\",\"type\":\"a\",\"lat\":1,\"lng\":2,\"stale\":0}", "bogus"));
-        assertEquals("invalid dispatch target: bogus", r.bridge.sendCot(CotRig.cot("theirs", "a", 1, 2), "bogus"));
-        assertEquals("invalid dispatch target: null", r.bridge.sendCot(CotRig.cot("theirs", "a", 1, 2), null));
+        assertEquals("invalid stale: 0", r.bridge.sendCot("{\"uid\":\"u\",\"type\":\"a-f-G\",\"lat\":1,\"lng\":2,\"stale\":0}", "bogus"));
+        assertEquals("invalid dispatch target: bogus", r.bridge.sendCot(CotRig.cot("theirs", "a-f-G", 1, 2), "bogus"));
+        assertEquals("invalid dispatch target: null", r.bridge.sendCot(CotRig.cot("theirs", "a-f-G", 1, 2), null));
         r.cot.receiver = false;
-        assertEquals("uid not owned: theirs", r.bridge.sendCot(CotRig.cot("theirs", "a", 1, 2), "internal"));
-        assertEquals("CoT sending not available", r.bridge.sendCot(CotRig.cot("mine", "a", 1, 2), "internal"));
-        assertEquals("true", r.bridge.sendCot(CotRig.cot("mine", "a", 1, 2), "external"));
+        assertEquals("uid not owned: theirs", r.bridge.sendCot(CotRig.cot("theirs", "a-f-G", 1, 2), "internal"));
+        assertEquals("CoT sending not available", r.bridge.sendCot(CotRig.cot("mine", "a-f-G", 1, 2), "internal"));
+        assertEquals("true", r.bridge.sendCot(CotRig.cot("mine", "a-f-G", 1, 2), "external"));
         r.cot.sender = false;
-        assertEquals("CoT sending not available", r.bridge.sendCot(CotRig.cot("mine", "a", 1, 2), "external"));
-        assertEquals("CoT sending not available", r.bridge.sendCotToContacts(CotRig.cot("mine", "a", 1, 2), "[\"c\"]"));
+        assertEquals("CoT sending not available", r.bridge.sendCot(CotRig.cot("mine", "a-f-G", 1, 2), "external"));
+        assertEquals("CoT sending not available", r.bridge.sendCotToContacts(CotRig.cot("mine", "a-f-G", 1, 2), "[\"c\"]"));
         r.cot.sender = true;
         r.cot.receiver = true;
         r.cot.refuseEvents = true;
-        assertEquals("invalid CoT event: TAKX refused it", r.bridge.sendCot(CotRig.cot("mine", "a", 1, 2), "external"));
+        assertEquals("invalid CoT event: TAKX refused it", r.bridge.sendCot(CotRig.cot("mine", "a-f-G", 1, 2), "external"));
         r.cot.refuseEvents = false;
-        assertTrue(r.bridge.sendCot(CotRig.cot("a/b", "a", 1, 2), "internal").startsWith("invalid CoT event: uid a/b"));
-        assertEquals("true", r.bridge.sendCot(CotRig.cot("a/b", "a", 1, 2), "external"), "the network keeps any uid");
+        assertTrue(r.bridge.sendCot(CotRig.cot("a/b", "a-f-G", 1, 2), "internal").startsWith("invalid CoT event: uid a/b"));
+        assertEquals("true", r.bridge.sendCot(CotRig.cot("a/b", "a-f-G", 1, 2), "external"), "the network keeps any uid");
         r.settle();
         assertEquals(List.of("broadcast mine", "broadcast a/b"), r.cot.calls);
     }

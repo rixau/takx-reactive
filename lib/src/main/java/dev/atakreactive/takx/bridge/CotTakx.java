@@ -4,12 +4,13 @@ import gov.tak.api.comms.commo.ICommonCommoManager;
 import gov.tak.api.comms.commo.ICotEventListener;
 import gov.tak.api.comms.commo.ICotEventSender;
 import gov.tak.api.cot.CoordinatedTime;
-import gov.tak.api.cot.ICotEventReceiver;
 import gov.tak.api.cot.event.CotAttribute;
 import gov.tak.api.cot.event.CotDetail;
 import gov.tak.api.cot.event.CotEvent;
 import gov.tak.api.cot.importer.ImportResult;
 import gov.tak.api.engine.map.coords.IGeoPoint;
+import gov.tak.api.maps.MapItem;
+import gov.tak.api.maps.PointMapItem;
 import gov.tak.api.maps.coords.GeoPoint;
 import gov.takx.api.mapobject.IMapObject;
 import gov.takx.api.mapobject.IMapObjectManager;
@@ -23,7 +24,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
@@ -33,15 +33,14 @@ import java.util.function.Consumer;
  * <li><b>Network:</b> {@code ICotEventSender.broadcastEvent} (TAKX's {@code CotEventSender}: {@code
  * ICommonCommoManager.broadcastCoT}) and {@code sendEvent(event, contactUids)} (addressed; unknown contacts are
  * skipped and logged by TAKX).</li>
- * <li><b>Local processing:</b> {@code ICotEventReceiver.cotEventReceived}, TAKX's own entry for received CoT
- * ({@code CotEventReceiver}): it queues the event to its "CoT Event Dispatcher" thread, whose importers find the item
- * by uid ({@code IMapObjectPersist.findMapObjectByUid}) and update it in place ({@code MarkerImporter}: point, type,
- * how, details, stale) or create one. It does <b>not</b> pass the event to {@code ICommonCommoManager}'s CoT
- * listeners: those see only what commo received from the network.</li>
- * <li><b>Tracks the bridge creates:</b> {@code getOrCreateMapObject} with TAKX's CoT marker family and type
- * ({@code gov.tak.cot/Marker}, as TAKX's {@code MarkerImporter}), the <b>uid as the unit id</b> (so the manager key
- * is {@code gov.tak.cot/Marker/<uid>} and a second create of the uid returns the first object), TAKX's transient
- * marker options and its initial CoT marker properties, then {@link #importLocally} applies the event to it.</li>
+ * <li><b>Internal CoT</b> is applied by the bridge, on the EDT, never handed to TAKX's {@code ICotEventReceiver}:
+ * that entry only queues the event, and TAKX's importer later updates whatever {@code Marker} holds the uid, with no
+ * owner check (#67 review round 1). A new track is built with {@code getOrCreateMapObject} using TAKX's CoT marker
+ * family and type ({@code gov.tak.cot/Marker}, as TAKX's {@code MarkerImporter}), the <b>uid as the unit id</b> (so the
+ * manager key is {@code gov.tak.cot/Marker/<uid>} and a second create of the uid returns the first object), TAKX's
+ * transient marker options, and its initial CoT marker properties and the event's fields set in the initializer. A
+ * re-send sets the same fields on the owned object ({@link #apply}), as {@code MarkerImporter} and
+ * {@code ContactDetailHandler} do.</li>
  * <li><b>Receiving:</b> an {@link ICotEventListener} on {@code ICommonCommoManager}, which TAKX calls on commo's
  * thread for every valid event.</li>
  * </ul>
@@ -67,7 +66,7 @@ final class CotTakx implements CotHost
     public boolean available(boolean external, boolean internal)
     {
         if (external && services.find(ICotEventSender.class).isEmpty()) return false;
-        return !internal || (services.find(ICotEventReceiver.class).isPresent() && services.find(IMapObjectManager.class).isPresent());
+        return !internal || services.find(IMapObjectManager.class).isPresent();
     }
 
     @Override
@@ -119,11 +118,24 @@ final class CotTakx implements CotHost
     }
 
     @Override
-    public void importLocally(Object event)
+    public void apply(MapItem track, CotJson.Out out)
     {
-        final CotEvent e = (CotEvent) event;
-        final CompletableFuture<ImportResult> f = services.get(ICotEventReceiver.class).cotEventReceived(e);
-        if (f != null) f.whenComplete(new LogImport(e.getUID()));
+        final PointMapItem p = (PointMapItem) track;
+        p.setPoint(new GeoPoint(out.lat, out.lng, out.alt));
+        if (!out.type.equals(p.getCotType())) p.setCotType(out.type);
+        p.setMetaString("how", out.how);
+        final String callsign = out.callsign();
+        if (callsign != null && !callsign.isEmpty())
+        {
+            p.setTitle(callsign);
+            p.setMetaString("callsign", callsign);
+        }
+        // As MarkerImporter: an event without __group clears the team and role.
+        p.setMetaString("team", out.group == null ? null : out.group.get("name"));
+        p.setMetaString("atakRoleType", out.group == null ? null : out.group.get("role"));
+        final long now = CoordinatedTime.currentTimeMillis();
+        p.setMetaLong("autoStaleDuration", out.staleSeconds * 1000 * 3 / 2);
+        p.setMetaLong("lastUpdateTime", now);
     }
 
     @Override
@@ -214,24 +226,6 @@ final class CotTakx implements CotHost
                 TakxBridge.log.warn("[takx-reactive] cotReceived: reading a received event failed; dropped", ex);
             }
             return IGNORED;
-        }
-    }
-
-    /** Logs how TAKX's local processing of a sent event ended. A named class (Jandex). */
-    static final class LogImport implements BiConsumer<ImportResult, Throwable>
-    {
-        private final String uid;
-
-        LogImport(String uid)
-        {
-            this.uid = uid;
-        }
-
-        @Override
-        public void accept(ImportResult r, Throwable t)
-        {
-            if (t != null) TakxBridge.log.warn("[takx-reactive] sendCot: TAKX failed to process {} locally", uid, t);
-            else TakxBridge.log.debug("[takx-reactive] sendCot: TAKX processed {} locally: {}", uid, r);
         }
     }
 }

@@ -59,7 +59,7 @@ class CotFixturesTest
             }
             final String dispatch = (String) arg(c, 1);
             assertEquals(dispatch.equals("internal") ? 0 : 1, r.cot.count("broadcast"));
-            assertEquals(dispatch.equals("external") ? 0 : 1, r.cot.count("import"));
+            assertEquals(dispatch.equals("external") ? 0 : 1, r.cot.count("apply"), "applied by the bridge, in its task");
             switch (name(c))
             {
                 case "internal", "stale defaults to 300 when absent" -> {
@@ -69,11 +69,14 @@ class CotFixturesTest
                     assertNotNull(s);
                     assertEquals(CotRig.PLUGIN, s.meta.get(Ownership.OWNER_KEY), "stamped in the initializer");
                     assertEquals("CoT", s.meta.get("entry"));
+                    assertEquals(List.of("create " + uid, "apply " + uid), r.cot.calls, "filled inside the create");
                     if (name(c).equals("stale defaults to 300 when absent"))
                     {
-                        final String xml = r.cot.sent.get(0);
-                        assertEquals(CotJson.time(r.cot.now), FakeCotHost.attr(xml, "time"));
-                        assertEquals(CotJson.time(r.cot.now + 300_000), FakeCotHost.attr(xml, "stale"));
+                        assertEquals(450_000L, s.meta.get("autoStaleDuration"), "300 s, as TAKX's 1.5 x (stale - start)");
+                    } else
+                    {
+                        assertEquals("TEST-1", s.title);
+                        assertEquals("Cyan", s.meta.get("team"));
                     }
                 }
                 case "external" -> {
@@ -83,7 +86,8 @@ class CotFixturesTest
                 case "internal update of a track this plugin owns" -> {
                     assertEquals(0, r.cot.count("create"), "an owned uid is updated, never created again");
                     assertEquals(1, r.map.items.size(), "no duplicate");
-                    assertEquals(List.of("broadcast takx-test-1", "import takx-test-1"), r.cot.calls, "external, then internal");
+                    assertEquals(List.of("broadcast takx-test-1", "apply takx-test-1"), r.cot.calls, "external, then internal");
+                    assertEquals(38.8977, r.map.state("takx-test-1").lat, "moved in place");
                 }
                 default -> fail("no check for " + name(c));
             }

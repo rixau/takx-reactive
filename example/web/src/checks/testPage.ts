@@ -1041,8 +1041,9 @@ for (const [variant, op, owner] of [['', 'add', ''], ['-other-plugin', 'add-othe
 // - TAKX doesn't loop internally sent CoT back to its CoT listeners, so the stream is tested with CoT arriving as if
 //   from the network (window.exampleChecks.receiveCot: TAKX's commo receive entry, no network), and
 //   cot-internal-not-on-stream records that TAKX behaviour.
-// - An internal atom ('a-…') the plugin sends for a new uid is the plugin's: on the map with its owner tag, moved in
-//   place by a re-send (no duplicate, checked against TAKX's own map), and removed by cleanup's removeMarker.
+// - Internal CoT must be an atom ('a-…'). For a new uid it is the plugin's track: on the map with its owner tag, moved
+//   in place by a re-send (no duplicate, checked against TAKX's own map), and removed by cleanup's removeMarker. The
+//   bridge applies it itself, at once; TAKX's own (later) import is never used.
 
 type CotTrack = { count: number; lat?: number; lng?: number; owner?: string };
 
@@ -1125,6 +1126,44 @@ check('cot-resend-moves', async (ctx) => {
   await waitFor('useMapItems to show the move', () => near(inItems(uid)?.lat ?? NaN, lat2, 1e-6), WAIT_MS);
   return `one track, moved ${before.lat} -> ${after.lat}, owned by ${after.owner}`;
 });
+
+// #67 review round 1: TAKX's own import of CoT runs later, on its CoT thread, and updates whatever holds the uid then.
+// The bridge applies internal CoT itself, in one EDT task, so nothing it accepted can land on an item created after
+// the send. Checked with a backlog on TAKX's CoT thread (as a busy feed leaves), against TAKX's own map.
+check('cot-no-late-write', async (ctx) => {
+  requires(ctx, 'cot-resend-moves', 'cot-stream-receives');
+  need('addMarker', 'removeMarker', 'getMapItem');
+  const receive = checksBridge()!.receiveCot!.bind(checksBridge());
+  const n = nonce();
+  const backlog = (tag: string) => {
+    for (let i = 0; i < 400; i++) receive(`takx-reactive-test-cot-flood-${n}-${tag}-${i}`, 'a-u-X', String(P), String(L));
+    // Not filtered by TAKX's importer: when it shows on the map, TAKX's CoT thread has worked through the backlog.
+    const sentinel = `takx-reactive-test-cot-sentinel-${n}-${tag}`;
+    receive(sentinel, 'a-f-G', String(P - 0.05), String(L));
+    return sentinel;
+  };
+  const u = `takx-reactive-test-cot-race-${n}`;
+  const first = backlog('1');
+  expect(sendTrack(u, P + 0.05), 'sendCot returned false');
+  created.markers.add(u);
+  // The page's own addMarker right after: the track already holds the uid, so the create is refused.
+  const m = addMarker({ uid: u, lat: P, lng: L, title: 'race' });
+  expect(m === null, `addMarker returned ${m}; the CoT track should already hold ${u}`);
+  const w = sendCot({ uid: `${u}-w`, type: 'b-m-p-w', lat: P, lng: L, alt: null, how: 'h-g-i-g-o', time: 0, stale: 60, callsign: '', team: '', detail: {} }, 'internal');
+  expect(w === false, 'internal CoT of a non-atom type was accepted');
+  await waitFor('TAKX to work through the backlog', () => getMapItem(first), 3 * WAIT_MS);
+  const t = cotTrack(u)!;
+  expect(t.count === 1 && near(t.lat ?? NaN, P + 0.05, 1e-6) && t.owner === NAMESPACE, `after the backlog: ${JSON.stringify(t)}`);
+  // removeMarker right after a re-send leaves nothing behind, even with a backlog.
+  const second = backlog('2');
+  expect(sendTrack(u, P + 0.06), 'the re-send returned false');
+  expect(removeMarker(u), 'removeMarker right after the re-send returned false');
+  removed(u);
+  await waitFor('TAKX to work through the second backlog', () => getMapItem(second), 3 * WAIT_MS);
+  const gone = cotTrack(u)!;
+  expect(gone.count === 0, `after removeMarker and the backlog: ${JSON.stringify(gone)}`);
+  return `one owned track at ${t.lat} through a backlog; addMarker and a non-atom internal send refused; removed with nothing left`;
+}, 4 * DEADLINE_MS);
 
 // --- preferences (#26), including atak-reactive's preference type cases (preferenceTypes.ts)
 

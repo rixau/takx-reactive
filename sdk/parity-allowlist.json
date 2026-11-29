@@ -824,7 +824,7 @@
     {
       "export": "sendCot",
       "category": "behaviour",
-      "reason": "internal/both: refused with 'uid not owned: <uid>' (nothing sent, the network part included) when an item with the uid lacks this plugin's owner tag. An atom track (a-…) sent internally for a new uid is created by the bridge and owned by the plugin: removeMarker removes it and a re-send moves it in place, with no duplicate. Internal CoT of other types stays untagged and can be sent once. A uid with characters TAKX strips locally (/ \\ : * ? \" < > |, ..) is refused for internal/both; stale must be a whole number of seconds (BHV-CO-07/08, BHV-TX-11).",
+      "reason": "internal/both take atom types (a-…) only, and are refused with 'uid not owned: <uid>' (nothing sent, the network part included) when an item with the uid lacks this plugin's owner tag. The bridge applies internal CoT itself, at once: a new uid becomes a track owned by the plugin (removeMarker removes it), and a re-send moves that track in place with no duplicate; nothing is applied later. A uid with characters TAKX strips locally (/ \\ : * ? \" < > |, ..) is refused for internal/both; stale must be a whole number of seconds (BHV-CO-07/08, BHV-TX-11).",
       "decision": "docs/decisions/49-cot-send-receive.md"
     },
     {

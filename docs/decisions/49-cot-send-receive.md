@@ -1,66 +1,75 @@
-# CoT send and receive on TAKX 5.8: owned internal tracks keyed by uid, re-sends through TAKX's importer, no loopback
+# CoT send and receive on TAKX 5.8: internal atom tracks applied by the bridge, keyed by uid; no loopback
 
 **Decision:**
 
 ### 1. Dispatch targets
 - **`external`** = `ICotEventSender.broadcastEvent(event)` (TAKX's `CotEventSender` → `ICommonCommoManager.broadcastCoT`).
-- **`internal`** = `ICotEventReceiver.cotEventReceived(event)`. This is TAKX's own entry for received CoT
-  (`CotEventReceiver`). It queues the event to its "CoT Event Dispatcher" thread, where `CotImporterManager` runs the
-  importers. For a marker type, `MarkerImporter` finds the item by uid (`IMapObjectPersist.findMapObjectByUid`) and
-  updates it in place, or creates one. That is "processed locally as if received".
-- **`both`** = external, then internal, in one EDT task.
+- **`internal`** = applied by the bridge itself in one EDT task (§2), as TAKX's CoT marker importer would apply it.
+  It is **never** handed to TAKX's own local entry, `ICotEventReceiver.cotEventReceived`.
+- **`both`** = the same task: the check, the create or update, then the network send.
 - **`sendCotToContacts`** = `ICotEventSender.sendEvent(event, uids)`. TAKX skips and logs uids it has no contact for,
   and sends nothing if it knows none of them. The call still answers `'true'` (accepted). It stays in 0.1.0.
 - The event is built as CoT XML (`CotJson.xml`, pure Java and JUnit-tested), with TAKX's clock, then parsed by
   `CotEvent.parse` in the read hop. An event TAKX refuses → `'invalid CoT event: TAKX refused it'`.
 
-### 2. Ownership and re-sends (BHV-TX-11, the #54 round 3 finding)
-- **An atom type (`a-…`) with a new uid:** the dispatch task creates the track itself with
-  `getOrCreateMapObject(MapObjectSpec.builder("gov.tak.cot", "Marker", uid).uid(uid).cotType(type).cotEvent(event)
-  .mapObjectOptions(TRANSIENT_MARKER_OPTIONS).initializer(stamp))`.
+### 2. Ownership and re-sends (BHV-TX-11, the #54 round 3 finding, #67 review round 1)
+- **Why not TAKX's local entry.** `cotEventReceived` only queues the event. On TAKX's "CoT Event Dispatcher" thread,
+  `MarkerImporter` later updates whatever `Marker` holds the uid (`findMapObjectByUid`), with no owner check. A send
+  accepted while the uid was free could then move a marker that the page's own or another plugin's `addMarker` created
+  in between. The reviewer of PR #67 reproduced this in TAKX with a backlog of received CoT. If the track was removed
+  first, the same import created an untagged copy, which can outlive the session (stale up to 1e9 s × 1.5, and never
+  deleted with `ExpireEverything` off). So the bridge applies the event itself, and nothing is applied after its task.
+- **Internal CoT takes atom types only** (`a-…`, not TAKX's filtered `a-u-X` and `a-f-G-E-S-rad…`). Anything else →
+  `'invalid CoT event: only atom types (a-…) can be sent internally, not <type>'`. This is a recorded difference from
+  atak-reactive, which dispatched any type internally.
+  - Atoms are what TAKX imports as markers; other types go to shape, route, delete, emergency or mission importers,
+    or are filtered.
+  - `sendCot` can't express those types anyway, since it sends only `detail.contact` and `__group`.
+  - Applying them would need TAKX's asynchronous import, which is the problem above.
+- **A new uid:** in the task, `getOrCreateMapObject(MapObjectSpec.builder("gov.tak.cot", "Marker", uid).uid(uid)
+  .cotType(type).cotEvent(event).mapObjectOptions(TRANSIENT_MARKER_OPTIONS).initializer(stamp))`.
   - `gov.tak.cot`/`Marker` is the family and type TAKX's `MarkerImporter` uses (`IMarkerMapObject.MARKER_FAMILY`/
     `MARKER_TYPE`), so the object is a `MarkerMapObject`, as one TAKX would build.
   - **The map-object key is the uid.** The unit id is the uid, so the key is `gov.tak.cot/Marker/<uid>`.
-    `getOrCreateMapObject` returns the existing object for a key it already has, so a second create of the uid can't
-    make a duplicate.
-  - The owner tag is stamped in the initializer, as for markers (`Ownership.StampingInitializer`). The initializer
-    also applies TAKX's initial CoT marker properties (`MarkerImporter.setInitialProperties`). If the initializer
-    didn't run, TAKX returned an existing object (for example one reloaded from its database under that key), and
-    nothing is sent, the network part included.
-  - Then `cotEventReceived(event)` applies the whole event to the new object: details, title, stale, `how`.
-- **A re-send of a uid the plugin owns** goes only through `cotEventReceived`. TAKX's importer finds the track by uid
-  and calls `setPoint`, `setCotType`, the detail handlers and the stale duration on that object. **This is the named
-  update call: the track moves, and there is no duplicate.** It is checked in TAKX by the Test page's
-  `cot-resend-moves`, against TAKX's own map (`TakxTruth.cotTrack`): one object at the new position, still carrying
-  the plugin's tag.
-- **Other types** are handed to `cotEventReceived` as they are. TAKX may route them to a shape, route, delete or
-  mission importer, or filter them; whatever it makes stays untagged. So such an event can be sent once: the next
-  internal/`both` send for the uid is refused (`'uid not owned'`), and `removeMarker` returns `'false'`.
-  - `sendCot` can't express shapes anyway, since only `detail.contact` and `__group` are sent.
-  - Creating those types as markers would build objects TAKX itself would never make (a `t-x-d-d` delete, a
-    filtered chat type).
-  - TAKX's filtered atom types (`a-u-X`, `a-f-G-E-S-rad…`) count as "other".
+    `getOrCreateMapObject` returns the existing object for a key it already has, so a second create can't duplicate.
+  - The initializer stamps the owner tag (`Ownership.StampingInitializer`), applies TAKX's initial CoT marker
+    properties (`MarkerImporter.setInitialProperties`), and sets the event's fields (`CotHost.apply`).
+  - If the initializer didn't run, TAKX returned an existing object, and nothing is sent, the network part included.
+- **A re-send of an owned uid:** the task resolves the point marker carrying this plugin's tag and sets the event's
+  fields on it with `CotTakx.apply`, which is what TAKX's `MarkerImporter` and `ContactDetailHandler` do:
+  - `setPoint`, `setCotType`, `how`;
+  - `contact@callsign` → `setTitle` and `callsign`;
+  - `__group` → `team` and `atakRoleType`, cleared when absent;
+  - `autoStaleDuration` = 1.5 × stale, and `lastUpdateTime`.
+
+  **The track moves in place, with no duplicate**, checked in TAKX by `cot-resend-moves` against TAKX's own map
+  (`TakxTruth.cotTrack`).
 - **Checks:**
-  - The read hop answers `'uid not owned: <uid>'` when any item with the uid lacks this plugin's tag. It also
-    refuses (`'invalid CoT event: uid … has characters TAKX removes from a local uid'`) a uid that TAKX's receiver
-    would change (`FileUtils.sanitizeForFilename`); such an event would otherwise update or create another uid.
-  - The dispatch task checks the tag again before anything is sent.
+  - The read hop answers `'uid not owned: <uid>'` when any item with the uid lacks this plugin's tag, and
+    `'invalid CoT event: uid … is not a point item'` for an owned uid that isn't a point marker.
+  - It also refuses a uid that TAKX's local uid rule (`FileUtils.sanitizeForFilename`) would change.
+  - The task checks the tag again before anything is created, changed or sent.
+- **No late write (#67 review round 1):** everything the bridge accepts is applied in its task, FIFO with every other
+  bridge call on the EDT. So:
+  - a later `addMarker` for the uid sees the track and is refused;
+  - an item created before the task makes the task do nothing;
+  - `removeMarker` right after a send or re-send leaves nothing behind.
+
+  These are checked in TAKX by `cot-no-late-write`, which runs with a backlog of 400 received events on TAKX's CoT
+  thread, and in JUnit by `rally2AnotherPluginCreatesTheUidAfterTheSendWasAccepted` and
+  `removeMarkerRightAfterASendLeavesNothing`.
 - **Residual (as #46's markers):** an object created under the uid on another thread between the task's check and
   its create call, for example TAKX's CoT thread importing network CoT with that uid. Both objects then exist and only
-  the bridge's carries the tag; the plugin's next send for the uid is refused, because the other object lacks it. No
-  item the plugin didn't create becomes removable.
-- **Residual (TAKX applies asynchronously):** `cotEventReceived` returns at once, and TAKX applies the event on its
-  CoT thread. A `removeMarker` that runs before that import makes TAKX's importer find no item and create its own,
-  untagged. A page that removes a track right after sending it may therefore leave TAKX's copy, which goes when its
-  stale time passes. The Test page waits for TAKX to apply the re-send before its cleanup.
+  the bridge's carries the tag; the plugin's next send for the uid is refused, because the other object lacks it. It
+  is reachable only by raw-API plugins, TAKX or the network, never through bridge calls, which all run on the EDT.
 
 ### 3. Loopback: TAKX doesn't loop internal CoT back to the stream
 - **Source of `cotReceived`:** an `ICotEventListener` on `ICommonCommoManager` (attached on 0 → 1, detached at 0,
   on page load and on destroy). `CommonCommoManager.cotMessageReceived` calls these listeners for every valid
   message commo receives from the network.
-- **`cotEventReceived` (internal) never reaches these listeners:** it goes straight to the importer queue. So a plugin
-  never sees its own internal sends on `cotReceived`. Confirmed in TAKX by the Test page's
-  `cot-internal-not-on-stream`.
+- **TAKX's local CoT entry (`cotEventReceived`) never reaches these listeners:** it goes straight to the importer
+  queue. So internal CoT is never on `cotReceived`. Confirmed in TAKX by the Test page's `cot-internal-not-on-stream`.
+- The bridge's internal CoT doesn't reach these listeners either, since the bridge applies it itself.
 - **`cot-stream-receives` now injects CoT as if received from the network:**
   - `window.exampleChecks.receiveCot` → `CotInjection`, which calls TAKX's own commo receive entry,
     `CommonCommoManager.cotMessageReceived(xml, endpoint)`.
@@ -88,11 +97,19 @@
 ### 6. Test page
 - `send-cot-internal` sends `stale: 60` (seconds). It used to send `now + 60_000` (epoch ms), which the host refuses.
   The track goes into `created.markers`, so `cleanup` removes it with `removeMarker`.
-- New checks: `cot-stream-receives` (injected), `cot-internal-not-on-stream`, and `cot-resend-moves` (TAKX truth: one
-  object, moved, owned).
+- New checks: `cot-stream-receives` (injected), `cot-internal-not-on-stream`, `cot-resend-moves` (TAKX truth: one
+  object, moved, owned), and `cot-no-late-write` (#67 review round 1).
+  - `cot-no-late-write` works under a backlog of received CoT: an internal send, then the page's own `addMarker` for
+    the uid (refused).
+  - A non-atom internal send is refused.
+  - TAKX's map still shows one owned object at the sent position after the backlog drains.
+  - `removeMarker` right after a re-send leaves no object.
+  - The backlog's end is marked by a received sentinel track (`a-f-G`, 60 s stale) that TAKX imports. It is untagged
+    and goes when TAKX expires it.
 - **Network safety:** the Test page sends `internal` only, which TAKX processes locally and never sends (checked with
   `cfr`: `CotEventReceiver`/`CotImporterManager`/`MarkerImporter` don't send, and `CotMarkerRefresher` only marks
-  stale items). The injection uses the receive path. `external`, `both` and `sendCotToContacts` run only against the
+  stale items). The bridge's internal path creates and updates map objects only. The injection uses the receive
+  path. `external`, `both` and `sendCotToContacts` run only against the
   JUnit fakes.
 
 ### 7. Spec and fixtures
@@ -110,14 +127,20 @@
 `MapObjectPersist`, `FileUtils`, `CotMarkerRefresher`.
 
 **Options considered:**
-- *`getOrCreateMapObject` with the CoT event and the stamp, as #54 proposed, alone.* Rejected as the only step: it
-  doesn't apply the event to an existing object, and with an auto-generated unit id its key ignores the uid, so
-  re-sends would duplicate. Kept for the create, keyed by the uid, followed by TAKX's importer.
-- *Apply re-sends ourselves* (`setPoint`, meta). Rejected: it would duplicate TAKX's importer (detail handlers,
-  stale, track estimates) and drift from it. `cotEventReceived` is TAKX's own update path.
+- *`getOrCreateMapObject` with the CoT event and the stamp, as #54 proposed, alone.* Rejected as it stood: it doesn't
+  apply the event to an existing object, and with an auto-generated unit id its key ignores the uid. Kept for the
+  create, keyed by the uid, with the event's fields set in the initializer.
+- *Re-sends through TAKX's `ICotEventReceiver` (this PR's first version).* Rejected in review round 1: it applies the
+  event later, to whatever holds the uid then (see §2).
+- *A pending-import mark per uid that every bridge create refuses until TAKX's import future completes.* Rejected:
+  other plugins' raw-API creates and TAKX's own imports don't consult it, an untagged copy after a removal stays
+  possible, and it is the pending/time-bound mechanism #56 ruled out.
+- *Call TAKX's `CotImporterManager.importEvent` synchronously in the task.* Rejected: it is public only on the client
+  implementation (`@VisibleForTesting`), not on `ICotImporterManager`, and its importer has no owner check.
 - *Let TAKX's importer create the track, then stamp it.* Rejected by BHV-TX-11: that object is found by uid, not
   returned by the bridge's own create call.
-- *Create every type as a marker.* Rejected: TAKX would make no marker of shapes, deletes or filtered types.
+- *Hand non-atom types to TAKX untagged.* Rejected in review round 1: that is the asynchronous path. They are refused
+  internally instead.
 - *Register a non-specific `CotEventImporter` as the stream's source* (it would see internal sends for marker types).
   Rejected: it hooks TAKX's import pipeline, misses types with their own importers, and isn't how network CoT reaches
   plugins.
@@ -126,8 +149,8 @@
 - *Inject test CoT with a multicast socket.* Rejected: it puts traffic on a real network.
 
 **Consequences:**
-- Parity `behaviour` entries: `sendCot` (ownership, owned tracks, once-only other types, the local uid rule, whole
-  seconds), `sendCotToContacts` (`'invalid contact uids'`, unknown contacts skipped), and `cotStore` (no internal
+- Parity `behaviour` entries: `sendCot` (ownership, owned tracks applied at once, atom types only internally, the
+  local uid rule, whole seconds), `sendCotToContacts` (`'invalid contact uids'`, unknown contacts skipped), and `cotStore` (no internal
   loopback, point rule, `alt` null, coalesced batches).
 - `getPluginMarkers` lists the plugin's internal atom tracks; they are point markers carrying its tag.
 - A plugin's own internal CoT is never on its `cotReceived`. A page that wants its sent events reads them from the
