@@ -89,7 +89,14 @@ public final class HostEvents implements AutoCloseable
         final Subscription s = new Subscription(this, topic, listener);
         subscriptions.add(s);
         bus.add(topic, s.recipient);
-        if (closed) s.close(); // raced a close(): leave nothing registered
+        if (closed)
+        {
+            // Raced close() on another thread, which may have closed s before the add above (so s.close() would now
+            // be a no-op): undo the registration unguarded (review round 1 on PR #60).
+            s.closed = true;
+            bus.remove(topic, s.recipient);
+            subscriptions.remove(s);
+        }
         return s;
     }
 
@@ -131,7 +138,7 @@ public final class HostEvents implements AutoCloseable
         private final String topic;
         private final HostEventListener listener;
         final Recipient recipient = new Recipient(this);
-        private volatile boolean closed;
+        volatile boolean closed;
 
         Subscription(HostEvents owner, String topic, HostEventListener listener)
         {
@@ -196,6 +203,18 @@ public final class HostEvents implements AutoCloseable
         public void deliver(HostEventEnvelope envelope)
         {
             subscription.deliver(envelope);
+        }
+
+        /** The plugin id of the handle this subscription belongs to. */
+        String pluginId()
+        {
+            return subscription.owner.pluginId;
+        }
+
+        /** True if the subscription or its handle is closed: it should no longer be in the registry. */
+        boolean stale()
+        {
+            return subscription.closed || subscription.owner.closed;
         }
     }
 

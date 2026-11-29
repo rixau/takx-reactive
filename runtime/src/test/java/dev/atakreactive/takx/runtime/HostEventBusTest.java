@@ -379,6 +379,89 @@ class HostEventBusTest
         assertEquals(0, r.bus.openHandles("plugin-a"));
     }
 
+    /** Review round 1 on PR #60: the limits count the canonical text that is delivered, not the publisher's text. */
+    @Test
+    void limitsCountTheEscapedTextThatIsDelivered()
+    {
+        final Rig r = new Rig();
+        final Page p = r.page("my-plugin", "main");
+        p.events.subscribe("my-plugin/x");
+        // 20 KB of '<' is 120 KB once each becomes \u003c: refused as size, though the page's text is small.
+        final String heavy = "\"" + "<".repeat(20_000) + "\"";
+        assertEquals("refused:size", p.events.publish("my-plugin/x", heavy));
+        assertThrows(HostEventRefusedException.class, () -> r.bus.handle("my-plugin").publish("my-plugin/x", heavy));
+        // Just under the cap once escaped: 10,900 x 6 + 2 = 65,402 bytes. 16 fit in the 1 MiB budget, the 17th doesn't.
+        final String under = "\"" + "<".repeat(10_900) + "\"";
+        assertEquals(65_402, HostEventRules.deliveredBytes(Json.canonical(under)));
+        for (int i = 0; i < 16; i++) assertEquals("true", p.events.publish("my-plugin/x", under), "publish " + (i + 1));
+        assertEquals("refused:bytes", p.events.publish("my-plugin/x", under));
+        // What one recipient's JavaFX thread runs for that second: at most ~2x the budget (the script's own escapes).
+        long script = 0;
+        for (String env : p.queued) script += BridgeInjector.emitScript(HostEventRules.CHANNEL, env).length();
+        assertTrue(script <= 2L * HostEventRules.MAX_PAYLOAD_BYTES_PER_SECOND + 16 * 400,
+                "script per recipient per second: " + script);
+        assertTrue(BridgeInjector.emitScript(HostEventRules.CHANNEL, p.queued.get(0)).length()
+                <= 2 * HostEventRules.MAX_PAYLOAD_BYTES + 400, "one event's script");
+    }
+
+    /**
+     * Review round 1 on PR #60: subscribe on one thread racing close() on another must never leave a subscriber in
+     * the registry. Failed within a few hundred rounds before the fix.
+     */
+    @Test
+    void subscribeRacingCloseLeavesNothingRegistered() throws Exception
+    {
+        final Rig r = new Rig();
+        final java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try
+        {
+            for (int round = 0; round < 5_000; round++)
+            {
+                final HostEvents h = r.bus.handle("racer");
+                final java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+                final java.util.concurrent.Future<?> sub = pool.submit(() -> {
+                    go.await();
+                    try
+                    {
+                        h.subscribe("racer/x", e -> { });
+                    } catch (IllegalStateException closedFirst)
+                    {
+                        // close() won outright: fine
+                    }
+                    return null;
+                });
+                final java.util.concurrent.Future<?> close = pool.submit(() -> {
+                    go.await();
+                    h.close();
+                    return null;
+                });
+                go.countDown();
+                sub.get(5, java.util.concurrent.TimeUnit.SECONDS);
+                close.get(5, java.util.concurrent.TimeUnit.SECONDS);
+                assertEquals(0, r.bus.subscribers("racer/x"), "round " + round);
+            }
+        } finally
+        {
+            pool.shutdownNow();
+        }
+    }
+
+    /** The leak check also finds (and removes) a closed subscription still in the registry, however it got there. */
+    @Test
+    void theLeakCheckSweepsClosedSubscriptionsLeftInTheRegistry()
+    {
+        final Rig r = new Rig();
+        final HostEvents h = r.bus.handle("plugin-a");
+        final HostEvents.Subscription s = h.subscribe("plugin-a/x", e -> { });
+        h.close();
+        r.bus.add("plugin-a/x", s.recipient); // what the race used to leave behind
+        assertEquals(1, r.bus.subscribers("plugin-a/x"));
+        final Page p = r.page("plugin-a", "main");
+        p.events.destroy();
+        assertEquals(0, r.bus.subscribers("plugin-a/x"));
+        assertEquals(0, r.bus.sweepStale("plugin-a"));
+    }
+
     @Test
     void canonicalOrNullRefusesWhatCanNotBeWrittenBack()
     {

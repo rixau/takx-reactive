@@ -101,6 +101,17 @@ final class HostEventRules
         return n;
     }
 
+    /**
+     * The size the limits count: UTF-8 bytes of the canonical payload text that goes into every envelope. The script
+     * that carries an envelope to a page ({@code BridgeInjector.emitScript}) at most doubles it (only {@code \} and
+     * {@code "} are escaped again there), so 64 KiB and 1 MiB/s of this bound each recipient's script to about
+     * 128 KiB per event and 2 MiB a second per publishing panel, plus the stamped fields.
+     */
+    static long deliveredBytes(String canonical)
+    {
+        return utf8Length(canonical, Long.MAX_VALUE - 4);
+    }
+
     /** A page-supplied string for a log line: quoted with the script escapes and cut to {@code max} characters. */
     static String forLog(String s, int max)
     {

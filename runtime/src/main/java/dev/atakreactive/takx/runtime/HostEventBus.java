@@ -175,7 +175,38 @@ final class HostEventBus
         }
         final String canonical = canonicalOrNull(text);
         if (canonical == null) throw new HostEventRefusedException(topic, HostEventRules.PAYLOAD);
+        if (HostEventRules.deliveredBytes(canonical) > HostEventRules.MAX_PAYLOAD_BYTES)
+        {
+            throw new HostEventRefusedException(topic, HostEventRules.SIZE);
+        }
         fanOut(new HostEventEnvelope(topic, canonical, from.pluginId(), null, from));
+    }
+
+    /**
+     * Removes and logs any registry entry of {@code pluginId}'s Java subscriptions whose subscription or handle is
+     * closed: none should exist, so one means a race left it behind, holding the plugin's listener (and class loader)
+     * across a stop/start. Returns how many. Any thread.
+     */
+    int sweepStale(String pluginId)
+    {
+        int n = 0;
+        for (Map.Entry<String, CopyOnWriteArraySet<Subscriber>> e : registry.entrySet())
+        {
+            for (Subscriber s : e.getValue())
+            {
+                if (s instanceof HostEvents.Recipient r && r.pluginId().equals(pluginId) && r.stale())
+                {
+                    remove(e.getKey(), s);
+                    n++;
+                }
+            }
+        }
+        if (n > 0)
+        {
+            ReactiveRuntime.log.warn("[takx-reactive] {}: {} closed host event subscription(s) were still registered "
+                    + "after the plugin's last panel was destroyed (a leak); removed", pluginId, n);
+        }
+        return n;
     }
 
     void handleClosed(HostEvents h)
@@ -209,6 +240,7 @@ final class HostEventBus
     {
         livePanels.computeIfPresent(owner, (k, n) -> n <= 1 ? null : n - 1);
         if (livePanels.containsKey(owner)) return;
+        sweepStale(owner);
         final Set<HostEvents> open = openHandles.get(owner);
         if (open == null) return;
         for (HostEvents h : open)

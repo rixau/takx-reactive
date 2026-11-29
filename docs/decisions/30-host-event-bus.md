@@ -52,7 +52,8 @@ Every refusal is visible to the page. The bridge returns `'refused:<reason>'`, a
 | **1 MiB of payload a second** (UTF-8 bytes) | panel | `refused:bytes` |
 | 256 subscribed topics | page | SDK: `subscribeHostEvent` throws `RangeError`; the hooks log it. Runtime: ignores the subscription and logs it, as a second check |
 
-- **Worst case on the shared JavaFX thread:** 1 MiB/s per publishing panel, multiplied by the number of recipients. Each delivery is one `executeScript` plus a `JSON.parse` of that payload.
+- **What the limits count** (#51, review round 1 on PR #60): the size cap and the byte budget count the UTF-8 bytes of the **canonical payload text that is delivered**, not the page's text. The canonical text escapes `<`, `>`, U+2028, U+2029 and control characters as six-character `\uXXXX`, so a 64 KiB page text of `<` would otherwise grow sixfold. The runtime checks size on the page's text before the parse (the SDK's `RangeError` check), and again on the canonical text after it.
+- **Worst case on the shared JavaFX thread:** at most 1 MiB/s of canonical payload per publishing panel, and the script that carries it at most doubles it (only `\` and `"` are escaped again). That is about 2 MiB/s of script per recipient, plus the stamped fields, multiplied by the number of recipients. Each delivery is one `executeScript` plus a `JSON.parse` of that payload.
   - With the count limit alone, the worst case would have been 6.4 MB/s per recipient. The byte budget brings it down to 1 MiB/s.
   - A page can add itself as a recipient, but that only doubles its own cost.
   - The rate limit also stops a listener that republishes what it receives from storming the bus.

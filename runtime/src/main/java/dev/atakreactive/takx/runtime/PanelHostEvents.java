@@ -70,8 +70,9 @@ final class PanelHostEvents implements HostEventBus.Subscriber
 
     /**
      * Checks and publishes one event from the page. Returns {@code "true"} or {@code "refused:<reason>"}, checking in
-     * the contract's order: topic, namespace/reserved, size, payload, rate, bytes. Never throws, never delivers before
-     * it returns.
+     * the contract's order: topic, namespace/reserved, size, payload, rate, bytes. Size is checked on the page's text
+     * before the parse, and again on the canonical text that would be delivered; the byte budget counts the canonical
+     * text. Never throws, never delivers before it returns.
      */
     String publish(String topic, String payloadJson)
     {
@@ -91,6 +92,13 @@ final class PanelHostEvents implements HostEventBus.Subscriber
         {
             canonical = HostEventBus.canonicalOrNull(payloadJson);
             if (canonical == null) reason = HostEventRules.PAYLOAD;
+            else
+            {
+                // What is delivered is the canonical text, whose script-safe escapes (<, >, U+2028, controls) can be
+                // up to 6x the page's text: the cap and the byte budget count that (review round 1 on PR #60).
+                bytes = HostEventRules.deliveredBytes(canonical);
+                if (bytes > HostEventRules.MAX_PAYLOAD_BYTES) reason = HostEventRules.SIZE;
+            }
         }
         if (reason == null) reason = meter(bytes);
         if (reason != null)

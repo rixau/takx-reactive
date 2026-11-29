@@ -46,6 +46,25 @@ Per panel: the first refusal is logged at once, the rest are counted and summari
 timer hands the summary to the JavaFX thread, as `ConsoleRouter` does for dropped console lines). Ignored
 subscriptions (invalid topic, 257th) are logged as warnings for the first five per page, then at debug.
 
+### 4b. Review round 1 on PR #60
+- **The limits count what is delivered.**
+  - The 64 KiB cap and the 1 MiB/s budget used to count the publisher's text. The envelope carries the canonical
+    text, whose script-safe escapes make `<` six characters. A 64 KiB payload of `<` became a 459 KB script for each
+    recipient, about 6.3 MB/s from one panel.
+  - Now `size` is checked twice. It is checked on the page's text before the parse, so the contract's check order
+    holds. It is checked again on the canonical text's UTF-8 bytes (`HostEventRules.deliveredBytes`). The `bytes`
+    budget meters that same canonical count.
+  - Java publishes get the same second check.
+  - Bound: the emit script at most doubles the canonical text, so the worst case is about 128 KiB of script per event
+    and about 2 MiB/s per publishing panel per recipient. `30-…` is updated with these figures.
+  - The SDK's own `RangeError` still counts `JSON.stringify` bytes. A payload heavy in `<`/`>` that passes that check
+    gets `HostEventRefusedError('size')` from the runtime, which is visible and documented.
+- **`HostEvents.subscribe` racing `close()`.** If the subscription was closed before it was registered, `close()`
+  became a no-op, and the registration stayed forever. The undo is now unguarded, as in the panel fix.
+  - The leak check now also sweeps the registry when a plugin's last panel is destroyed. It removes and logs any of
+    that plugin's subscriptions that are closed or belong to a closed handle.
+  - Test: `HostEventBusTest.subscribeRacingCloseLeavesNothingRegistered` failed at round 415 without the fix.
+
 ### 5. The strict parser's `\u` escapes are ASCII only
 `Json`'s parser used `Character.digit`, which accepts digits of any script (`"\u０１２３"` parsed). It now takes only
 `0-9a-fA-F`, as RFC 8259 says. Found while writing the bus's payload tests; `HostEventBusTest` covers it.
