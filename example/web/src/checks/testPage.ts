@@ -43,6 +43,7 @@ import {
   getPluginShapes,
   getPreference,
   getSelfLocation,
+  getTheme,
   getVersionInfo,
   isNative,
   isSupported,
@@ -62,6 +63,7 @@ import {
   setMarkerIcon,
   setPreference,
   subscribeHostEvent,
+  THEME_TOKENS,
   toMGRS,
   toUTM,
   updateMarker,
@@ -289,7 +291,43 @@ check('use-dropdown-visible', async () => {
 
 check('close-dropdown-available', () => {
   need('closeDropdown');
-  return 'bridge has closeDropdown (not called: it would close the panel mid-run)';
+  return 'bridge has closeDropdown (not called: it would close the panel mid-run; the Java lifecycle checks call it)';
+});
+
+// --- theme tokens (#52, TAKX-only): TAKX's look and feel as CSS custom properties on :root
+
+/** `#rrggbb` as the `rgb(r, g, b)` WebKit computes for a colour property. */
+function rgbOf(hex: string): string {
+  const n = (i: number) => parseInt(hex.slice(i, i + 2), 16);
+  return `rgb(${n(1)}, ${n(3)}, ${n(5)})`;
+}
+
+check('theme-tokens', (ctx) => {
+  // Java reads UIManager itself (TakxTruth), never through the runtime or the bridge.
+  const want = JSON.parse(truth(ctx, 'theme')) as { dark: boolean; tokens: Record<string, string> };
+  const names = Object.keys(want.tokens);
+  expect(names.length > 0, "TAKX's UIManager gave no tokens");
+  const css = getComputedStyle(document.documentElement);
+  const theme = getTheme();
+  for (const name of names) {
+    const v = css.getPropertyValue(name).trim();
+    expect(v === want.tokens[name], `${name} is ${JSON.stringify(v)} in the page, UIManager says ${JSON.stringify(want.tokens[name])}`);
+    expect(theme.tokens[name as keyof typeof theme.tokens] === want.tokens[name], `getTheme() has ${name} = ${JSON.stringify(theme.tokens[name as keyof typeof theme.tokens])}`);
+  }
+  for (const name of THEME_TOKENS) {
+    if (!(name in want.tokens)) expect(theme.tokens[name] === undefined, `${name} is set but UIManager has no value for it`);
+  }
+  expect(theme.dark === want.dark, `getTheme().dark is ${theme.dark}, TAKX's look and feel is ${want.dark ? 'dark' : 'light'}`);
+  return `${names.length}/${THEME_TOKENS.length} tokens equal TAKX's UIManager values (${want.dark ? 'dark' : 'light'}); background ${want.tokens['--takx-color-background']}, accent ${want.tokens['--takx-color-accent']}, font ${want.tokens['--takx-font-family']} ${want.tokens['--takx-font-size']}`;
+});
+
+check('theme-used-by-page', (ctx) => {
+  const want = JSON.parse(truth(ctx, 'theme')) as { dark: boolean; tokens: Record<string, string> };
+  const bg = want.tokens['--takx-color-background'];
+  expect(bg !== undefined, "TAKX's UIManager has no Panel.background");
+  const body = getComputedStyle(document.body).backgroundColor;
+  expect(body === rgbOf(bg), `the page's body is ${body}, TAKX's panel background is ${bg} (${rgbOf(bg)})`);
+  return `the example's body background is TAKX's ${bg}`;
 });
 
 // --- coordinates and distance (pure TypeScript, #28)

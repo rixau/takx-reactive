@@ -32,7 +32,7 @@ export function Home() {
           >
             {info.native ? 'Connected' : 'Not connected'}
           </span>
-          <span style={{ color: '#8d99ae', fontSize: 12 }}>
+          <span style={{ color: 'var(--takx-color-foreground-muted, #8d99ae)', fontSize: 12 }}>
             {info.native ? `takxready x${readyEvents}` : 'mock bridge (no TAKX)'}
           </span>
         </div>
@@ -70,12 +70,12 @@ export function Home() {
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <div style={{ padding: 12, marginBottom: 12, background: '#16213e', borderRadius: 8 }}>
+    <div style={{ padding: 12, marginBottom: 12, background: 'var(--takx-color-input-background, #16213e)', borderRadius: 8 }}>
       <h2
         style={{
           fontSize: 12,
           fontWeight: 600,
-          color: '#8d99ae',
+          color: 'var(--takx-color-foreground-muted, #8d99ae)',
           textTransform: 'uppercase',
           letterSpacing: 1,
           margin: '0 0 8px',
@@ -91,8 +91,8 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 function Row({ id, label, value }: { id: string; label: string; value: string }) {
   return (
     <div style={{ display: 'flex', justifyContent: 'space-between', padding: '3px 0' }}>
-      <span style={{ color: '#8d99ae', fontSize: 13 }}>{label}</span>
-      <span data-version={id} style={{ color: '#edf2f4', fontSize: 13, fontFamily: 'monospace' }}>
+      <span style={{ color: 'var(--takx-color-foreground-muted, #8d99ae)', fontSize: 13 }}>{label}</span>
+      <span data-version={id} style={{ color: 'var(--takx-color-foreground, #edf2f4)', fontSize: 13, fontFamily: 'monospace' }}>
         {value}
       </span>
     </div>

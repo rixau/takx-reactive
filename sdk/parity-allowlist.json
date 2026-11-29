@@ -742,6 +742,42 @@
       "category": "behaviour",
       "reason": "On the desktop, mapClick is a left click and mapLongPress a right click on the globe (not on a map marker); itemSelected also fires for TAKX's own selection, and always carries title and type.",
       "decision": "docs/decisions/46-markers-and-map-items.md"
+    },
+    {
+      "export": "THEME_TOKENS",
+      "category": "takx-only",
+      "reason": "TAKX's look and feel (FlatLaf UIManager) as CSS custom properties on :root; atak-reactive has no theming.",
+      "decision": "docs/decisions/52-close-dropdown-and-theme.md"
+    },
+    {
+      "export": "THEME_CHANGE_EVENT",
+      "category": "takx-only",
+      "reason": "TAKX's look and feel (FlatLaf UIManager) as CSS custom properties on :root; atak-reactive has no theming.",
+      "decision": "docs/decisions/52-close-dropdown-and-theme.md"
+    },
+    {
+      "export": "ThemeToken",
+      "category": "takx-only",
+      "reason": "TAKX's look and feel (FlatLaf UIManager) as CSS custom properties on :root; atak-reactive has no theming.",
+      "decision": "docs/decisions/52-close-dropdown-and-theme.md"
+    },
+    {
+      "export": "TakxTheme",
+      "category": "takx-only",
+      "reason": "TAKX's look and feel (FlatLaf UIManager) as CSS custom properties on :root; atak-reactive has no theming.",
+      "decision": "docs/decisions/52-close-dropdown-and-theme.md"
+    },
+    {
+      "export": "getTheme",
+      "category": "takx-only",
+      "reason": "TAKX's look and feel (FlatLaf UIManager) as CSS custom properties on :root; atak-reactive has no theming.",
+      "decision": "docs/decisions/52-close-dropdown-and-theme.md"
+    },
+    {
+      "export": "useTheme",
+      "category": "takx-only",
+      "reason": "TAKX's look and feel (FlatLaf UIManager) as CSS custom properties on :root; atak-reactive has no theming.",
+      "decision": "docs/decisions/52-close-dropdown-and-theme.md"
     }
   ]
 }

@@ -100,6 +100,10 @@ final class BridgeInjector
         // - a new document has no window._takx until the next injection.
         eng.locationProperty().addListener((obs, old, location) -> recheck(eng, location));
         eng.documentProperty().addListener((obs, old, doc) -> recheck(eng, eng.getLocation()));
+        // The theme tokens as a user style sheet before the first load, so the page's first paint already has them
+        // (#52); the injection then also sets them on <html> with the dark/light class (applyThemeNow).
+        final ThemeTokens.Snapshot theme = ThemeWatcher.current();
+        if (theme != null) setUserStyleSheet(eng, theme);
         eng.getLoadWorker().stateProperty().addListener((obs, old, state) -> {
             if (state == Worker.State.SUCCEEDED)
             {
@@ -177,6 +181,7 @@ final class BridgeInjector
             injectCustom(window, e.getKey(), e.getValue());
         }
         injectedLocation = location;
+        applyThemeNow(eng); // before takxready, so the page's ready handler sees the tokens
         final int n = injections.incrementAndGet();
         eng.executeScript("window.dispatchEvent(new Event('" + READY_EVENT + "'))");
         ReactiveRuntime.log.info("[takx-reactive] {}: bridge injected as window.{}{} and {} dispatched (load #{}, {})",
@@ -292,6 +297,55 @@ final class BridgeInjector
                 ReactiveRuntime.log.warn("[takx-reactive] {}: emit {} failed", owner, event, e);
             }
         });
+    }
+
+    /**
+     * Pushes {@code theme} to the page ({@link ThemeWatcher}, after a look and feel change). Any thread; returns at
+     * once. Applied on the JavaFX thread if a page on the panel's origin holds the bridge then; not pause-gated, so a
+     * hidden panel shows the right colours when it comes back.
+     */
+    void applyTheme(ThemeTokens.Snapshot theme)
+    {
+        final String script = Objects.requireNonNull(theme, "theme").script();
+        Platform.runLater(() -> {
+            final WebEngine eng = engine;
+            if (eng == null || detached) return;
+            setUserStyleSheet(eng, theme);
+            if (injectedLocation != null) runThemeScript(eng, script);
+        });
+    }
+
+    private void setUserStyleSheet(WebEngine eng, ThemeTokens.Snapshot theme)
+    {
+        try
+        {
+            eng.setUserStyleSheetLocation(theme.styleSheetUrl());
+        } catch (RuntimeException e)
+        {
+            ReactiveRuntime.log.warn("[takx-reactive] {}: setting the theme style sheet failed", owner, e);
+        }
+    }
+
+    /** FX thread: applies the current theme to the engine's document, if it is on the panel's origin. */
+    private void applyThemeNow(WebEngine eng)
+    {
+        final ThemeTokens.Snapshot theme = ThemeWatcher.current();
+        if (theme == null || detached || policy == null) return;
+        final String location = eng.getLocation();
+        if (location == null || location.isEmpty() || location.startsWith("about:")
+                || !policy.allows(NavigationPolicy.Action.NAVIGATE, location)) return;
+        runThemeScript(eng, theme.script());
+    }
+
+    private void runThemeScript(WebEngine eng, String script)
+    {
+        try
+        {
+            eng.executeScript(script);
+        } catch (RuntimeException e)
+        {
+            ReactiveRuntime.log.warn("[takx-reactive] {}: applying the theme failed", owner, e);
+        }
     }
 
     /** Runs on the JavaFX thread before every injection, before the bridge's {@code pageLoading}. */

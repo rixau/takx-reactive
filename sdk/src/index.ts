@@ -17,6 +17,9 @@ export { on, off } from './events';
 // React hooks
 export * from './hooks';
 
+// TAKX's theme as CSS custom properties (TAKX-only, #52)
+export * from './theme';
+
 // Types
 export type {
   GeoPoint,

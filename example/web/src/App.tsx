@@ -28,7 +28,7 @@ export function App() {
                 border: 'none',
                 padding: 0,
                 cursor: 'pointer',
-                color: page === p ? '#edf2f4' : '#8d99ae',
+                color: page === p ? 'var(--takx-color-accent, #edf2f4)' : 'var(--takx-color-foreground-muted, #8d99ae)',
                 textDecoration: page === p ? 'underline' : 'none',
               }}
             >

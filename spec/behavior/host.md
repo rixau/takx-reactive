@@ -141,11 +141,13 @@ says how it differs from atak-reactive and why (a decision file, or "as atak-rea
 
 ### BHV-HO-21 — closeDropdown: asynchronous, safe to repeat
 - **Rule:** `closeDropdown()` posts one task to the EDT and returns. The task does nothing unless the bridge is bound
-  to a panel that is `!isDestroyed() && isShowing()` when it runs; then it calls `IUISpaceManager.hideComponent(panel)`
-  and the panel sends `dropDownVisible false`. Twice in a row hides once; it never calls `hideComponent` on a hidden or
-  collapsed panel. Popped out, it hides the externalized window (#52 verifies; if TAKX re-docks instead, #52 records
-  it). Nothing is thrown into the page. The SDK's `closeDropdown()` is a warn-once no-op when the bridge lacks it.
-- **TAKX:** `29-panel-hooks.md` item 2; there is no `dropDownClose` event (only the host destroys a panel).
+  to a panel that is `!isDestroyed() && isShowing()` when it runs; then it calls `IUISpaceManager.toggleComponent(panel)`
+  and the panel sends `dropDownVisible false`. Twice in a row hides once; it never calls TAKX on a hidden or
+  collapsed panel. Popped out, TAKX 5.8 leaves the externalized window as it is (#52 verified; neither hidden nor
+  re-docked). Nothing is thrown into the page. The SDK's `closeDropdown()` is a warn-once no-op when the bridge lacks it.
+- **TAKX:** `29-panel-hooks.md` item 2; there is no `dropDownClose` event (only the host destroys a panel). #52 uses
+  `toggleComponent` on a showing panel (it also closes an open auto-hide flap, which `hideComponent` skips); a popped-out
+  panel stays, since TAKX 5.8 ignores both calls on it (`52-close-dropdown-and-theme.md`).
 - **Verify:** #52's lifecycle checks: twice → one pause; while collapsed → no churn; after `destroy()` → nothing.
 - **Refs:** JM-closeDropdown
 

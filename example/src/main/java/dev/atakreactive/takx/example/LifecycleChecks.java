@@ -56,6 +56,7 @@ final class LifecycleChecks
     void run()
     {
         dockStates(ExamplePlugin.currentPanel, ExamplePlugin.currentBridge);
+        closeDropdownChecks();
         flap();
         loadWhilePaused();
         stopStartCycles();
@@ -269,6 +270,206 @@ final class LifecycleChecks
         Toolkit.getDefaultToolkit().getSystemEventQueue().postEvent(new MouseEvent(c, MouseEvent.MOUSE_RELEASED,
                 System.currentTimeMillis(), 0, Math.max(1, c.getWidth() / 2), Math.max(1, c.getHeight() / 2), 1,
                 false, MouseEvent.BUTTON1));
+    }
+
+    // --- closeDropdown (#52, BHV-HO-21, docs/decisions/29-panel-hooks.md item 2)
+
+    /** Waits until the JavaFX thread and then the EDT have run everything queued before this call, twice over. */
+    private static void drain(ReactivePanel p) throws Exception
+    {
+        for (int i = 0; i < 2; i++)
+        {
+            final java.util.concurrent.CountDownLatch fx = new java.util.concurrent.CountDownLatch(1);
+            p.runOnFxLater(fx::countDown);
+            expect(fx.await(10, java.util.concurrent.TimeUnit.SECONDS), "the JavaFX thread didn't run a task in 10 s");
+            onEdt(() -> null);
+        }
+    }
+
+    /**
+     * Calls {@code closeDropdown} as {@code fire} does, waits until the call's EDT task has run, then until the panel
+     * has been still for {@code quietMs}, and reports what it did.
+     */
+    private static Step afterClose(ReactivePanel p, Watch w, java.util.concurrent.Callable<?> fire, long quietMs)
+            throws Exception
+    {
+        final int p0 = p.pauseCount();
+        final int r0 = p.resumeCount();
+        final int h0 = w.hides;
+        final int s0 = w.shows;
+        final int t0 = w.timeline.size();
+        fire.call();
+        drain(p);
+        w.lastChange = System.nanoTime();
+        waitFor("the dock to settle", () -> System.nanoTime() - w.lastChange > quietMs * 1_000_000L ? true : null,
+                10_000);
+        final boolean showing = onEdt(p::isShowing);
+        final String place = onEdt(() -> place(p));
+        return new Step(p.pauseCount() - p0, p.resumeCount() - r0, w.hides - h0, w.shows - s0,
+                new ArrayList<>(w.timeline.subList(t0, w.timeline.size())), showing, p.isPaused(), place);
+    }
+
+    /** {@code closeDropdown} the way WebKit calls it: on the JavaFX thread, {@code times} in a row. */
+    private static java.util.concurrent.Callable<Object> fromFx(ReactivePanel p, ExampleBridge b, int times)
+    {
+        return () -> {
+            p.runOnFxLater(() -> {
+                for (int i = 0; i < times; i++) b.closeDropdown();
+            });
+            return null;
+        };
+    }
+
+    /** Brings the panel back pinned and showing after a check. */
+    private static void reshow(ReactivePanel p, Watch w, IUISpaceManager ui) throws Exception
+    {
+        final Step back = step(p, w, () -> {
+            ui.reDockAllExternalizedComponents();
+            ui.showComponent(p);
+        }, 1_000);
+        expect(back.showing() && !back.paused(), "could not show the panel again: " + back.summary());
+    }
+
+    void closeDropdownChecks()
+    {
+        final ReactivePanel p = ExamplePlugin.currentPanel;
+        final ExampleBridge b = ExamplePlugin.currentBridge;
+        if (p == null || b == null) return;
+        final IUISpaceManager ui = plugin.ui();
+        final Watch w = new Watch(p);
+        try
+        {
+            onEdt(() -> {
+                p.addHierarchyListener(w);
+                return null;
+            });
+        } catch (Exception e)
+        {
+            throw new IllegalStateException(e);
+        }
+        hc.check("close-dropdown-pinned-twice", () -> {
+            waitFor("the panel showing", () -> onEdt(p::isShowing) ? true : null, PAGE_DEADLINE_MS);
+            final int acks = (int) b.events.stream().filter(e -> e.startsWith("close-dropdown ")).count();
+            // The page calls the SDK's closeDropdown() twice in one task (runtimeProbe.ts), as a double click would.
+            final Step close = afterClose(p, w, () -> {
+                p.emit("close-dropdown", "{\"times\":2}");
+                return waitFor("the page's closeDropdown() calls", () -> b.events.stream()
+                        .filter(e -> e.startsWith("close-dropdown ")).count() > acks ? true : null, 10_000);
+            }, 1_000);
+            expectConsistent(close);
+            expect(close.pauses() == 1 && !close.showing() && close.paused(), "twice: " + close.summary());
+            expect(!p.isDestroyed(), "closeDropdown destroyed the panel");
+            final List<String> vis = visibilityEvents(b);
+            final String last = vis.isEmpty() ? "none" : vis.get(vis.size() - 1);
+            reshow(p, w, ui);
+            return "two calls from the page: " + close.summary() + "; the page's last dropDownVisible before re-show: "
+                    + last;
+        });
+        hc.check("close-dropdown-collapsed", () -> {
+            final Step hide = step(p, w, () -> ui.hideComponent(p), 700);
+            expect(!hide.showing(), "could not collapse the panel: " + hide.summary());
+            final Step close = afterClose(p, w, fromFx(p, b, 2), 1_000);
+            expect(close.pauses() == 0 && close.resumes() == 0 && close.hides() == 0 && close.shows() == 0
+                    && !close.showing(), "closeDropdown on a collapsed panel changed it: " + close.summary());
+            reshow(p, w, ui);
+            return "collapsed, then two calls: " + close.summary();
+        });
+        hc.check("close-dropdown-popped-out", () -> {
+            final Step out = step(p, w, () -> ui.showExternalizedComponent(p, true), 1_000);
+            expect(out.showing() && onEdt(() -> !inMainWindow(p)), "could not pop the panel out: " + out.summary());
+            final Step close = afterClose(p, w, fromFx(p, b, 1), 1_500);
+            expectConsistent(close);
+            final boolean stillOut = onEdt(() -> !inMainWindow(p));
+            // TAKX 5.8's hide/toggle leave an externalized dockable alone (docs/decisions/52-close-dropdown-and-theme.md):
+            // the window stays, nothing churns, and nothing is re-docked.
+            expect(close.showing() && stillOut && close.pauses() == 0 && close.resumes() == 0,
+                    "popped out: " + close.summary() + (stillOut ? ", still out" : ", re-docked"));
+            expect(!p.isDestroyed(), "closeDropdown destroyed the panel");
+            reshow(p, w, ui);
+            return "popped out, then a call: " + close.summary() + ", still out (TAKX's hide/toggle ignore an externalized panel)";
+        });
+        try
+        {
+            onEdt(() -> {
+                p.removeHierarchyListener(w);
+                return null;
+            });
+        } catch (Exception e)
+        {
+            ExamplePlugin.log.warn("[example] could not remove the closeDropdown watch", e);
+        }
+        closeDropdownFlap();
+    }
+
+    /** An auto-hide flap panel: open, closeDropdown; then removed from the UI space; then destroyed. */
+    private void closeDropdownFlap()
+    {
+        final IUISpaceManager ui = plugin.ui();
+        final ExampleBridge b = new ExampleBridge(plugin.programEnvironment());
+        final ReactivePanel[] fp = new ReactivePanel[1];
+        try
+        {
+            hc.check("close-dropdown-flap", () -> {
+                fp[0] = onEdt(() -> ReactivePanel.builder(FLAP_OWNER, ExamplePlugin.class).bridge(b).build());
+                final ReactivePanel p = fp[0];
+                final Watch w = new Watch(p);
+                onEdt(() -> {
+                    p.addHierarchyListener(w);
+                    return null;
+                });
+                waitFor("the flap panel's page", () -> b.ready.isEmpty() ? null : true, PAGE_DEADLINE_MS);
+                final Step open = step(p, w, () -> ReactiveDocking.dock(ui,
+                        ReactiveDocking.descriptor(p, "takx-reactive flap", null).setPinned(false).build(), p), 1_000);
+                expect(open.showing() && !open.paused(), "flap open: " + open.summary());
+                final Step close = afterClose(p, w, fromFx(p, b, 2), 1_000);
+                expectConsistent(close);
+                expect(close.pauses() == 1 && close.resumes() == 0 && !close.showing() && close.paused(),
+                        "open flap, two calls: " + close.summary());
+                // And it opens again as usual.
+                final Step reopen = step(p, w, () -> ui.showComponent(p), 1_000);
+                expect(reopen.showing() && !reopen.paused(), "flap reopen: " + reopen.summary());
+                return "open flap, two calls: " + close.summary() + " | reopened: " + reopen.summary();
+            });
+            hc.check("close-dropdown-removed-and-destroyed", () -> {
+                final ReactivePanel p = fp[0];
+                expect(p != null, "no flap panel (close-dropdown-flap failed)");
+                onEdt(() -> {
+                    ui.removeComponent(p);
+                    return null;
+                });
+                waitFor("the removed panel not showing", () -> onEdt(p::isShowing) ? null : true, 10_000);
+                final Watch w = new Watch(p);
+                final Step removed = afterClose(p, w, fromFx(p, b, 2), 700);
+                expect(!removed.showing() && removed.pauses() == 0 && removed.resumes() == 0,
+                        "removed: " + removed.summary());
+                onEdt(() -> {
+                    p.destroy();
+                    return null;
+                });
+                // After destroy: called directly (a destroyed panel runs no page), it returns and does nothing.
+                b.closeDropdown();
+                onEdt(() -> null);
+                expect(!onEdt(p::isShowing), "a destroyed panel is showing");
+                expect(onEdt(() -> ExamplePlugin.currentPanel.isShowing()), "the docked panel was affected");
+                return "removed from the UI space: " + removed.summary() + "; destroyed: call returned, nothing shown";
+            });
+        } finally
+        {
+            if (fp[0] != null)
+            {
+                try
+                {
+                    onEdt(() -> {
+                        ui.removeComponent(fp[0]);
+                        fp[0].destroy();
+                        return null;
+                    });
+                } catch (Exception e)
+                {
+                    ExamplePlugin.log.warn("[example] could not remove the flap panel", e);
+                }
+            }
+        }
     }
 
     // --- an unpinned (auto-hide flap) panel
