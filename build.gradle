@@ -67,6 +67,48 @@ ext.openjfxVersion = openjfxVersion
 ext.repoVersion = repoVersion
 ext.takxVersion = takxVersion
 
+// Maven publishing shared by lib/ and runtime/ (docs/decisions/71-local-publishing.md). Coordinates are final;
+// nothing is published to a remote repository yet (Phase 5 adds Central, with signing). Locally:
+// `./gradlew publishToMavenLocal` installs dev.atakreactive:takx-bridge, :takx-runtime and :takx-runtime-dev.
+// Each project calls configureTakxPublishing(project) after applying maven-publish.
+ext.takxPom = { pom, String title, String desc ->
+    pom.name = title
+    pom.description = desc
+    pom.url = 'https://github.com/rixau/takx-reactive'
+    pom.licenses {
+        // Placeholder until the owner chooses a license. Central requires a real one, so Phase 5 must replace this
+        // before anything is published; a POM that still says PENDING must not leave this machine.
+        license {
+            name = 'PENDING: license not chosen yet'
+            url = 'https://github.com/rixau/takx-reactive'
+        }
+    }
+    pom.developers {
+        developer {
+            id = 'rixau'
+            name = 'rixau'
+            url = 'https://github.com/rixau'
+        }
+    }
+    pom.scm {
+        url = 'https://github.com/rixau/takx-reactive'
+        connection = 'scm:git:https://github.com/rixau/takx-reactive.git'
+        developerConnection = 'scm:git:ssh://git@github.com/rixau/takx-reactive.git'
+    }
+}
+ext.configureTakxPublishing = { Project p ->
+    p.java {
+        withSourcesJar()
+        withJavadocJar()
+    }
+    p.tasks.named('javadoc') {
+        // Javadoc warnings are not errors here; Central only needs the jar to exist.
+        options.addStringOption('Xdoclint:none', '-quiet')
+        options.encoding = 'UTF-8'
+    }
+    // No remote repository on purpose: publishing to Central is an owner step (Phase 5).
+}
+
 subprojects {
     apply plugin: 'java'
 

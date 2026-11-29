@@ -110,7 +110,7 @@ jobs:
         run: |
           EXPECTED=$(tr -d '[:space:]' < version.txt)
           TAKX=$(sed -n "s/^def takxVersion = '\(.*\)'.*/\1/p" build.gradle)
-          JAR=$(ls lib/build/libs/takx-bridge-*.jar)
+          JAR=lib/build/libs/takx-bridge-$(tr -d '[:space:]' < version.txt).jar  # not -sources/-javadoc (#71)
           OUT=$(java -cp "$JAR" dev.atakreactive.takx.bridge.BridgeInfo)
           echo "$JAR: $OUT"
           echo "$OUT" | grep -qx "bridge=${EXPECTED}" \
@@ -146,12 +146,12 @@ jobs:
         run: xvfb-run -a ./gradlew :runtime:build
       - name: Runtime jar is a release build
         run: |
-          JAR=$(ls runtime/build/libs/plugin.takx-reactive-runtime-*.jar)
+          JAR=runtime/build/libs/plugin.takx-reactive-runtime-$(tr -d '[:space:]' < version.txt).jar  # release; not -dev/-sources/-javadoc (#71)
           unzip -p "$JAR" META-INF/MANIFEST.MF | tr -d '\r' | grep -qx 'TAKX-Reactive-Build: release' \
             || { echo "::error::$JAR is not stamped as a release build"; exit 1; }
       - name: Runtime jar bundles OpenJFX
         run: |
-          JAR=$(ls runtime/build/libs/plugin.takx-reactive-runtime-*.jar)
+          JAR=runtime/build/libs/plugin.takx-reactive-runtime-$(tr -d '[:space:]' < version.txt).jar  # release; not -dev/-sources/-javadoc (#71)
           for m in base graphics controls media web swing; do
             unzip -l "$JAR" | grep -q "lib/javafx-$m-21.0.5-linux.jar" \
               || { echo "::error::$JAR is missing javafx-$m"; exit 1; }
@@ -161,16 +161,54 @@ jobs:
       - name: Runtime reports the version in version.txt
         run: |
           EXPECTED=$(tr -d '[:space:]' < version.txt)
-          JAR=$(ls runtime/build/libs/plugin.takx-reactive-runtime-*.jar)
+          JAR=runtime/build/libs/plugin.takx-reactive-runtime-$(tr -d '[:space:]' < version.txt).jar  # release; not -dev/-sources/-javadoc (#71)
           OUT=$(javap -cp "$JAR" -constants dev.atakreactive.takx.runtime.RuntimeBuildInfo | grep 'VERSION')
           echo "$JAR: $OUT"
           echo "$OUT" | grep -q "VERSION = \"${EXPECTED}\";" \
             || { echo "::error::$JAR reports the wrong version, expected ${EXPECTED}"; exit 1; }
       - name: Runtime jar declares jdk.jsobject
         run: |
-          JAR=$(ls runtime/build/libs/plugin.takx-reactive-runtime-*.jar)
+          JAR=runtime/build/libs/plugin.takx-reactive-runtime-$(tr -d '[:space:]' < version.txt).jar  # release; not -dev/-sources/-javadoc (#71)
           unzip -p "$JAR" dev/atakreactive/takx/runtime/ReactiveRuntime.class | grep -aq 'jdk.jsobject' \
             || { echo "::error::ReactiveRuntime has no @LibraryDependency(\"jdk.jsobject\")"; exit 1; }
+      # The artifacts a plugin outside the repo consumes (docs/decisions/71-local-publishing.md): installed into
+      # ~/.m2 only, never a remote repository. `:runtime:build` above already ran checkBuildStamps on both jars.
+      - name: Publish to Maven local and check the published artifacts
+        run: |
+          ./gradlew publishToMavenLocal
+          V=$(tr -d '[:space:]' < version.txt)
+          M2=~/.m2/repository/dev/atakreactive
+          for a in takx-bridge takx-runtime takx-runtime-dev; do
+            for f in $a-$V.pom $a-$V.jar $a-$V-sources.jar $a-$V-javadoc.jar; do
+              [ -f "$M2/$a/$V/$f" ] || { echo "::error::$f was not installed"; exit 1; }
+            done
+            POM=$M2/$a/$V/$a-$V.pom
+            # No TAKX jars and no JavaFX (bundled in the runtime, compileOnly elsewhere): no dependencies at all.
+            if grep -q '<dependency>' "$POM"; then echo "::error::$a's POM declares dependencies"; cat "$POM"; exit 1; fi
+            for tag in name description url license scm developer; do
+              grep -q "<$tag>" "$POM" || { echo "::error::$a's POM has no <$tag>"; exit 1; }
+            done
+            if unzip -Z1 "$M2/$a/$V/$a-$V.jar" | grep -E '(platform|client|bootstrap|takkernel-.*)-[0-9.]+\.jar$'; then
+              echo "::error::$a bundles TAKX jars"; exit 1
+            fi
+          done
+          stamp() { unzip -p "$1" META-INF/MANIFEST.MF | tr -d '\r' | sed -n 's/^TAKX-Reactive-Build: //p'; }
+          [ "$(stamp "$M2/takx-runtime/$V/takx-runtime-$V.jar")" = release ] \
+            || { echo "::error::takx-runtime is not a release build"; exit 1; }
+          [ "$(stamp "$M2/takx-runtime-dev/$V/takx-runtime-dev-$V.jar")" = dev ] \
+            || { echo "::error::takx-runtime-dev is not a dev build"; exit 1; }
+          unzip -Z1 "$M2/takx-runtime-dev/$V/takx-runtime-dev-$V.jar" | grep -qx 'lib/javafx-web-21.0.5-linux.jar' \
+            || { echo "::error::takx-runtime-dev does not bundle OpenJFX"; exit 1; }
+      # The scratch plugin's web app installs the SDK from its `npm pack` tarball.
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: sdk/package-lock.json
+      # A plugin outside the repo builds against them: bridge `implementation`, runtime `compileOnly`, mavenLocal(),
+      # and a web app with the SDK as a `file:` dependency on its `npm pack` tarball.
+      - name: Scratch plugin builds against the installed artifacts and the packed SDK
+        run: ./scripts/check-local-consumer.sh
 
   # Builds the example TAKX plugin jar, web bundle included, so a break in the
   # example shows up on the PR that caused it. atak-reactive went months with

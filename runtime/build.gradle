@@ -29,33 +29,51 @@ dependencies {
 // debug-only features such as the dev-server URL override, needs -PtakxReactiveDevBuild=true.
 def releaseBuild = !(findProperty('takxReactiveDevBuild')?.toString()?.toBoolean() ?: false)
 
-// version.txt and the build mode as compile-time constants (the runtime logs and reports them).
-def genDir = layout.buildDirectory.dir('generated/sources/buildinfo/java')
-def generateBuildInfo = tasks.register('generateBuildInfo') {
-    def v = project.version.toString()
-    inputs.property('version', v)
-    inputs.property('release', releaseBuild)
-    outputs.dir(genDir)
-    doLast {
-        def f = genDir.get().file('dev/atakreactive/takx/runtime/RuntimeBuildInfo.java').asFile
-        f.parentFile.mkdirs()
-        f.text = """package dev.atakreactive.takx.runtime;
+// version.txt and the build mode as compile-time constants (the runtime logs and reports them). RELEASE is inlined
+// into the classes that read it, so each build mode needs its own compile of the sources.
+def buildInfoTask = { String name, String dir, boolean release ->
+    def out = layout.buildDirectory.dir(dir)
+    tasks.register(name) {
+        def v = project.version.toString()
+        inputs.property('version', v)
+        inputs.property('release', release)
+        outputs.dir(out)
+        doLast {
+            def f = out.get().file('dev/atakreactive/takx/runtime/RuntimeBuildInfo.java').asFile
+            f.parentFile.mkdirs()
+            f.text = """package dev.atakreactive.takx.runtime;
 
 /** Generated from version.txt by runtime/build.gradle. */
 final class RuntimeBuildInfo
 {
     static final String VERSION = "${v}";
     /** True unless built with -PtakxReactiveDevBuild=true. */
-    static final boolean RELEASE = ${releaseBuild};
+    static final boolean RELEASE = ${release};
 
     private RuntimeBuildInfo()
     {
     }
 }
 """
+        }
     }
 }
+def generateBuildInfo = buildInfoTask('generateBuildInfo', 'generated/sources/buildinfo/java', releaseBuild)
 sourceSets.main.java.srcDir(generateBuildInfo)
+
+// The dev runtime (docs/decisions/71-local-publishing.md): the same sources compiled as a dev build, next to the
+// release one in every build, so `publishToMavenLocal` installs both in one invocation. The CLI's `dev` needs it,
+// since a release runtime ignores the dev-server override (docs/decisions/7-release-build.md).
+def generateDevBuildInfo = buildInfoTask('generateDevBuildInfo', 'generated/sources/devbuildinfo/java', false)
+sourceSets {
+    dev {
+        java.srcDir('src/main/java')
+        java.srcDir(generateDevBuildInfo)
+    }
+}
+configurations {
+    devCompileOnly.extendsFrom compileOnly
+}
 
 def testDataDir = layout.buildDirectory.dir('test-data')
 test {
@@ -87,4 +105,78 @@ jar {
                    'Implementation-Version': project.version,
                    'TAKX-Reactive-Build': releaseBuild ? 'release' : 'dev')
     }
+}
+
+// build/libs/plugin.takx-reactive-runtime-<v>-dev.jar. Installed into TAKX it is renamed to the release jar's name
+// (plugin.takx-reactive-runtime-<v>.jar), replacing it: two runtimes in one TAKX would load JavaFX twice.
+def devJar = tasks.register('devJar', Jar) {
+    archiveClassifier = 'dev'
+    from sourceSets.dev.output
+    into('lib') { from configurations.openjfx }
+    manifest {
+        attributes('Implementation-Title': 'takx-reactive runtime (dev build)',
+                   'Implementation-Version': project.version,
+                   'TAKX-Reactive-Build': 'dev')
+    }
+}
+tasks.named('assemble') { dependsOn devJar }
+
+def devSourcesJar = tasks.register('devSourcesJar', Jar) {
+    archiveClassifier = 'dev-sources'
+    from sourceSets.dev.allJava
+}
+
+// Both jars carry the stamp they were built for: the release jar `release` (unless the whole build asked for a
+// dev build), the dev jar always `dev`. Part of `check`, so `./gradlew build` and CI fail on a wrong stamp.
+def checkBuildStamps = tasks.register('checkBuildStamps') {
+    def jars = [(tasks.named('jar')): (releaseBuild ? 'release' : 'dev'), (devJar): 'dev']
+    jars.keySet().each { dependsOn it }
+    def expected = jars.collectEntries { t, mode -> [(t.get().archiveFile.get().asFile): mode] }
+    inputs.files(expected.keySet())
+    doLast {
+        expected.each { File jarFile, String mode ->
+            def stamp = new java.util.jar.JarFile(jarFile).withCloseable { it.manifest.mainAttributes.getValue('TAKX-Reactive-Build') }
+            if (stamp != mode) {
+                throw new GradleException("${jarFile.name} says TAKX-Reactive-Build: ${stamp}, expected ${mode}")
+            }
+            logger.lifecycle("${jarFile.name}: TAKX-Reactive-Build: ${stamp}")
+        }
+    }
+}
+tasks.named('check') { dependsOn checkBuildStamps }
+
+// dev.atakreactive:takx-runtime (release, the default) and dev.atakreactive:takx-runtime-dev (asked for by name).
+// App plugins use the runtime with `compileOnly`; TAKX loads it from its own plugin jar. The POMs have no
+// dependencies: OpenJFX is bundled in the jar under lib/ and the TAKX jars are compileOnly.
+apply plugin: 'maven-publish'
+rootProject.configureTakxPublishing(project)
+publishing {
+    publications {
+        takxRuntime(MavenPublication) {
+            artifactId = 'takx-runtime'
+            from components.java
+            rootProject.takxPom(pom, 'takx-reactive runtime',
+                'Shared TAKX 5.8 plugin that owns OpenJFX and hosts takx-reactive panels (release build). Installed ' +
+                'in TAKX as plugin.takx-reactive-runtime-<version>.jar; app plugins compile against it.')
+        }
+        takxRuntimeDev(MavenPublication) {
+            artifactId = 'takx-runtime-dev'
+            artifact(devJar) { classifier = null }
+            artifact(devSourcesJar) { classifier = 'sources' }
+            artifact(tasks.named('javadocJar')) { classifier = 'javadoc' }
+            rootProject.takxPom(pom, 'takx-reactive runtime (dev build)',
+                'Dev build of dev.atakreactive:takx-runtime: honours the dev-server URL override used by ' +
+                '`takx-reactive dev`. Never install it in a fielded TAKX. Installed under the release name, ' +
+                'plugin.takx-reactive-runtime-<version>.jar.')
+        }
+    }
+}
+
+// A dev build must never go out as takx-runtime: publishing with -PtakxReactiveDevBuild=true fails.
+tasks.withType(PublishToMavenRepository).configureEach { t -> t.doFirst { guardRelease() } }
+tasks.withType(PublishToMavenLocal).configureEach { t -> t.doFirst { guardRelease() } }
+def guardRelease() {
+    if (!(rootProject.findProperty('takxReactiveDevBuild')?.toString()?.toBoolean() ?: false)) return
+    throw new GradleException('Refusing to publish with -PtakxReactiveDevBuild=true: takx-runtime must be a ' +
+        'release build. The dev build is published as takx-runtime-dev without the flag.')
 }
