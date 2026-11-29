@@ -50,6 +50,20 @@ At most 6 dumps per session (`TAKX_MAX_DUMPS`). TAKX's bundled JRE has no JDK to
 
 **External stops.** The script only ever stops TAKX in `stop_takx`, which logs it. If the session's TAKX exits while the script waits for it and its log shows TAKX's `SIGTERM handler`, something else stopped it (a `kill`/`pkill` from a terminal, another tool): the session logs a warning saying so, and `summary.json` has `externalStop: true`. A TAKX started outside the session while it runs (for example from the desktop menu, which uses the same `plugins/` with the jars under test) is warned about too. The lock can't stop a person or another program from signalling TAKX; to use TAKX by hand, take the lock with `--hold`.
 
+### A lost display (#59)
+
+TAKX needs the X display (`$DISPLAY`). If the X server or the desktop shell goes away under it (gnome-shell crashed during PR #58's review and took the X session down), TAKX exits at startup with nearly empty logs. That is not TAKX's failure, so the session reports it on its own and retries once:
+
+- **Fingerprint.** Before every TAKX start the script records the display's state in `session.log`: `x` (a client can connect: `xdpyinfo`, else `xset q`, 5 s timeout), `sock` (inode and nanosecond ctime of `/tmp/.X11-unix/X<n>`: a new X server makes a new socket file; tmpfs reuses inode numbers, hence the ctime), `server` (the process listening on it, from `ss -xlp`), `wm` (the root window's `_NET_SUPPORTING_WM_CHECK` window: a restarted gnome-shell or other window manager makes a new one) and `procs` (the user's gnome-shell/Xwayland/mutter/kwin processes on this display).
+- **While TAKX runs**, the X server is checked every 2 s: if it stops accepting connections or its socket is replaced, the wait ends at once instead of at the cap. A window manager restart alone only logs a warning, since X11 clients survive it.
+- **When a run fails before its results** (no JVM, TAKX exits during startup or before its results, no `--ready-pattern`, TAKX exits between runs), the display is watched for up to `TAKX_DISPLAY_SETTLE` (5) seconds. If it no longer accepts connections, its socket or server process changed, or (still reachable) its window manager or shell processes changed since the run started, it is a **lost display**: logged as `DISPLAY LOST (...)` with the reason, and the evidence goes to `<out>/display-lost-<n>.txt` (both fingerprints, `xdpyinfo`'s error, the X sockets, X server and shell processes with start times, the journal's desktop crash/restart lines since the run started, TAKX's `error.log` and `launcher.out`). Otherwise the display is logged as unchanged and the failure is TAKX's own, with the same exit code as before (3, or 2 for missing results). A cap hit is never reclassified. Without `xdpyinfo` and `xset` nothing is classified as a lost display.
+- **Retry.** After a lost display the session waits up to `TAKX_DISPLAY_WAIT` (120) seconds, and never past the cap, for the display to accept connections 3 s in a row. Then it moves attempt 1's files to `<out>/attempt1/` (results, `cmd*.out`, `launcher.out`, `error.log`, `output.log`), seeds a fresh throw-away ProjectData and starts over from run 1. Plugins and `--cmd` see `TAKX_REACTIVE_ATTEMPT=2`. `plugins/` is not reset in between, the lock stays held, and the cap is the same: it covers both attempts.
+- **No retry** (exit 6, `DISPLAY-LOST`) when the display is lost again in attempt 2, doesn't come back in time, or the cap leaves less than `TAKX_RETRY_MIN` (60) seconds. A check that already reported `fail` in attempt 1 (results or partial file) also stops the retry, and a failing check still wins (exit 1). A `--cmd` exit code from a lost attempt doesn't count; the command runs again in the retry.
+- **Display gone at the start.** If `$DISPLAY` doesn't accept connections when the session gets the lock, it waits the same way before touching TAKX, and exits 6 with TAKX untouched if the display doesn't come back.
+- **Owner's TAKX.** `launch_takx` refuses to start any TAKX on a display that doesn't accept connections, so after a lost display the owner's TAKX isn't restarted into a dead X session; `owner-pending` stays and a later session restarts it.
+
+`summary.json` adds `displayLost` (lost displays seen, including one found gone at the start), `attempts` (1 or 2) and `displayEvidence` (the `display-lost-<n>.txt` files). The summary line adds `display-lost=<n> attempts=<k>`.
+
 ### Several TAKX runs (`--runs N`)
 
 For state that only shows across a TAKX restart (the saved docking layout, `localStorage`, the saved asset-server port), `--runs N` (1–5, default 1) starts TAKX N times in one session:
@@ -78,7 +92,7 @@ takx-session: PASS (exit 0) checks pass=3 fail=0 skip=0 missing=0 baseline=resto
 
 | File | What |
 |---|---|
-| `summary.json` | `{verdict, exit, out, seconds, checks: {pass, fail, skip}, results: {missing, invalid, partial}, capHit, cmdExit, baselineRestored, runs, runsCompleted, threadDumps, externalStop}` |
+| `summary.json` | `{verdict, exit, out, seconds, checks: {pass, fail, skip}, results: {missing, invalid, partial}, capHit, cmdExit, baselineRestored, runs, runsCompleted, threadDumps, externalStop, displayLost, attempts, displayEvidence}` |
 | `results/<id>.json` | What the plugins wrote (see below). With `--runs N`: `results/run<k>/<id>.json`. |
 | `takx.log` | The part of `/opt/TAKX/takx.log` written during the session (follows log4j's 5 MB rotation by inode). |
 | `project-takx.log` | The session project's own `takx.log`. |
@@ -88,6 +102,8 @@ takx-session: PASS (exit 0) checks pass=3 fail=0 skip=0 missing=0 baseline=resto
 | `threads-<n>.txt`, `threads-<n>.takx-tail.log` | Thread dumps of a stuck TAKX and the `takx.log` lines before each (see "When TAKX is stuck"). |
 | `threads-example-*.txt` | The example's own in-process thread dumps (its watchdog, a panel that never docked). |
 | `plugins-after.txt` | `sha256sum` of `plugins/` after the reset. |
+| `display-lost-<n>.txt` | Evidence for each lost display (see "A lost display"). |
+| `attempt1/` | Attempt 1's results and logs, when a lost display was retried. |
 | `owner-prefs-backup/` | The owner's `ProgramProperties.xml` and `LocalProgramProperties.xml` as they were before the session. |
 
 ### Exit codes
@@ -97,9 +113,10 @@ takx-session: PASS (exit 0) checks pass=3 fail=0 skip=0 missing=0 baseline=resto
 | 0 | Every expected results file is valid, at least one check passed, none failed (and `--cmd`, if given, exited 0). |
 | 1 | A check reported `fail`, or `--cmd` exited non-zero. |
 | 2 | Results missing or invalid, no check passed (for example all `skip`), or the session cap was hit. |
-| 3 | TAKX failed to start (no JVM, it exited, no `--ready-pattern` within 180 s, or no `$DISPLAY`), or, with `--runs`, needed SIGKILL to stop between runs. |
+| 3 | TAKX failed to start (no JVM, it exited, no `--ready-pattern` within 180 s, or no `$DISPLAY`) while the display stayed up, or, with `--runs`, needed SIGKILL to stop between runs. |
 | 4 | Timed out waiting for the lock. TAKX was not touched. |
 | 5 | The TAKX install isn't in a state the script can reset (stock jar missing or changed, can't write). |
+| 6 | `DISPLAY-LOST`: the X display went away before the results, and the one retry also lost it, or it didn't come back in time (see "A lost display"). |
 | 64 | Usage error, including a missing `--expect` or a non-empty `--out`. |
 | 130 | Interrupted (Ctrl-C, SIGTERM, SIGHUP); cleanup still ran. |
 
@@ -130,6 +147,7 @@ How a plugin reports checks when a session runs it. The JSON is the result; scre
 | `TAKX_REACTIVE_CHECKS` | Name of the check set to run (`--checks`, default `all`). A plugin may ignore names it doesn't know or treat them as `all`. |
 | `TAKX_SESSION_DIR` | The session's output directory. |
 | `TAKX_REACTIVE_RUN`, `TAKX_REACTIVE_RUNS` | Which TAKX start of the session this is (1-based) and how many there are (`--runs`; 1 and 1 by default). |
+| `TAKX_REACTIVE_ATTEMPT` | 1, or 2 in the retry after a lost display. |
 | `TAKX_SESSION_DEADLINE` | When the session's cap is hit, in epoch seconds. A plugin should have written its results before then. |
 
 **Output.** One file per plugin, `<results dir>/<id>.json`, where `<id>` is the plugin's results id (`[A-Za-z0-9._-]+`) and is what the session's `--expect` names. Write it to a temporary file in the same directory and rename it into place, so the script never reads a partial file. Shape:
@@ -186,4 +204,4 @@ The example's checks (`HeadlessChecks`) always end in a results file, so a hang 
 
 Every set reports `session-run` (run number and ProjectData). In run 2 and later, `map-starts-clean` is replaced by `map-kept-across-restart`: the marker run 1 dropped must still be on the map, which shows the run reused the ProjectData and TAKX saved it on the clean stop.
 
-`probe/selftest.sh` runs the scenarios against the real TAKX through `takx-session.sh`: pass, fail, cap, two concurrent sessions, lock timeout, SIGKILL mid-session, Ctrl-C mid-session, a reused `--out`, a missing `--expect`, skip-only results, two JSON documents in one file, SIGKILL of a session that stopped the owner's TAKX, `--hold`, and for `--runs 2`: a pass (two TAKX processes on the session's ProjectData, lock held in run 2, nothing under the owner's ProjectData written since run 1 started), a failure only in run 2, the cap hit in run 2, Ctrl-C in run 2, out-of-range `--runs`, a first stop that needs SIGKILL (still passes), and TAKX dying after run 1's results (exit 3); and for #41: a plugin blocking the EDT and asking for a dump (dumps on the request and at the cap, the EDT's frame named in `session.log`, the partial results counted), the same with the SIGQUIT fallback, an external SIGTERM reported as such, and (no TAKX needed) the session's `takx.log` slice across log4j rotations: exactly the session's lines, never an older file's dump marker.
+`probe/selftest.sh` runs the scenarios against the real TAKX through `takx-session.sh`: pass, fail, cap, two concurrent sessions, lock timeout, SIGKILL mid-session, Ctrl-C mid-session, a reused `--out`, a missing `--expect`, skip-only results, two JSON documents in one file, SIGKILL of a session that stopped the owner's TAKX, `--hold`, and for `--runs 2`: a pass (two TAKX processes on the session's ProjectData, lock held in run 2, nothing under the owner's ProjectData written since run 1 started), a failure only in run 2, the cap hit in run 2, Ctrl-C in run 2, out-of-range `--runs`, a first stop that needs SIGKILL (still passes), and TAKX dying after run 1's results (exit 3); and for #41: a plugin blocking the EDT and asking for a dump (dumps on the request and at the cap, the EDT's frame named in `session.log`, the partial results counted), the same with the SIGQUIT fallback, an external SIGTERM reported as such, and (no TAKX needed) the session's `takx.log` slice across log4j rotations: exactly the session's lines, never an older file's dump marker; and for #59, on a throw-away X server (`Xvfb`, else `Xephyr`; `SELFTEST_XSERVER` picks one) that the selftest kills, never the desktop: the server dying during TAKX's startup and coming back (lost display reported, retried, passes on a fresh ProjectData), dying in both attempts (exit 6), dying for good (waits `TAKX_DISPLAY_WAIT`, exit 6), gone before the session (exit 6, TAKX untouched), and TAKX killed during startup with the display up (still exit 3, no retry). These sessions run with `--restore never`, and the selftest restarts the owner's TAKX on the real display afterwards.
