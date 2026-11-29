@@ -184,6 +184,21 @@ public final class ReactiveRuntime
         }
     }
 
+    /**
+     * A handle on the host event bus for an app plugin's Java code, bound to {@code pluginId}: it publishes as that
+     * plugin ({@code from: pluginId}, {@code panel: null}) and subscribes listeners that run on the EDT. Close it in
+     * the plugin's {@code stop()}. Use the same id as the plugin's {@code ReactivePanel.builder(owner, ...)}: it is
+     * the plugin's topic namespace. Any thread; needs no panel and never touches JavaFX.
+     * (docs/decisions/30-host-event-bus.md; {@link HostEvents}.)
+     *
+     * @throws IllegalArgumentException {@code pluginId} isn't {@code [a-z0-9._-]{1,64}} (nor {@code .}/{@code ..}),
+     *                                  or is reserved ({@code takx}, {@code unknown})
+     */
+    public static HostEvents hostEvents(String pluginId)
+    {
+        return HostEventBus.instance().handle(pluginId);
+    }
+
     /** Panels created and not yet destroyed, in all plugins. Any thread. */
     public static int openPanels()
     {

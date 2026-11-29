@@ -20,8 +20,10 @@ options are in `docs/decisions/30-host-event-bus.md`; these clauses are its test
 - **Refs:** JM-publishHostEvent
 
 ### BHV-HE-03 — The runtime stamps the sender; the payload is re-serialised
-- **Rule:** The payload must be exactly one JSON value (RFC 8259, depth ≤ 64, then only whitespace), at most 64 KiB
-  of UTF-8, else `refused:payload` / `refused:size`. The runtime re-serialises it from a strict parse and only that
+- **Rule:** The payload must be exactly one JSON value (RFC 8259, depth ≤ 64, then only whitespace), at most 64 KiB,
+  else `refused:payload` / `refused:size`. The size is counted as UTF-8 bytes of the page's text before the parse and,
+  again, of the **canonical script-safe text** that is delivered (`JSON.stringify` form with `<`, `>`, U+2028, U+2029
+  and other control characters as `\uXXXX`, so `<` counts 6 bytes); the SDK and its mock count the same way. The runtime re-serialises it from a strict parse and only that
   text goes into the envelope. The envelope is `{"payload":<canonical>,"topic":…,"from":…,"panel":…,"self":…}`,
   payload first: `from` is the publisher's plugin id (or `takx`), `panel` its panel name or `null` for Java, `self`
   true only in the copy delivered to the publishing page. Payload keys named `from`/`panel`/`self` stay inside
@@ -48,8 +50,9 @@ options are in `docs/decisions/30-host-event-bus.md`; these clauses are its test
 
 ### BHV-HE-06 — Flood limits are visible to the publisher
 - **Rule:** Per panel: at most 100 publishes and 1 MiB of payload per second (`refused:rate`, `refused:bytes`),
-  counted on the JavaFX thread. Java handle publishes are unmetered. Refusals are counted per panel and logged at
+  counted on the JavaFX thread. The bytes are those of the canonical script-safe text (BHV-HE-03), so the script each
+  recipient runs is at most about 2 MiB a second per publishing panel. Java handle publishes are unmetered. Refusals are counted per panel and logged at
   most once a second. The SDK maps an unknown reason to `unknown`. The limits are API: raising them is compatible,
   lowering isn't.
-- **Verify:** The 101st publish and 1 MiB + 1 byte within one second.
+- **Verify:** The 101st publish and 1 MiB + 1 byte within one second; a payload of `<` counted at 6 bytes each.
 - **Refs:** JM-publishHostEvent

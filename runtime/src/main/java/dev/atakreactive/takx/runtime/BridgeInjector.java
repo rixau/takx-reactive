@@ -53,6 +53,7 @@ final class BridgeInjector
     private volatile String injectedLocation; // location of the page currently holding the bridge, or null
     private NavigationPolicy policy; // FX thread
     private volatile boolean detached;
+    private volatile Runnable pageLoadingHook;
 
     BridgeInjector(String owner, Object bridge)
     {
@@ -144,6 +145,17 @@ final class BridgeInjector
                     owner, NavigationLock.forLog(location), policy.origin());
             return;
         }
+        final Runnable hook = pageLoadingHook;
+        if (hook != null)
+        {
+            try
+            {
+                hook.run(); // the runtime's own per-page state (the host event bus's subscriptions), first
+            } catch (RuntimeException e)
+            {
+                ReactiveRuntime.log.warn("[takx-reactive] {}: runtime pageLoading failed", owner, e);
+            }
+        }
         if (b instanceof PanelBridge pb)
         {
             try
@@ -206,6 +218,7 @@ final class BridgeInjector
      */
     void emit(String event, String json)
     {
+        refuseReserved(event);
         send(event, json, true, null, null);
     }
 
@@ -216,7 +229,30 @@ final class BridgeInjector
      */
     void emit(String event, String json, BooleanSupplier deliverIf)
     {
+        refuseReserved(event);
         send(event, json, true, null, deliverIf);
+    }
+
+    /**
+     * The host event bus's delivery (docs/decisions/30-host-event-bus.md, Phase 3 step 2): {@code envelope} on
+     * {@link HostEventRules#CHANNEL}, pause-gated like every event, queued with {@code runLater} (FIFO, never
+     * re-entrant), and delivered only if {@code stillWanted} holds on the JavaFX thread. The only way to that name:
+     * {@link #emit} refuses names starting with {@code __takx}.
+     */
+    void emitHostEvent(String envelope, BooleanSupplier stillWanted)
+    {
+        send(HostEventRules.CHANNEL, Objects.requireNonNull(envelope, "envelope"), true, null,
+                Objects.requireNonNull(stillWanted, "stillWanted"));
+    }
+
+    /** Names starting with {@code __takx} are the runtime's own channels (#10, #30): no plugin may send on them. */
+    static void refuseReserved(String event)
+    {
+        if (event != null && event.startsWith(HostEventRules.RESERVED_EVENT_PREFIX))
+        {
+            throw new IllegalArgumentException("event names starting with " + HostEventRules.RESERVED_EVENT_PREFIX
+                    + " are reserved for the runtime: " + event);
+        }
     }
 
     /**
@@ -256,6 +292,12 @@ final class BridgeInjector
                 ReactiveRuntime.log.warn("[takx-reactive] {}: emit {} failed", owner, event, e);
             }
         });
+    }
+
+    /** Runs on the JavaFX thread before every injection, before the bridge's {@code pageLoading}. */
+    void setPageLoadingHook(Runnable hook)
+    {
+        this.pageLoadingHook = hook;
     }
 
     /** The runtime's panel object to inject as {@code window._takxPanel} with every bridge injection. */

@@ -65,10 +65,11 @@ export function encodePayload(payload: unknown): string {
   if (json === undefined) {
     throw new TypeError(`[takx-reactive] host event payload must be JSON-serialisable (got ${typeof payload}).`);
   }
-  const bytes = utf8Length(json);
+  // Counted as the runtime counts it: the canonical, script-safe text that is delivered (a '<' is 6 bytes).
+  const bytes = Math.max(utf8Length(json), deliveredBytes(json));
   if (bytes > MAX_PAYLOAD_BYTES) {
     throw new RangeError(
-      `[takx-reactive] host event payload is ${bytes} bytes of JSON; the limit is ${MAX_PAYLOAD_BYTES}. ` +
+      `[takx-reactive] host event payload is ${bytes} bytes of delivered JSON; the limit is ${MAX_PAYLOAD_BYTES}. ` +
         `Send a reference (a uid, a preference key) instead of the data.`,
     );
   }
@@ -77,4 +78,39 @@ export function encodePayload(payload: unknown): string {
 
 export function utf8Length(s: string): number {
   return new TextEncoder().encode(s).length;
+}
+
+/**
+ * What the size cap and the byte budget count, as the runtime counts it: the UTF-8 bytes of the payload's canonical,
+ * script-safe text, the form delivered to every page (runtime `Json.canonical`, BHV-HE-03/06). That is
+ * `JSON.stringify` with `<`, `>`, U+2028, U+2029 and every control character other than `\n`, `\r` and `\t`
+ * written as `\uXXXX`, so a `<` counts 6 bytes. `json` must be one JSON value.
+ */
+export function deliveredBytes(json: string): number {
+  return utf8Length(canonicalText(JSON.parse(json)));
+}
+
+function canonicalText(v: unknown): string {
+  if (v === null || typeof v === 'boolean' || typeof v === 'number') return JSON.stringify(v);
+  if (typeof v === 'string') return canonicalString(v);
+  if (Array.isArray(v)) return `[${v.map(canonicalText).join(',')}]`;
+  const o = v as Record<string, unknown>;
+  return `{${Object.keys(o)
+    .map((k) => `${canonicalString(k)}:${canonicalText(o[k])}`)
+    .join(',')}}`;
+}
+
+function canonicalString(s: string): string {
+  let out = '"';
+  for (const ch of s) {
+    const c = ch.codePointAt(0)!;
+    if (ch === '"') out += '\\"';
+    else if (ch === '\\') out += '\\\\';
+    else if (ch === '\n') out += '\\n';
+    else if (ch === '\r') out += '\\r';
+    else if (ch === '\t') out += '\\t';
+    else if (c < 0x20 || ch === '<' || ch === '>' || c === 0x2028 || c === 0x2029) out += `\\u${c.toString(16).padStart(4, '0')}`;
+    else out += ch;
+  }
+  return out + '"';
 }

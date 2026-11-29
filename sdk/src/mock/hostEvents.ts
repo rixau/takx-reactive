@@ -6,6 +6,7 @@ import {
   MAX_PAYLOAD_BYTES_PER_SECOND,
   MAX_PUBLISHES_PER_SECOND,
   checkTopic,
+  deliveredBytes,
   namespaceOf,
   utf8Length,
 } from '../bridge/hostEventRules';
@@ -39,14 +40,16 @@ export const hostEventsMock: HostEventsBridge = {
       return refuse(topic, 'topic');
     }
     if (namespaceOf(topic) === HOST_NAMESPACE) return refuse(topic, 'reserved');
-    const bytes = utf8Length(payloadJson);
-    if (bytes > MAX_PAYLOAD_BYTES) return refuse(topic, 'size');
+    if (utf8Length(payloadJson) > MAX_PAYLOAD_BYTES) return refuse(topic, 'size');
     let payload: unknown;
     try {
       payload = JSON.parse(payloadJson);
     } catch {
       return refuse(topic, 'payload'); // JSON.parse, like the runtime's strict parser, takes one whole value only
     }
+    // As the runtime: size again, and the byte budget, on the canonical script-safe text that is delivered.
+    const bytes = deliveredBytes(payloadJson);
+    if (bytes > MAX_PAYLOAD_BYTES) return refuse(topic, 'size');
     const now = Date.now();
     if (now - windowStart >= 1000) {
       windowStart = now;

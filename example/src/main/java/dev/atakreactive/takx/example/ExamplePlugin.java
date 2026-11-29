@@ -1,7 +1,9 @@
 package dev.atakreactive.takx.example;
 
+import dev.atakreactive.takx.runtime.HostEvents;
 import dev.atakreactive.takx.runtime.ReactiveDocking;
 import dev.atakreactive.takx.runtime.ReactivePanel;
+import dev.atakreactive.takx.runtime.ReactiveRuntime;
 import gov.takx.api.configuration.IProgramEnvironment;
 import gov.takx.api.plugin.annotations.AppPlugin;
 import gov.takx.api.plugin.annotations.PluginDependency;
@@ -48,6 +50,14 @@ public class ExamplePlugin extends AAppPlugin
 
     static final Logger log = LoggerFactory.getLogger(OWNER);
 
+    /**
+     * The example's Java side of the host event bus (#51): it answers every event on {@link #HOST_PING} with the same
+     * payload on {@link #HOST_PONG}, published from Java, so the page sees {@code panel: null} (Test page check
+     * {@code host-event-from-java}).
+     */
+    static final String HOST_PING = OWNER + "/java/ping";
+    static final String HOST_PONG = OWNER + "/java/pong";
+
     /** The panel currently docked (or null) and its bridge, for the headless checks. */
     static volatile ReactivePanel currentPanel;
     static volatile ExampleBridge currentBridge;
@@ -56,6 +66,7 @@ public class ExamplePlugin extends AAppPlugin
     private final IUISpaceManager uiSpaceManager;
     private final IProgramEnvironment programEnvironment;
     private ReactivePanel panel; // EDT only
+    private volatile HostEvents hostEvents;
 
     @Inject
     public ExamplePlugin(IUISpaceManager uiSpaceManager, IProgramEnvironment programEnvironment)
@@ -68,8 +79,19 @@ public class ExamplePlugin extends AAppPlugin
     public void start()
     {
         log.info("[example] {} start() on {}", ExampleBuildInfo.VERSION, Thread.currentThread().getName());
+        startHostEvents();
         SwingUtilities.invokeLater(this::showPanel);
         HeadlessChecks.startOnce(this);
+    }
+
+    /** The plugin's handle on the host event bus; closed in {@link #stop()}. */
+    private void startHostEvents()
+    {
+        if (hostEvents != null) return;
+        final HostEvents h = ReactiveRuntime.hostEvents(OWNER);
+        // Listeners run on the EDT; publishing from there never waits on the JavaFX thread.
+        h.subscribe(HOST_PING, e -> h.publish(HOST_PONG, e.payloadJson()));
+        hostEvents = h;
     }
 
     /** EDT. */
@@ -96,6 +118,9 @@ public class ExamplePlugin extends AAppPlugin
     public void stop()
     {
         log.info("[example] stop() on {}", Thread.currentThread().getName());
+        final HostEvents h = hostEvents;
+        hostEvents = null;
+        if (h != null) h.close(); // before the panel is destroyed, or the runtime logs the handle as a leak
         SwingUtilities.invokeLater(this::hidePanel);
     }
 

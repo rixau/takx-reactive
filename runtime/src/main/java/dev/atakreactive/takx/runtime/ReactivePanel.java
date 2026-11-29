@@ -80,6 +80,7 @@ public final class ReactivePanel extends JPanel
     private volatile PanelLifecycle.State lifecycleState = PanelLifecycle.State.NEW;
     private volatile int pauses;
     private volatile int resumes;
+    private final PanelHostEvents hostEvents;
 
     /**
      * The event the page gets when the panel is paused or resumed: {@code dropDownVisible} with {@code true} or
@@ -149,6 +150,8 @@ public final class ReactivePanel extends JPanel
         injector = new BridgeInjector(owner, b.bridge, b.custom.snapshot());
         panelName = PanelNames.acquire(owner, b.panelName != null ? b.panelName : PanelNames.fromWebRoot(b.webRoot));
         injector.setPanelInfo(new PanelInfo(injector::visibleOnFx));
+        hostEvents = new PanelHostEvents(HostEventBus.instance(), owner, panelName, this::deliverHostEvent);
+        injector.setPageLoadingHook(hostEvents::pageLoading);
 
         add(fxPanel, BorderLayout.CENTER);
         setPreferredSize(new Dimension(b.width, b.height));
@@ -351,6 +354,8 @@ public final class ReactivePanel extends JPanel
      * logged and dropped; it is never run as script.
      *
      * @param json the event data as a JSON text; null sends {@code null}
+     * @throws IllegalArgumentException {@code event} starts with {@code __takx}: the runtime's own channels, such as
+     *                                  the host event bus's {@code __takxHostEvent}, can't be sent from here
      */
     public void emit(String event, String json)
     {
@@ -362,10 +367,73 @@ public final class ReactivePanel extends JPanel
      * reaches the JavaFX thread; it is called there, once, just before the script would run. For a producer that
      * can be stopped while its events are queued (a stream the page stopped, a page that was replaced). It must be
      * quick and must not block.
+     *
+     * @throws IllegalArgumentException {@code event} starts with {@code __takx} (as {@link #emit(String, String)})
      */
     public void emit(String event, String json, java.util.function.BooleanSupplier deliverIf)
     {
         injector.emit(event, json, Objects.requireNonNull(deliverIf, "deliverIf"));
+    }
+
+    /**
+     * The host event bus's delivery to this panel's page (docs/decisions/30-host-event-bus.md, Phase 3 step 2):
+     * package-private, so only the runtime's bus reaches {@code __takxHostEvent}. Pause-gated, queued with
+     * {@code runLater}; any thread, never waits.
+     */
+    void deliverHostEvent(String envelope, java.util.function.BooleanSupplier stillWanted)
+    {
+        injector.emitHostEvent(envelope, stillWanted);
+    }
+
+    // --- the page's host event bus methods, for the bridge (lib's HostEventsBridge). JavaFX thread.
+
+    /**
+     * The page publishes {@code payloadJson} on {@code topic} as this panel: stamped {@code from} = {@link #owner()},
+     * {@code panel} = {@link #panelName()}. The bridge's {@code publishHostEvent}. Returns {@code "true"} or
+     * {@code "refused:<reason>"} (topic, namespace, reserved, size, payload, rate, bytes; spec/contract/hostevents.yaml);
+     * the count and byte limits are this panel's. Never throws for the page's input; delivers nothing before it
+     * returns. JavaFX thread only, where WebKit calls the bridge.
+     *
+     * @throws IllegalStateException not on the JavaFX thread
+     */
+    public String publishHostEvent(String topic, String payloadJson)
+    {
+        requireFx("publishHostEvent");
+        return hostEvents.publish(topic, payloadJson);
+    }
+
+    /**
+     * The page subscribes to {@code topic} (exact): its events reach the page until it unsubscribes or the next page
+     * load. Idempotent; an invalid topic, or a page's 257th, is ignored and logged. JavaFX thread only.
+     */
+    public void subscribeHostEvent(String topic)
+    {
+        requireFx("subscribeHostEvent");
+        hostEvents.subscribe(topic);
+    }
+
+    /** The page unsubscribes from {@code topic}. Idempotent. JavaFX thread only. */
+    public void unsubscribeHostEvent(String topic)
+    {
+        requireFx("unsubscribeHostEvent");
+        hostEvents.unsubscribe(topic);
+    }
+
+    /** Host event publishes this panel's pages had refused so far. Any thread. */
+    public long hostEventRefusals()
+    {
+        return hostEvents.refusals();
+    }
+
+    /** Tests: the panel's bus state. */
+    PanelHostEvents hostEvents()
+    {
+        return hostEvents;
+    }
+
+    private static void requireFx(String what)
+    {
+        if (!Platform.isFxApplicationThread()) throw new IllegalStateException(what + " runs on the JavaFX thread");
     }
 
     /**
@@ -474,6 +542,7 @@ public final class ReactivePanel extends JPanel
         sync();
         removeHierarchyListener(showingListener);
         disposedForFx = true;
+        hostEvents.destroy();
         injector.release();
         Platform.runLater(() -> {
             final WebView v = view;
@@ -585,7 +654,8 @@ public final class ReactivePanel extends JPanel
     /**
      * Starts a panel for an app plugin.
      *
-     * @param owner  the plugin's id ({@code [a-z0-9._-]}, at most 64; unique per plugin): tags its log and console lines, and keys
+     * @param owner  the plugin's id ({@code [a-z0-9._-]}, at most 64; unique per plugin; not {@code takx} or
+     *               {@code unknown}, which the runtime reserves): its host event namespace; tags its log and console lines, and keys
      *               its asset server, origin and WebView storage. Keep it the same across versions of the plugin,
      *               or the page's localStorage starts empty.
      * @param anchor a class of the app plugin; its class loader supplies the bundled {@code web/} files
@@ -613,6 +683,13 @@ public final class ReactivePanel extends JPanel
             if (!RuntimeData.validId(owner))
             {
                 throw new IllegalArgumentException("owner must match [a-z0-9._-]{1,64}: " + owner);
+            }
+            if (HostEventRules.RESERVED_IDS.contains(owner))
+            {
+                // A panel must never be stamped from: "takx" on the host event bus, nor share the console's
+                // fallback tag (docs/decisions/30-host-event-bus.md, reserved plugin ids).
+                throw new IllegalArgumentException("owner " + owner + " is reserved by the runtime "
+                        + HostEventRules.RESERVED_IDS);
             }
             this.owner = owner;
             this.loader = Objects.requireNonNull(loader, "class loader");
