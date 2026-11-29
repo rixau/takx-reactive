@@ -418,6 +418,9 @@ final class HeadlessChecks
                 "update-marker", "remove-marker", "add-shape", "update-shape", "remove-shape", "add-circle", "remove-circle",
                 "add-ellipse", "remove-ellipse", "add-rectangle", "remove-rectangle", "send-cot-internal", "set-preference",
                 "remove-preference"));
+        // The theme comes from the runtime (user style sheet and injection), not from window._takx (#52): a stub
+        // bridge gets it too. These checks still compare against TakxTruth's own UIManager reading.
+        l.addAll(List.of("theme-tokens", "theme-used-by-page"));
         STUB_MAY_PASS = List.copyOf(l);
     }
 
