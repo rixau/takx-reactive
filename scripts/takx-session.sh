@@ -528,7 +528,12 @@ display_lost_check() {
     timeout 10 journalctl --no-pager -o short-iso --since "@$RUN_START_TS" 2>/dev/null |
       grep -E 'GNOME Shell crashed|libmutter:ERROR|Bail out|org\.gnome\.Shell@.*(exited|Failed|Starting)|gnome-session-failed|GNOME X11 Session|Xwayland|Xorg|X connection|lost connection' |
       tail -n 40 || true
-    printf '\n## TAKX error.log\n'; tail -n 20 "$TAKX_HOME/error.log" 2>/dev/null
+    # TAKX rewrites error.log when it starts; one that died first leaves an earlier TAKX's file there.
+    if [ "$(stat -c %Y "$TAKX_HOME/error.log" 2>/dev/null || echo 0)" -ge "$RUN_START_TS" ]; then
+      printf '\n## TAKX error.log\n'; tail -n 20 "$TAKX_HOME/error.log" 2>/dev/null
+    else
+      printf '\n## TAKX error.log\n(not written by this run'"'"'s TAKX: older than the run start)\n'
+    fi
     printf '\n## launcher.out\n'; tail -n 20 "$OUT/launcher.out" 2>/dev/null
   } >"$f" 2>&1
   return 0
