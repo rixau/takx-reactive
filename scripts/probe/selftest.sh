@@ -457,7 +457,18 @@ x_session() { # x_session NAME [session options...]: a probe session on the thro
   DISPLAY=:$XNUM XAUTHORITY=$XAUTH $S "${PROBE[@]}" --restore never --out "$ROOT/$name" "$@"
 }
 display_common() { # display_common NAME: what must hold after every display scenario
-  baseline_ok "$1"; no_session_takx "$1"
+  # plugins/ as the session left it (plugins-after.txt): other agents' sessions may have taken the lock since.
+  local got want
+  got=$(awk '{print $2}' "$ROOT/$1/plugins-after.txt" 2>/dev/null | sed 's#^\./##' | sort)
+  want=$(grep -v '^#' scripts/takx-baseline.txt | awk '{print $2}' | sort)
+  if [ -n "$got" ] && [ "$got" = "$want" ] && jq -e '.baselineRestored' "$ROOT/$1/summary.json" >/dev/null; then
+    ok "$1: plugins/ was the baseline when the session ended"; else bad "$1: plugins/ not restored to the baseline"; fi
+  # This session's TAKX processes only: other agents' session TAKX may be up by now.
+  local pid left=""
+  for pid in $(grep -o 'TAKX started (pid [0-9]*, session)' "$ROOT/$1/session.log" | grep -o '[0-9]*' | tr '\n' ' '); do
+    kill -0 "$pid" 2>/dev/null && left="$left $pid"
+  done
+  if [ -z "$left" ]; then ok "$1: none of the session's TAKX left running"; else bad "$1: session TAKX still running:$left"; fi
   # Other agents may hold the lock by now; what matters is that this session doesn't.
   if grep -q "out=$ROOT/$1\$" "${TAKX_STATE_DIR:-/tmp/takx-reactive.state}/holder" 2>/dev/null; then bad "$1: still the lock holder"; else ok "$1: lock released"; fi
 }
@@ -470,7 +481,7 @@ scenario_display_retry() {
   on_session_start "$d/session.log" 1 crash_x_restart >"$ROOT/display-retry.killer" 2>&1 & local k=$!
   x_session display-retry; expect_rc display-retry $? 0
   wait $k
-  grep -q 'DISPLAY LOST (TAKX not started, attempt 1).*no longer accepts connections\|DISPLAY LOST (TAKX not started, attempt 1).*X socket changed' "$d/session.log" &&
+  grep -q 'DISPLAY LOST (TAKX not started, attempt 1/2, run 1/1): .*\(no longer accepts connections\|X socket changed\)' "$d/session.log" &&
     ok "display-retry: lost display reported (not as a TAKX start failure)" || bad "display-retry: no DISPLAY LOST line for attempt 1"
   grep -q 'display :[0-9]* is back after' "$d/session.log" && grep -q 'retrying the session (attempt 2/2)' "$d/session.log" &&
     ok "display-retry: waited for the display, then retried" || bad "display-retry: no wait/retry in session.log"

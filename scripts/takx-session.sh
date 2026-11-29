@@ -515,7 +515,7 @@ display_lost_check() {
   DISPLAY_LOST=$((DISPLAY_LOST + 1))
   local f=$OUT/display-lost-$DISPLAY_LOST.txt
   DISPLAY_EVIDENCE+=("$(basename "$f")")
-  log "DISPLAY LOST ($stage, attempt $ATTEMPT${RUN_TAG}): $why"
+  log "DISPLAY LOST ($stage, attempt $ATTEMPT/$MAX_ATTEMPTS, run $RUN/$RUNS): $why"
   {
     printf '# takx-session: display %s lost (%s), attempt %s/%s, run %s/%s, %s\n' "$DISPLAY" "$stage" "$ATTEMPT" "$MAX_ATTEMPTS" "$RUN" "$RUNS" "$(date -u +%FT%TZ)"
     printf 'why:    %s\nbefore: %s (at the start of the run)\nafter:  %s\n\n' "$why" "$DISPLAY_FP" "$after"
