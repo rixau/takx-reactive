@@ -5,7 +5,7 @@
 # Usage: scripts/probe/selftest.sh [scenario...]   (default: all)
 # Scenarios: pass fail cap concurrent lock-timeout crash interrupt stale-out no-expect skip-only two-docs
 #            crash-owner cmd-skip waiter-dirty hold runs runs-fail runs-cap runs-interrupt runs-usage
-#            runs-sigkill-first runs-takx-dies dump dump-sigquit external-term
+#            runs-sigkill-first runs-takx-dies dump dump-sigquit external-term log-rotation
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 S=${TAKX_SESSION_SCRIPT:-scripts/takx-session.sh}
@@ -360,6 +360,56 @@ scenario_external_term() {
   baseline_ok external-term; no_session_takx external-term
 }
 
+# log-rotation (no TAKX): the session's takx.log slice across log4j rotations (#41 review 2).
+rotate_max() { # log4j "max" strategy, as TAKX uses: newest rotated file has the highest index (at most $2)
+  local d=$1 max=$2 n k
+  n=$(find "$d" -maxdepth 1 -name 'takx.log.[0-9]' | wc -l)
+  if [ "$n" -lt "$max" ]; then mv "$d/takx.log" "$d/takx.log.$((n + 1))"
+  else
+    rm -f "$d/takx.log.1"
+    for k in $(seq 2 "$max"); do mv "$d/takx.log.$k" "$d/takx.log.$((k - 1))"; done
+    mv "$d/takx.log" "$d/takx.log.$max"
+  fi
+  sleep 0.05; : >"$d/takx.log"
+}
+old_log_slice() { # the order before 403a4bd (.3 .2 .1), as a control: it must fail the same check
+  local f found=0
+  for f in "$TAKX_HOME/takx.log.3" "$TAKX_HOME/takx.log.2" "$TAKX_HOME/takx.log.1" "$TAKX_HOME/takx.log"; do
+    [ -f "$f" ] || continue
+    if [ "$found" = 0 ] && [ "$(inode_of "$f")" = "$LOG_INODE" ]; then found=1; tail -c +"$((LOG_OFFSET + 1))" "$f"
+    elif [ "$found" = 1 ]; then cat "$f"; fi
+  done
+}
+scenario_log_rotation() {
+  note "log-rotation: the session's takx.log slice follows TAKX's rotation and never picks up an older file's dump marker (no TAKX)"
+  local d=$ROOT/log-rotation pre i want got old max
+  mkdir -p "$d"
+  # The script's own functions, taken from it, run against a fake TAKX_HOME.
+  # shellcheck disable=SC1090
+  source <(sed -n -e '/^inode_of() /p' -e '/^mark_log_position() {/,/^}/p' -e '/^log_slice() {/,/^}/p' "$S")
+  for pre in 0 1 2 3 5; do
+    max=3; [ "$pre" -gt 3 ] && max=$pre
+    TAKX_HOME=$d/home-$pre; rm -rf "$TAKX_HOME"; mkdir -p "$TAKX_HOME"
+    for i in $(seq 1 "$pre"); do echo "older $i [takx-session:thread-dump] stale request" >"$TAKX_HOME/takx.log.$i"; sleep 0.05; done
+    echo "before the mark [takx-session:thread-dump] stale request" >"$TAKX_HOME/takx.log"
+    # shellcheck disable=SC2034 # read by mark_log_position
+    FIRST_LOG_SET=""; mark_log_position
+    echo "session 1" >>"$TAKX_HOME/takx.log"
+    rotate_max "$TAKX_HOME" "$max"; echo "session 2" >>"$TAKX_HOME/takx.log"
+    rotate_max "$TAKX_HOME" "$max"; echo "session 3" >>"$TAKX_HOME/takx.log"
+    want=$'session 1\nsession 2\nsession 3'
+    got=$(log_slice)
+    [ "$got" = "$want" ] && ok "log-rotation ($pre rotated files before): slice is exactly the session's lines" ||
+      bad "log-rotation ($pre rotated files before): got $(printf '%q' "$got")"
+    old=$(old_log_slice)
+    if [ "$pre" -gt 0 ]; then
+      [ "$old" != "$want" ] && ok "log-rotation ($pre): the old .3 .2 .1 order gets it wrong (control)" || bad "log-rotation ($pre): control didn't fail"
+    fi
+    [ "$pre" = 3 ] && { grep -q 'stale request' <<<"$old" && ok "log-rotation (3): the old order picks up a stale dump marker (control: the stray dumps)" ||
+      bad "log-rotation (3): control didn't pick up the stale marker"; }
+  done
+}
+
 scenario_runs_usage() {
   note "runs-usage: --runs outside 1-5, or with --hold, is refused"
   $S "${PROBE[@]}" --runs 0 --out "$ROOT/runs-usage-0"; expect_rc runs-usage-0 $? 64
@@ -369,7 +419,7 @@ scenario_runs_usage() {
 
 SCENARIOS=("$@")
 [ ${#SCENARIOS[@]} -gt 0 ] || SCENARIOS=(pass fail cap concurrent lock-timeout crash interrupt stale-out no-expect skip-only two-docs crash-owner cmd-skip waiter-dirty hold
-  runs runs-fail runs-cap runs-interrupt runs-usage runs-sigkill-first runs-takx-dies dump dump-sigquit external-term)
+  runs runs-fail runs-cap runs-interrupt runs-usage runs-sigkill-first runs-takx-dies dump dump-sigquit external-term log-rotation)
 for s in "${SCENARIOS[@]}"; do "scenario_${s//-/_}"; done
 # runs-sigkill-first SIGKILLs a stopped TAKX on purpose.
 if grep -l 'sending SIGKILL' "$ROOT"/*/session.log 2>/dev/null | grep -v '/runs-sigkill-first-'; then bad "some session had to SIGKILL TAKX (see files above)"

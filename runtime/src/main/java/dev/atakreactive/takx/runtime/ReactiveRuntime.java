@@ -105,6 +105,8 @@ public final class ReactiveRuntime
     static final String[] SCENE_GRAPH_CLASSES = {"javafx.scene.Node", "com.sun.javafx.scene.NodeHelper"};
 
     private static volatile boolean sceneGraphInitialized;
+    /** JFXPanels that existed when {@link #initializeSceneGraphClasses} ran (-1: not yet): must be >= 1 (toolkit up). */
+    private static volatile int jfxPanelsAtSceneGraphInit = -1;
 
     /**
      * Initialises {@link #SCENE_GRAPH_CLASSES} on the calling thread (the EDT). {@link ReactivePanel} calls it right
@@ -121,6 +123,7 @@ public final class ReactiveRuntime
     static void initializeSceneGraphClasses()
     {
         if (sceneGraphInitialized) return;
+        jfxPanelsAtSceneGraphInit = jfxPanelCount.get();
         final long t0 = System.nanoTime();
         final ClassLoader loader = Platform.class.getClassLoader();
         for (String name : SCENE_GRAPH_CLASSES)
@@ -137,6 +140,18 @@ public final class ReactiveRuntime
         sceneGraphInitialized = true;
         log.info("[takx-reactive] scene graph classes initialised on {} in {} us (#41)",
                 Thread.currentThread().getName(), (System.nanoTime() - t0) / 1000);
+    }
+
+    /** True once {@link #initializeSceneGraphClasses} has run. Any thread. */
+    static boolean sceneGraphInitialized()
+    {
+        return sceneGraphInitialized;
+    }
+
+    /** Tests: JFXPanels created before the scene graph classes were initialised (-1 if they haven't been). */
+    static int jfxPanelsAtSceneGraphInit()
+    {
+        return jfxPanelsAtSceneGraphInit;
     }
 
     /** Called by ReactivePanel after creating its JFXPanel. The first one starts the FX toolkit. */

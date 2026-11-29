@@ -31,6 +31,11 @@ class SceneGraphInitTest
      */
     public static void main(String[] args) throws Exception
     {
+        if (args.length > 0 && args[0].equals("first-panel"))
+        {
+            firstPanel();
+            return;
+        }
         final ClassLoader l = javafx.application.Platform.class.getClassLoader();
         final StringBuilder b = new StringBuilder();
         final java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
@@ -63,6 +68,50 @@ class SceneGraphInitTest
         System.out.print(b);
         System.out.flush();
         Runtime.getRuntime().halt(0);
+    }
+
+    /**
+     * Child JVM, other mode: the first ReactivePanel of the JVM starts the toolkit itself, as in TAKX. Prints how many
+     * JFXPanels existed when the classes were initialised (0 would mean the EDT created the toolkit and waited for
+     * the render thread) and whether the panel queued its WebView only after that.
+     */
+    private static void firstPanel() throws Exception
+    {
+        final StringBuilder b = new StringBuilder();
+        javax.swing.SwingUtilities.invokeAndWait(() -> {
+            final ReactivePanel p = ReactivePanel.builder("scene-graph-first", SceneGraphInitTest.class)
+                    .webRoot("testweb").bridge(new TestBridge()).build();
+            b.append("jfxPanelsAtInit=").append(ReactiveRuntime.jfxPanelsAtSceneGraphInit())
+                    .append(" webViewQueuedAfterInit=").append(p.webViewQueuedAfterSceneGraphInit()).append('\n');
+        });
+        System.out.print(b);
+        System.out.flush();
+        Runtime.getRuntime().halt(0);
+    }
+
+    private static String child(String... args) throws IOException, InterruptedException
+    {
+        final Path java = Path.of(System.getProperty("java.home"), "bin", "java");
+        final List<String> cmd = new java.util.ArrayList<>(List.of(java.toString(), "-cp",
+                System.getProperty("java.class.path"), "-Dprojectdata.dir=" + System.getProperty("projectdata.dir"),
+                SceneGraphInitTest.class.getName()));
+        cmd.addAll(List.of(args));
+        final Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+        assertTrue(p.waitFor(60, TimeUnit.SECONDS), "child JVM did not finish");
+        final String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(0, p.exitValue(), out);
+        return out;
+    }
+
+    /**
+     * The order inside the constructor: pre-init after the first JFXPanel (so the EDT doesn't create the toolkit)
+     * and before the WebView is queued to the FX thread (so the FX thread can't start Node first).
+     */
+    @Test
+    void preInitRunsAfterTheToolkitAndBeforeTheWebViewIsQueued() throws Exception
+    {
+        final String out = child("first-panel");
+        assertTrue(out.contains("jfxPanelsAtInit=1 webViewQueuedAfterInit=true\n"), out);
     }
 
     /** The scene graph classes not yet initialised in this JVM, as reported by the VM. */
@@ -109,13 +158,7 @@ class SceneGraphInitTest
     void sceneGraphClassesAreInitialisedBeforeThePanelCanBeDocked() throws IOException, InterruptedException
     {
         assumeTrue(canAsk(), "this JDK's sun.misc.Unsafe has no shouldBeInitialized");
-        final Path java = Path.of(System.getProperty("java.home"), "bin", "java");
-        final ProcessBuilder pb = new ProcessBuilder(List.of(java.toString(), "-cp", System.getProperty("java.class.path"),
-                "-Dprojectdata.dir=" + System.getProperty("projectdata.dir"), SceneGraphInitTest.class.getName()));
-        final Process p = pb.redirectErrorStream(true).start();
-        assertTrue(p.waitFor(60, TimeUnit.SECONDS), "child JVM did not finish");
-        final String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertEquals(0, p.exitValue(), out);
+        final String out = child();
         // The check means something only if starting the toolkit left both classes uninitialised.
         assertTrue(out.contains("toolkit up: javafx.scene.Node com.sun.javafx.scene.NodeHelper\n"), out);
         assertTrue(out.contains("panel built:\n"), "still uninitialised when the panel could be docked: " + out);

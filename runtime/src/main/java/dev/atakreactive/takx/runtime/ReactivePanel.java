@@ -69,6 +69,8 @@ public final class ReactivePanel extends JPanel
     private final Path webViewDir;
     private final RuntimeCompatibility.Result compatibility;
     private final long createdAt = System.nanoTime();
+    /** Tests (#41): whether Node/NodeHelper were initialised when the WebView was queued to the FX thread. */
+    private final boolean webViewQueuedAfterSceneGraphInit;
     private volatile WebView view; // created on the FX thread
     private volatile boolean disposedForFx; // read on the FX thread
     private final PanelLifecycle lifecycle; // EDT only
@@ -155,6 +157,8 @@ public final class ReactivePanel extends JPanel
         addHierarchyListener(showingListener);
         ReactiveRuntime.panelOpened();
 
+        // Only after initializeSceneGraphClasses above: the WebView initialises Node on the FX thread (#41).
+        webViewQueuedAfterSceneGraphInit = ReactiveRuntime.sceneGraphInitialized();
         Platform.runLater(this::createWebView);
     }
 
@@ -252,6 +256,12 @@ public final class ReactivePanel extends JPanel
     public RuntimeCompatibility.Result compatibility()
     {
         return compatibility;
+    }
+
+    /** Tests (#41): true if Node/NodeHelper were initialised before this panel queued its WebView. */
+    boolean webViewQueuedAfterSceneGraphInit()
+    {
+        return webViewQueuedAfterSceneGraphInit;
     }
 
     /** Tests: the WebView, or null before it is created and after {@link #destroy()}. */
