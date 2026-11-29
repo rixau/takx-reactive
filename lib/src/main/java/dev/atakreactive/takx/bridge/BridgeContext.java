@@ -25,11 +25,14 @@ final class BridgeContext
     final BridgeCalls calls;
     final EventSink events = new EventSink();
     final Batcher.Scheduler scheduler;
+    /** Creates accepted and not yet applied (#46 markers, #48 shapes share one set). JavaFX thread. */
+    final PendingCreates pendingCreates;
 
     private final List<EventStream<?>> streams = new CopyOnWriteArrayList<>();
     private final List<Runnable> pageLoadingHooks = new CopyOnWriteArrayList<>();
     private final List<Runnable> destroyedHooks = new CopyOnWriteArrayList<>();
     private volatile String owner;
+    private volatile PanelAccess panel;
     private volatile boolean destroyed;
 
     BridgeContext(TakxServices services, BridgeCalls calls, Batcher.Scheduler scheduler)
@@ -37,6 +40,7 @@ final class BridgeContext
         this.services = Objects.requireNonNull(services, "services");
         this.calls = Objects.requireNonNull(calls, "calls");
         this.scheduler = Objects.requireNonNull(scheduler, "scheduler");
+        this.pendingCreates = new PendingCreates(() -> System.nanoTime() / 1_000_000, events::postToFx);
     }
 
     /**
@@ -55,6 +59,30 @@ final class BridgeContext
     }
 
     // --- for domains
+    /**
+     * What a domain may do with the panel itself (#52's {@code closeDropdown}): a narrow view, not the
+     * {@code ReactivePanel}. EDT only, like the panel.
+     */
+    interface PanelAccess
+    {
+        boolean isDestroyed();
+
+        boolean isPaused();
+
+        /** The Swing component TAKX docks (for {@code IUISpaceManager}). */
+        java.awt.Component component();
+    }
+
+    /** The panel, or null before it exists. EDT only (Swing). */
+    PanelAccess panel()
+    {
+        if (!javax.swing.SwingUtilities.isEventDispatchThread())
+        {
+            throw new IllegalStateException("the panel is used on the EDT only");
+        }
+        return panel;
+    }
+
 
     /** A stream kept running by {@code start…Stream}/{@code stop…Stream} counts. Create in the domain's constructor. */
     <T> EventStream<T> refcountedStream(String event, BatchTiming timing, EventStream.Serializer<T> serializer,
@@ -99,14 +127,22 @@ final class BridgeContext
     /** EDT, once: the panel exists. */
     void attach(ReactivePanel panel)
     {
-        attach(panel.owner(), new PanelTarget(panel));
+        final PanelTarget t = new PanelTarget(panel);
+        attach(panel.owner(), t, t);
         panel.addLifecycleListener(new PanelEvents(this));
     }
 
     /** {@link #attach(ReactivePanel)} without a real panel (tests). */
     void attach(String owner, EventSink.Target target)
     {
+        attach(owner, target, null);
+    }
+
+    /** {@link #attach(ReactivePanel)} without a real panel (tests), with a fake panel view. */
+    void attach(String owner, EventSink.Target target, PanelAccess panel)
+    {
         this.owner = Objects.requireNonNull(owner, "owner");
+        this.panel = panel;
         events.attach(target);
     }
 
@@ -148,7 +184,7 @@ final class BridgeContext
     }
 
     /** The real event target: the panel's gated emit. A named class (Jandex). */
-    static final class PanelTarget implements EventSink.Target
+    static final class PanelTarget implements EventSink.Target, PanelAccess
     {
         private final ReactivePanel panel;
 
@@ -168,6 +204,24 @@ final class BridgeContext
         public boolean isPaused()
         {
             return panel.isPaused();
+        }
+
+        @Override
+        public void postToFx(Runnable task)
+        {
+            panel.runOnFxLater(task);
+        }
+
+        @Override
+        public boolean isDestroyed()
+        {
+            return panel.isDestroyed();
+        }
+
+        @Override
+        public java.awt.Component component()
+        {
+            return panel;
         }
     }
 

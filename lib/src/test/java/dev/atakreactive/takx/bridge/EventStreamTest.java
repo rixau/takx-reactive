@@ -181,6 +181,55 @@ class EventStreamTest
         assertEquals(List.of(), page.deliver());
     }
 
+    // Review round 1 on PR #58: the three gaps where an old generation's events could leak. Each hook runs exactly
+    // where the race lands; before the fix each of these delivered the old event.
+
+    @Test
+    void aPageLoadAndANewStartBetweenTheSwapAndTheFlushDropTheOldPagesBatch()
+    {
+        attach();
+        stream.start();
+        stream.add("old page event");
+        stream.batcher().afterSwapForTest = () -> {
+            ctx.pageLoading();
+            stream.start(); // the new page's takxready
+        };
+        clock.advance(100);
+        assertEquals(List.of(), page.deliver());
+        assertEquals(1, stream.count());
+    }
+
+    @Test
+    void aStopAndAStartBetweenTheSwapAndTheFlushDropTheBatchFromBeforeTheStop()
+    {
+        attach();
+        stream.start();
+        stream.add("before the stop");
+        stream.batcher().afterSwapForTest = () -> {
+            stream.stop();
+            stream.start();
+        };
+        clock.advance(100);
+        assertEquals(List.of(), page.deliver());
+    }
+
+    @Test
+    void anAddRacingAPageLoadAndRestartIsNotAppendedToTheNewPagesBatch()
+    {
+        attach();
+        stream.start();
+        stream.beforeAppendForTest = () -> {
+            stream.beforeAppendForTest = null;
+            ctx.pageLoading();
+            stream.start();
+        };
+        stream.add("checked while the old page was active");
+        assertEquals(0, stream.pending());
+        stream.add("new page event");
+        clock.advance(100);
+        assertEquals(List.of("cotReceived [\"new page event\"]"), page.deliver());
+    }
+
     @Test
     void whilePausedBatchesAreDroppedUnserializedAndPauseOrResumeDropsPending()
     {

@@ -188,6 +188,28 @@ class ReactivePanelFxTest
         assertEquals(List.of("JavaFX Application Thread"), gateThreads);
     }
 
+    /** runOnFxLater (#44) runs on the JavaFX thread, after returning, and survives a throwing task. */
+    @Test
+    @Order(4)
+    void runOnFxLaterRunsOnTheFxThreadWithoutWaiting() throws Exception
+    {
+        final List<String> ran = new CopyOnWriteArrayList<>();
+        final CountDownLatch done = new CountDownLatch(1);
+        onEdt(() -> {
+            panel.runOnFxLater(() -> {
+                throw new IllegalStateException("logged, not fatal");
+            });
+            panel.runOnFxLater(() -> {
+                ran.add(Thread.currentThread().getName());
+                done.countDown();
+            });
+            ran.add("returned");
+            return null;
+        }, EDT_BUDGET_MS);
+        assertTrue(done.await(10, TimeUnit.SECONDS));
+        assertEquals(List.of("returned", "JavaFX Application Thread"), ran);
+    }
+
     /**
      * Event data goes in as a string and the page parses it: a payload that isn't JSON can't run as script, and
      * quotes, U+2028 and {@code </script>} in the name or the data arrive intact.
@@ -337,6 +359,7 @@ class ReactivePanelFxTest
                 second.emit("x", "{}");
                 panel.emit("y", "{}");
                 panel.emit("gated", "{}", () -> true); // the bridge's streams (#44) emit this way, from the EDT
+                panel.runOnFxLater(() -> { }); // and release create uids this way (#44)
                 return null;
             }, EDT_BUDGET_MS);
             onEdt(() -> {

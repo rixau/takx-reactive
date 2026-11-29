@@ -14,17 +14,24 @@ class BatcherTest
     private final FakeScheduler clock = new FakeScheduler();
     private final List<List<Integer>> flushes = new ArrayList<>();
     private final List<Long> flushTimes = new ArrayList<>();
-    private final Batcher<Integer> batcher = new Batcher<>(BatchTiming.MAP_ITEMS, clock, b -> {
+    private final List<Long> flushGenerations = new ArrayList<>();
+    private final Batcher<Integer> batcher = new Batcher<>(BatchTiming.MAP_ITEMS, clock, (b, g) -> {
         flushes.add(b);
         flushTimes.add(clock.now());
+        flushGenerations.add(g);
     });
+
+    private void add(int i)
+    {
+        batcher.add(i, batcher.generation());
+    }
 
     @Test
     void aQuietBatchFlushesAfterTheDebounce()
     {
-        batcher.add(1);
+        add(1);
         clock.advance(50);
-        batcher.add(2);
+        add(2);
         clock.advance(99);
         assertEquals(List.of(), flushes);
         clock.advance(1);
@@ -40,7 +47,7 @@ class BatcherTest
         int n = 0;
         for (long t = 0; t < 2_000; t += 20)
         {
-            batcher.add(n++);
+            add(n++);
             clock.advance(20);
         }
         clock.advance(1_000);
@@ -62,11 +69,11 @@ class BatcherTest
     {
         final List<List<Integer>> got = new ArrayList<>();
         final Batcher<Integer>[] self = new Batcher[1];
-        self[0] = new Batcher<>(BatchTiming.COT, clock, b -> {
+        self[0] = new Batcher<>(BatchTiming.COT, clock, (b, g) -> {
             got.add(b);
-            if (got.size() == 1) self[0].add(99); // arrives while the first batch is being serialized
+            if (got.size() == 1) self[0].add(99, self[0].generation()); // arrives while the first batch is serialized
         });
-        self[0].add(1);
+        self[0].add(1, self[0].generation());
         clock.advance(100);
         assertEquals(List.of(List.of(1)), got);
         assertEquals(1, self[0].pending());
@@ -75,18 +82,22 @@ class BatcherTest
     }
 
     @Test
-    void clearDropsThePendingBatchAndItsTimers()
+    void resetDropsThePendingBatchItsTimersAndOldGenerationAppends()
     {
-        batcher.add(1);
-        batcher.add(2);
-        batcher.clear();
+        final long g0 = batcher.generation();
+        add(1);
+        add(2);
+        final long g1 = batcher.reset();
+        assertTrue(g1 != g0);
+        assertEquals(false, batcher.add(9, g0), "an append checked before the reset is refused");
         assertEquals(0, batcher.pending());
         assertEquals(0, clock.scheduled());
         clock.advance(1_000);
         assertEquals(List.of(), flushes);
-        batcher.add(3);
+        add(3);
         clock.advance(100);
         assertEquals(List.of(List.of(3)), flushes);
+        assertEquals(List.of(g1), flushGenerations, "the flush carries the batch's generation");
     }
 
     @Test

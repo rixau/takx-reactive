@@ -1,12 +1,15 @@
 package dev.atakreactive.takx.example;
 
+import dev.atakreactive.takx.example.truth.TakxTruth;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -16,81 +19,149 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@link TakxTruth} is the Test page's ground truth, read from TAKX itself, so it must never see the bridge under
- * test (PR #40 round 3, roadmap #1 Phase 3): its code may not name {@code TakxBridge} or any other class of the
- * bridge (lib/), the example's bridges, {@code ExamplePlugin.currentBridge}/{@code currentPanel},
- * {@code ReactivePanel}, or import the bridge or runtime packages. Comments don't count (its class comment explains
- * the rule by naming them).
+ * {@link TakxTruth} is the Test page's ground truth, read from TAKX itself, so it must never see the bridge under test
+ * or what the page reported (PR #40 round 3, roadmap #1 Phase 3; #44 review round 1). Two layers:
+ * <ul>
+ * <li><b>Structural:</b> it is alone in its own package, and the example's state that holds the bridge, the panel and
+ * the page's results ({@code ExamplePlugin.current*}) is not public, so the compiler refuses any reference to it.</li>
+ * <li><b>Allowlist</b> over its code (comments and literals removed): imports only from {@code gov.tak*} and
+ * {@code java.*} (not {@code java.lang.reflect}/{@code invoke}); every type it names is imported that way, a
+ * {@code java.lang} type, or its own; no reflection or class loading ({@code Class}, {@code forName},
+ * {@code getDeclared*}, {@code .class}, {@code getClass}, ...); no fully qualified names.</li>
+ * </ul>
  */
 class TakxTruthSourceGuardTest
 {
+    private static final String TRUTH = "example/src/main/java/dev/atakreactive/takx/example/truth/TakxTruth.java";
+    /** java.lang types that reach other code by name or loader. */
+    private static final Set<String> FORBIDDEN_JAVA_LANG = Set.of("Class", "ClassLoader", "Module", "ModuleLayer",
+            "Runtime", "ProcessBuilder", "StackWalker", "Thread", "ThreadLocal", "InheritableThreadLocal", "System");
+    private static final Pattern REFLECTION = Pattern.compile("\\b(forName|getDeclared\\w*|getField|getFields|getMethod"
+            + "|getMethods|getConstructor\\w*|getClassLoader|setAccessible|MethodHandles|getClass|invoke|newInstance"
+            + "|ServiceLoader|lookup)\\b|\\.\\s*class\\b|\\bdev\\s*\\.\\s*atakreactive\\b");
+
     static Path repoRoot()
     {
         final String p = System.getProperty("takxReactive.repoRoot");
         return p != null ? Path.of(p) : Path.of("").toAbsolutePath().getParent();
     }
 
-    /** Java source with comments and string/char literals blanked out, so only code is checked. */
+    /** Java source with comments removed and string/char literals emptied, so only code is checked. */
     static String codeOnly(String src)
     {
         final Matcher m = Pattern.compile("//[^\\n]*|/\\*.*?\\*/|\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'", Pattern.DOTALL)
                 .matcher(src);
         final StringBuilder b = new StringBuilder();
-        while (m.find()) m.appendReplacement(b, m.group().startsWith("\"") ? "\"\"" : " ");
+        while (m.find()) m.appendReplacement(b, m.group().startsWith("\"") ? "\"\"" : m.group().startsWith("'") ? "' '" : " ");
         m.appendTail(b);
         return b.toString();
     }
 
-    /** Every class name of the bridge (lib/src/main/java), plus the example's bridge classes and the panel. */
-    static List<String> forbiddenNames() throws IOException
+    static boolean isJavaLang(String name)
     {
-        final List<String> names = new ArrayList<>();
-        try (Stream<Path> src = Files.walk(repoRoot().resolve("lib/src/main/java")))
+        try
         {
-            src.filter(p -> p.toString().endsWith(".java"))
-                    .forEach(p -> names.add(p.getFileName().toString().replace(".java", "")));
+            Class.forName("java.lang." + name, false, TakxTruthSourceGuardTest.class.getClassLoader());
+            return true;
+        } catch (ClassNotFoundException e)
+        {
+            return false;
         }
-        names.addAll(List.of("ExampleBridge", "StubFeatureBridge", "ExampleChecksBridge", "ExampleCustomBridge",
-                "currentBridge", "currentPanel", "ReactivePanel", "PanelBridge", "BridgeChecks"));
-        return names;
     }
 
-    /** What in {@code source} breaks the rule; empty if nothing. */
-    static List<String> violations(String source) throws IOException
+    /** What in {@code source} breaks the allowlist; empty if nothing. */
+    static List<String> violations(String source)
     {
         final String code = codeOnly(source);
         final List<String> out = new ArrayList<>();
-        for (String name : forbiddenNames())
+        final Set<String> imported = new LinkedHashSet<>();
+        final Matcher imp = Pattern.compile("^\\s*import\\s+(static\\s+)?([\\w.]+)(\\.\\*)?\\s*;", Pattern.MULTILINE).matcher(code);
+        while (imp.find())
         {
-            if (Pattern.compile("\\b" + Pattern.quote(name) + "\\b").matcher(code).find()) out.add(name);
+            final String name = imp.group(2);
+            final boolean allowed = (name.startsWith("gov.tak.") || name.startsWith("gov.takx.") || name.startsWith("java."))
+                    && !name.startsWith("java.lang.reflect") && !name.startsWith("java.lang.invoke");
+            if (!allowed || imp.group(1) != null || imp.group(3) != null) out.add("import " + name + (imp.group(3) != null ? ".*" : ""));
+            else imported.add(name.substring(name.lastIndexOf('.') + 1));
         }
-        for (String pkg : List.of("dev.atakreactive.takx.bridge", "dev.atakreactive.takx.runtime"))
+        final String body = code.replaceAll("(?m)^\\s*(package|import)\\s+[^;]+;", "");
+        final Set<String> own = new LinkedHashSet<>();
+        final Matcher decl = Pattern.compile("\\b(?:class|interface|enum|record)\\s+(\\w+)").matcher(body);
+        while (decl.find()) own.add(decl.group(1));
+        final Matcher constant = Pattern.compile("\\b([A-Z][A-Z0-9_]*)\\s*=").matcher(body);
+        while (constant.find()) own.add(constant.group(1));
+        final Matcher typeParam = Pattern.compile("<\\s*([A-Z]\\w*)\\s*(?:extends\\b[^>]*)?>\\s*\\w").matcher(body);
+        while (typeParam.find()) own.add(typeParam.group(1));
+
+        final Matcher ref = Pattern.compile("(?<![\\w.$])([A-Z]\\w*)").matcher(body);
+        while (ref.find())
         {
-            if (code.contains(pkg)) out.add(pkg);
+            final String n = ref.group(1);
+            if (own.contains(n) || imported.contains(n)) continue;
+            if (isJavaLang(n) && !FORBIDDEN_JAVA_LANG.contains(n)) continue;
+            out.add(n);
         }
-        return out;
+        final Matcher qualified = Pattern.compile("\\b[a-z]\\w*\\s*\\.\\s*[a-z]\\w*\\s*\\.\\s*[A-Za-z]\\w*").matcher(body);
+        while (qualified.find())
+        {
+            // A package-qualified name (a.b.C) bypasses the imports; a call chain (x.y.z) is fine only if not a package.
+            if (qualified.group().matches("(java|javax|dev|gov|com|org|sun|jdk)\\s*\\..*")) out.add(qualified.group());
+        }
+        final Matcher r = REFLECTION.matcher(body);
+        while (r.find()) out.add(r.group().trim());
+        return List.copyOf(new LinkedHashSet<>(out));
     }
 
     @Test
-    void takxTruthNeverReferencesTheBridge() throws IOException
+    void takxTruthUsesOnlyTakxAndJdkTypesAndNoReflection() throws IOException
     {
-        final Path truth = repoRoot().resolve("example/src/main/java/dev/atakreactive/takx/example/TakxTruth.java");
-        assertEquals(List.of(), violations(Files.readString(truth)));
+        assertEquals(List.of(), violations(Files.readString(repoRoot().resolve(TRUTH))));
     }
 
     @Test
-    void theGuardCatchesWhatItShould() throws IOException
+    void takxTruthIsAloneInItsPackageAndTheExamplesStateIsNotPublic() throws IOException
     {
-        assertTrue(forbiddenNames().contains("TakxBridge"));
-        assertTrue(forbiddenNames().contains("EdtCall"), "every lib/ class counts");
-        assertEquals(List.of("currentBridge"), violations("class T { Object b = ExamplePlugin.currentBridge; }"));
-        assertEquals(List.of("currentPanel"), violations("class T { Object p = ExamplePlugin.currentPanel; }"));
-        assertEquals(List.of("TakxBridge", "dev.atakreactive.takx.bridge"),
-                violations("import dev.atakreactive.takx.bridge.TakxBridge; class T { TakxBridge b; }"));
-        assertEquals(List.of("ReactivePanel"), violations("class T { void f(ReactivePanel p) { } }"));
-        assertTrue(violations("class T { String s = ExampleBridge.class.getName(); }").contains("ExampleBridge"));
-        // Comments and strings are not code.
-        assertEquals(List.of(), violations("/** never use ExamplePlugin.currentBridge */ class T { // TakxBridge\n String s = \"TakxBridge\"; }"));
-        assertFalse(violations("class T { IProgramEnvironment env; }").contains("IProgramEnvironment"));
+        try (Stream<Path> files = Files.list(repoRoot().resolve(TRUTH).getParent()))
+        {
+            assertEquals(List.of("TakxTruth.java"), files.map(p -> p.getFileName().toString()).sorted().toList());
+        }
+        assertEquals("dev.atakreactive.takx.example.truth", TakxTruth.class.getPackageName());
+        // Read from the source: loading ExamplePlugin needs TAKX on the class path.
+        final String plugin = codeOnly(Files.readString(repoRoot().resolve(
+                "example/src/main/java/dev/atakreactive/takx/example/ExamplePlugin.java")));
+        final Matcher m = Pattern.compile("(?m)^\\s*((?:\\w+\\s+)*)[\\w<>]+\\s+(current\\w*)\\s*[;=]").matcher(plugin);
+        int n = 0;
+        while (m.find())
+        {
+            n++;
+            assertFalse(m.group(1).contains("public") || m.group(1).contains("protected"),
+                    "ExamplePlugin." + m.group(2) + " must stay package-private");
+        }
+        assertEquals(3, n, "ExamplePlugin's current* fields");
+    }
+
+    @Test
+    void theGuardCatchesWhatItShould()
+    {
+        // Review round 1 on PR #58: these passed the first, name-based version.
+        assertFalse(violations("class T { Object r = ExamplePlugin.currentChecks.results; }").isEmpty());
+        assertFalse(violations("class T { Object b() throws Exception { return ExamplePlugin.class.getDeclaredField(\"current\" + \"Bridge\").get(null); } }").isEmpty());
+        assertFalse(violations("class T { Object c() throws Exception { return Class.forName(\"dev.atakreactive.takx.bridge.TakxBridge\"); } }").isEmpty());
+        // And the obvious ones.
+        assertFalse(violations("import dev.atakreactive.takx.bridge.TakxBridge; class T { TakxBridge b; }").isEmpty());
+        assertFalse(violations("class T { dev.atakreactive.takx.runtime.ReactivePanel p; }").isEmpty());
+        assertFalse(violations("class T { Object p = ExamplePlugin.currentPanel; }").isEmpty());
+        assertFalse(violations("import java.lang.reflect.Field; class T { }").isEmpty());
+        assertFalse(violations("class T { Object o = this.getClass(); }").isEmpty());
+        assertFalse(violations("class T { Object o = String.class; }").isEmpty());
+        assertFalse(violations("class T { Object o = Thread.currentThread().getContextClassLoader(); }").isEmpty());
+        assertFalse(violations("import dev.atakreactive.takx.example.*; class T { }").isEmpty());
+        // What TakxTruth may do: TAKX and JDK types, its own members; comments and strings are not code.
+        assertTrue(violations("import gov.takx.api.configuration.IProgramEnvironment;\nimport java.util.Map;\n"
+                + "/** never ExamplePlugin.currentBridge */ final class T { private static final String KEY = \"TakxBridge\";\n"
+                + " private final IProgramEnvironment env; T(IProgramEnvironment env) { this.env = env; }\n"
+                + " Map<String, String> read() { return Map.of(KEY, String.valueOf(Math.abs(-1))); } }").isEmpty(),
+                () -> String.valueOf(violations("import gov.takx.api.configuration.IProgramEnvironment;\nimport java.util.Map;\n"
+                        + "final class T { private final IProgramEnvironment env; }")));
     }
 }

@@ -117,7 +117,38 @@ These live in `BatchTiming`; a feature ticket that measures otherwise changes it
   the whole example jar.
 - **Fix:** `BatchTiming` is now a class of constants.
 - **Guard:** `JandexIndexTest` runs that Jandex version (a test dependency, `org.jboss:jandex:2.4.3.Final`) over
-  every compiled bridge class, so this and the spike's anonymous-class-in-lambda crash fail in CI, not in TAKX.
+  every compiled bridge class, so this enum case fails in CI, not in TAKX.
+- **Not covered by that test:** the spike's anonymous-class-in-lambda crash. Review round 1 found that Jandex alone
+  indexes and writes those shapes cleanly, so that crash happens elsewhere in TAKX's scan. The only guard for it is
+  `LayoutTest.namedClassesOnlyNoAnonymousClasses`, a source check: the bridge declares no anonymous classes at all.
+
+### 8. Review round 1 on PR #58
+- **Generations are bound to batches.**
+  - Start, stop, reset and pause bump the generation inside `Batcher`'s lock, together with dropping the batch.
+  - `add` appends only if the generation it checked is still current.
+  - The swap hands the flush the generation it read under the lock, and the flush and the JavaFX-side gate drop on
+    a mismatch.
+  - Tests reproduce the three gaps (a reload and start, or a stop and start, between swap and flush; an add racing a
+    reload) and fail on the previous code.
+- **Pending creates.**
+  - `PendingCreates` is the "accepted, not yet applied" set, one per bridge and shared by #46 and #48. It lives on
+    the JavaFX thread; entries older than 30 s count as released.
+  - `BridgeCalls.create` holds the uid, queues the create, and releases the uid from the EDT task, applied or refused,
+    through `ReactivePanel.runOnFxLater`. That is a new runtime method that never waits, and the only JavaFX route
+    besides `emit`; `lib/` still has no JavaFX.
+  - The `guardedWrite(..., pending, uid, ...)` overload answers `'true'` for a pending uid and queues the
+    re-checking change behind the create.
+- **Panel access for #52:** `BridgeContext.panel()` gives an EDT-only `PanelAccess` view (`isDestroyed`, `isPaused`,
+  `component`).
+- **`TakxTruth`.**
+  - It moved to its own package (`example.truth`), so the compiler keeps it from the example's package-private
+    `ExamplePlugin.current*`.
+  - The guard is now an allowlist: TAKX and JDK types only, no reflection or class loading, and no qualified names.
+- **Fixture execution is recorded.**
+  - Domain fixture tests are named `<Domain>FixturesTest` and run cases through `Fixtures.run`/`runCase`, which
+    record each completed case (or `notApplicable` with a reason).
+  - `ContractTest` launches every `*FixturesTest` and requires every case of every implemented method to be
+    recorded.
 
 **Context:** #44, the first implementation ticket of Phase 3 (roadmap #1 "Events", "Tests"). Inputs:
 - the spec (#43, PR #53), and #54/PR #56's BHV-TX-11 changes, relayed by the orchestrator;
@@ -164,8 +195,8 @@ These live in `BatchTiming`; a feature ticket that measures otherwise changes it
 - **Shared files.** `BridgeContext`, `BridgeCalls`, `EventSink`, `EventStream`, `Batcher`, `Ownership`, `JsonArgs`,
   `TakxServices` and runtime `Json` are shared. A change to one needs a reason in the PR. `BatchTiming`'s rows belong
   to #45, #46 and #49.
-- **Fixtures.** Each domain test runs its fixtures through `Fixtures` (lib test). `ContractTest` fails until it
-  does.
+- **Fixtures.** Each domain's `<Domain>FixturesTest` runs its fixtures through `Fixtures.run` (lib test).
+  `ContractTest` fails until every case is recorded.
 - **Shared serializers.** A serializer used by more than one domain (#46's `MapItemSerializer`, which #48 reuses)
   lives in its own file owned by #46.
 - **#51** reuses runtime `Json` for the strict whole-value parse, and adds the `__takx` refusal to `ReactivePanel.emit`

@@ -16,6 +16,8 @@ import java.util.function.Predicate;
  * plugin's). The target is resolved and checked with a read hop for the answer, and the queued task resolves and
  * checks it <b>again</b> and acts in that same EDT task, so another plugin's write or a delete-and-recreate between
  * the call and the task can't be acted on (BHV-TX-11).</li>
+ * <li>{@link #create}: a create. The uid is answered at once and held in {@link PendingCreates} until the queued
+ * create has run (applied or refused); its EDT task creates and stamps in one go ({@link Ownership}).</li>
  * <li>{@link #run}: a {@code void} method; invalid input is a logged no-op.</li>
  * </ul>
  * All queued work goes through {@link SwingUtilities#invokeLater}, the queue {@link EdtCall#read} also uses, so a
@@ -182,6 +184,128 @@ final class BridgeCalls
         if (!ok) return "false";
         queue(method, new GuardedTask<>(method, resolve, allowed, act));
         return "true";
+    }
+
+    /**
+     * {@link #guardedWrite} on a uid the page may have just created: if {@code uid} is in {@code pending} (accepted,
+     * create not yet run), the answer is {@code 'true'} without a read hop, and the change is queued behind the
+     * create, where it resolves and re-checks like any guarded write (BHV-TX-04, BHV-MI-03). Otherwise the normal
+     * guarded write. JavaFX thread.
+     */
+    <T> String guardedWrite(String method, PendingCreates pending, String uid, VoidBody validate, EdtRead<T> resolve,
+            Predicate<T> allowed, Act<T> act)
+    {
+        if (uid != null && pending.contains(uid))
+        {
+            try
+            {
+                if (validate != null) validate.run();
+            } catch (InvalidInput e)
+            {
+                TakxBridge.log.debug("[takx-reactive] {}: invalid input ({}); returning false", method, e.getMessage());
+                return "false";
+            } catch (Exception | Error e)
+            {
+                if (e instanceof VirtualMachineError vme) throw vme;
+                TakxBridge.log.warn("[takx-reactive] {} failed; returning false", method, e);
+                return "false";
+            }
+            queue(method, new GuardedTask<>(method, resolve, allowed, act));
+            return "true";
+        }
+        return guardedWrite(method, validate, resolve, allowed, act);
+    }
+
+    /** A create's decision on the JavaFX thread: the uid to answer and the EDT work that creates it. */
+    static final class Create
+    {
+        final String uid;
+        final EdtCreate task;
+
+        Create(String uid, EdtCreate task)
+        {
+            this.uid = Objects.requireNonNull(uid, "uid");
+            this.task = Objects.requireNonNull(task, "task");
+        }
+    }
+
+    /** A create's body: validate (throw {@link InvalidInput} to refuse) and pick the uid. JavaFX thread. */
+    @FunctionalInterface
+    interface CreateBody
+    {
+        Create decide() throws Exception;
+    }
+
+    /**
+     * The EDT side of a create: make the object and stamp it ({@link Ownership.StampingInitializer}) in this task.
+     * True if it created a new object; false if it refused (the uid was taken: a create never adopts).
+     */
+    @FunctionalInterface
+    interface EdtCreate
+    {
+        boolean create() throws Exception;
+    }
+
+    /**
+     * A create (BHV-TX-04, BHV-TX-11): {@code body} validates and picks the uid on the JavaFX thread; an invalid
+     * input, or a uid whose create is already in flight, answers {@code 'null'}. Otherwise the uid is held in
+     * {@code pending}, the create is queued, and the uid is returned ("accepted"). The queued task runs the create and
+     * then, applied, refused or failed, releases the uid back on the JavaFX thread, never waiting.
+     */
+    String create(String method, PendingCreates pending, CreateBody body)
+    {
+        final Create c;
+        try
+        {
+            c = body.decide();
+        } catch (InvalidInput e)
+        {
+            TakxBridge.log.debug("[takx-reactive] {}: invalid input ({}); returning null", method, e.getMessage());
+            return "null";
+        } catch (Exception | Error e)
+        {
+            if (e instanceof VirtualMachineError vme) throw vme;
+            TakxBridge.log.warn("[takx-reactive] {} failed; returning null", method, e);
+            return "null";
+        }
+        if (c == null) return "null";
+        if (!pending.accept(c.uid))
+        {
+            TakxBridge.log.info("[takx-reactive] {}: a create of {} is already in flight; returning null", method, c.uid);
+            return "null";
+        }
+        queue(method, new CreateTask(method, c, pending));
+        return c.uid;
+    }
+
+    /** {@link #create}'s queued task. A named class (Jandex). */
+    static final class CreateTask implements EdtTask
+    {
+        private final String method;
+        private final Create create;
+        private final PendingCreates pending;
+
+        CreateTask(String method, Create create, PendingCreates pending)
+        {
+            this.method = method;
+            this.create = create;
+            this.pending = pending;
+        }
+
+        @Override
+        public void run() throws Exception
+        {
+            try
+            {
+                if (!create.task.create())
+                {
+                    TakxBridge.log.info("[takx-reactive] {}: {} was refused (uid taken); nothing created", method, create.uid);
+                }
+            } finally
+            {
+                pending.release(create.uid);
+            }
+        }
     }
 
     /** What a {@link #guardedWrite} does to its target, on the EDT. */

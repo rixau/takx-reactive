@@ -31,6 +31,9 @@ final class EventSink
 
         /** Whether the panel is paused (its events are being dropped). Any thread. */
         boolean isPaused();
+
+        /** Runs {@code task} on the JavaFX thread later; never waits ({@code ReactivePanel.runOnFxLater}). */
+        void postToFx(Runnable task);
     }
 
     private final Set<String> subscriptions = ConcurrentHashMap.newKeySet();
@@ -176,6 +179,17 @@ final class EventSink
         final long forPage = page;
         send(event, json.get(), () -> page == forPage && isSubscribed(event));
         return true;
+    }
+
+    /**
+     * Runs {@code task} on the JavaFX thread later, without waiting. Before the panel exists there is no JavaFX-side
+     * state to protect, so it runs at once. Any thread.
+     */
+    void postToFx(Runnable task)
+    {
+        final Target t = target;
+        if (t == null) task.run();
+        else t.postToFx(task);
     }
 
     private void send(String event, String json, BooleanSupplier deliverIf)

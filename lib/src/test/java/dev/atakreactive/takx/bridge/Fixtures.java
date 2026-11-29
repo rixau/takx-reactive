@@ -18,12 +18,57 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * <pre>{@code
  * for (Map<String, Object> c : Fixtures.cases("methods/getSelfLocation.json")) { ... Fixtures.assertWire(c.get("returns"), actual); }
  * }</pre>
- * ContractTest requires every implemented method's fixture to be referenced by some lib test by its path.
+ * A domain's fixture JUnit lives in a class named {@code <Domain>FixturesTest} and runs cases through {@link #run},
+ * which records each case that completed; a case that can't apply in a given build is recorded with
+ * {@link #notApplicable}. ContractTest launches every {@code *FixturesTest} and fails unless every case of every
+ * implemented method's fixture was recorded (review round 1 on PR #58: execution, not a filename match).
  */
 final class Fixtures
 {
     private Fixtures()
     {
+    }
+
+    /** One fixture case, run by a domain test. */
+    @FunctionalInterface
+    interface CaseRunner
+    {
+        void run(Map<String, Object> fixtureCase) throws Exception;
+    }
+
+    /** "fixture#case" for each case {@link #run} completed, in this JVM. */
+    static final java.util.Set<String> RAN = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** "fixture#case" for each case declared not applicable, with why. */
+    static final Map<String, String> NOT_APPLICABLE = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Runs {@code runner} on every case of {@code fixture} and records each that completes without throwing. */
+    static void run(String fixture, CaseRunner runner) throws Exception
+    {
+        for (Map<String, Object> c : cases(fixture))
+        {
+            runner.run(c);
+            RAN.add(fixture + "#" + c.get("name"));
+        }
+    }
+
+    /** Runs one case of {@code fixture} and records it if it completes. */
+    static void runCase(String fixture, Map<String, Object> fixtureCase, CaseRunner runner) throws Exception
+    {
+        runner.run(fixtureCase);
+        RAN.add(fixture + "#" + fixtureCase.get("name"));
+    }
+
+    /** Records that case {@code name} of {@code fixture} can't apply here (say why), instead of running it. */
+    static void notApplicable(String fixture, String name, String why)
+    {
+        NOT_APPLICABLE.put(fixture + "#" + name, why);
+    }
+
+    /** Whether the case ran or was declared not applicable. */
+    static boolean accountedFor(String fixture, String name)
+    {
+        final String k = fixture + "#" + name;
+        return RAN.contains(k) || NOT_APPLICABLE.containsKey(k);
     }
 
     /** The repository root (lib/build.gradle passes it; falls back to the parent of the working directory). */

@@ -22,7 +22,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * The per-domain layout (#44): JS methods as default methods of public interfaces reach their domain object, are
  * seen by reflection the way the example's Test page verdict sees them (HeadlessChecks.methodsOf), and the bridge
  * source keeps the threading rule's structural half: nothing in lib/ can touch JavaFX, so nothing in it can make
- * the EDT wait on the JavaFX thread (the runtime's ReactivePanelFxTest covers the emit path it does use).
+ * the EDT wait on the JavaFX thread. Its only routes there are the runtime's non-waiting ReactivePanel.emit and
+ * runOnFxLater (ReactivePanelFxTest covers both).
  */
 class LayoutTest
 {
@@ -80,7 +81,7 @@ class LayoutTest
                 if (fx.matcher(Files.readString(p)).find()) bad.add(p.getFileName().toString());
             }
         }
-        assertEquals(List.of(), bad, "lib/ reaches the JavaFX thread only through ReactivePanel.emit");
+        assertEquals(List.of(), bad, "lib/ reaches the JavaFX thread only through ReactivePanel.emit and runOnFxLater");
     }
 
     @Test

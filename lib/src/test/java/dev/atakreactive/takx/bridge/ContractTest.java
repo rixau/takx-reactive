@@ -397,24 +397,39 @@ class ContractTest
         }
     }
 
+    /**
+     * Every case of every implemented method's fixture is run (or declared not applicable) by a
+     * {@code *FixturesTest}: launched here, and checked against what {@link Fixtures#run} recorded as completed.
+     */
     @Test
-    void everyImplementedMethodsFixtureIsExercisedByALibTest() throws IOException
+    void everyImplementedMethodsFixtureCasesRun() throws IOException
     {
-        final StringBuilder tests = new StringBuilder();
-        try (Stream<Path> all = Files.walk(Fixtures.repoRoot().resolve("lib/src/test/java")))
-        {
-            for (Path p : all.filter(p -> p.toString().endsWith(".java") && !p.endsWith("ContractTest.java")).toList())
-            {
-                tests.append(Files.readString(p));
-            }
-        }
+        final org.junit.platform.launcher.listeners.SummaryGeneratingListener summary =
+                new org.junit.platform.launcher.listeners.SummaryGeneratingListener();
+        final org.junit.platform.launcher.LauncherDiscoveryRequest request =
+                org.junit.platform.launcher.core.LauncherDiscoveryRequestBuilder.request()
+                        .selectors(org.junit.platform.engine.discovery.DiscoverySelectors.selectPackage(getClass().getPackageName()))
+                        .filters(org.junit.platform.engine.discovery.ClassNameFilter.includeClassNamePatterns(".*FixturesTest"))
+                        .build();
+        org.junit.platform.launcher.core.LauncherFactory.create().execute(request, summary);
+        final var s = summary.getSummary();
+        assertTrue(s.getTestsSucceededCount() > 0, "no *FixturesTest ran");
+        assertEquals(0, s.getTotalFailureCount(), () -> s.getFailures().stream()
+                .map(f -> f.getTestIdentifier().getDisplayName() + ": " + f.getException()).toList().toString());
+
         final List<String> problems = new ArrayList<>();
         for (Domains.Entry e : Domains.ALL)
         {
             for (Method m : declared(e.javaInterface()))
             {
                 final String f = "methods/" + m.getName() + ".json";
-                if (!tests.toString().contains("\"" + f + "\"")) problems.add(m.getName() + " is implemented but no lib test runs " + f);
+                for (Map<String, Object> c : Fixtures.cases(f))
+                {
+                    if (!Fixtures.accountedFor(f, (String) c.get("name")))
+                    {
+                        problems.add(m.getName() + " is implemented but no *FixturesTest ran " + f + " case \"" + c.get("name") + "\"");
+                    }
+                }
             }
         }
         assertEquals(List.of(), problems);

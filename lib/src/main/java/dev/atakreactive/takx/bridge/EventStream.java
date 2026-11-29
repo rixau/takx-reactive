@@ -14,9 +14,11 @@ import java.util.function.BooleanSupplier;
  * buffered; the page's first read seeds it), and after the last stop.</li>
  * <li><b>Page loads</b> ({@link BridgeContext#pageLoading}) and destroy reset it: count 0, pending batch dropped,
  * listeners detached. The SDK starts it again on each {@code takxready} (BHV-TX-06, BHV-CO-30a, BHV-MI-18).</li>
- * <li><b>No event after the last stop</b> (BHV-CO-04): a stop or reset drops the pending batch and starts a new
- * generation; a flush emits only if its generation is still current and the stream still active, both when it is
- * serialized and again on the JavaFX thread just before delivery.</li>
+ * <li><b>No event after the last stop</b> (BHV-CO-04): every start, stop and reset drops the pending batch and starts
+ * a new generation inside the {@link Batcher}'s lock. An event is appended only in the generation it was checked in,
+ * and each batch carries the generation it was collected in (captured with the swap), so a flush emits only if that
+ * generation is still current and the stream still active: when it is serialized, and again on the JavaFX thread
+ * just before delivery. A batch from an old page or from before a stop can't reach a new page or a restart.</li>
  * <li><b>Paused panel</b> (BHV-TX-07): the stream and its listeners keep running; batches that flush while the panel
  * is paused are dropped without being serialized, and pending batches are dropped when the panel pauses and when it
  * resumes. The page re-reads on {@code dropDownVisible true}.</li>
@@ -60,7 +62,8 @@ final class EventStream<T>
     // Written under "this" (JavaFX thread, or the EDT for destroy and lifecycle); read anywhere.
     private volatile int count;
     private volatile boolean subscribed;
-    private volatile long generation;
+    /** Tests only: runs in {@link #add} between the activity check and the append. */
+    volatile Runnable beforeAppendForTest;
     // EDT only.
     private boolean attached;
 
@@ -109,17 +112,16 @@ final class EventStream<T>
         count = 0;
         subscribed = false;
         if (was) becameActive(false);
-        else
-        {
-            batcher.clear();
-            generation++;
-        }
+        else batcher.reset();
     }
 
-    /** The panel paused or resumed (EDT): drop the pending batch; the page re-syncs on resume. */
+    /**
+     * The panel paused or resumed (EDT): drop the pending batch and anything already swapped out; the page re-syncs
+     * on resume.
+     */
     void dropPending()
     {
-        batcher.clear();
+        batcher.reset();
     }
 
     /** Whether events are being collected. Any thread. */
@@ -134,6 +136,12 @@ final class EventStream<T>
         return count;
     }
 
+    /** Tests only. */
+    Batcher<T> batcher()
+    {
+        return batcher;
+    }
+
     /** Events in the open batch. Any thread. */
     int pending()
     {
@@ -143,14 +151,16 @@ final class EventStream<T>
     /** A producer's event (any thread, usually a TAKX listener on the EDT). Dropped while the stream is inactive. */
     void add(T item)
     {
+        final long gen = batcher.generation(); // read before the check: a reset after it makes the append refuse
         if (!active()) return;
-        batcher.add(item);
+        final Runnable hook = beforeAppendForTest;
+        if (hook != null) hook.run();
+        batcher.add(item, gen);
     }
 
     private void becameActive(boolean active)
     {
-        generation++;
-        batcher.clear();
+        batcher.reset();
         ctx.calls.queue(event + " listeners", this::syncListeners);
     }
 
@@ -164,10 +174,9 @@ final class EventStream<T>
         else hooks.detach();
     }
 
-    private void flush(List<T> batch)
+    private void flush(List<T> batch, long gen)
     {
-        final long gen = generation;
-        if (!active()) return;
+        if (batcher.generation() != gen || !active()) return;
         if (ctx.events.paused())
         {
             TakxBridge.log.debug("[takx-reactive] {}: batch of {} dropped while the panel is paused", event, batch.size());
@@ -183,7 +192,7 @@ final class EventStream<T>
             return;
         }
         if (json == null) return;
-        final BooleanSupplier stillWanted = () -> generation == gen && active();
+        final BooleanSupplier stillWanted = () -> batcher.generation() == gen && active();
         if (!stillWanted.getAsBoolean()) return;
         ctx.events.emitEncoded(event, json, stillWanted);
     }
