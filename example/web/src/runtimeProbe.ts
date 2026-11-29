@@ -4,7 +4,7 @@
 // - the SDK's on() subscribes through window._takx (replayed on takxready if the bridge wasn't there yet), and
 //   Java -> JS events arrive through window.__atakBridge.emit.
 // The example plugin's headless checks read what this reports back through its own bridge methods.
-import { getVersionInfo, isNative, on } from '@takx-reactive/sdk';
+import { closeDropdown, getVersionInfo, isNative, on } from '@takx-reactive/sdk';
 import { exampleBridge as bridge } from './exampleBridge';
 
 function storageWorks(): boolean {
@@ -53,6 +53,14 @@ for (const event of ['dropDownVisible', 'while-paused']) {
     bridge()?.eventReceived(event, JSON.stringify(data));
   });
 }
+
+// close-dropdown {times}: the #52 lifecycle checks ask the page to call the SDK's closeDropdown() `times` times in one
+// task (a double click), then report that it did.
+on<{ times?: number }>('close-dropdown', ({ times }) => {
+  const n = times ?? 1;
+  for (let i = 0; i < n; i++) closeDropdown();
+  bridge()?.eventReceived('close-dropdown', String(n));
+});
 
 // Hardening probe (#7): the headless checks ask the page to try to leave its origin one way at a time; the runtime
 // must block each one. Attempts the page can observe report back as an 'attempt' event.

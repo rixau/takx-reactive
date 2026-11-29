@@ -5,7 +5,14 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>takx-reactive example</title>
     <style>
-      body { margin: 0; background: #0f0f23; color: #edf2f4; font-family: system-ui, sans-serif; }
+      /* TAKX's theme tokens (#52), with the example's own colours as the fallback outside TAKX. */
+      body {
+        margin: 0;
+        background: var(--takx-color-background, #0f0f23);
+        color: var(--takx-color-foreground, #edf2f4);
+        font-family: var(--takx-font-family, system-ui, sans-serif);
+        font-size: var(--takx-font-size, 13px);
+      }
     </style>
     <script src="/takxready-counter.js"></script>
   </head>

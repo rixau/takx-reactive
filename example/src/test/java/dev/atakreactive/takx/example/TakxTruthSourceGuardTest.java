@@ -43,12 +43,19 @@ class TakxTruthSourceGuardTest
             "java.math");
     /** Types in those packages that load code by name anyway. */
     static final Set<String> FORBIDDEN_JDK_TYPES = Set.of("java.util.ServiceLoader", "java.util.ResourceBundle");
+    /**
+     * Single JDK types TakxTruth may import outside {@link #JDK_PACKAGES} (#52: the theme's ground truth is Swing's
+     * {@code UIManager}, read on the EDT). None of them loads code by name in what TakxTruth may call: the look and
+     * feel setters that do ({@code setLookAndFeel}, {@code createLookAndFeel}, {@code getUI}) are refused below.
+     */
+    static final Set<String> JDK_TYPES = Set.of("javax.swing.UIManager", "javax.swing.SwingUtilities", "java.awt.Color",
+            "java.awt.Font");
     /** java.lang types that reach other code by name or loader. */
     private static final Set<String> FORBIDDEN_JAVA_LANG = Set.of("Class", "ClassLoader", "Module", "ModuleLayer",
             "Runtime", "ProcessBuilder", "StackWalker", "Thread", "ThreadLocal", "InheritableThreadLocal", "System");
     private static final Pattern REFLECTION = Pattern.compile("\\b(forName|getDeclared\\w*|getField|getFields|getMethod"
             + "|getMethods|getConstructor\\w*|getClassLoader|setAccessible|MethodHandles|getClass|invoke|newInstance"
-            + "|ServiceLoader|lookup)\\b|\\.\\s*class\\b|\\bdev\\s*\\.\\s*atakreactive\\b");
+            + "|ServiceLoader|lookup|setLookAndFeel|createLookAndFeel|getUI|installLookAndFeel|setInstalledLookAndFeels)\\b|\\.\\s*class\\b|\\bdev\\s*\\.\\s*atakreactive\\b");
 
     static Path repoRoot()
     {
@@ -94,7 +101,7 @@ class TakxTruthSourceGuardTest
             final String name = imp.group(2);
             final String pkg = name.contains(".") ? name.substring(0, name.lastIndexOf('.')) : "";
             final boolean allowed = name.startsWith("gov.tak.") || name.startsWith("gov.takx.")
-                    || (JDK_PACKAGES.contains(pkg) && !FORBIDDEN_JDK_TYPES.contains(name));
+                    || (JDK_PACKAGES.contains(pkg) && !FORBIDDEN_JDK_TYPES.contains(name)) || JDK_TYPES.contains(name);
             if (!allowed || imp.group(1) != null || imp.group(3) != null) out.add("import " + name + (imp.group(3) != null ? ".*" : ""));
             else imported.add(name.substring(name.lastIndexOf('.') + 1));
         }
@@ -178,6 +185,9 @@ class TakxTruthSourceGuardTest
                 + " new Expression(f, \"setAccessible\", new Object[]{true}).getValue();"
                 + " return new Expression(f, \"get\", new Object[]{null}).getValue(); } }").isEmpty());
         assertFalse(violations("class T { Object e = new java.beans.Expression(null, null, null); }").isEmpty());
+        // #52: UIManager is allowed for reading, not for loading a look and feel by class name.
+        assertFalse(violations("import javax.swing.UIManager; class T { void x() throws Exception { UIManager.setLookAndFeel(\"a.B\"); } }").isEmpty());
+        assertFalse(violations("import javax.swing.JPanel; class T { }").isEmpty());
         for (String pkg : new String[] {"java.beans.Statement", "java.lang.invoke.MethodHandles", "java.rmi.Naming",
                 "javax.script.ScriptEngineManager", "java.util.ServiceLoader", "java.util.concurrent.Callable", "java.io.File"})
         {

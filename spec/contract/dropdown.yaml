@@ -12,10 +12,10 @@ methods:
     params: []
     returns: "void"
     side_effects:
-      - "posts one task to the EDT and returns at once; the task hides the panel only if the bridge is bound to a panel that is !isDestroyed() && isShowing() when the task runs; the panel then sends dropDownVisible false"
+      - "posts one task to the EDT and returns at once; the task minimises the panel only if the bridge is bound to a panel that is !isDestroyed() && isShowing() when the task runs (an open auto-hide flap closes; a popped-out panel stays, TAKX ignores it); the panel then sends dropDownVisible false"
     errors: "never throws into the page; exceptions on the EDT are logged"
     threading: "queued to the EDT; the EDT never waits on the JavaFX thread"
-    takx_api: "gov.takx.api.ui.IUISpaceManager.hideComponent(Component)"
+    takx_api: "gov.takx.api.ui.IUISpaceManager.toggleComponent(Component), only on a showing panel (docs/decisions/52-close-dropdown-and-theme.md)"
     sdk: [closeDropdown]
     behaviors: [BHV-HO-21]
     fixture: methods/closeDropdown.json

@@ -152,6 +152,7 @@ public final class ReactivePanel extends JPanel
         injector.setPanelInfo(new PanelInfo(injector::visibleOnFx));
         hostEvents = new PanelHostEvents(HostEventBus.instance(), owner, panelName, this::deliverHostEvent);
         injector.setPageLoadingHook(hostEvents::pageLoading);
+        ThemeWatcher.register(injector); // TAKX's look and feel as CSS custom properties (#52)
 
         add(fxPanel, BorderLayout.CENTER);
         setPreferredSize(new Dimension(b.width, b.height));
@@ -543,6 +544,7 @@ public final class ReactivePanel extends JPanel
         removeHierarchyListener(showingListener);
         disposedForFx = true;
         hostEvents.destroy();
+        ThemeWatcher.unregister(injector);
         injector.release();
         Platform.runLater(() -> {
             final WebView v = view;

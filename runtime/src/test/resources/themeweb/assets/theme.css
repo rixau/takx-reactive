@@ -1,0 +1,2 @@
+/* The page's own fallback, used until (and unless) the runtime sets the token. */
+body { background: var(--takx-color-background, #ff00ff); color: var(--takx-color-foreground, #00ff00); }

@@ -54,7 +54,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * bridge checks ({@link BridgeChecks}, #10), one plugin stop/start through the app instance, and
  * {@link LifecycleChecks} (#8), with the Test page's checks ({@code test-page}) after {@code phase1}'s.
  * {@code lifecycle} skips the single restart; {@code no-restart} skips both;
- * {@code popout} only runs the pop-out diagnosis; {@code bridges} only runs {@link BridgeChecks}.</li>
+ * {@code popout} only runs the pop-out diagnosis; {@code bridges} only runs {@link BridgeChecks};
+ * {@code dropdown} only runs the {@code closeDropdown} checks ({@link LifecycleChecks#closeDropdownChecks}, #52).</li>
  * <li>{@code test-page}: only the Test page's checks (#32, {@code example/web/src/checks/testPage.ts}), each
  * reported as {@code test-page:<id>} (pass, or skip with its reason until Phase 3 adds the bridge method), plus
  * {@code test-page-ran} ({@link TestPageVerdict}).</li>
@@ -160,6 +161,13 @@ final class HeadlessChecks
             {
                 waitForPanel();
                 new BridgeChecks(this, plugin).run();
+            } else if ("dropdown".equals(set))
+            {
+                // closeDropdown in each dock state only (#52).
+                waitForPanel();
+                waitFor("the page's takxready", () -> ExamplePlugin.currentBridge.ready.isEmpty() ? null : true,
+                        PAGE_DEADLINE_MS);
+                new LifecycleChecks(this, plugin).closeDropdownChecks();
             } else if ("popout".equals(set))
             {
                 // Pop-out diagnosis only (#8): docs/decisions/8-popout-snap-back.md.

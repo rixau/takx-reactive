@@ -16,6 +16,9 @@ import gov.takx.api.preferences.IPreferenceMonitor;
 import gov.takx.api.preferences.IUserPreferenceManager;
 import gov.takx.platform.preferences.UserPreferenceEntry;
 
+import javax.swing.UIManager;
+import java.awt.Color;
+import java.awt.Font;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -42,6 +45,9 @@ import java.util.Map;
  * <li>map groups: {@code mapGroups} = root group names, '|'-joined, in the bridge's order;</li>
  * <li>coordinate format (#45): {@link #prepare} sets TAKX's coordinate display format to MGRS, not {@code dd} (the
  * SDK's fallback); {@code coordinateFormat} = TAKX's preference read back through its coordinate system monitor.</li>
+ * <li>theme (#52): {@code theme} = {@code {"dark":..,"tokens":{"--takx-…":"…"}}}, read from Swing's {@code UIManager}
+ * with this file's own copy of the token table and formats (docs/decisions/52-close-dropdown-and-theme.md), never
+ * from the runtime.</li>
  * </ul>
  * Every method runs on the EDT (TAKX's object model); the caller hops there. What {@link #prepare} changes lives in
  * the session's throw-away ProjectData (docs/decisions/4-takx-session-throwaway-projectdata.md), so nothing is restored.
@@ -109,6 +115,7 @@ public final class TakxTruth
             out.put("mapCenter", latLng(globe == null ? null : globe.getCenterLocation()));
         }
         if (preferences != null) out.put("coordinateFormat", coordinateFormat());
+        out.put("theme", themeOnEdt());
         return out;
     }
 
@@ -143,5 +150,64 @@ public final class TakxTruth
     {
         if (p == null || !p.isValid()) return "null";
         return "{\"lat\":" + p.getLatitude() + ",\"lng\":" + p.getLongitude() + "}";
+    }
+
+    // --- theme (#52)
+
+    /** Token name, UIManager key, kind (c colour, f font family, s font size): the contract, copied on purpose. */
+    private static final String[][] THEME = {
+            {"--takx-color-background", "Panel.background", "c"},
+            {"--takx-color-foreground", "Label.foreground", "c"},
+            {"--takx-color-foreground-muted", "Label.disabledForeground", "c"},
+            {"--takx-color-accent", "Component.accentColor", "c"},
+            {"--takx-color-on-accent", "Button.default.foreground", "c"},
+            {"--takx-color-border", "Component.borderColor", "c"},
+            {"--takx-color-separator", "Separator.foreground", "c"},
+            {"--takx-color-input-background", "TextField.background", "c"},
+            {"--takx-color-input-foreground", "TextField.foreground", "c"},
+            {"--takx-color-button-background", "Button.background", "c"},
+            {"--takx-color-button-foreground", "Button.foreground", "c"},
+            {"--takx-color-selection-background", "List.selectionBackground", "c"},
+            {"--takx-color-selection-foreground", "List.selectionForeground", "c"},
+            {"--takx-font-family", "defaultFont", "f"},
+            {"--takx-font-size", "defaultFont", "s"}};
+
+    /** TAKX's look and feel as the page should have it, as JSON. EDT, like every reading here. */
+    private static String themeOnEdt()
+    {
+        final StringBuilder t = new StringBuilder();
+        for (String[] row : THEME)
+        {
+            final Object v = UIManager.get(row[1]);
+            String css = null;
+            if (row[2].equals("c") && v instanceof Color c)
+            {
+                css = String.format("#%02x%02x%02x", c.getRed(), c.getGreen(), c.getBlue())
+                        + (c.getAlpha() == 255 ? "" : String.format("%02x", c.getAlpha()));
+            } else if (row[2].equals("f") && v instanceof Font f)
+            {
+                css = "\"" + f.getFamily().replace("\\", "\\\\").replace("\"", "\\\"") + "\", sans-serif";
+            } else if (row[2].equals("s") && v instanceof Font f)
+            {
+                css = f.getSize() + "px";
+            }
+            if (css == null) continue;
+            if (t.length() > 0) t.append(',');
+            t.append(json(row[0])).append(':').append(json(css));
+        }
+        final Object flag = UIManager.get("laf.dark");
+        return "{\"dark\":" + Boolean.TRUE.equals(flag) + ",\"tokens\":{" + t + "}}";
+    }
+
+    private static String json(String s)
+    {
+        final StringBuilder b = new StringBuilder("\"");
+        for (char c : s.toCharArray())
+        {
+            if (c == '"' || c == '\\') b.append('\\').append(c);
+            else if (c < 0x20) b.append(String.format("\\u%04x", (int) c));
+            else b.append(c);
+        }
+        return b.append('"').toString();
     }
 }
