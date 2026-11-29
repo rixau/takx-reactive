@@ -115,6 +115,7 @@ class LocationDomainTest
         assertEquals(LocationDomain.rangeForZoom(12, 38.9, takx.view), takx.flights.get(0)[2], 1e-9);
         takx.view = null;
         location.panTo(38.9, -77, 12);
+        Edt.drain(); // the null view must be what the queued task reads
         takx.view = new LocationTakx.View(45, 0);
         location.panTo(38.9, -77, 12);
         Edt.drain();
