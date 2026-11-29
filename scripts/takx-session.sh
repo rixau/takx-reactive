@@ -251,10 +251,13 @@ mark_log_position() {
 FIRST_LOG_SET="" FIRST_LOG_INODE="" FIRST_LOG_OFFSET=0
 
 # log_slice: everything written to takx.log since mark_log_position, following log4j's size-based
-# rotation (takx.log -> takx.log.1 -> .2 -> .3; renames keep the inode).
+# rotation (renames keep the inode). TAKX's log4j uses the "max" strategy: takx.log becomes takx.log.3 once
+# .1-.3 exist, .1 is dropped and the others shift down, so the highest index is the newest. The files are
+# taken oldest first by modification time, which holds for either numbering (#41: the old fixed order
+# .3 .2 .1 put older files after the newest rotated one, so a slice crossing a rotation held hours of old log).
 log_slice() {
   local f found=0
-  for f in "$TAKX_HOME/takx.log.3" "$TAKX_HOME/takx.log.2" "$TAKX_HOME/takx.log.1" "$TAKX_HOME/takx.log"; do
+  while IFS= read -r f; do
     [ -f "$f" ] || continue
     if [ "$found" = 0 ] && [ -n "$LOG_INODE" ] && [ "$(inode_of "$f")" = "$LOG_INODE" ]; then
       found=1
@@ -262,7 +265,7 @@ log_slice() {
     elif [ "$found" = 1 ]; then
       cat "$f"
     fi
-  done
+  done < <(ls -1tr "$TAKX_HOME"/takx.log.[0-9] 2>/dev/null; echo "$TAKX_HOME/takx.log")
   if [ "$found" = 0 ]; then
     # The file we started in rotated out of retention (or there was none): newest file only.
     cat "$TAKX_HOME/takx.log" 2>/dev/null
