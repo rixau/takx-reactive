@@ -6,6 +6,8 @@
 # Scenarios: pass fail cap concurrent lock-timeout crash interrupt stale-out no-expect skip-only two-docs
 #            crash-owner cmd-skip waiter-dirty hold runs runs-fail runs-cap runs-interrupt runs-usage
 #            runs-sigkill-first runs-takx-dies dump dump-sigquit external-term log-rotation
+#            display-retry display-twice display-not-back display-absent start-fail-display-ok display-stall
+#            display-owner-restart display-owner-pending display-frozen display-frozen-cap
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 S=${TAKX_SESSION_SCRIPT:-scripts/takx-session.sh}
@@ -410,6 +412,277 @@ scenario_log_rotation() {
   done
 }
 
+# Lost display (#59). The session runs on a throw-away X server (Xvfb, else Xephyr nested in the desktop) on a free
+# display number with its own cookie; the selftest kills (and restarts) that server, never the real desktop. These
+# sessions use --restore never, so the owner's TAKX isn't started on the throw-away display; ensure_owner_takx puts
+# it back on the real one afterwards.
+XSERVER=${SELFTEST_XSERVER:-$(command -v Xvfb || command -v Xephyr || true)}
+XNUM="" XPID="" XAUTH=""
+x_start() { # start (or restart) the throw-away X server on :$XNUM
+  if [ -z "$XNUM" ]; then
+    XNUM=90; while [ -e "/tmp/.X11-unix/X$XNUM" ] || [ -e "/tmp/.X$XNUM-lock" ]; do XNUM=$((XNUM + 1)); done
+    XAUTH=$ROOT/xauth-$XNUM; xauth -f "$XAUTH" add ":$XNUM" . "$(mcookie)" 2>/dev/null
+  fi
+  case $(basename "$XSERVER") in
+    Xephyr) "$XSERVER" ":$XNUM" -auth "$XAUTH" -nolisten tcp -screen 1280x800 >>"$ROOT/x-$XNUM.log" 2>&1 & ;;
+    *) "$XSERVER" ":$XNUM" -auth "$XAUTH" -nolisten tcp -screen 0 1280x800x24 >>"$ROOT/x-$XNUM.log" 2>&1 & ;;
+  esac
+  XPID=$!; echo "$XPID" >"$ROOT/x-$XNUM.pid"
+  local t=0; until DISPLAY=:$XNUM XAUTHORITY=$XAUTH xdpyinfo >/dev/null 2>&1; do sleep 0.2; t=$((t + 1)); [ $t -ge 50 ] && return 1; done
+  return 0
+}
+x_kill() { # by pid file: the server may have been restarted by a background helper
+  local p; p=$(cat "$ROOT/x-$XNUM.pid" 2>/dev/null)
+  if [ -n "$p" ] && kill -TERM "$p" 2>/dev/null; then kill -CONT "$p" 2>/dev/null; while kill -0 "$p" 2>/dev/null; do sleep 0.1; done; fi
+  XPID=""; rm -f "$ROOT/x-$XNUM.pid"
+}
+# on_session_start LOG N ACTION: run ACTION (a function, given the TAKX pid) 3 s after each of the session's first N
+# TAKX starts; returns when the session has written its summary line.
+on_session_start() { on_log_line "$1" 'TAKX started (pid [0-9]*, session)' "$2" "$3" 3; }
+# on_log_line LOG REGEX N ACTION DELAY: run ACTION (given the latest session TAKX pid) DELAY s after each of the first
+# N lines matching REGEX.
+on_log_line() {
+  local log=$1 re=$2 max=$3 action=$4 delay=$5 seen=0 n pid
+  while ! grep -q '^takx-session: ' "$log" 2>/dev/null; do
+    n=$(grep -c -- "$re" "$log" 2>/dev/null); n=${n:-0}
+    if [ "$n" -gt "$seen" ]; then
+      seen=$n
+      pid=$(grep -o 'TAKX started (pid [0-9]*, session)' "$log" | tail -n1 | grep -o '[0-9]*')
+      if [ "$seen" -le "$max" ]; then sleep "$delay"; "$action" "$pid"; fi
+    fi
+    sleep 0.3
+  done
+}
+freeze_x() { # SIGSTOP the throw-away X server for good: a frozen (hung) X server
+  local p; p=$(cat "$ROOT/x-$XNUM.pid")
+  echo "selftest: freezing X :$XNUM (pid $p) for good (TAKX $1)"; kill -STOP "$p"
+}
+stall_x() { # SIGSTOP the throw-away X server for 7 s: a stall, not a lost display
+  local p; p=$(cat "$ROOT/x-$XNUM.pid")
+  echo "selftest: stalling X :$XNUM (pid $p) for 7 s (TAKX $1)"; kill -STOP "$p"; sleep 7; kill -CONT "$p"
+}
+# The owner's TAKX restarted on the throw-away display (--restore always scenarios) is moved back to the real display
+# through --hold (a clean SIGTERM stop, then a start on the baseline) before that server is killed.
+owner_on_xnum() {
+  local p
+  for p in $(pgrep -f -- "$PATTERN"); do
+    tr '\0' ' ' </proc/"$p"/cmdline 2>/dev/null | grep -q -- '-Dprojectdata.dir=/usr/local/TAKX -classpath' || continue
+    tr '\0' '\n' </proc/"$p"/environ 2>/dev/null | grep -qx "DISPLAY=:$XNUM" && return 0
+  done
+  return 1
+}
+owner_back_to_desktop() {
+  owner_on_xnum || return 0
+  $S --hold >"$ROOT/owner-back.out" 2>&1 & local h=$!
+  wait_for "$ROOT/owner-back.out" 'TAKX is running' 600
+  kill -TERM $h; wait $h
+}
+crash_x_restart() { echo "selftest: killing X :$XNUM (TAKX $1) and starting a new one in 4 s"; x_kill; sleep 4; x_start; }
+crash_x() { echo "selftest: killing X :$XNUM (TAKX $1) for good"; x_kill; }
+kill_takx() { echo "selftest: SIGKILL TAKX $1 during startup (display left alone)"; kill -KILL "$1"; }
+x_session() { # x_session NAME [session options...]: a probe session on the throw-away display
+  local name=$1; shift
+  DISPLAY=:$XNUM XAUTHORITY=$XAUTH $S "${PROBE[@]}" --restore never --out "$ROOT/$name" "$@"
+}
+display_common() { # display_common NAME: what must hold after every display scenario
+  # plugins/ as the session left it (plugins-after.txt): other agents' sessions may have taken the lock since.
+  local got want
+  got=$(awk '{print $2}' "$ROOT/$1/plugins-after.txt" 2>/dev/null | sed 's#^\./##' | sort)
+  want=$(grep -v '^#' scripts/takx-baseline.txt | awk '{print $2}' | sort)
+  if [ -n "$got" ] && [ "$got" = "$want" ] && jq -e '.baselineRestored' "$ROOT/$1/summary.json" >/dev/null; then
+    ok "$1: plugins/ was the baseline when the session ended"; else bad "$1: plugins/ not restored to the baseline"; fi
+  # This session's TAKX processes only: other agents' session TAKX may be up by now.
+  local pid left=""
+  for pid in $(grep -o 'TAKX started (pid [0-9]*, session)' "$ROOT/$1/session.log" | grep -o '[0-9]*' | tr '\n' ' '); do
+    kill -0 "$pid" 2>/dev/null && left="$left $pid"
+  done
+  if [ -z "$left" ]; then ok "$1: none of the session's TAKX left running"; else bad "$1: session TAKX still running:$left"; fi
+  # Other agents may hold the lock by now; what matters is that this session doesn't.
+  if grep -q "out=$ROOT/$1\$" "${TAKX_STATE_DIR:-/tmp/takx-reactive.state}/holder" 2>/dev/null; then bad "$1: still the lock holder"; else ok "$1: lock released"; fi
+}
+need_xserver() { [ -n "$XSERVER" ] && return 0; bad "$1: no Xvfb or Xephyr to simulate a lost display (set SELFTEST_XSERVER)"; return 1; }
+
+scenario_display_retry() {
+  note "display-retry: the X server dies during TAKX's startup and comes back; the session reports the lost display, waits, retries once and passes"
+  need_xserver display-retry || return; x_start || { bad "display-retry: throw-away X server didn't start"; return; }
+  local d=$ROOT/display-retry
+  on_session_start "$d/session.log" 1 crash_x_restart >"$ROOT/display-retry.killer" 2>&1 & local k=$!
+  x_session display-retry; expect_rc display-retry $? 0
+  wait $k
+  grep -q 'DISPLAY LOST (TAKX not started, attempt 1/2, run 1/1): .*\(no longer accepts connections\|X socket changed\)' "$d/session.log" &&
+    ok "display-retry: lost display reported (not as a TAKX start failure)" || bad "display-retry: no DISPLAY LOST line for attempt 1"
+  grep -q 'display :[0-9]* is back after' "$d/session.log" && grep -q 'retrying the session (attempt 2/2)' "$d/session.log" &&
+    ok "display-retry: waited for the display, then retried" || bad "display-retry: no wait/retry in session.log"
+  [ "$(grep -c 'TAKX started (pid [0-9]*, session)' "$d/session.log")" = 2 ] && ok "display-retry: exactly two TAKX starts" || bad "display-retry: TAKX starts != 2"
+  jq -e '.verdict == "PASS" and .displayLost == 1 and .attempts == 2 and .displayEvidence == ["display-lost-1.txt"]' "$d/summary.json" >/dev/null &&
+    ok "display-retry: summary.json displayLost 1, attempts 2" || bad "display-retry: summary.json $(jq -c '{verdict, displayLost, attempts, displayEvidence}' "$d/summary.json")"
+  grep -q '^before: x=yes' "$d/display-lost-1.txt" && grep -q '^after:  x=no\|^after:  x=yes sock=' "$d/display-lost-1.txt" &&
+    ok "display-retry: evidence file has the before/after fingerprints" || bad "display-retry: evidence file incomplete"
+  [ -d "$d/attempt1" ] && [ -s "$d/results/takx-probe.json" ] && ok "display-retry: attempt 1 kept in attempt1/, attempt 2's results counted" || bad "display-retry: attempt dirs wrong"
+  jq -e '.checks[] | select(.id == "map-starts-clean" and .status == "pass")' "$d/results/takx-probe.json" >/dev/null &&
+    ok "display-retry: attempt 2 started on a fresh ProjectData (map-starts-clean)" || bad "display-retry: attempt 2 map not clean"
+  x_kill; display_common display-retry
+}
+
+scenario_display_twice() {
+  note "display-twice: the X server dies in both attempts; the second loss fails with exit 6 (DISPLAY-LOST); the display is back seconds later and the owner's TAKX is restarted on it"
+  need_xserver display-twice || return; x_start || { bad "display-twice: throw-away X server didn't start"; return; }
+  local d=$ROOT/display-twice
+  on_session_start "$d/session.log" 2 crash_x_restart >"$ROOT/display-twice.killer" 2>&1 & local k=$!
+  x_session display-twice --restore always; expect_rc display-twice $? 6
+  wait $k
+  grep -q 'display was lost again in attempt 2; not retrying' "$d/session.log" && ok "display-twice: no third attempt" || bad "display-twice: no 'lost again' line"
+  jq -e '.verdict == "DISPLAY-LOST" and .displayLost == 2 and .attempts == 2 and (.displayEvidence | length) == 2 and .baselineRestored' "$d/summary.json" >/dev/null &&
+    ok "display-twice: summary.json DISPLAY-LOST, displayLost 2" || bad "display-twice: summary.json $(jq -c '{verdict, displayLost, attempts, displayEvidence}' "$d/summary.json")"
+  case $(jq -r .ownerRestart "$d/summary.json") in
+    restarted) grep -q "display :[0-9]* is back after" "$d/session.log" && owner_on_xnum &&
+      ok "display-twice: waited for the display, then restarted the owner's TAKX (baseline-guarded launch) on it" || bad "display-twice: owner's TAKX not running after the restart" ;;
+    left-to-waiter) ok "display-twice: (owner restart left to another agent's waiting session; restart-after-wait not exercised)" ;;
+    *) bad "display-twice: ownerRestart $(jq -r .ownerRestart "$d/summary.json")" ;;
+  esac
+  owner_back_to_desktop; x_kill; display_common display-twice
+}
+
+scenario_display_not_back() {
+  note "display-not-back: the X server dies and stays down; the session waits TAKX_DISPLAY_WAIT, doesn't retry, exit 6; the owner's TAKX restart stays pending"
+  need_xserver display-not-back || return; x_start || { bad "display-not-back: throw-away X server didn't start"; return; }
+  local d=$ROOT/display-not-back t0=$SECONDS
+  on_session_start "$d/session.log" 1 crash_x >"$ROOT/display-not-back.killer" 2>&1 & local k=$!
+  TAKX_DISPLAY_WAIT=15 TAKX_OWNER_DISPLAY_WAIT=5 x_session display-not-back --restore always; expect_rc display-not-back $? 6
+  wait $k
+  grep -q 'did not come back within 15s' "$d/session.log" && [ "$(grep -c 'TAKX started (pid [0-9]*, session)' "$d/session.log")" = 1 ] &&
+    ok "display-not-back: waited 15 s, no retry ($((SECONDS - t0))s)" || bad "display-not-back: wait/retry wrong"
+  jq -e '.verdict == "DISPLAY-LOST" and .displayLost == 1 and .attempts == 1' "$d/summary.json" >/dev/null &&
+    ok "display-not-back: summary.json DISPLAY-LOST" || bad "display-not-back: summary.json $(jq -c '{verdict, displayLost, attempts}' "$d/summary.json")"
+  case $(jq -r .ownerRestart "$d/summary.json") in
+    pending) grep -q 'waiting up to 5s before restarting the owner' "$d/session.log" && grep -q "refusing to start TAKX (owner)" "$d/session.log" &&
+      grep -q 'owner-takx=PENDING' "$d/session.log" && ok "display-not-back: owner's TAKX not started on the dead display; owner-pending kept and reported" ||
+      bad "display-not-back: owner restart path not as expected" ;;
+    left-to-waiter) ok "display-not-back: (owner restart left to another agent's waiting session; pending path not exercised)" ;;
+    *) bad "display-not-back: ownerRestart $(jq -r .ownerRestart "$d/summary.json")" ;;
+  esac
+  display_common display-not-back
+}
+
+scenario_display_absent() {
+  note "display-absent: \$DISPLAY doesn't accept connections when the session starts; exit 6 without touching TAKX"
+  need_xserver display-absent || return; x_start || { bad "display-absent: throw-away X server didn't start"; return; }
+  x_kill
+  TAKX_DISPLAY_WAIT=5 x_session display-absent; expect_rc display-absent $? 6
+  # The session's own log: other agents' sessions may stop and start TAKX meanwhile.
+  ! grep -q 'stopping\|installed\|TAKX started\|removed jar' "$ROOT/display-absent/session.log" &&
+    ok "display-absent: TAKX untouched (no stop, install or start in session.log)" || bad "display-absent: the session touched TAKX"
+  jq -e '.verdict == "DISPLAY-LOST"' "$ROOT/display-absent/summary.json" >/dev/null && ok "display-absent: verdict DISPLAY-LOST" || bad "display-absent: verdict wrong"
+}
+
+scenario_start_fail_display_ok() {
+  note "start-fail-display-ok: TAKX dies during startup while the display stays up; still exit 3 (TAKX-START-FAILED), no retry"
+  need_xserver start-fail-display-ok || return; x_start || { bad "start-fail-display-ok: throw-away X server didn't start"; return; }
+  local d=$ROOT/start-fail-display-ok
+  on_session_start "$d/session.log" 1 kill_takx >"$ROOT/start-fail-display-ok.killer" 2>&1 & local k=$!
+  x_session start-fail-display-ok; expect_rc start-fail-display-ok $? 3
+  wait $k
+  grep -q 'unchanged for [0-9]*s after the failure.*a TAKX failure, not a lost display' "$d/session.log" && ! grep -q 'DISPLAY LOST' "$d/session.log" &&
+    ok "start-fail-display-ok: classified as a TAKX failure" || bad "start-fail-display-ok: misclassified"
+  [ "$(grep -c 'TAKX started (pid [0-9]*, session)' "$d/session.log")" = 1 ] && ok "start-fail-display-ok: no retry" || bad "start-fail-display-ok: retried"
+  jq -e '.verdict == "TAKX-START-FAILED" and .displayLost == 0 and .attempts == 1' "$d/summary.json" >/dev/null &&
+    ok "start-fail-display-ok: summary.json displayLost 0" || bad "start-fail-display-ok: summary.json $(jq -c '{verdict, displayLost, attempts}' "$d/summary.json")"
+  x_kill; display_common start-fail-display-ok
+}
+
+# display-owner-restart / display-owner-pending: the owner's TAKX restart at the end of an exit-6 session. When another
+# agent's session is waiting for the lock, the restart is (correctly) left to it, so the scenario tries up to 3 times.
+owner_scenario() { # owner_scenario NAME ACTION WANT [env...]
+  local name=$1 action=$2 want=$3 try d got; shift 3
+  for try in 1 2 3; do
+    x_start || { bad "$name: throw-away X server didn't start"; return; }
+    d=$ROOT/$name-$try
+    on_session_start "$d/session.log" 2 "$action" >"$ROOT/$name-$try.killer" 2>&1 & local k=$!
+    env "$@" DISPLAY=":$XNUM" XAUTHORITY="$XAUTH" "$S" "${PROBE[@]}" --restore always --out "$d"; local rc=$?
+    wait $k
+    got=$(jq -r .ownerRestart "$d/summary.json" 2>/dev/null)
+    if [ "$got" = left-to-waiter ]; then
+      echo "($name try $try: another session was waiting for the lock; trying again)"; owner_back_to_desktop; x_kill; continue
+    fi
+    expect_rc "$name" "$rc" 6
+    OWNER_D=$d; OWNER_GOT=$got
+    return 0
+  done
+  bad "$name: another session waited for the lock in all 3 tries; owner restart path not exercised"; OWNER_D=""; return 1
+}
+scenario_display_owner_restart() {
+  note "display-owner-restart: exit 6 (display lost twice), the display is back seconds later: cleanup waits for it and restarts the owner's TAKX"
+  need_xserver display-owner-restart || return
+  owner_scenario display-owner-restart crash_x_restart restarted || return
+  local d=$OWNER_D
+  [ "$OWNER_GOT" = restarted ] && grep -q "not answering; waiting up to 60s before restarting the owner" "$d/session.log" &&
+    grep -q "display :[0-9]* is back after" "$d/session.log" && grep -q "TAKX started (pid [0-9]*, owner)" "$d/session.log" &&
+    ok "display-owner-restart: waited for the display, then restarted the owner's TAKX" || bad "display-owner-restart: ownerRestart $OWNER_GOT"
+  sleep 2
+  owner_on_xnum && ok "display-owner-restart: owner's TAKX running on the display that came back" || bad "display-owner-restart: owner's TAKX not running"
+  grep -q '"ownerRestart": "restarted"' "$d/summary.json" && ok "display-owner-restart: summary.json ownerRestart restarted" || bad "display-owner-restart: summary.json ownerRestart"
+  owner_back_to_desktop; x_kill; display_common "$(basename "$d")"
+}
+scenario_display_owner_pending() {
+  note "display-owner-pending: exit 6 and the display stays down: the owner's TAKX isn't started on it; owner-pending is kept and reported"
+  need_xserver display-owner-pending || return
+  owner_scenario display-owner-pending crash_x pending TAKX_DISPLAY_WAIT=10 TAKX_OWNER_DISPLAY_WAIT=5 || return
+  local d=$OWNER_D
+  [ "$OWNER_GOT" = pending ] && grep -q 'waiting up to 5s before restarting the owner' "$d/session.log" &&
+    grep -q 'refusing to start TAKX (owner)' "$d/session.log" && grep -q 'owner-pending stays' "$d/session.log" &&
+    ok "display-owner-pending: refused to start the owner's TAKX on the dead display; owner-pending kept" || bad "display-owner-pending: ownerRestart $OWNER_GOT"
+  grep -q 'owner-takx=PENDING' "$d/session.log" && grep -q '"ownerRestart": "pending"' "$d/summary.json" &&
+    ok "display-owner-pending: summary line and summary.json say so" || bad "display-owner-pending: not reported"
+  ! grep -q "TAKX started (pid [0-9]*, owner)" "$d/session.log" && ok "display-owner-pending: no owner TAKX started" || bad "display-owner-pending: an owner TAKX was started"
+  x_kill; display_common "$(basename "$d")"
+  ensure_owner_takx
+}
+
+scenario_display_frozen() {
+  note "display-frozen: the X server freezes for good (SIGSTOP) during TAKX's startup; reported as a lost display (exit 6), not a TAKX failure"
+  need_xserver display-frozen || return; x_start || { bad "display-frozen: throw-away X server didn't start"; return; }
+  local d=$ROOT/display-frozen
+  on_session_start "$d/session.log" 1 freeze_x >"$ROOT/display-frozen.killer" 2>&1 & local k=$!
+  TAKX_START_TIMEOUT=40 TAKX_DISPLAY_WAIT=10 x_session display-frozen; expect_rc display-frozen $? 6
+  wait $k
+  grep -q 'DISPLAY LOST (TAKX not started, attempt 1/2, run 1/1): X server on :[0-9]* not answering: every probe for [0-9]*s timed out' "$d/session.log" &&
+    ok "display-frozen: frozen X reported as a lost display" || bad "display-frozen: not reported as a lost display"
+  ! grep -q 'a TAKX failure, not a lost display' "$d/session.log" && grep -q 'did not come back within 10s' "$d/session.log" &&
+    ok "display-frozen: waited for it, no retry on a display that stays frozen" || bad "display-frozen: wrong path"
+  jq -e '.verdict == "DISPLAY-LOST" and .displayLost == 1 and .attempts == 1 and .baselineRestored' "$d/summary.json" >/dev/null &&
+    ok "display-frozen: summary.json DISPLAY-LOST" || bad "display-frozen: summary.json $(jq -c '{verdict, displayLost, attempts}' "$d/summary.json")"
+  grep -q '^why: .*not answering' "$d/display-lost-1.txt" && ok "display-frozen: evidence file" || bad "display-frozen: no evidence file"
+  x_kill; display_common display-frozen
+}
+
+scenario_display_frozen_cap() {
+  note "display-frozen-cap: the X server freezes for good and the cap comes first; still exit 2, but the summary says the display was unresponsive"
+  need_xserver display-frozen-cap || return; x_start || { bad "display-frozen-cap: throw-away X server didn't start"; return; }
+  local d=$ROOT/display-frozen-cap
+  on_session_start "$d/session.log" 1 freeze_x >"$ROOT/display-frozen-cap.killer" 2>&1 & local k=$!
+  x_session display-frozen-cap --cap 60; expect_rc display-frozen-cap $? 2
+  wait $k
+  jq -e '.capHit and .displayAtCap == "unresponsive"' "$d/summary.json" >/dev/null && grep -q 'cap-hit display=unresponsive' "$d/session.log" &&
+    ok "display-frozen-cap: summary.json displayAtCap unresponsive, summary line display=unresponsive" || bad "display-frozen-cap: summary $(jq -c '{capHit, displayAtCap}' "$d/summary.json")"
+  x_kill; display_common display-frozen-cap
+}
+
+scenario_display_stall() {
+  note "display-stall: the X server stalls (SIGSTOP 7 s) during TAKX's startup and again during --cmd; nothing is lost, the session passes"
+  need_xserver display-stall || return; x_start || { bad "display-stall: throw-away X server didn't start"; return; }
+  local d=$ROOT/display-stall
+  on_session_start "$d/session.log" 1 stall_x >"$ROOT/display-stall.killer1" 2>&1 & local k1=$!
+  on_log_line "$d/session.log" 'running test command' 1 stall_x 1 >"$ROOT/display-stall.killer2" 2>&1 & local k2=$!
+  x_session display-stall --cmd 'sleep 15; echo cmd survived'; expect_rc display-stall $? 0
+  wait $k1 $k2
+  [ "$(cat "$ROOT"/display-stall.killer* | grep -c 'stalling X')" = 2 ] && ok "display-stall: X stalled twice (startup, --cmd)" || bad "display-stall: stalls didn't happen"
+  grep -q 'cmd survived' "$d/cmd.out" && grep -q 'test command exited with 0' "$d/session.log" && ok "display-stall: --cmd not killed" || bad "display-stall: --cmd killed or failed"
+  ! grep -q 'DISPLAY LOST\|went away\|TAKX exited' "$d/session.log" && ok "display-stall: no lost display, TAKX kept running" || bad "display-stall: stall treated as a loss"
+  jq -e '.verdict == "PASS" and .displayLost == 0 and .attempts == 1 and .cmdExit == 0' "$d/summary.json" >/dev/null &&
+    ok "display-stall: summary.json PASS, displayLost 0" || bad "display-stall: summary.json $(jq -c '{verdict, displayLost, attempts, cmdExit}' "$d/summary.json")"
+  x_kill; display_common display-stall
+}
+
 scenario_runs_usage() {
   note "runs-usage: --runs outside 1-5, or with --hold, is refused"
   $S "${PROBE[@]}" --runs 0 --out "$ROOT/runs-usage-0"; expect_rc runs-usage-0 $? 64
@@ -419,10 +692,14 @@ scenario_runs_usage() {
 
 SCENARIOS=("$@")
 [ ${#SCENARIOS[@]} -gt 0 ] || SCENARIOS=(pass fail cap concurrent lock-timeout crash interrupt stale-out no-expect skip-only two-docs crash-owner cmd-skip waiter-dirty hold
-  runs runs-fail runs-cap runs-interrupt runs-usage runs-sigkill-first runs-takx-dies dump dump-sigquit external-term log-rotation)
+  runs runs-fail runs-cap runs-interrupt runs-usage runs-sigkill-first runs-takx-dies dump dump-sigquit external-term log-rotation
+  display-retry display-twice display-not-back display-absent start-fail-display-ok display-stall display-owner-restart display-owner-pending
+  display-frozen display-frozen-cap)
 for s in "${SCENARIOS[@]}"; do "scenario_${s//-/_}"; done
-# runs-sigkill-first SIGKILLs a stopped TAKX on purpose.
-if grep -l 'sending SIGKILL' "$ROOT"/*/session.log 2>/dev/null | grep -v '/runs-sigkill-first-'; then bad "some session had to SIGKILL TAKX (see files above)"
+# The display scenarios run with --restore never; put the owner's TAKX back on the real display.
+case " ${SCENARIOS[*]} " in *" display-"*|*" start-fail-display-ok "*) owner_back_to_desktop; x_kill; ensure_owner_takx ;; esac
+# runs-sigkill-first SIGKILLs a stopped TAKX on purpose; a TAKX on a frozen X server (display-frozen*) can't stop cleanly.
+if grep -l 'sending SIGKILL' "$ROOT"/*/session.log 2>/dev/null | grep -v '/runs-sigkill-first-\|/display-frozen'; then bad "some session had to SIGKILL TAKX (see files above)"
 else ok "no session needed SIGKILL to stop TAKX"; fi
 printf '\nselftest output: %s\n' "$ROOT"
 if [ ${#FAILED[@]} -gt 0 ]; then printf 'FAILED: %s\n' "${FAILED[@]}"; exit 1; fi

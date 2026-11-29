@@ -11,7 +11,7 @@
 # Usage, options, exit codes and the results channel: scripts/README.md (or --help).
 set -uo pipefail
 
-readonly EXIT_PASS=0 EXIT_FAIL=1 EXIT_NO_RESULTS=2 EXIT_START=3 EXIT_LOCK=4 EXIT_ENV=5 EXIT_USAGE=64
+readonly EXIT_PASS=0 EXIT_FAIL=1 EXIT_NO_RESULTS=2 EXIT_START=3 EXIT_LOCK=4 EXIT_ENV=5 EXIT_DISPLAY=6 EXIT_USAGE=64
 readonly EXIT_INTERRUPTED=130
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -43,6 +43,17 @@ KEEP_DATA=0
 RESTORE=auto
 RUNS=1
 readonly MAX_RUNS=5
+# Lost display (#59): how long to wait for $DISPLAY to come back, how long to watch it after a failed start
+# before calling it a TAKX failure, and the least time the cap must leave for the one retry.
+DISPLAY_WAIT=${TAKX_DISPLAY_WAIT:-120}
+DISPLAY_SETTLE=${TAKX_DISPLAY_SETTLE:-5}
+# An X server that doesn't answer at all (every probe times out) for this long after a failed run counts as lost
+# (frozen or hung); a shorter stall doesn't. Review round 2 on PR #66.
+DISPLAY_FROZEN=${TAKX_DISPLAY_FROZEN:-15}
+RETRY_MIN=${TAKX_RETRY_MIN:-60}
+# After the cap, in cleanup: how long to wait for a lost display before restarting the owner's TAKX on it.
+OWNER_DISPLAY_WAIT=${TAKX_OWNER_DISPLAY_WAIT:-60}
+readonly MAX_ATTEMPTS=2
 JARS=()
 APPS=()
 EXPECTS=()
@@ -77,7 +88,8 @@ Hold:
 
 Exit codes: 0 all checks passed; 1 a check (or --cmd) failed; 2 results missing or the cap was hit;
             3 TAKX failed to start; 4 lock wait timed out; 5 TAKX install not in a resettable state;
-            64 usage error; 130 interrupted (Ctrl-C / SIGTERM).
+            6 the X display went away (twice, or didn't come back); 64 usage error;
+            130 interrupted (Ctrl-C / SIGTERM).
 EOF
 }
 
@@ -119,6 +131,7 @@ done
 
 is_int "$CAP" && [ "$CAP" -gt 0 ] || usage_error "--cap must be a positive number of seconds"
 is_int "$LOCK_WAIT" || usage_error "--lock-wait must be a number of seconds"
+for v in DISPLAY_WAIT DISPLAY_SETTLE DISPLAY_FROZEN RETRY_MIN OWNER_DISPLAY_WAIT; do is_int "${!v}" || usage_error "TAKX_${v} must be a number of seconds"; done
 is_int "$RUNS" && [ "$RUNS" -ge 1 ] && [ "$RUNS" -le "$MAX_RUNS" ] || usage_error "--runs must be 1 to $MAX_RUNS"
 case $APP_MODE in start|background) ;; *) usage_error "--app-mode must be start or background" ;; esac
 case $RESTORE in auto|always|never) ;; *) usage_error "--restore must be auto, always or never" ;; esac
@@ -148,6 +161,8 @@ CMD_PID=""
 CAP_HIT=0
 STOP_KILLED=0         # stop_takx had to SIGKILL
 RUN=0                 # current TAKX run (1..RUNS)
+ATTEMPT=1             # 2 = the one retry after a lost display (#59)
+RUN_START_TS=0
 RUNS_DONE=0           # runs whose results all arrived
 INTERRUPTED=0
 CLEANED=0
@@ -215,6 +230,7 @@ stop_takx() {
 launch_takx() {
   local kind=$1 t0 pid
   if [ -z "${DISPLAY:-}" ]; then log "DISPLAY is not set; TAKX needs an X display"; return 1; fi
+  if [ "$(display_state)" = no ]; then log "refusing to start TAKX ($kind): the X display $DISPLAY does not accept connections"; return 1; fi
   if [ -n "$(takx_pids)" ]; then log "refusing to start TAKX ($kind): a TAKX is already running"; return 1; fi
   if [ "$kind" = owner ]; then
     if ! reset_plugins || ! plugins_match_baseline; then
@@ -224,11 +240,11 @@ launch_takx() {
   if [ "$kind" = session ]; then
     # Every run of a session uses the session's own ProjectData; nothing else is ever passed here.
     (cd "$TAKX_HOME" && exec env --default-signal=INT,TERM,HUP TAKX_REACTIVE_RESULTS_DIR="$RESULTS_DIR" TAKX_REACTIVE_CHECKS="$CHECKS" \
-      TAKX_SESSION_DIR="$OUT" TAKX_REACTIVE_RUN="$RUN" TAKX_REACTIVE_RUNS="$RUNS" TAKX_SESSION_DEADLINE="$DEADLINE" setsid ./TAKX "-J-Dprojectdata.dir=$DATA_DIR" \
+      TAKX_SESSION_DIR="$OUT" TAKX_REACTIVE_RUN="$RUN" TAKX_REACTIVE_RUNS="$RUNS" TAKX_REACTIVE_ATTEMPT="$ATTEMPT" TAKX_SESSION_DEADLINE="$DEADLINE" setsid ./TAKX "-J-Dprojectdata.dir=$DATA_DIR" \
       </dev/null >>"$OUT/launcher.out" 2>&1 9>&-) &
   else
     (cd "$TAKX_HOME" && exec env --default-signal=INT,TERM,HUP -u TAKX_REACTIVE_RESULTS_DIR -u TAKX_REACTIVE_CHECKS -u TAKX_SESSION_DIR \
-      -u TAKX_REACTIVE_RUN -u TAKX_REACTIVE_RUNS -u TAKX_SESSION_DEADLINE setsid ./TAKX </dev/null >/dev/null 2>&1 9>&-) &
+      -u TAKX_REACTIVE_RUN -u TAKX_REACTIVE_RUNS -u TAKX_REACTIVE_ATTEMPT -u TAKX_SESSION_DEADLINE setsid ./TAKX </dev/null >/dev/null 2>&1 9>&-) &
   fi
   t0=$(now)
   while [ $(($(now) - t0)) -lt 30 ]; do
@@ -280,6 +296,7 @@ wait_ready() {
     if log_slice | grep -q -E -- "$READY_RE"; then log "TAKX ready after $(($(now) - t0))s (matched '$READY_RE')"; return 0; fi
     if [ "$(time_left)" -le 0 ]; then CAP_HIT=1; log "session cap (${CAP}s) hit while waiting for TAKX to start"; thread_dump "cap hit while starting"; return 1; fi
     if [ $(($(now) - t0)) -ge "$START_TIMEOUT" ]; then log "TAKX not ready after ${START_TIMEOUT}s"; thread_dump "not ready after ${START_TIMEOUT}s"; return 1; fi
+    display_check_server || return 1
     sleep 0.5
   done
 }
@@ -374,6 +391,216 @@ warn_foreign_takx() {
     FOREIGN_WARNED="$FOREIGN_WARNED $pid"
     warn "another TAKX (pid $pid) was started outside this session while it runs; it shares plugins/ (with the jars under test) and takx.log. Use --hold to run TAKX by hand."
   done
+}
+
+# ------------------------------------------------------------------------------------- display (#59)
+
+# A lost X display (the X server or the desktop shell going away under TAKX) is told apart from a TAKX that fails
+# on its own. The script takes a fingerprint of $DISPLAY before every TAKX start:
+#   x      yes: a client can connect (xdpyinfo, else `xset q`); no: the connection fails; slow: no answer within 5 s
+#          (a stalled server, e.g. under load or SIGSTOPped: not counted as gone);
+#   sock   inode and ctime (ns) of /tmp/.X11-unix/X<n>: a new X server makes a new socket file ("-" for a non-local
+#          DISPLAY). The ctime is needed: tmpfs hands the same inode number to the new socket;
+#   server the process listening on that socket and its pid (ss -xlp; "unknown" when it is another user's);
+#   wm     the root window's _NET_SUPPORTING_WM_CHECK window (a restarted window manager/gnome-shell makes a new one);
+#   procs  the user's gnome-shell/Xwayland/mutter/kwin processes on this display (environment DISPLAY or argument).
+# While waiting for TAKX, the X socket is checked every 2 s: only a socket that vanished or was replaced (the server
+# is really gone) ends the wait early, and even then a running --cmd is killed only once TAKX has exited. A failed
+# or slow connection probe alone never ends a wait or kills anything (review round 1 on PR #66: a 7 s X stall must
+# not fail a healthy run); it is only logged. A window manager restart alone doesn't either (X11 clients survive
+# it), but counts if TAKX then fails. When a run fails before its results (TAKX exits or never gets ready, or no JVM
+# appears), the display is watched for up to DISPLAY_SETTLE seconds: if its socket or server process changed, the
+# connection fails on two probes in a row (x=no; a slow answer doesn't count), or (still answering) the wm/procs
+# changed since the start, it is a lost display; otherwise the failure is TAKX's own (exit 3, as before). Without
+# xdpyinfo and xset nothing is classified as a lost display.
+DISPLAY_TOOL=""
+if command -v xdpyinfo >/dev/null 2>&1; then DISPLAY_TOOL=xdpyinfo; elif command -v xset >/dev/null 2>&1; then DISPLAY_TOOL=xset; fi
+DISPLAY_FP=""          # fingerprint at the start of the current run
+DISPLAY_LOST=0         # lost displays seen in this session
+DISPLAY_EVIDENCE=()    # display-lost-<n>.txt files
+DISPLAY_GONE=0         # the X server went away while waiting (set by display_check_server)
+DISPLAY_LAST_CHECK=0
+DISPLAY_WM_WARNED=""
+DISPLAY_PROBE_WARNED=0
+
+# display_state: yes (a client can connect), no (the connection fails), slow (no answer within 5 s).
+display_state() {
+  local rc
+  [ -n "${DISPLAY:-}" ] || { echo no; return; }
+  case $DISPLAY_TOOL in
+    xdpyinfo) timeout -k 2 5 xdpyinfo -display "$DISPLAY" >/dev/null 2>&1; rc=$? ;;
+    xset) timeout -k 2 5 xset -display "$DISPLAY" q >/dev/null 2>&1; rc=$? ;;
+    *) rc=0 ;;
+  esac
+  case $rc in 0) echo yes ;; 124|137) echo slow ;; *) echo no ;; esac
+}
+display_reachable() { [ "$(display_state)" = yes ]; }
+display_socket_path() {
+  [[ ${DISPLAY:-} =~ ^(unix)?:([0-9]+)(\.[0-9]+)?$ ]] && echo "/tmp/.X11-unix/X${BASH_REMATCH[2]}"
+}
+display_sock() {
+  local s; s=$(display_socket_path)
+  if [ -z "$s" ]; then echo -; else stat -L -c '%i-%.9Z' "$s" 2>/dev/null || echo none; fi
+}
+display_server() {
+  local s; s=$(display_socket_path)
+  [ -n "$s" ] || { echo -; return; }
+  ss -xlpH 2>/dev/null | awk -v s="$s" '$5 == s { if (match($0, /\("[^"]*",pid=[0-9]+/)) { v = substr($0, RSTART + 2, RLENGTH - 2); sub(/",pid=/, "/", v); print v; exit } }' | grep . || echo unknown
+}
+display_wm() {
+  command -v xprop >/dev/null 2>&1 || { echo -; return; }
+  timeout 5 xprop -display "$DISPLAY" -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -o '0x[0-9a-f]*' | head -n1 | grep . || echo none
+}
+display_procs() {
+  local p out=""
+  for p in $(pgrep -u "$(id -u)" -x 'gnome-shell|Xwayland|mutter|kwin_x11|kwin_wayland' 2>/dev/null); do
+    if tr '\0' '\n' <"/proc/$p/environ" 2>/dev/null | grep -qxF -- "DISPLAY=$DISPLAY" ||
+      tr '\0' '\n' <"/proc/$p/cmdline" 2>/dev/null | grep -qxF -- "$DISPLAY"; then
+      out="$out,$(cat "/proc/$p/comm" 2>/dev/null)/$p"
+    fi
+  done
+  echo "${out#,}"
+}
+# display_fingerprint: "x=yes|no|slow sock=... server=... wm=... procs=..." (one line).
+display_fingerprint() {
+  local x
+  [ -n "$DISPLAY_TOOL" ] || { echo "x=unknown"; return; }
+  x=$(display_state)
+  if [ "$x" = yes ]; then
+    echo "x=yes sock=$(display_sock) server=$(display_server) wm=$(display_wm) procs=$(display_procs)"
+  else
+    echo "x=$x sock=$(display_sock) server=$(display_server) wm=- procs=$(display_procs)"
+  fi
+}
+fp_field() { # fp_field FINGERPRINT NAME
+  local w
+  for w in $1; do [ "${w%%=*}" = "$2" ] && { echo "${w#*=}"; return; }; done
+}
+# display_changed BEFORE AFTER: prints why the display counts as lost, or nothing. A failing connection alone
+# (x=no with the same socket and server) is reported as "refused: ..." so the caller can ask for it twice in a
+# row; a slow answer (x=slow) is never a reason.
+display_changed() {
+  local before=$1 after=$2 why="" f
+  [ "$(fp_field "$before" x)" = unknown ] && return 0
+  [ "$(fp_field "$after" x)" = no ] && why="$why; refused: $DISPLAY no longer accepts connections"
+  [ "$(fp_field "$before" sock)" != "$(fp_field "$after" sock)" ] && why="$why; X socket changed ($(fp_field "$before" sock) -> $(fp_field "$after" sock): the X server went away or was replaced)"
+  local sb sa
+  sb=$(fp_field "$before" server); sa=$(fp_field "$after" server)
+  if [[ $sb == */* && $sa == */* && $sb != "$sa" ]]; then why="$why; X server process changed ($sb -> $sa)"; fi
+  if [ "$(fp_field "$after" x)" = yes ]; then
+    for f in wm procs; do
+      [ "$(fp_field "$before" $f)" != "$(fp_field "$after" $f)" ] &&
+        why="$why; $( [ $f = wm ] && echo "window manager restarted" || echo "desktop shell/Xwayland processes changed") ($f $(fp_field "$before" $f) -> $(fp_field "$after" $f))"
+    done
+  fi
+  echo "${why#; }"
+}
+# display_check_server: during a wait, at most every 2 s: did the X server's socket vanish or get replaced? Only that
+# returns 1. A failing or slow connection probe is logged (once per run) and otherwise ignored: TAKX either rides
+# out a stall or exits, and an exit is classified by display_lost_check.
+display_check_server() {
+  [ -n "$DISPLAY_TOOL" ] && [ -n "$DISPLAY_FP" ] || return 0
+  [ $(($(now) - DISPLAY_LAST_CHECK)) -ge 2 ] || return 0
+  DISPLAY_LAST_CHECK=$(now)
+  local sock st wm
+  sock=$(display_sock)
+  if [ "$sock" != "$(fp_field "$DISPLAY_FP" sock)" ]; then
+    [ "$DISPLAY_GONE" = 1 ] || log "the X server for $DISPLAY went away while TAKX was running${RUN_TAG} (socket $(fp_field "$DISPLAY_FP" sock) -> $sock)"
+    DISPLAY_GONE=1; return 1
+  fi
+  st=$(display_state)
+  if [ "$st" != yes ]; then
+    [ "$DISPLAY_PROBE_WARNED" = 1 ] || warn "display $DISPLAY probe: $st (same X socket); not acting on a probe alone"
+    DISPLAY_PROBE_WARNED=1
+    return 0
+  fi
+  wm=$(display_wm)
+  if [ "$wm" != "$(fp_field "$DISPLAY_FP" wm)" ] && [ "$DISPLAY_WM_WARNED" != "$wm" ]; then
+    DISPLAY_WM_WARNED=$wm
+    warn "the window manager on $DISPLAY restarted (wm $(fp_field "$DISPLAY_FP" wm) -> $wm) while TAKX runs; TAKX may survive it"
+  fi
+  return 0
+}
+# display_lost_check STAGE: after a failed run, decide whether the display was lost. Watches the display for up to
+# DISPLAY_SETTLE seconds (a dying desktop takes a few seconds to tear down). Writes the evidence file and returns 0
+# if lost; returns 1 (TAKX's own failure) otherwise.
+display_lost_check() {
+  local stage=$1 t0 after why=""
+  [ -n "$DISPLAY_TOOL" ] && [ -n "$DISPLAY_FP" ] || return 1
+  local refused=0 slow_since="" tp
+  t0=$(now)
+  while :; do
+    tp=$(now)
+    after=$(display_fingerprint)
+    why=$(display_changed "$DISPLAY_FP" "$after")
+    if [ "$(fp_field "$after" x)" = slow ]; then
+      # No answer at all. A short stall passes; one that lasts DISPLAY_FROZEN seconds is a frozen (hung) X server.
+      [ -n "$slow_since" ] || slow_since=$tp
+      if [ $(($(now) - slow_since)) -ge "$DISPLAY_FROZEN" ]; then
+        why="X server on $DISPLAY not answering: every probe for $(($(now) - slow_since))s timed out (same socket and server: frozen or hung)"
+        break
+      fi
+      [ -z "$why" ] && { sleep 1; continue; }
+    else
+      slow_since=""
+    fi
+    if [ "$why" = "refused: $DISPLAY no longer accepts connections" ]; then
+      # Only the connection failed (same socket and server): it takes a second failing probe in a row to count.
+      refused=$((refused + 1)); [ "$refused" -ge 2 ] && break; why=""
+    elif [ -n "$why" ]; then
+      break
+    else
+      refused=0
+    fi
+    [ $(($(now) - t0)) -ge "$DISPLAY_SETTLE" ] && break
+    sleep 1
+  done
+  why=${why//refused: /}
+  if [ -z "$why" ]; then
+    log "display $DISPLAY unchanged for ${DISPLAY_SETTLE}s after the failure ($after): a TAKX failure, not a lost display"
+    return 1
+  fi
+  DISPLAY_LOST=$((DISPLAY_LOST + 1))
+  local f=$OUT/display-lost-$DISPLAY_LOST.txt
+  DISPLAY_EVIDENCE+=("$(basename "$f")")
+  log "DISPLAY LOST ($stage, attempt $ATTEMPT/$MAX_ATTEMPTS, run $RUN/$RUNS): $why"
+  {
+    printf '# takx-session: display %s lost (%s), attempt %s/%s, run %s/%s, %s\n' "$DISPLAY" "$stage" "$ATTEMPT" "$MAX_ATTEMPTS" "$RUN" "$RUNS" "$(date -u +%FT%TZ)"
+    printf 'why:    %s\nbefore: %s (at the start of the run)\nafter:  %s\n\n' "$why" "$DISPLAY_FP" "$after"
+    printf '## %s -display %s\n' "${DISPLAY_TOOL}" "$DISPLAY"
+    if [ "$DISPLAY_TOOL" = xdpyinfo ]; then timeout 5 xdpyinfo -display "$DISPLAY" 2>&1 | head -n 3; else timeout 5 xset -display "$DISPLAY" q 2>&1 | head -n 3; fi
+    printf '\n## X sockets\n'; ls -li /tmp/.X11-unix/ 2>&1
+    printf '\n## X servers and desktop shells (pid, start time, command)\n'
+    ps -o pid=,lstart=,args= -p "$(pgrep -d, -x 'Xorg|Xwayland|Xvfb|Xephyr|gnome-shell|mutter|kwin_x11|kwin_wayland' || echo 1)" 2>&1 | cut -c1-200
+    printf '\n## journal since the run started (desktop crashes and restarts)\n'
+    timeout 10 journalctl --no-pager -o short-iso --since "@$RUN_START_TS" 2>/dev/null |
+      grep -E 'GNOME Shell crashed|libmutter:ERROR|Bail out|org\.gnome\.Shell@.*(exited|Failed|Starting)|gnome-session-failed|GNOME X11 Session|Xwayland|Xorg|X connection|lost connection' |
+      tail -n 40 || true
+    # TAKX rewrites error.log when it starts; one that died first leaves an earlier TAKX's file there.
+    if [ "$(stat -c %Y "$TAKX_HOME/error.log" 2>/dev/null || echo 0)" -ge "$RUN_START_TS" ]; then
+      printf '\n## TAKX error.log\n'; tail -n 20 "$TAKX_HOME/error.log" 2>/dev/null
+    else
+      printf '\n## TAKX error.log\n(not written by this run'"'"'s TAKX: older than the run start)\n'
+    fi
+    printf '\n## launcher.out\n'; tail -n 20 "$OUT/launcher.out" 2>/dev/null
+  } >"$f" 2>&1
+  return 0
+}
+# wait_for_display [LIMIT]: wait until $DISPLAY accepts connections for 3 s in a row, at most LIMIT seconds
+# (default: DISPLAY_WAIT, bounded by the cap).
+wait_for_display() {
+  local t0 ok=0 limit=${1:-$DISPLAY_WAIT}
+  [ -n "$DISPLAY_TOOL" ] || return 0
+  if [ $# -eq 0 ] && [ "$(time_left)" -lt "$limit" ]; then limit=$(time_left); fi
+  t0=$(now)
+  log "waiting up to ${limit}s for the display $DISPLAY to come back"
+  while [ $(($(now) - t0)) -lt "$limit" ]; do
+    if display_reachable; then ok=$((ok + 1)); [ "$ok" -ge 3 ] && { log "display $DISPLAY is back after $(($(now) - t0))s: $(display_fingerprint)"; return 0; }
+    else ok=0; fi
+    sleep 1
+  done
+  log "display $DISPLAY did not come back within ${limit}s"
+  return 1
 }
 
 # ---------------------------------------------------------------------------------------- plugins
@@ -506,7 +733,7 @@ run_cmd() {
   [ "$RUNS" -gt 1 ] && out=$OUT/cmd.run$RUN.out
   log "running test command${RUN_TAG}: $CMD"
   (exec env --default-signal=INT,TERM,HUP TAKX_SESSION_DIR="$OUT" TAKX_REACTIVE_RESULTS_DIR="$RESULTS_DIR" TAKX_REACTIVE_CHECKS="$CHECKS" \
-    TAKX_REACTIVE_RUN="$RUN" TAKX_REACTIVE_RUNS="$RUNS" TAKX_SESSION_DEADLINE="$DEADLINE" TAKX_PID="$TAKX_PID" \
+    TAKX_REACTIVE_RUN="$RUN" TAKX_REACTIVE_RUNS="$RUNS" TAKX_REACTIVE_ATTEMPT="$ATTEMPT" TAKX_SESSION_DEADLINE="$DEADLINE" TAKX_PID="$TAKX_PID" \
     setsid bash -c "$CMD" </dev/null >"$out" 2>&1 9>&-) &
   CMD_PID=$!
   while kill -0 "$CMD_PID" 2>/dev/null; do
@@ -516,6 +743,9 @@ run_cmd() {
       kill_cmd; break
     fi
     answer_dump_requests
+    if ! display_check_server && ! kill -0 "$TAKX_PID" 2>/dev/null; then
+      log "killing the test command: the X server is gone and TAKX has exited"; kill_cmd; break
+    fi
     sleep 0.5
   done
   wait "$CMD_PID" 2>/dev/null
@@ -552,6 +782,7 @@ wait_results() {
     if ! kill -0 "$TAKX_PID" 2>/dev/null; then log "TAKX exited before all results arrived; missing:$missing"; note_external_stop; return 1; fi
     answer_dump_requests
     warn_foreign_takx
+    display_check_server || return 1
     sleep 0.5
   done
 }
@@ -623,7 +854,7 @@ summary() {
   local verdict
   case $FINAL_RC in
     0) verdict=PASS ;; 1) verdict=FAIL ;; 2) verdict=NO-RESULTS ;; 3) verdict=TAKX-START-FAILED ;;
-    5) verdict=ENVIRONMENT-ERROR ;; 130) verdict=INTERRUPTED ;; *) verdict=ERROR ;;
+    5) verdict=ENVIRONMENT-ERROR ;; 6) verdict="DISPLAY-LOST" ;; 130) verdict=INTERRUPTED ;; *) verdict=ERROR ;;
   esac
   [ "$MODE" = hold ] && verdict="HOLD-ENDED"
   jq -n --arg verdict "$verdict" --argjson exit "$FINAL_RC" --arg out "$OUT" --argjson secs "$(($(now) - START_TS))" \
@@ -631,24 +862,33 @@ summary() {
     --argjson missing "$RES_MISSING" --argjson invalid "$RES_INVALID" --argjson capHit "$CAP_HIT" \
     --arg cmdRc "${CMD_RC:-}" --argjson baselineRestored "$BASELINE_OK" --argjson runs "$RUNS" --argjson runsDone "$RUNS_DONE" \
     --argjson partial "$PARTIAL_FILES" --argjson dumps "$DUMPS" --argjson externalStop "$EXTERNAL_STOP" \
+    --argjson displayLost "$DISPLAY_LOST" --argjson attempts "$ATTEMPT" --arg ownerRestart "$OWNER_RESTART" --arg displayAtCap "$DISPLAY_AT_CAP" \
+    --argjson displayEvidence "$(printf '%s\n' "${DISPLAY_EVIDENCE[@]+"${DISPLAY_EVIDENCE[@]}"}" | jq -R . | jq -s 'map(select(. != ""))')" \
     '{verdict: $verdict, exit: $exit, out: $out, seconds: $secs, checks: {pass: $pass, fail: $fail, skip: $skip},
       results: {missing: $missing, invalid: $invalid, partial: $partial}, capHit: ($capHit == 1),
       cmdExit: (if $cmdRc == "" then null else ($cmdRc | tonumber) end), baselineRestored: ($baselineRestored == 1),
-      runs: $runs, runsCompleted: $runsDone, threadDumps: $dumps, externalStop: ($externalStop == 1)}' \
+      runs: $runs, runsCompleted: $runsDone, threadDumps: $dumps, externalStop: ($externalStop == 1),
+      displayLost: $displayLost, attempts: $attempts, displayEvidence: $displayEvidence, ownerRestart: $ownerRestart,
+      displayAtCap: (if $displayAtCap == "" then null else $displayAtCap end)}' \
     >"$OUT/summary.json" 2>/dev/null
   local line="takx-session: $verdict (exit $FINAL_RC) checks pass=$CHECK_PASS fail=$CHECK_FAIL skip=$CHECK_SKIP missing=$RES_MISSING"
   [ -n "${CMD_RC:-}" ] && line="$line cmd=$CMD_RC"
   [ "$RUNS" != 1 ] && line="$line runs=$RUNS_DONE/$RUNS"
   [ "$CAP_HIT" = 1 ] && line="$line cap-hit"
+  [ -n "$DISPLAY_AT_CAP" ] && [ "$DISPLAY_AT_CAP" != ok ] && line="$line display=$DISPLAY_AT_CAP"
   [ "$PARTIAL_FILES" -gt 0 ] && line="$line partial=$PARTIAL_FILES"
   [ "$DUMPS" -gt 0 ] && line="$line thread-dumps=$DUMPS"
   [ "$EXTERNAL_STOP" = 1 ] && line="$line takx-stopped-externally"
+  [ "$DISPLAY_LOST" -gt 0 ] && line="$line display-lost=$DISPLAY_LOST attempts=$ATTEMPT"
+  [ "$OWNER_RESTART" = pending ] && line="$line owner-takx=PENDING"
   line="$line baseline=$([ "$BASELINE_OK" = 1 ] && echo restored || echo NOT-RESTORED) $(($(now) - START_TS))s out=$OUT"
   echo "$line" >>"$SESSION_LOG"
   echo "$line"
 }
 
 BASELINE_OK=0
+DISPLAY_AT_CAP=""     # ok, unresponsive or gone: the display when the cap was hit
+OWNER_RESTART=none   # none (not due), restarted, left-to-waiter, pending (refused: owner-pending kept)
 TOUCHED=0 # set once we start changing TAKX; before that, cleanup has nothing to undo
 cleanup() {
   local rc=$?
@@ -665,6 +905,13 @@ cleanup() {
   fi
   STAGE=cleanup
   kill_cmd
+  # A cap hit stays exit 2, but says what the display was doing then (#66 review round 2): a frozen or vanished X
+  # server explains a TAKX that never answered.
+  if [ "$CAP_HIT" = 1 ] && [ -n "$DISPLAY_TOOL" ] && [ -n "$DISPLAY_FP" ]; then
+    case $(display_state) in yes) DISPLAY_AT_CAP=ok ;; slow) DISPLAY_AT_CAP=unresponsive ;; *) DISPLAY_AT_CAP=gone ;; esac
+    [ "$(display_sock)" != "$(fp_field "$DISPLAY_FP" sock)" ] && DISPLAY_AT_CAP=gone
+    log "display $DISPLAY at the cap: $DISPLAY_AT_CAP"
+  fi
   if [ "$TOUCHED" = 0 ]; then rm -f "$STATE_DIR/holder"; summary; exit "$FINAL_RC"; fi
   if [ -n "$TAKX_PID" ] || [ -n "$(takx_pids)" ]; then stop_takx; fi
   collect_logs
@@ -683,10 +930,22 @@ cleanup() {
     waiters=$(live_waiters)
     touch "$STATE_DIR/owner-pending"
     if [ "$waiters" -gt 0 ]; then
+      OWNER_RESTART=left-to-waiter
       log "$waiters session(s) waiting for the lock; leaving the owner's TAKX for the last one to restart"
     else
+      # After a lost display (#59): give the display a short, bounded chance to come back first, so the owner's
+      # TAKX isn't left stopped until the next session. launch_takx still refuses a display that is gone.
+      if [ -n "$DISPLAY_TOOL" ] && [ -n "${DISPLAY:-}" ] && ! display_reachable; then
+        log "the display $DISPLAY is not answering; waiting up to ${OWNER_DISPLAY_WAIT}s before restarting the owner's TAKX"
+        wait_for_display "$OWNER_DISPLAY_WAIT"
+      fi
       log "restarting the owner's TAKX (baseline plugins, owner's ProjectData)"
-      if launch_takx owner; then rm -f "$STATE_DIR/owner-pending"; else warn "could not restart the owner's TAKX; a later session will"; fi
+      if launch_takx owner; then
+        rm -f "$STATE_DIR/owner-pending"; OWNER_RESTART=restarted
+      else
+        OWNER_RESTART=pending
+        warn "could not restart the owner's TAKX; $STATE_DIR/owner-pending stays, so the next session, a waiter giving up, or --hold restarts it"
+      fi
     fi
   fi
   rm -f "$STATE_DIR/holder"
@@ -782,6 +1041,14 @@ fi
 
 # ---------------------------------------------------------------------------------------- session
 
+# A display that is already gone: wait for it (bounded) before touching TAKX at all (#59).
+if [ -n "${DISPLAY:-}" ] && [ "$(display_state)" = no ]; then
+  STAGE="wait for display"
+  DISPLAY_LOST=1
+  log "the X display $DISPLAY does not accept connections; TAKX is not touched until it does"
+  wait_for_display || exit "$EXIT_DISPLAY"
+fi
+
 STAGE=stop
 TOUCHED=1
 stop_takx || exit "$EXIT_ENV"
@@ -797,48 +1064,123 @@ log "apps to start (${APP_MODE}): ${APPS[*]:-none}; expected results: ${EXPECTS[
 # on the same ProjectData. plugins/ is not touched between runs, and the lock is held throughout.
 # A run that can't finish (TAKX fails to start or stop cleanly, the cap) ends the loop with ABORT_RC; results
 # already written are still evaluated, so a failing check from an earlier run still wins (exit 1).
+# A run that fails before its results because the display went away sets LOST (#59): see the attempt loop below.
 results_ok=1
 CMD_RC=""
 ABORT_RC=""
-for RUN in $(seq 1 "$RUNS"); do
-  if [ "$RUNS" -gt 1 ]; then
-    RUN_TAG=" (run $RUN/$RUNS)"
-    RESULTS_DIR=$RESULTS_ROOT/run$RUN
-    mkdir -p "$RESULTS_DIR" || exit "$EXIT_ENV"
-  fi
-  if [ "$RUN" -gt 1 ]; then
-    STAGE="restart $RUN"
-    # TAKX must still be running: one that exited on its own (crash, kill) may not have saved its state.
-    if [ -z "$TAKX_PID" ] || ! kill -0 "$TAKX_PID" 2>/dev/null; then
-      log "TAKX (pid ${TAKX_PID:-none}) exited on its own during run $((RUN - 1)); it may not have saved its state, so later runs can't be trusted"
-      ABORT_RC=$EXIT_START; break
+LOST=0
+# lost_or STAGE RC: a failed run; a lost display if display_lost_check says so, else ABORT_RC=RC.
+lost_or() {
+  if display_lost_check "$1"; then LOST=1; else ABORT_RC=$2; fi
+}
+run_attempt() {
+  for RUN in $(seq 1 "$RUNS"); do
+    if [ "$RUNS" -gt 1 ]; then
+      RUN_TAG=" (run $RUN/$RUNS)"
+      RESULTS_DIR=$RESULTS_ROOT/run$RUN
+      mkdir -p "$RESULTS_DIR" || exit "$EXIT_ENV"
     fi
-    log "stopping TAKX cleanly for run $RUN/$RUNS"
-    STOP_KILLED=0 # only this stop counts; the session's first stop may have had to SIGKILL a leftover or owner TAKX
-    stop_takx || exit "$EXIT_ENV"
-    TAKX_PID=""
-    if [ "$STOP_KILLED" = 1 ]; then
-      log "TAKX needed SIGKILL to stop after run $((RUN - 1)); it may not have saved its state, so later runs can't be trusted"
-      ABORT_RC=$EXIT_START; break
+    [ "$ATTEMPT" -gt 1 ] && RUN_TAG="$RUN_TAG (attempt $ATTEMPT/$MAX_ATTEMPTS)"
+    if [ "$RUN" -gt 1 ]; then
+      STAGE="restart $RUN"
+      # TAKX must still be running: one that exited on its own (crash, kill) may not have saved its state.
+      if [ -z "$TAKX_PID" ] || ! kill -0 "$TAKX_PID" 2>/dev/null; then
+        log "TAKX (pid ${TAKX_PID:-none}) exited on its own during run $((RUN - 1)); it may not have saved its state, so later runs can't be trusted"
+        lost_or "TAKX exited after run $((RUN - 1))" "$EXIT_START"; return
+      fi
+      log "stopping TAKX cleanly for run $RUN/$RUNS"
+      STOP_KILLED=0 # only this stop counts; the session's first stop may have had to SIGKILL a leftover or owner TAKX
+      stop_takx || exit "$EXIT_ENV"
+      TAKX_PID=""
+      if [ "$STOP_KILLED" = 1 ]; then
+        log "TAKX needed SIGKILL to stop after run $((RUN - 1)); it may not have saved its state, so later runs can't be trusted"
+        ABORT_RC=$EXIT_START; return
+      fi
+      for f in error.log output.log; do cp "$TAKX_HOME/$f" "$OUT/${f%.log}.run$((RUN - 1)).log" 2>/dev/null; done
+      log "ProjectData after run $((RUN - 1)): $(find "$DATA_DIR/ProjectData" -name Docking.xml -printf '%P ' 2>/dev/null)(Docking.xml files)"
+      if [ "$(time_left)" -le 0 ]; then CAP_HIT=1; log "session cap (${CAP}s) hit before run $RUN"; return; fi
     fi
-    for f in error.log output.log; do cp "$TAKX_HOME/$f" "$OUT/${f%.log}.run$((RUN - 1)).log" 2>/dev/null; done
-    log "ProjectData after run $((RUN - 1)): $(find "$DATA_DIR/ProjectData" -name Docking.xml -printf '%P ' 2>/dev/null)(Docking.xml files)"
-    if [ "$(time_left)" -le 0 ]; then CAP_HIT=1; log "session cap (${CAP}s) hit before run $RUN"; break; fi
-  fi
-  STAGE="start$RUN_TAG"
-  mark_log_position
-  DUMP_REQUESTS_SEEN=0
-  launch_takx session || { ABORT_RC=$EXIT_START; break; }
-  if ! wait_ready; then
-    [ "$CAP_HIT" = 1 ] || ABORT_RC=$EXIT_START
-    break
-  fi
+    STAGE="start$RUN_TAG"
+    mark_log_position
+    DUMP_REQUESTS_SEEN=0
+    RUN_START_TS=$(now)
+    DISPLAY_GONE=0; DISPLAY_PROBE_WARNED=0
+    DISPLAY_FP=$(display_fingerprint)
+    log "display $DISPLAY: $DISPLAY_FP"
+    if [ "$(fp_field "$DISPLAY_FP" x)" = no ]; then
+      log "the X display $DISPLAY does not accept connections${RUN_TAG}"
+      lost_or "display gone before TAKX started" "$EXIT_START"; return
+    fi
+    launch_takx session || { lost_or "TAKX did not start" "$EXIT_START"; return; }
+    if ! wait_ready; then
+      [ "$CAP_HIT" = 1 ] || lost_or "TAKX not started" "$EXIT_START"
+      return
+    fi
 
-  STAGE="test$RUN_TAG"
-  [ -n "$CMD" ] && run_cmd
-  [ "$CAP_HIT" = 1 ] || wait_results || results_ok=0
-  if [ "$CAP_HIT" = 1 ] || [ "$results_ok" = 0 ]; then break; fi
-  RUNS_DONE=$RUN
+    STAGE="test$RUN_TAG"
+    [ -n "$CMD" ] && run_cmd
+    if [ "$DISPLAY_GONE" = 1 ]; then lost_or "display gone while the test command ran" "$EXIT_START"; return; fi
+    [ "$CAP_HIT" = 1 ] || wait_results || results_ok=0
+    if [ "$CAP_HIT" = 0 ] && [ "$results_ok" = 0 ]; then
+      # Results missing because TAKX exited or the display went: a lost display is retried; anything else
+      # keeps today's verdict (results missing, exit 2).
+      if display_lost_check "results missing"; then LOST=1; fi
+    fi
+    if [ "$CAP_HIT" = 1 ] || [ "$results_ok" = 0 ]; then return; fi
+    RUNS_DONE=$RUN
+  done
+}
+
+# attempt_failed_checks: does any results file of this attempt (or partial file) already report a failing check?
+attempt_failed_checks() {
+  local f
+  while IFS= read -r f; do
+    jq -e '[.checks[]? | .status] | any(. != "pass" and . != "skip")' "$f" >/dev/null 2>&1 && return 0
+  done < <(find "$RESULTS_ROOT" -type f \( -name '*.json' -o -name '*.json.partial' \) 2>/dev/null)
+  return 1
+}
+
+# prepare_retry: stop what is left of attempt 1, keep its files in <out>/attempt1/, and start over from run 1 on a
+# fresh throw-away ProjectData. plugins/ (baseline + jars under test) is unchanged, the lock stays held and the
+# cap (DEADLINE) is the same.
+prepare_retry() {
+  local a=$OUT/attempt1 f
+  STAGE="retry"
+  if [ -n "$(takx_pids)" ]; then stop_takx || exit "$EXIT_ENV"; fi
+  TAKX_PID=""
+  mkdir -p "$a"
+  [ -d "$RESULTS_ROOT" ] && mv "$RESULTS_ROOT" "$a/results"
+  for f in "$OUT"/cmd*.out "$OUT"/launcher.out "$OUT"/error.run*.log "$OUT"/output.run*.log; do [ -e "$f" ] && mv "$f" "$a/"; done
+  cp "$TAKX_HOME/error.log" "$a/error.log" 2>/dev/null
+  cp "$TAKX_HOME/output.log" "$a/output.log" 2>/dev/null
+  if [ "$KEEP_DATA" = 1 ] && [ -d "$DATA_DIR" ]; then mv "$DATA_DIR" "$a/takx-data"; else rm -rf "$DATA_DIR"; fi
+  seed_data || { log "could not seed $DATA_DIR"; exit "$EXIT_ENV"; }
+  RESULTS_DIR=$RESULTS_ROOT; RUN_TAG=""
+  results_ok=1; CMD_RC=""; ABORT_RC=""; LOST=0; RUNS_DONE=0; EXTERNAL_STOP=0; FOREIGN_WARNED=""; DISPLAY_WM_WARNED=""
+  ATTEMPT=$((ATTEMPT + 1))
+  log "retrying the session (attempt $ATTEMPT/$MAX_ATTEMPTS) on a fresh ProjectData; attempt 1's files are in $a/"
+}
+
+# Attempts (#59): a run that fails before its results because the display went away is not TAKX's failure. The
+# session waits (bounded) for the display, then starts over once. It doesn't retry if attempt 1 already reported
+# a failing check (a failing check wins), or if the cap leaves less than RETRY_MIN seconds. A lost display that is
+# not retried, or a second one, ends the session with exit 6.
+while :; do
+  run_attempt
+  [ "$LOST" = 1 ] || break
+  if [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
+    log "the display was lost again in attempt $ATTEMPT; not retrying"; ABORT_RC=$EXIT_DISPLAY; break
+  fi
+  if attempt_failed_checks; then
+    log "attempt $ATTEMPT already reported a failing check; not retrying (a failing check wins)"; ABORT_RC=$EXIT_DISPLAY; break
+  fi
+  if [ -n "$(takx_pids)" ]; then STAGE="retry"; stop_takx || exit "$EXIT_ENV"; TAKX_PID=""; fi
+  STAGE="wait for display"
+  if ! wait_for_display; then ABORT_RC=$EXIT_DISPLAY; break; fi
+  if [ "$(time_left)" -lt "$RETRY_MIN" ]; then
+    log "only $(time_left)s of the ${CAP}s cap left (< ${RETRY_MIN}s); not retrying"; ABORT_RC=$EXIT_DISPLAY; break
+  fi
+  prepare_retry
 done
 STAGE=evaluate
 evaluate_results
