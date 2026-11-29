@@ -47,7 +47,7 @@ methods:
     kind: write
     params:
       - { name: uid, wire: string, notes: "a point item carrying this plugin's owner tag" }
-    returns: "'true' when the uid is a point item carrying this plugin's owner tag (a marker it created, or, if #49's stamping path works, an item created from CoT it sent internally with a new uid, BHV-TX-11) and the removal is queued; 'false' otherwise (another plugin's item, a TAKX user item, network CoT, a shape, an unknown uid)."
+    returns: "'true' when the uid is a point item carrying this plugin's owner tag (a marker it created, or a track created from atom CoT it sent internally with a new uid, #49, BHV-TX-11) and the removal is queued; 'false' otherwise (another plugin's item, a TAKX user item, network CoT, a shape, an unknown uid)."
     side_effects: [ "the removal task re-reads the owner tag and removes the item only if it still carries this plugin's tag (BHV-TX-11); if a panel of this plugin created it, the uid leaves that panel's destroy() list (BHV-TX-10); mapItemsChanged.removed while the stream runs" ]
     errors: "never throws"
     threading: "owner tag read by EdtCall.read for the result; removal queued to the EDT, which checks the tag again in the same task"

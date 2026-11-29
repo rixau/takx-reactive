@@ -4,6 +4,7 @@ import gov.tak.api.engine.map.IMapRendererEnums;
 import gov.tak.api.engine.map.MapRenderer;
 import gov.tak.api.engine.map.MapSceneModel;
 import gov.tak.api.location.ILocationProviderManager;
+import gov.tak.api.maps.MapItem;
 import gov.tak.api.maps.PointMapItem;
 import gov.tak.api.maps.coords.GeoPoint;
 import gov.tak.api.maps.coords.GeoPointMetaData;
@@ -120,6 +121,42 @@ public final class TakxTruth
         final MapSceneModel scene = renderer == null ? null
                 : renderer.getMapSceneModel(false, IMapRendererEnums.DisplayOrigin.UpperLeft);
         return scene == null ? Double.NaN : scene.gsd;
+    }
+
+    /** The owner tag the bridge stamps (BHV-TX-11); read here as TAKX stores it, not through the bridge. */
+    static final String OWNER_KEY = "takx-reactive.owner";
+
+    /**
+     * What TAKX's map holds under {@code uid} now (#49): {@code {"count":n,"lat":..,"lng":..,"owner":".."}}, with the
+     * position and owner tag of the last such object TAKX lists ({@code lat}/{@code lng} only for a point item, and
+     * {@code owner} {@code ""} for none). {@code count} 0 is {@code {"count":0}}. EDT.
+     */
+    public String cotTrack(String uid)
+    {
+        if (mapObjects == null || uid == null) return "null";
+        int count = 0;
+        MapItem last = null;
+        for (MapItem i : mapObjects.getMapObjects())
+        {
+            if (!uid.equals(i.getUid())) continue;
+            count++;
+            last = i;
+        }
+        if (last == null) return "{\"count\":0}";
+        final StringBuilder b = new StringBuilder("{\"count\":").append(count);
+        if (last instanceof PointMapItem p && p.getPoint() != null && p.getPoint().isValid())
+        {
+            b.append(",\"lat\":").append(p.getPoint().getLatitude()).append(",\"lng\":").append(p.getPoint().getLongitude());
+        }
+        String owner;
+        try
+        {
+            owner = last.getMetaString(OWNER_KEY, "");
+        } catch (RuntimeException e)
+        {
+            owner = "<malformed>";
+        }
+        return b.append(",\"owner\":\"").append(owner.replace("\\", "\\\\").replace("\"", "\\\"")).append("\"}").toString();
     }
 
     /** The values the page compares against, as {@code run-checks}' {@code expect} entries. EDT. */

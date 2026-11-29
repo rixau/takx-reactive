@@ -1034,26 +1034,67 @@ for (const [variant, op, owner] of [['', 'add', ''], ['-other-plugin', 'add-othe
   });
 }
 
-// --- CoT (#27)
+// --- CoT (#27, #49; docs/decisions/49-cot-send-receive.md)
+//
+// - Internal sends stay on this machine: TAKX processes them locally, as if received. Nothing here sends 'external'
+//   or 'both' (a TAKX session may have network outputs).
+// - TAKX doesn't loop internally sent CoT back to its CoT listeners, so the stream is tested with CoT arriving as if
+//   from the network (window.exampleChecks.receiveCot: TAKX's commo receive entry, no network), and
+//   cot-internal-not-on-stream records that TAKX behaviour.
+// - An internal atom ('a-…') the plugin sends for a new uid is the plugin's: on the map with its owner tag, moved in
+//   place by a re-send (no duplicate, checked against TAKX's own map), and removed by cleanup's removeMarker.
+
+type CotTrack = { count: number; lat?: number; lng?: number; owner?: string };
+
+/** TAKX's own view of `uid` (TakxTruth.cotTrack). Skips without it (a browser, or not a headless run). */
+function cotTrack(uid: string): CotTrack | null {
+  const read = checksBridge()?.cotTrack?.bind(checksBridge());
+  if (!read) skip('example bridge has no cotTrack (#49)');
+  const v = read!(uid);
+  if (v === 'null') skip('no Java ground truth for CoT outside a headless session');
+  return JSON.parse(v) as CotTrack;
+}
+
+function sendTrack(uid: string, lat: number): boolean {
+  return sendCot(
+    { uid, type: 'a-f-G-U-C', lat, lng: L, alt: null, how: 'h-g-i-g-o', time: 0, stale: 60, callsign: 'TEST', team: 'Cyan', detail: { contact: { callsign: 'TEST' } } },
+    'internal',
+  );
+}
 
 check('send-cot-internal', () => {
   const uid = `takx-reactive-test-cot-${nonce()}`;
-  const now = Date.now();
-  const ok = sendCot(
-    { uid, type: 'a-f-G-U-C', lat: P, lng: L, alt: null, how: 'h-g-i-g-o', time: now, stale: now + 60_000, callsign: 'TEST', team: 'Cyan', detail: {} },
-    'internal',
-  );
+  // stale is whole seconds from now (BHV-CO-07); an epoch time is refused.
+  const ok = sendTrack(uid, P);
   expect(ok === true, `sendCot returned ${ok}`);
   vals.cot = uid;
+  created.markers.add(uid); // the plugin's own track: cleanup removes it with removeMarker
   return `sent ${uid} internally`;
 });
 
-check('cot-stream-receives', async (ctx) => {
-  requires(ctx, 'send-cot-internal');
+check('cot-stream-receives', async () => {
   need('startCotStream');
   mockCant('CoT traffic');
-  const e = await waitFor('the CoT event in useCotStream', () => hooks().cot.find((c) => c.uid === vals.cot), WAIT_MS);
-  return `useCotStream has ${e.uid} (${e.type})`;
+  const receive = checksBridge()?.receiveCot?.bind(checksBridge());
+  if (!receive) skip('example bridge has no receiveCot (#49)');
+  const uid = `takx-reactive-test-cot-in-${nonce()}`;
+  // a-u-X: a type TAKX's importer filters, so the received event reaches the stream but leaves nothing on the map.
+  const queued = receive!(uid, 'a-u-X', String(P), String(L));
+  if (queued !== 'true') skip('no CoT receive entry outside a headless session');
+  vals.cotIn = uid;
+  const e = await waitFor('the received CoT event in useCotStream', () => hooks().cot.find((c) => c.uid === uid), WAIT_MS);
+  expect(near(e.lat, P, 1e-6) && near(e.lng, L, 1e-6), `at ${e.lat}, ${e.lng}`);
+  expect(e.callsign === uid && typeof e.stale === 'number' && e.stale > Date.now(), `callsign ${e.callsign}, stale ${e.stale}`);
+  return `useCotStream has ${e.uid} (${e.type}) at ${e.lat}, ${e.lng}`;
+});
+
+check('cot-internal-not-on-stream', (ctx) => {
+  // TAKX 5.8 processes internal CoT without passing it to its CoT listeners. The received event (sent after it)
+  // arrived, so the stream was live; the internal one must not have.
+  requires(ctx, 'send-cot-internal', 'cot-stream-receives');
+  const seen = hooks().cot.some((c) => c.uid === vals.cot);
+  expect(!seen, `${vals.cot} came back through the CoT stream: TAKX now loops internal CoT back (revisit docs/decisions/49-cot-send-receive.md)`);
+  return `${vals.cot} (internal) not on the stream; ${vals.cotIn} (received) is`;
 });
 
 check('cot-internal-on-map', async (ctx) => {
@@ -1062,6 +1103,27 @@ check('cot-internal-on-map', async (ctx) => {
   mockCant('map state');
   const i = await waitFor('the CoT event as a map item', () => inItems(vals.cot), WAIT_MS);
   return `${i.uid} on the map as ${i.type}`;
+});
+
+check('cot-resend-moves', async (ctx) => {
+  requires(ctx, 'cot-internal-on-map');
+  need('getPluginMarkers');
+  const uid = vals.cot;
+  const before = await waitFor(`TAKX's map to hold ${uid} at the first position`, () => {
+    const t = cotTrack(uid);
+    return t && t.count === 1 && near(t.lat ?? NaN, P, 1e-6) ? t : null;
+  }, WAIT_MS);
+  expect(before.owner === NAMESPACE, `owner tag ${JSON.stringify(before.owner)}, want ${NAMESPACE}`);
+  expect(getPluginMarkers().some((i) => i.uid === uid), 'getPluginMarkers lacks the track');
+  const lat2 = P + 0.01;
+  expect(sendTrack(uid, lat2), 'the re-send returned false');
+  const after = await waitFor(`TAKX to move ${uid}`, () => {
+    const t = cotTrack(uid);
+    return t && near(t.lat ?? NaN, lat2, 1e-6) ? t : null;
+  }, WAIT_MS);
+  expect(after.count === 1, `${after.count} objects with uid ${uid} after the re-send`);
+  await waitFor('useMapItems to show the move', () => near(inItems(uid)?.lat ?? NaN, lat2, 1e-6), WAIT_MS);
+  return `one track, moved ${before.lat} -> ${after.lat}, owned by ${after.owner}`;
 });
 
 // --- preferences (#26), including atak-reactive's preference type cases (preferenceTypes.ts)

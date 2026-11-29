@@ -167,6 +167,9 @@
             "contact": {
               "callsign": "a\"b\\c\nd\u2028e\u2029f</script><!--'); alert(1);//"
             },
+            "__group": {
+              "name": "Zürich 東京 🛰 ‎"
+            },
             "remarks": {
               "_text": "a\"b\\c\nd\u2028e\u2029f</script><!--'); alert(1);//"
             },
@@ -193,6 +196,9 @@
             "detail": {
               "contact": {
                 "callsign": "a\"b\\c\nd\u2028e\u2029f</script><!--'); alert(1);//"
+              },
+              "__group": {
+                "name": "Zürich 東京 🛰 ‎"
               },
               "remarks": {
                 "_text": "a\"b\\c\nd\u2028e\u2029f</script><!--'); alert(1);//"

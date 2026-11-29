@@ -820,6 +820,24 @@
       "category": "behaviour",
       "reason": "Lists every shape carrying this plugin's owner tag, archived shapes from before a plugin or TAKX restart included; atak-reactive's set was per bridge instance and lost on any rebuild (BHV-GE-14).",
       "decision": "docs/decisions/48-shapes-on-takx.md"
+    },
+    {
+      "export": "sendCot",
+      "category": "behaviour",
+      "reason": "internal/both: refused with 'uid not owned: <uid>' (nothing sent, the network part included) when an item with the uid lacks this plugin's owner tag. An atom track (a-…) sent internally for a new uid is created by the bridge and owned by the plugin: removeMarker removes it and a re-send moves it in place, with no duplicate. Internal CoT of other types stays untagged and can be sent once. A uid with characters TAKX strips locally (/ \\ : * ? \" < > |, ..) is refused for internal/both; stale must be a whole number of seconds (BHV-CO-07/08, BHV-TX-11).",
+      "decision": "docs/decisions/49-cot-send-receive.md"
+    },
+    {
+      "export": "sendCotToContacts",
+      "category": "behaviour",
+      "reason": "An empty or non-array uid list returns 'invalid contact uids' (BHV-CO-09); TAKX skips uids it has no contact for, and the call still returns true.",
+      "decision": "docs/decisions/49-cot-send-receive.md"
+    },
+    {
+      "export": "cotStore",
+      "category": "behaviour",
+      "reason": "cotReceived carries CoT TAKX receives from the network only: the plugin's own internal sends never appear (TAKX doesn't loop them back). Events without a valid point are dropped, alt is null when unknown, and batches are coalesced per uid with a deadline (BHV-CO-03/05).",
+      "decision": "docs/decisions/49-cot-send-receive.md"
     }
   ]
 }
