@@ -36,7 +36,9 @@ import java.util.concurrent.TimeUnit;
  * <p>
  * Check sets: {@code pass} (default), {@code fail} (adds one failing check), {@code hang} (never writes results),
  * {@code fail-run2} and {@code hang-run2} (like {@code fail} and {@code hang}, but only from the second TAKX run of
- * a {@code --runs} session on).
+ * a {@code --runs} session on), and {@code hang-edt} (#41: reports one check in {@code takx-probe.json.partial}, then
+ * blocks TAKX's EDT for {@link #EDT_BLOCK_MS} in {@link #blockEdtForSelftest}, asks the session for a thread dump
+ * and never writes its results).
  * <p>
  * A session's later runs ({@code TAKX_REACTIVE_RUN} > 1) reuse the first run's ProjectData, so there the map must
  * still hold the marker the first run dropped ({@code map-kept-across-restart}) instead of starting clean.
@@ -87,6 +89,14 @@ public class ProbeAppPlugin extends AAppPlugin
         {
             return; // interactive: nothing to report
         }
+        if ("hang-edt".equals(set))
+        {
+            final List<Check> partial = new ArrayList<>();
+            partial.add(check("before-hang", () -> "reported before the EDT was blocked"));
+            writeFile(Path.of(dir), ID + ".json.partial", render(Instant.now().toString(), partial));
+            SwingUtilities.invokeLater(ProbeAppPlugin::blockEdtForSelftest);
+            return;
+        }
         if ("hang".equals(set) || ("hang-run2".equals(set) && run >= 2))
         {
             log.info("[takx-probe] check set 'hang': not writing results");
@@ -95,6 +105,28 @@ public class ProbeAppPlugin extends AAppPlugin
         final Thread t = new Thread(() -> runChecks(Path.of(dir), set, run), "takx-probe-checks");
         t.setDaemon(true);
         t.start();
+    }
+
+    /** How long {@code hang-edt} blocks the EDT: past the session's dump request, short of its cap and stop timeout. */
+    static final long EDT_BLOCK_MS = 25_000;
+
+    /** EDT: blocks it, so the session's thread dump shows the EDT here (#41 selftest). */
+    static void blockEdtForSelftest()
+    {
+        log.info("[takx-session:thread-dump] takx-probe: EDT blocked for {} ms on purpose (check set hang-edt)",
+                EDT_BLOCK_MS);
+        final long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(EDT_BLOCK_MS);
+        while (System.nanoTime() < end)
+        {
+            try
+            {
+                Thread.sleep(100);
+            } catch (InterruptedException e)
+            {
+                return;
+            }
+        }
+        log.info("[takx-probe] EDT released");
     }
 
     @Override
@@ -203,6 +235,14 @@ public class ProbeAppPlugin extends AAppPlugin
 
     private void write(Path dir, String startedAt, List<Check> checks)
     {
+        if (writeFile(dir, ID + ".json", render(startedAt, checks)))
+        {
+            log.info("[takx-probe] results written to {}", dir.resolve(ID + ".json"));
+        }
+    }
+
+    private String render(String startedAt, List<Check> checks)
+    {
         String takxVersion = null;
         try
         {
@@ -227,16 +267,22 @@ public class ProbeAppPlugin extends AAppPlugin
                     .append(", \"ms\": ").append(c.ms()).append(" }");
         }
         sb.append("\n  ]\n}\n");
+        return sb.toString();
+    }
+
+    private static boolean writeFile(Path dir, String name, String content)
+    {
         try
         {
             Files.createDirectories(dir);
             final Path tmp = Files.createTempFile(dir, "." + ID, ".tmp");
-            Files.writeString(tmp, sb, StandardCharsets.UTF_8);
-            Files.move(tmp, dir.resolve(ID + ".json"), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            log.info("[takx-probe] results written to {}", dir.resolve(ID + ".json"));
+            Files.writeString(tmp, content, StandardCharsets.UTF_8);
+            Files.move(tmp, dir.resolve(name), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            return true;
         } catch (IOException e)
         {
-            log.error("[takx-probe] could not write results", e);
+            log.error("[takx-probe] could not write {}", name, e);
+            return false;
         }
     }
 

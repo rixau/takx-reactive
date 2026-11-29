@@ -224,11 +224,11 @@ launch_takx() {
   if [ "$kind" = session ]; then
     # Every run of a session uses the session's own ProjectData; nothing else is ever passed here.
     (cd "$TAKX_HOME" && exec env --default-signal=INT,TERM,HUP TAKX_REACTIVE_RESULTS_DIR="$RESULTS_DIR" TAKX_REACTIVE_CHECKS="$CHECKS" \
-      TAKX_SESSION_DIR="$OUT" TAKX_REACTIVE_RUN="$RUN" TAKX_REACTIVE_RUNS="$RUNS" setsid ./TAKX "-J-Dprojectdata.dir=$DATA_DIR" \
+      TAKX_SESSION_DIR="$OUT" TAKX_REACTIVE_RUN="$RUN" TAKX_REACTIVE_RUNS="$RUNS" TAKX_SESSION_DEADLINE="$DEADLINE" setsid ./TAKX "-J-Dprojectdata.dir=$DATA_DIR" \
       </dev/null >>"$OUT/launcher.out" 2>&1 9>&-) &
   else
     (cd "$TAKX_HOME" && exec env --default-signal=INT,TERM,HUP -u TAKX_REACTIVE_RESULTS_DIR -u TAKX_REACTIVE_CHECKS -u TAKX_SESSION_DIR \
-      -u TAKX_REACTIVE_RUN -u TAKX_REACTIVE_RUNS setsid ./TAKX </dev/null >/dev/null 2>&1 9>&-) &
+      -u TAKX_REACTIVE_RUN -u TAKX_REACTIVE_RUNS -u TAKX_SESSION_DEADLINE setsid ./TAKX </dev/null >/dev/null 2>&1 9>&-) &
   fi
   t0=$(now)
   while [ $(($(now) - t0)) -lt 30 ]; do
@@ -251,10 +251,13 @@ mark_log_position() {
 FIRST_LOG_SET="" FIRST_LOG_INODE="" FIRST_LOG_OFFSET=0
 
 # log_slice: everything written to takx.log since mark_log_position, following log4j's size-based
-# rotation (takx.log -> takx.log.1 -> .2 -> .3; renames keep the inode).
+# rotation (renames keep the inode). TAKX's log4j uses the "max" strategy: takx.log becomes takx.log.3 once
+# .1-.3 exist, .1 is dropped and the others shift down, so the highest index is the newest. The files are
+# taken oldest first by modification time, which holds for either numbering (#41: the old fixed order
+# .3 .2 .1 put older files after the newest rotated one, so a slice crossing a rotation held hours of old log).
 log_slice() {
   local f found=0
-  for f in "$TAKX_HOME/takx.log.3" "$TAKX_HOME/takx.log.2" "$TAKX_HOME/takx.log.1" "$TAKX_HOME/takx.log"; do
+  while IFS= read -r f; do
     [ -f "$f" ] || continue
     if [ "$found" = 0 ] && [ -n "$LOG_INODE" ] && [ "$(inode_of "$f")" = "$LOG_INODE" ]; then
       found=1
@@ -262,7 +265,7 @@ log_slice() {
     elif [ "$found" = 1 ]; then
       cat "$f"
     fi
-  done
+  done < <(ls -1tr "$TAKX_HOME"/takx.log.[0-9] 2>/dev/null; echo "$TAKX_HOME/takx.log")
   if [ "$found" = 0 ]; then
     # The file we started in rotated out of retention (or there was none): newest file only.
     cat "$TAKX_HOME/takx.log" 2>/dev/null
@@ -273,11 +276,103 @@ wait_ready() {
   local t0
   t0=$(now)
   while :; do
-    if ! kill -0 "$TAKX_PID" 2>/dev/null; then log "TAKX exited during startup"; return 1; fi
+    if ! kill -0 "$TAKX_PID" 2>/dev/null; then log "TAKX exited during startup"; note_external_stop; return 1; fi
     if log_slice | grep -q -E -- "$READY_RE"; then log "TAKX ready after $(($(now) - t0))s (matched '$READY_RE')"; return 0; fi
-    if [ "$(time_left)" -le 0 ]; then CAP_HIT=1; log "session cap (${CAP}s) hit while waiting for TAKX to start"; return 1; fi
-    if [ $(($(now) - t0)) -ge "$START_TIMEOUT" ]; then log "TAKX not ready after ${START_TIMEOUT}s"; return 1; fi
+    if [ "$(time_left)" -le 0 ]; then CAP_HIT=1; log "session cap (${CAP}s) hit while waiting for TAKX to start"; thread_dump "cap hit while starting"; return 1; fi
+    if [ $(($(now) - t0)) -ge "$START_TIMEOUT" ]; then log "TAKX not ready after ${START_TIMEOUT}s"; thread_dump "not ready after ${START_TIMEOUT}s"; return 1; fi
     sleep 0.5
+  done
+}
+
+# ------------------------------------------------------------------------------------------ diagnostics
+
+# A thread dump of the session's TAKX, taken before the script stops a TAKX that is stuck: results missing at the
+# cap, no --ready-pattern in time, the test command at the cap, or a plugin asking for one by logging
+# DUMP_MARKER (the example does when a check is stuck). Written to <out>/threads-<n>.txt, with the last
+# TAKX_DUMP_LOG_LINES lines of the session's takx.log next to it (<out>/threads-<n>.takx-tail.log).
+# TAKX's bundled JRE has no jcmd/jstack, so they come from TAKX_JDK_HOME or PATH (any JDK >= 17 can attach to it);
+# without either, SIGQUIT makes the JVM print the dump to its stdout (launcher.out), which is copied instead.
+readonly DUMP_MARKER='[takx-session:thread-dump]'
+readonly MAX_DUMPS=${TAKX_MAX_DUMPS:-6}
+DUMP_LOG_LINES=${TAKX_DUMP_LOG_LINES:-300}
+DUMP_VIA=${TAKX_DUMP_VIA:-auto} # auto (jcmd, jstack, then SIGQUIT) or sigquit (the fallback alone; selftest)
+DUMPS=0
+DUMP_REQUESTS_SEEN=0  # DUMP_MARKER lines already answered in this run
+EXTERNAL_STOP=0       # TAKX got a SIGTERM this script did not send
+
+jdk_tool() { # jdk_tool NAME: path of a JDK tool, or nothing
+  local d
+  for d in "$TAKX_HOME/jre/bin" "${TAKX_JDK_HOME:+$TAKX_JDK_HOME/bin}"; do
+    [ -n "$d" ] && [ -x "$d/$1" ] && { echo "$d/$1"; return 0; }
+  done
+  command -v "$1" 2>/dev/null
+}
+
+# thread_dump REASON: dump the session's TAKX's threads, if it is still running. Never fails the session.
+thread_dump() {
+  local reason=$1 pid=$TAKX_PID f via="" tool before
+  if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then log "no thread dump ($reason): TAKX is not running"; return 0; fi
+  if [ "$DUMPS" -ge "$MAX_DUMPS" ]; then log "no thread dump ($reason): already took $MAX_DUMPS"; return 0; fi
+  DUMPS=$((DUMPS + 1))
+  f=$OUT/threads-$DUMPS.txt
+  printf '# takx-session thread dump %s: %s\n# TAKX pid %s, run %s/%s, %s\n\n' "$DUMPS" "$reason" "$pid" "$RUN" "$RUNS" \
+    "$(date -u +%FT%TZ)" >"$f"
+  if [ "$DUMP_VIA" != sigquit ] && tool=$(jdk_tool jcmd) && [ -n "$tool" ] && timeout 30 "$tool" "$pid" Thread.print -l >>"$f" 2>&1 && grep -q '^"' "$f"; then
+    via=jcmd
+  elif [ "$DUMP_VIA" != sigquit ] && tool=$(jdk_tool jstack) && [ -n "$tool" ] && timeout 30 "$tool" -l "$pid" >>"$f" 2>&1 && grep -q '^"' "$f"; then
+    via=jstack
+  else
+    # The JVM prints a SIGQUIT dump to its own stdout: launcher.out for a session TAKX.
+    before=$(stat -c %s "$OUT/launcher.out" 2>/dev/null || echo 0)
+    kill -QUIT "$pid" 2>/dev/null
+    sleep 3
+    printf '\n# no jcmd/jstack attached; SIGQUIT output from launcher.out:\n' >>"$f"
+    tail -c +"$((before + 1))" "$OUT/launcher.out" >>"$f" 2>/dev/null
+    via="SIGQUIT"
+  fi
+  log_slice 2>/dev/null | tail -n "$DUMP_LOG_LINES" >"$OUT/threads-$DUMPS.takx-tail.log"
+  log "thread dump $DUMPS ($reason) via $via: $f (+ last $DUMP_LOG_LINES takx.log lines in threads-$DUMPS.takx-tail.log)"
+  # Where the EDT and the JavaFX thread are: state, what they wait on, top frames.
+  local where
+  where=$(awk '
+    /^"/ { if (want) print line; want = ($0 ~ /^"(AWT-EventQueue-[0-9]+|JavaFX Application Thread)"/); n = 0
+           match($0, /^"[^"]*"/); line = substr($0, RSTART, RLENGTH); next }
+    want && /java.lang.Thread.State:/ { sub(/.*State: /, ""); line = line " " $0; next }
+    want && /- waiting/ { sub(/^[ \t]*- /, ""); line = line " (" $0 ")"; next }
+    want && /^[ \t]*at / && n < 3 { sub(/^[ \t]*at /, ""); sub(/\(.*/, ""); line = line (n ? " < " : " at ") $0; n++; next }
+    END { if (want) print line }' "$f" | cut -c1-300)
+  [ -n "$where" ] && while IFS= read -r l; do log "  $l"; done <<<"$where"
+}
+
+# answer_dump_requests: a thread dump for every new DUMP_MARKER line the plugins logged in this run.
+answer_dump_requests() {
+  local n
+  n=$(log_slice 2>/dev/null | grep -c -F -- "$DUMP_MARKER")
+  while [ "$DUMP_REQUESTS_SEEN" -lt "$n" ]; do
+    DUMP_REQUESTS_SEEN=$((DUMP_REQUESTS_SEEN + 1))
+    thread_dump "requested by a plugin: $(log_slice 2>/dev/null | grep -F -- "$DUMP_MARKER" | sed -n "${DUMP_REQUESTS_SEEN}p" | sed 's/.*\[takx-session:thread-dump\] *//' | cut -c1-160)"
+  done
+}
+
+# note_external_stop: TAKX exited while the script was still waiting for it. If its log shows its SIGTERM handler,
+# something other than this script stopped it (this script only sends SIGTERM in stop_takx, which logs it).
+note_external_stop() {
+  if log_slice 2>/dev/null | grep -q '\[SIGTERM handler\]'; then
+    EXTERNAL_STOP=1
+    warn "TAKX (pid $TAKX_PID) was stopped by a SIGTERM this script did not send: another process or a person (for example \`pkill\` or \`kill\` from a terminal) stopped the session's TAKX. To use TAKX by hand, take the lock with --hold."
+  fi
+}
+
+# warn_foreign_takx: another TAKX appeared while the session's runs (e.g. started from the desktop menu). It
+# shares /opt/TAKX/plugins (with the jars under test) and takx.log with the session. Warned once per run.
+FOREIGN_WARNED=""
+warn_foreign_takx() {
+  local pid
+  for pid in $(takx_pids); do
+    [ "$pid" = "$TAKX_PID" ] && continue
+    case " $FOREIGN_WARNED " in *" $pid "*) continue ;; esac
+    FOREIGN_WARNED="$FOREIGN_WARNED $pid"
+    warn "another TAKX (pid $pid) was started outside this session while it runs; it shares plugins/ (with the jars under test) and takx.log. Use --hold to run TAKX by hand."
   done
 }
 
@@ -417,8 +512,10 @@ run_cmd() {
   while kill -0 "$CMD_PID" 2>/dev/null; do
     if [ "$(time_left)" -le 0 ]; then
       CAP_HIT=1; log "session cap (${CAP}s) hit while the test command was running; killing it"
+      thread_dump "cap hit while the test command was running"
       kill_cmd; break
     fi
+    answer_dump_requests
     sleep 0.5
   done
   wait "$CMD_PID" 2>/dev/null
@@ -445,15 +542,22 @@ wait_results() {
   while :; do
     missing=""
     for e in "${EXPECTS[@]}"; do [ -f "$RESULTS_DIR/$e.json" ] || missing="$missing $e"; done
-    [ -z "$missing" ] && { log "all expected results present${RUN_TAG}"; return 0; }
-    if [ "$(time_left)" -le 0 ]; then CAP_HIT=1; log "session cap (${CAP}s) hit${RUN_TAG}; results missing:$missing"; return 1; fi
-    if ! kill -0 "$TAKX_PID" 2>/dev/null; then log "TAKX exited before all results arrived; missing:$missing"; return 1; fi
+    # A plugin that asked for a dump just before writing its results still gets it, while TAKX runs.
+    [ -z "$missing" ] && { log "all expected results present${RUN_TAG}"; answer_dump_requests; return 0; }
+    if [ "$(time_left)" -le 0 ]; then
+      CAP_HIT=1; log "session cap (${CAP}s) hit${RUN_TAG}; results missing:$missing"
+      thread_dump "cap hit, results missing:$missing"
+      return 1
+    fi
+    if ! kill -0 "$TAKX_PID" 2>/dev/null; then log "TAKX exited before all results arrived; missing:$missing"; note_external_stop; return 1; fi
+    answer_dump_requests
+    warn_foreign_takx
     sleep 0.5
   done
 }
 
 # evaluate: prints "pass fail skip missing invalid" counts and writes per-check lines to the session log.
-CHECK_PASS=0 CHECK_FAIL=0 CHECK_SKIP=0 RES_MISSING=0 RES_INVALID=0 RES_FILES=0
+CHECK_PASS=0 CHECK_FAIL=0 CHECK_SKIP=0 RES_MISSING=0 RES_INVALID=0 RES_FILES=0 PARTIAL_FILES=0
 # With --runs N, every run's results dir is evaluated the same way, and every --expect counts as missing in
 # each run it didn't arrive in (including runs never reached), so a session passes only if every run delivered.
 evaluate_results() {
@@ -462,26 +566,37 @@ evaluate_results() {
   for k in $(seq 1 "$RUNS"); do evaluate_dir "$RESULTS_ROOT/run$k" "run$k/"; done
 }
 evaluate_dir() {
-  local dir=$1 tag=$2 f e id counts
+  local dir=$1 tag=$2 f e
   for e in "${EXPECTS[@]+"${EXPECTS[@]}"}"; do
-    [ -f "$dir/$e.json" ] || { RES_MISSING=$((RES_MISSING + 1)); log "results missing: $tag$e.json"; }
+    [ -f "$dir/$e.json" ] && continue
+    RES_MISSING=$((RES_MISSING + 1)); log "results missing: $tag$e.json"
+    # What the plugin had reported before it stopped (<id>.json.partial, rewritten after each check): its checks
+    # are logged and counted, so a failure in it still fails the session, but the results still count as missing.
+    if [ -f "$dir/$e.json.partial" ]; then
+      log "partial results for $tag$e (the checks it reported before it stopped):"
+      evaluate_file "$dir/$e.json.partial" "$tag$e(partial)"
+      PARTIAL_FILES=$((PARTIAL_FILES + 1))
+    fi
   done
   for f in "$dir"/*.json; do
     [ -e "$f" ] || continue
     RES_FILES=$((RES_FILES + 1))
-    id=$tag$(basename "$f" .json)
-    if ! jq -se 'length == 1 and (.[0] | type == "object") and (.[0].checks | type == "array")' "$f" >/dev/null 2>&1 ||
-      ! counts=$(jq -r '[.checks[] | .status] | "\(map(select(. == "pass")) | length) \(map(select(. == "fail")) | length) \(map(select(. == "skip")) | length) \(map(select(. != "pass" and . != "fail" and . != "skip")) | length)"' "$f" 2>/dev/null); then
-      RES_INVALID=$((RES_INVALID + 1)); log "results invalid (not the results JSON shape): $f"; continue
-    fi
-    read -r p fl s bad <<<"$counts"
-    if [ $((p + fl + s + bad)) -eq 0 ]; then
-      RES_INVALID=$((RES_INVALID + 1)); log "results invalid (no checks): $f"; continue
-    fi
-    CHECK_PASS=$((CHECK_PASS + p)); CHECK_FAIL=$((CHECK_FAIL + fl + bad)); CHECK_SKIP=$((CHECK_SKIP + s))
-    jq -r --arg id "$id" '.checks[] | "  \($id): \(.status | ascii_upcase) \(.id)\(if .detail then " - " + (.detail | tostring) else "" end)"' "$f" 2>/dev/null |
-      while IFS= read -r line; do log "$line"; done
+    evaluate_file "$f" "$tag$(basename "$f" .json)"
   done
+}
+evaluate_file() {
+  local f=$1 id=$2 counts p fl s bad
+  if ! jq -se 'length == 1 and (.[0] | type == "object") and (.[0].checks | type == "array")' "$f" >/dev/null 2>&1 ||
+    ! counts=$(jq -r '[.checks[] | .status] | "\(map(select(. == "pass")) | length) \(map(select(. == "fail")) | length) \(map(select(. == "skip")) | length) \(map(select(. != "pass" and . != "fail" and . != "skip")) | length)"' "$f" 2>/dev/null); then
+    RES_INVALID=$((RES_INVALID + 1)); log "results invalid (not the results JSON shape): $f"; return
+  fi
+  read -r p fl s bad <<<"$counts"
+  if [ $((p + fl + s + bad)) -eq 0 ]; then
+    RES_INVALID=$((RES_INVALID + 1)); log "results invalid (no checks): $f"; return
+  fi
+  CHECK_PASS=$((CHECK_PASS + p)); CHECK_FAIL=$((CHECK_FAIL + fl + bad)); CHECK_SKIP=$((CHECK_SKIP + s))
+  jq -r --arg id "$id" '.checks[] | "  \($id): \(.status | ascii_upcase) \(.id)\(if .detail then " - " + (.detail | tostring) else "" end)"' "$f" 2>/dev/null |
+    while IFS= read -r line; do log "$line"; done
 }
 
 collect_logs() {
@@ -515,15 +630,19 @@ summary() {
     --argjson pass "$CHECK_PASS" --argjson fail "$CHECK_FAIL" --argjson skip "$CHECK_SKIP" \
     --argjson missing "$RES_MISSING" --argjson invalid "$RES_INVALID" --argjson capHit "$CAP_HIT" \
     --arg cmdRc "${CMD_RC:-}" --argjson baselineRestored "$BASELINE_OK" --argjson runs "$RUNS" --argjson runsDone "$RUNS_DONE" \
+    --argjson partial "$PARTIAL_FILES" --argjson dumps "$DUMPS" --argjson externalStop "$EXTERNAL_STOP" \
     '{verdict: $verdict, exit: $exit, out: $out, seconds: $secs, checks: {pass: $pass, fail: $fail, skip: $skip},
-      results: {missing: $missing, invalid: $invalid}, capHit: ($capHit == 1),
+      results: {missing: $missing, invalid: $invalid, partial: $partial}, capHit: ($capHit == 1),
       cmdExit: (if $cmdRc == "" then null else ($cmdRc | tonumber) end), baselineRestored: ($baselineRestored == 1),
-      runs: $runs, runsCompleted: $runsDone}' \
+      runs: $runs, runsCompleted: $runsDone, threadDumps: $dumps, externalStop: ($externalStop == 1)}' \
     >"$OUT/summary.json" 2>/dev/null
   local line="takx-session: $verdict (exit $FINAL_RC) checks pass=$CHECK_PASS fail=$CHECK_FAIL skip=$CHECK_SKIP missing=$RES_MISSING"
   [ -n "${CMD_RC:-}" ] && line="$line cmd=$CMD_RC"
   [ "$RUNS" != 1 ] && line="$line runs=$RUNS_DONE/$RUNS"
   [ "$CAP_HIT" = 1 ] && line="$line cap-hit"
+  [ "$PARTIAL_FILES" -gt 0 ] && line="$line partial=$PARTIAL_FILES"
+  [ "$DUMPS" -gt 0 ] && line="$line thread-dumps=$DUMPS"
+  [ "$EXTERNAL_STOP" = 1 ] && line="$line takx-stopped-externally"
   line="$line baseline=$([ "$BASELINE_OK" = 1 ] && echo restored || echo NOT-RESTORED) $(($(now) - START_TS))s out=$OUT"
   echo "$line" >>"$SESSION_LOG"
   echo "$line"
@@ -708,6 +827,7 @@ for RUN in $(seq 1 "$RUNS"); do
   fi
   STAGE="start$RUN_TAG"
   mark_log_position
+  DUMP_REQUESTS_SEEN=0
   launch_takx session || { ABORT_RC=$EXIT_START; break; }
   if ! wait_ready; then
     [ "$CAP_HIT" = 1 ] || ABORT_RC=$EXIT_START

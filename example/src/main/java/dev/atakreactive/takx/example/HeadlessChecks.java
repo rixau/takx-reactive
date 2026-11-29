@@ -22,6 +22,7 @@ import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -29,6 +30,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * (scripts/README.md). Runs only when {@code TAKX_REACTIVE_RESULTS_DIR} is set; otherwise does nothing.
  * Every wait is a condition with a deadline, never a fixed sleep. Runs on its own thread: it waits on the EDT
  * (never the other way round) and never on the JavaFX thread.
+ * <p>
+ * A run always ends in a results file (#41): a watchdog thread writes it, with a failing {@code checks-ran} naming
+ * the stuck step and where the EDT and the JavaFX thread are, if a step outlasts {@link #STEP_LIMIT_MS} or the
+ * session's cap is near; {@code <id>.json.partial} holds every check so far; a panel that never docks fails with a
+ * thread dump and skips the checks that need it. See scripts/README.md, "The example's watchdog".
  * <p>
  * Check sets ({@code TAKX_REACTIVE_CHECKS}):
  * <ul>
@@ -88,8 +94,16 @@ final class HeadlessChecks
     private final ExamplePlugin plugin;
     private final Path dir;
     private final String set;
-    private final List<Check> checks = new ArrayList<>();
+    /** Appended by the check thread, read by the watchdog. */
+    private final List<Check> checks = new CopyOnWriteArrayList<>();
     private final TakxTruth truth;
+    /** What the check thread is doing now, and since when (nanoTime); read by the watchdog. */
+    private volatile String step = "starting";
+    private volatile long stepSince = System.nanoTime();
+    private volatile boolean finished;
+    /** Set by whoever writes the results file first: the check thread at the end, or the watchdog. */
+    private final AtomicBoolean written = new AtomicBoolean();
+    private String startedAt;
 
     private HeadlessChecks(ExamplePlugin plugin, Path dir, String set)
     {
@@ -118,28 +132,35 @@ final class HeadlessChecks
         if (!started.compareAndSet(false, true)) return; // a later start() of the same JVM (the restart check)
         final String dir = HeadlessGate.resultsDir(System.getenv());
         ExamplePlugin.log.info("[example] headless checks '{}' -> {}", set, dir);
-        final Thread t = new Thread(() -> new HeadlessChecks(plugin, Path.of(dir), set).run(), "takx-reactive-example-checks");
+        final HeadlessChecks hc = new HeadlessChecks(plugin, Path.of(dir), set);
+        final Thread t = new Thread(hc::run, "takx-reactive-example-checks");
         t.setDaemon(true);
+        final Thread w = new Thread(hc::watch, "takx-reactive-example-watchdog");
+        w.setDaemon(true);
+        hc.checkThread = t;
         t.start();
+        w.start();
     }
+
+    private volatile Thread checkThread;
 
     private void run()
     {
-        final String startedAt = Instant.now().toString();
+        startedAt = Instant.now().toString();
         try
         {
             if ("bridges".equals(set))
             {
-                waitFor("the panel", () -> ExamplePlugin.currentPanel, PAGE_DEADLINE_MS);
+                waitForPanel();
                 new BridgeChecks(this, plugin).run();
             } else if ("popout".equals(set))
             {
                 // Pop-out diagnosis only (#8): docs/decisions/8-popout-snap-back.md.
-                waitFor("the panel", () -> ExamplePlugin.currentPanel, PAGE_DEADLINE_MS);
+                waitForPanel();
                 new LifecycleChecks(this, plugin).popoutDiagnosis();
             } else if (SET_TEST_PAGE.equals(set))
             {
-                final ReactivePanel p = waitFor("the panel", () -> ExamplePlugin.currentPanel, PAGE_DEADLINE_MS);
+                final ReactivePanel p = waitForPanel();
                 final ExampleBridge b = ExamplePlugin.currentBridge;
                 waitFor("the page's takxready", () -> b.ready.isEmpty() ? null : true, PAGE_DEADLINE_MS);
                 testPageChecks(p, b, ExamplePlugin.currentChecks);
@@ -149,7 +170,16 @@ final class HeadlessChecks
             } else
             {
                 final boolean phase1Only = SET_PHASE1.equals(set) || SET_WRONG_BRIDGE.equals(set);
-                firstStart(phase1Only);
+                if (!firstStart(phase1Only))
+                {
+                    // No panel: the plugin stop/start, lifecycle and TAKX-restart checks all need one, and stopping
+                    // the app through TAKX while its EDT is stuck would only hang this thread too (#41).
+                    ExamplePlugin.log.warn("[example] the panel never docked; skipping the checks that need it");
+                    step("done");
+                    finished = true;
+                    write(null);
+                    return;
+                }
                 if (!phase1Only)
                 {
                     if (!"no-restart".equals(set) && !"lifecycle".equals(set)) restart();
@@ -159,18 +189,21 @@ final class HeadlessChecks
             }
         } catch (Throwable e)
         {
-            checks.add(new Check("checks-ran", "fail", "check runner failed: " + e, 0));
+            add(new Check("checks-ran", "fail", "check runner failed: " + e, 0));
         }
-        write(startedAt);
+        step("done");
+        finished = true;
+        write(null);
     }
 
-    private void firstStart(boolean phase1Only)
+    /** Runs the first-start checks; false if the panel never docked (nothing else can run). */
+    private boolean firstStart(boolean phase1Only)
     {
         final ReactivePanel[] p = new ReactivePanel[1];
         final ExampleBridge[] b = new ExampleBridge[1];
         final ExampleChecksBridge[] cb = new ExampleChecksBridge[1];
         check("runtime-initialised-once", () -> {
-            p[0] = waitFor("the panel", () -> ExamplePlugin.currentPanel, PAGE_DEADLINE_MS);
+            p[0] = waitForPanel();
             b[0] = ExamplePlugin.currentBridge;
             cb[0] = ExamplePlugin.currentChecks;
             final ReactiveRuntime.Diagnostics d = ReactiveRuntime.diagnostics();
@@ -181,7 +214,7 @@ final class HeadlessChecks
             return "runtime " + d.version() + ", init 1x, implicitExit=false, useHTTP2Loader=false, first JFXPanel "
                     + d.firstJfxPanelMillis() + " ms";
         });
-        if (p[0] == null) return;
+        if (p[0] == null) return false;
         pageChecks("", p[0], b[0]);
         handshakeChecks(p[0], b[0]);
         check("emit-round-trip", () -> {
@@ -199,11 +232,12 @@ final class HeadlessChecks
             waitFor("console lines tagged " + ExamplePlugin.OWNER, () -> p[0].consoleLines() > 0 ? true : null, 10_000);
             return p[0].consoleLines() + " console line(s) routed to " + ExamplePlugin.OWNER;
         });
-        if (phase1Only) return;
+        if (phase1Only) return true;
         testPageChecks(p[0], b[0], cb[0]);
         storageChecks(p[0], b[0]);
         hardeningChecks(p[0], b[0]);
         new BridgeChecks(this, plugin).run();
+        return true;
     }
 
     // --- page checks (example/web/src/checks/)
@@ -284,7 +318,7 @@ final class HeadlessChecks
         {
             final String status = List.of("pass", "fail", "skip").contains(c.status()) ? c.status() : "fail";
             ExamplePlugin.log.info("[example] check {}{} {} ({} ms): {}", prefix, c.id(), status, c.ms(), c.detail());
-            checks.add(new Check(prefix + c.id(), status, c.detail(), c.ms()));
+            add(new Check(prefix + c.id(), status, c.detail(), c.ms()));
         }
     }
 
@@ -734,7 +768,7 @@ final class HeadlessChecks
             });
         } catch (IOException e)
         {
-            checks.add(new Check("hardening-setup", "fail", "could not open the outside socket: " + e, 0));
+            add(new Check("hardening-setup", "fail", "could not open the outside socket: " + e, 0));
         }
     }
 
@@ -840,9 +874,16 @@ final class HeadlessChecks
         check("plugin-stop-start", () -> {
             final IImmutableAppInstance app = plugin.appInstance();
             expect(app != null, "no app instance");
-            app.stop();
+            // Bounded: TAKX's stop() and start() wait for its EDT, and a check must never hang the runner (#41).
+            ThreadDumps.runWithin("IImmutableAppInstance.stop()", () -> {
+                app.stop();
+                return null;
+            }, APP_CALL_DEADLINE_MS);
             waitFor("the panel to be removed", () -> ExamplePlugin.currentPanel == null ? true : null, 15_000);
-            app.start();
+            ThreadDumps.runWithin("IImmutableAppInstance.start()", () -> {
+                app.start();
+                return null;
+            }, APP_CALL_DEADLINE_MS);
             waitFor("a new panel", () -> {
                 final ReactivePanel p = ExamplePlugin.currentPanel;
                 return p != null && p != before ? p : null;
@@ -912,7 +953,7 @@ final class HeadlessChecks
     private void prepareTakxRestart()
     {
         check("takx-restart-prepared", () -> {
-            final ReactivePanel panel = waitFor("the panel", () -> ExamplePlugin.currentPanel, PAGE_DEADLINE_MS);
+            final ReactivePanel panel = waitForPanel();
             final ExampleBridge bridge = ExamplePlugin.currentBridge;
             waitFor("the page", () -> bridge.ready.isEmpty() ? null : true, PAGE_DEADLINE_MS);
             final String value = restartValue();
@@ -978,7 +1019,7 @@ final class HeadlessChecks
         final ReactivePanel panel;
         try
         {
-            panel = waitFor("the panel", () -> ExamplePlugin.currentPanel, PAGE_DEADLINE_MS);
+            panel = waitForPanel();
         } catch (Exception | AssertionError e)
         {
             check("panel-docked-pinned-after-takx-restart", () -> {
@@ -1023,6 +1064,7 @@ final class HeadlessChecks
 
     void check(String id, Body body)
     {
+        step(id);
         final long t0 = System.nanoTime();
         String status;
         String detail;
@@ -1037,12 +1079,107 @@ final class HeadlessChecks
         }
         final long ms = (System.nanoTime() - t0) / 1_000_000;
         ExamplePlugin.log.info("[example] check {} {} ({} ms): {}", id, status, ms, detail);
-        checks.add(new Check(id, status, detail, ms));
+        add(new Check(id, status, detail, ms));
+        step("after " + id);
+    }
+
+    /** Records a check and rewrites the partial results file, so a later hang or crash loses nothing before it. */
+    private void add(Check c)
+    {
+        checks.add(c);
+        if (!written.get()) writeFile(RESULTS_ID + PARTIAL_SUFFIX, render(checks, true));
+    }
+
+    /** Names what the check thread does next, for the watchdog. */
+    private void step(String what)
+    {
+        step = what;
+        stepSince = System.nanoTime();
+    }
+
+    // --- watchdog (#41)
+
+    /** The partial results file: every check so far, rewritten after each one; removed when the results are written. */
+    static final String PARTIAL_SUFFIX = ".json.partial";
+    /** The longest a single step may run before the watchdog writes the results without it. */
+    static final long STEP_LIMIT_MS = envLong("TAKX_REACTIVE_STEP_LIMIT_MS", 300_000);
+    /** The watchdog writes the results this long before the session's cap at the latest. */
+    static final long DEADLINE_MARGIN_MS = envLong("TAKX_REACTIVE_DEADLINE_MARGIN_MS", 45_000);
+    /** How long IImmutableAppInstance.stop()/start() may take. */
+    static final long APP_CALL_DEADLINE_MS = 20_000;
+
+    /**
+     * Watchdog thread: if the check thread is stuck in one step for {@link #STEP_LIMIT_MS}, or the session's cap
+     * ({@code TAKX_SESSION_DEADLINE}, epoch seconds) is less than {@link #DEADLINE_MARGIN_MS} away, it writes the
+     * results file with every check so far plus a failing {@code checks-ran} naming the stuck step and where the
+     * EDT, the JavaFX thread and the check thread are, saves a thread dump, and asks the session script for one
+     * too. A hang then shows as a failed check with a reason instead of missing results. Never touches the EDT or
+     * the JavaFX thread.
+     */
+    private void watch()
+    {
+        final long deadlineMs = envLong("TAKX_SESSION_DEADLINE", 0) * 1000;
+        while (!finished && !written.get())
+        {
+            final long stuckMs = (System.nanoTime() - stepSince) / 1_000_000;
+            final boolean nearCap = deadlineMs > 0 && System.currentTimeMillis() > deadlineMs - DEADLINE_MARGIN_MS;
+            if (stuckMs > STEP_LIMIT_MS || nearCap)
+            {
+                fire(step, stuckMs, nearCap ? "the session's cap is less than " + DEADLINE_MARGIN_MS / 1000 + " s away"
+                        : "the step limit is " + STEP_LIMIT_MS / 1000 + " s");
+                return;
+            }
+            try
+            {
+                Thread.sleep(500);
+            } catch (InterruptedException e)
+            {
+                return;
+            }
+        }
+    }
+
+    private void fire(String stuckStep, long stuckMs, String why)
+    {
+        final String dump = ThreadDumps.write(dumpDir(), "example-run" + Math.max(RUN, 1), "example check '" + stuckStep
+                + "' stuck for " + stuckMs / 1000 + " s");
+        ExamplePlugin.log.warn("{} example check '{}' stuck for {} s ({}); writing results without it. Thread dump: {}",
+                ThreadDumps.SESSION_DUMP_MARKER, stuckStep, stuckMs / 1000, why, dump);
+        final Thread t = checkThread;
+        add(new Check("checks-ran", "fail", "watchdog: '" + stuckStep + "' still running after " + stuckMs / 1000
+                + " s (" + why + "); results written without the rest. " + ThreadDumps.summary(t) + "; thread dump: "
+                + dump, stuckMs));
+        write("watchdog");
+    }
+
+    private Path dumpDir()
+    {
+        final String s = System.getenv("TAKX_SESSION_DIR");
+        return s != null && !s.isEmpty() ? Path.of(s) : dir;
     }
 
     static void expect(boolean ok, String failure)
     {
         if (!ok) throw new AssertionError(failure);
+    }
+
+    /**
+     * Waits for the docked panel ({@link #PAGE_DEADLINE_MS}). If it never comes, the failure says where the EDT and the
+     * JavaFX thread are, and a thread dump is saved and asked of the session script while TAKX still runs (#41).
+     */
+    ReactivePanel waitForPanel() throws Exception
+    {
+        try
+        {
+            return waitFor("the panel", () -> ExamplePlugin.currentPanel, PAGE_DEADLINE_MS);
+        } catch (AssertionError e)
+        {
+            final String dump = ThreadDumps.write(dumpDir(), "example-run" + Math.max(RUN, 1) + "-no-panel",
+                    "the panel did not dock within " + PAGE_DEADLINE_MS + " ms");
+            ExamplePlugin.log.warn("{} the example panel did not dock within {} ms; thread dump: {}",
+                    ThreadDumps.SESSION_DUMP_MARKER, PAGE_DEADLINE_MS, dump);
+            throw new AssertionError(e.getMessage() + "; " + ThreadDumps.summary(null) + "; thread dump: " + dump);
+        }
     }
 
     /** Polls {@code s} until it returns non-null, or fails after {@code ms}. */
@@ -1078,7 +1215,33 @@ final class HeadlessChecks
         return task.get(10, TimeUnit.SECONDS);
     }
 
-    private void write(String startedAt)
+    /**
+     * Writes the results file once: by the check thread when it finishes ({@code by} null), or by the watchdog. The
+     * other one then writes nothing.
+     */
+    private void write(String by)
+    {
+        if (!written.compareAndSet(false, true))
+        {
+            ExamplePlugin.log.warn("[example] results were already written by the watchdog; the check thread finished "
+                    + "later with {} checks", checks.size());
+            return;
+        }
+        if (writeFile(RESULTS_ID + ".json", render(checks, false)))
+        {
+            ExamplePlugin.log.info("[example] results written to {}{}", dir.resolve(RESULTS_ID + ".json"),
+                    by == null ? "" : " (by the " + by + ")");
+            try
+            {
+                Files.deleteIfExists(dir.resolve(RESULTS_ID + PARTIAL_SUFFIX));
+            } catch (IOException e)
+            {
+                ExamplePlugin.log.warn("[example] could not remove the partial results file", e);
+            }
+        }
+    }
+
+    private String render(List<Check> list, boolean partial)
     {
         final StringBuilder sb = new StringBuilder();
         sb.append("{\n  \"plugin\": ").append(str(RESULTS_ID))
@@ -1087,28 +1250,36 @@ final class HeadlessChecks
                 .append(",\n  \"takxVersion\": ").append(str(plugin.takxVersion()))
                 .append(",\n  \"checkSet\": ").append(str(set))
                 .append(",\n  \"startedAt\": ").append(str(startedAt))
+                .append(partial ? ",\n  \"partial\": true" : "")
                 .append(",\n  \"finishedAt\": ").append(str(Instant.now().toString()))
                 .append(",\n  \"checks\": [");
-        for (int i = 0; i < checks.size(); i++)
+        final List<Check> snapshot = List.copyOf(list);
+        for (int i = 0; i < snapshot.size(); i++)
         {
-            final Check c = checks.get(i);
+            final Check c = snapshot.get(i);
             sb.append(i == 0 ? "\n" : ",\n").append("    { \"id\": ").append(str(c.id()))
                     .append(", \"status\": ").append(str(c.status()))
                     .append(", \"detail\": ").append(str(c.detail()))
                     .append(", \"ms\": ").append(c.ms()).append(" }");
         }
         sb.append("\n  ]\n}\n");
+        return sb.toString();
+    }
+
+    /** Writes {@code name} in the results dir through a temp file and a rename, so it is never read half-written. */
+    private synchronized boolean writeFile(String name, String content)
+    {
         try
         {
             Files.createDirectories(dir);
             final Path tmp = Files.createTempFile(dir, "." + RESULTS_ID, ".tmp");
-            Files.writeString(tmp, sb, StandardCharsets.UTF_8);
-            Files.move(tmp, dir.resolve(RESULTS_ID + ".json"), StandardCopyOption.ATOMIC_MOVE,
-                    StandardCopyOption.REPLACE_EXISTING);
-            ExamplePlugin.log.info("[example] results written to {}", dir.resolve(RESULTS_ID + ".json"));
+            Files.writeString(tmp, content, StandardCharsets.UTF_8);
+            Files.move(tmp, dir.resolve(name), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            return true;
         } catch (IOException e)
         {
-            ExamplePlugin.log.error("[example] could not write results", e);
+            ExamplePlugin.log.error("[example] could not write {}", name, e);
+            return false;
         }
     }
 

@@ -93,6 +93,67 @@ public final class ReactiveRuntime
         }
     }
 
+    /**
+     * The JavaFX classes whose static initialisers need each other and that the EDT and the JavaFX thread would
+     * otherwise initialise at the same time. {@code javafx.scene.Node}'s initialiser registers itself with
+     * {@code com.sun.javafx.scene.NodeHelper}, whose initialiser in turn forces {@code Node}'s. The first WebView
+     * initialises them from {@code Node} on the JavaFX thread, while docking the first panel initialises them from
+     * {@code NodeHelper} on the EDT ({@code JFXPanel.addNotify} uses {@code SwingNodeHelper}, a {@code NodeHelper}).
+     * If both start together, each thread waits for the other's class initialisation lock and TAKX's EDT hangs for
+     * good (#41; docs/decisions/41-javafx-class-init-deadlock.md).
+     */
+    static final String[] SCENE_GRAPH_CLASSES = {"javafx.scene.Node", "com.sun.javafx.scene.NodeHelper"};
+
+    private static volatile boolean sceneGraphInitialized;
+    /** JFXPanels that existed when {@link #initializeSceneGraphClasses} ran (-1: not yet): must be >= 1 (toolkit up). */
+    private static volatile int jfxPanelsAtSceneGraphInit = -1;
+
+    /**
+     * Initialises {@link #SCENE_GRAPH_CLASSES} on the calling thread (the EDT). {@link ReactivePanel} calls it right
+     * after creating its {@code JFXPanel} and before it queues anything to the JavaFX thread or is docked: then
+     * neither the EDT (docking) nor the JavaFX thread (the first WebView) can enter the cycle through the other
+     * class. It has to come after the first {@code JFXPanel}: {@code Node.<clinit>} calls
+     * {@code PerformanceTracker.logEvent}, which calls {@code Toolkit.getToolkit()}; before the toolkit exists that
+     * would create it here, on the EDT, and wait for the Quantum render thread (~150 ms), work {@code JFXPanel}
+     * otherwise does on a helper thread while the EDT keeps pumping. Once the toolkit exists both initialisers only
+     * set static fields and read it, so this doesn't wait on any JavaFX thread. Entering through {@code Node} is
+     * safe even if the JavaFX thread enters {@code Node} at the same time; the cycle needs one thread to come in
+     * through {@code NodeHelper}. Idempotent; logs how long the EDT spent.
+     */
+    static void initializeSceneGraphClasses()
+    {
+        if (sceneGraphInitialized) return;
+        jfxPanelsAtSceneGraphInit = jfxPanelCount.get();
+        final long t0 = System.nanoTime();
+        final ClassLoader loader = Platform.class.getClassLoader();
+        for (String name : SCENE_GRAPH_CLASSES)
+        {
+            try
+            {
+                Class.forName(name, true, loader);
+            } catch (ClassNotFoundException | LinkageError e)
+            {
+                log.warn("[takx-reactive] could not initialise {} up front; the first panel may race the JavaFX "
+                        + "thread for it", name, e);
+            }
+        }
+        sceneGraphInitialized = true;
+        log.info("[takx-reactive] scene graph classes initialised on {} in {} us (#41)",
+                Thread.currentThread().getName(), (System.nanoTime() - t0) / 1000);
+    }
+
+    /** True once {@link #initializeSceneGraphClasses} has run. Any thread. */
+    static boolean sceneGraphInitialized()
+    {
+        return sceneGraphInitialized;
+    }
+
+    /** Tests: JFXPanels created before the scene graph classes were initialised (-1 if they haven't been). */
+    static int jfxPanelsAtSceneGraphInit()
+    {
+        return jfxPanelsAtSceneGraphInit;
+    }
+
     /** Called by ReactivePanel after creating its JFXPanel. The first one starts the FX toolkit. */
     static void jfxPanelCreated(long millis)
     {
