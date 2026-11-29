@@ -76,6 +76,42 @@ The runtime locks the panel down (docs/decisions/7-*.md):
 - `ReactivePanel.pageUrl()` contains the session token: log `origin()` instead.
 - Runtime jars are release builds unless built with `-PtakxReactiveDevBuild=true`. Only a dev build honours the dev-server override (`TAKX_REACTIVE_DEV_URL_<PLUGIN_ID>` or `-Dtakx.reactive.devUrl.<plugin id>`).
 
+## Using the artifacts from a plugin outside this repo
+
+Nothing is on Maven Central or npm yet (Phase 5). Until then, install them from a checkout (docs/decisions/71-local-publishing.md):
+
+| Artifact | Coordinates | Use in an app plugin |
+|---|---|---|
+| Bridge (`lib/`) | `dev.atakreactive:takx-bridge:<v>` | `implementation`, merged into the plugin jar |
+| Runtime, release build | `dev.atakreactive:takx-runtime:<v>` | `compileOnly`; installed in TAKX |
+| Runtime, dev build | `dev.atakreactive:takx-runtime-dev:<v>` | installed in TAKX instead of the release one, for `dev` only |
+| SDK | `@takx-reactive/sdk` | `npm pack` tarball as a `file:` dependency |
+
+```sh
+./gradlew publishToMavenLocal          # all three jars into ~/.m2 (sources, javadoc and POMs included)
+(cd sdk && npm ci && npm pack)         # sdk/takx-reactive-sdk-<v>.tgz (prepack builds dist/)
+./scripts/check-local-consumer.sh      # optional: builds a scratch plugin against ~/.m2 and checks its jar
+```
+
+The plugin's `build.gradle`:
+
+```groovy
+repositories {
+    mavenLocal { content { includeGroup 'dev.atakreactive' } }
+    mavenCentral()
+}
+dependencies {
+    implementation 'dev.atakreactive:takx-bridge:0.1.0'
+    compileOnly 'dev.atakreactive:takx-runtime:0.1.0'
+    compileOnly files(/* platform-5.8.0.jar, takkernel-engine/shared-9.11.5.jar from /opt/TAKX */)
+}
+jar { from({ configurations.runtimeClasspath.collect { zipTree(it) } }) { exclude 'META-INF/**' } }
+```
+
+and its web app's `package.json`: `"@takx-reactive/sdk": "file:<checkout>/sdk/takx-reactive-sdk-0.1.0.tgz"`.
+
+In TAKX, install either runtime jar from `~/.m2` as `plugins/plugin.takx-reactive-runtime-<v>.jar`, never both: the dev build replaces the release one. Its manifest says `TAKX-Reactive-Build: dev` and TAKX logs it as a dev build at start.
+
 ## CI
 
 `.github/workflows/test.yml` runs on every pull request and on pushes to `main` and `release/0.1.0`. The SDK, CLI and example web jobs need nothing private. `runtime-compile` runs the runtime's JavaFX tests under `xvfb-run`. `lib-compile`, `runtime-compile` and `example-build` download the TAKX jars with the `CI_SDK_TOKEN` secret, so they skip on fork PRs; `jar-jobs-deferred` reports the skip there.

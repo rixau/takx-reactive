@@ -76,3 +76,20 @@ jar {
                    'Implementation-Version': project.version)
     }
 }
+
+// dev.atakreactive:takx-bridge (docs/decisions/71-local-publishing.md). App plugins use it with `implementation` and
+// merge it into their own jar. The POM has no dependencies: the runtime and the TAKX jars are compileOnly here, and
+// a consumer declares the runtime (`compileOnly dev.atakreactive:takx-runtime`) itself.
+apply plugin: 'maven-publish'
+rootProject.configureTakxPublishing(project)
+publishing {
+    publications {
+        takxBridge(MavenPublication) {
+            artifactId = 'takx-bridge'
+            from components.java
+            rootProject.takxPom(pom, 'takx-reactive bridge',
+                'Java side of the takx-reactive JS <-> TAKX bridge. Compiled into each TAKX app plugin; needs ' +
+                'dev.atakreactive:takx-runtime (compileOnly) and TAKX 5.8.')
+        }
+    }
+}
