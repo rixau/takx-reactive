@@ -178,8 +178,13 @@ Every domain relies on them. Terms:
     metadata setters (`setItemMeta`, `setItemMetaDouble`, `setItemMetaBool`) return `'false'` for a reserved key and
     write nothing, whatever the item. This is the one definition; every other clause and contract entry refers here.
     `getItemMeta` may read them.
-  - **Map groups:** owned by plugin id too; #47 records how (groups aren't map items), with the same restart rule
-    and the same create, re-check and release rules below.
+  - **Map groups:** owned by plugin id too. TAKX groups carry no metadata, so the bridge records the keys of the
+    groups it created in the plugin's reserved preference node `takx-reactive/<plugin id>/bridge/mapGroups`, which
+    survives TAKX restarts. The groups themselves are not saved with TAKX's Explorer (TAKX saves it before plugins
+    stop, so a saved group would come back ownerless after `destroy()` removed it); a record whose group is gone
+    (a crash, or the user deleted it) is not ownership and is dropped on the next `createMapGroup`. `createMapGroup`, `removeMapGroup` and
+    `destroy()` check the record and the group again in the EDT task that acts, and never take over a group that
+    appeared meanwhile (#47, `docs/decisions/47-map-groups-spike.md`).
   - **The bridge stamps only the object its own call created.** The tag is written onto the object that the
     bridge's own TAKX create call returned (or that the bridge built and then added), identified by that object
     reference, never by looking the uid up afterwards, and only when that call made a **new** object: an existing
@@ -254,7 +259,8 @@ Every domain relies on them. Terms:
     raw TAKX API), a TAKX user item or network CoT, whoever creates the uid first and on whatever thread, except
     for the shape identity-check residual above if #48 has to record one.
   - **Everything else** (another plugin's items, TAKX user items, network CoT) can be read and, where the contract
-    says so, restyled (`updateMarker`, `setMarkerIcon`, `setItemMeta*`, `setGroupVisible`), but not removed. 0.1.0
+    says so, restyled (`updateMarker`, `setMarkerIcon`, `setItemMeta*`), but not removed. `setGroupVisible` matches
+    any group, but changes only this plugin's items in it (TAKX groups have no visibility of their own, #47). 0.1.0
     has no generic delete; atak-reactive's `removeMarker` was one (BHV-MI-10).
 - **Why:** atak-reactive tracked ownership per bridge instance, so anything that rebuilt the bridge orphaned the
   plugin's archived geometry, which its global-fallback delete then papered over. Ownership on the item survives

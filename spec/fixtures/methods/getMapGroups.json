@@ -4,7 +4,7 @@
   "cases": [
     {
       "name": "tree",
-      "given": "Explorer group Ops (1 item) containing Team A (2 items)",
+      "given": "Explorer group Ops (1 map item) containing Team A (2 map items)",
       "args": [],
       "returns": {
         "json": [
@@ -38,6 +38,31 @@
             "itemCount": 1
           }
         ]
+      }
+    },
+    {
+      "name": "each level sorted by name, ignoring case",
+      "given": "TAKX lists its top-level groups as Markers, apps, Groups (none with items or subgroups)",
+      "args": [],
+      "returns": {
+        "json": [
+          {
+            "name": "apps",
+            "childGroups": [],
+            "itemCount": 0
+          },
+          {
+            "name": "Groups",
+            "childGroups": [],
+            "itemCount": 0
+          },
+          {
+            "name": "Markers",
+            "childGroups": [],
+            "itemCount": 0
+          }
+        ],
+        "schema": "MapGroupData[]"
       }
     },
     {

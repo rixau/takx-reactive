@@ -7,6 +7,7 @@ import dev.atakreactive.takx.runtime.ReactiveRuntime;
 import dev.atakreactive.takx.runtime.RuntimeCompatibility;
 import gov.tak.api.location.ILocationProviderManager;
 import gov.takx.api.globe.IGlobeManager;
+import gov.takx.api.explorer.IExplorerManagerDelegate;
 import gov.takx.api.mapobject.IMapObjectManager;
 import gov.takx.api.plugin.app.IImmutableAppInstance;
 import gov.takx.api.preferences.IUserPreferenceManager;
@@ -24,6 +25,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.List;
 import java.util.Set;
+import dev.atakreactive.takx.runtime.Json;
 import java.util.concurrent.Callable;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -120,7 +122,7 @@ final class HeadlessChecks
         this.set = set;
         this.truth = new TakxTruth(plugin.programEnvironment(), takxService(IMapObjectManager.class),
                 takxService(IGlobeManager.class), takxService(ILocationProviderManager.class),
-                takxService(IUserPreferenceManager.class));
+                takxService(IUserPreferenceManager.class), takxService(IExplorerManagerDelegate.class));
         this.cotInjection = new CotInjection(takxService(gov.tak.api.comms.commo.ICommonCommoManager.class));
     }
 
@@ -392,6 +394,7 @@ final class HeadlessChecks
             error[0] = e;
         }
         recordPageChecks("test-page:", got);
+        mapGroupVisibilityCheck(bridge);
         stubBridgeCheck();
         check("test-page-ran", () -> {
             if (error[0] != null) throw error[0];
@@ -400,6 +403,40 @@ final class HeadlessChecks
             expect(problems.isEmpty(), String.join("; ", problems));
             return "the page ran " + got.size() + " Test page checks (" + TestPageVerdict.counts(got) + "); "
                     + TEST_PAGE_REQUIRED_PASSES.size() + " required checks passed, every skip names its reason";
+        });
+    }
+
+    /**
+     * {@code setGroupVisible} in TAKX (#47 review round 1): in {@code Friendly}, hiding changes only the plugin's own
+     * marker, never one the plugin doesn't own, and showing brings it back. Visibility is read through
+     * {@link TakxTruth}, never the bridge.
+     */
+    private void mapGroupVisibilityCheck(ExampleBridge bridge)
+    {
+        check("map-group-visibility", () -> {
+            final String foreign = "takx-reactive-foreign-" + System.nanoTime();
+            final String[] mine = new String[1];
+            try
+            {
+                expect(onEdt(() -> truth.addForeignMarker(foreign, 38.91, -77.04)), "TAKX didn't create the foreign marker");
+                mine[0] = onFx(() -> bridge.addMarker("{\"lat\":38.92,\"lng\":-77.04,\"type\":\"a-f-G\",\"title\":\"Group visibility\"}"));
+                expect(!"null".equals(mine[0]), "addMarker returned null");
+                waitFor("both markers in TAKX's Friendly group", () -> onEdt(() -> "Friendly".equals(truth.explorerGroupOf(mine[0]))
+                        && "Friendly".equals(truth.explorerGroupOf(foreign))) ? true : null, 10_000);
+                expect("true".equals(onFx(() -> bridge.setGroupVisible("Friendly", "false"))), "setGroupVisible(false) returned false");
+                waitFor("the plugin's marker hidden", () -> Boolean.FALSE.equals(onEdt(() -> truth.isVisible(mine[0]))) ? true : null, 10_000);
+                expect(Boolean.TRUE.equals(onEdt(() -> truth.isVisible(foreign))), "the foreign marker was hidden too");
+                expect("true".equals(onFx(() -> bridge.setGroupVisible("Friendly", "true"))), "setGroupVisible(true) returned false");
+                waitFor("the plugin's marker shown", () -> Boolean.TRUE.equals(onEdt(() -> truth.isVisible(mine[0]))) ? true : null, 10_000);
+                return "Friendly: " + mine[0] + " hidden and shown again, " + foreign + " (not the plugin's) stayed visible";
+            } finally
+            {
+                if (mine[0] != null && !"null".equals(mine[0])) onFx(() -> bridge.removeMarker(mine[0]));
+                onEdt(() -> {
+                    truth.deleteMapObject(foreign);
+                    return null;
+                });
+            }
         });
     }
 
@@ -1030,6 +1067,14 @@ final class HeadlessChecks
             expect(!"null".equals(onEdt(() -> truth.shape(temp))), "the non-archived circle isn't on the map");
             return kept + " (archived) and " + temp + " (not archived) created; TAKX: " + t;
         });
+        check("map-group-saved-for-takx-restart", () -> {
+            final ExampleBridge bridge = ExamplePlugin.currentBridge;
+            final String name = restartGroup();
+            expect("true".equals(onFx(() -> bridge.createMapGroup(name, ""))), "createMapGroup returned false");
+            waitFor("group " + name + " in getMapGroups", () -> onFx(bridge::getMapGroups).contains(Json.quote(name)) ? true : null,
+                    10_000);
+            return name + " created by the plugin (#47); destroy() removes it when TAKX stops";
+        });
     }
 
     /** The title {@code shape-archived-for-takx-restart} gives its archived circle after creating it (#48). */
@@ -1039,6 +1084,20 @@ final class HeadlessChecks
     private static String restartShapeUid() throws Exception
     {
         return "takx-reactive-restart-shape-" + restartValue();
+    }
+
+    /** A map group the plugin creates in run 1, which must not outlive the TAKX restart (#47, BHV-TX-10/11). */
+    private static String restartGroup() throws Exception
+    {
+        return "takx-reactive-restart-" + restartValue();
+    }
+
+    /** Runs {@code c} on the JavaFX thread, where WebKit calls the bridge, and waits for it. */
+    private <T> T onFx(Callable<T> c) throws Exception
+    {
+        final FutureTask<T> task = new FutureTask<>(c);
+        waitForPanel().runOnFxLater(task);
+        return task.get(15, TimeUnit.SECONDS);
     }
 
     /** A preference the bridge writes in run 1 and reads after the TAKX restart (#50); not a Test page key. */
@@ -1140,6 +1199,19 @@ final class HeadlessChecks
             expect("true".equals(bridge.removeShape(kept)), "removeShape returned false");
             waitFor(kept + " to leave the map", () -> "null".equals(onEdt(() -> truth.shape(kept))) ? true : null, 5_000);
             return kept + " reloaded with its owner tag and title, listed, updated and removed; " + temp + " gone";
+        });
+        check("map-group-gone-after-takx-restart", () -> {
+            // Run 1's panel was destroyed when TAKX stopped, which removed its group (BHV-TX-10). TAKX saves its
+            // Explorer before that, so the group must not have been saved, or it would be back here with no owner.
+            final String name = restartGroup();
+            final String q = Json.quote(name);
+            expect(!onFx(bridge::getMapGroups).contains(q), name + " came back after the TAKX restart");
+            expect("true".equals(onFx(() -> bridge.createMapGroup(name, ""))), "createMapGroup refused the name");
+            waitFor("group " + name + " in getMapGroups", () -> onFx(bridge::getMapGroups).contains(q) ? true : null, 10_000);
+            expect("false".equals(onFx(() -> bridge.createMapGroup(name, ""))), "createMapGroup accepted a name the plugin owns");
+            expect("true".equals(onFx(() -> bridge.removeMapGroup(name))), "removeMapGroup refused the plugin's own group");
+            waitFor("group " + name + " gone", () -> onFx(bridge::getMapGroups).contains(q) ? null : true, 10_000);
+            return name + " not back after the TAKX restart; created, owned and removed again";
         });
     }
 

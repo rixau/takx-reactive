@@ -14,7 +14,8 @@
           "Ops"
         ],
         "result": true
-      }
+      },
+      "given": "Ops was created by this plugin (this panel or another of its panels, still open)"
     },
     {
       "name": "a group this bridge didn't create",
@@ -28,7 +29,24 @@
           "Cyan"
         ],
         "result": false
-      }
+      },
+      "given": "Cyan is a TAKX group this plugin didn't create"
+    },
+    {
+      "name": "a group this plugin created, deleted in TAKX since",
+      "given": "Ops was created by this plugin, then deleted in TAKX's Explorer",
+      "args": [
+        "Ops"
+      ],
+      "returns": "false"
+    },
+    {
+      "name": "a group this plugin created, renamed by the user",
+      "given": "this plugin's Ops was renamed Mine in TAKX's Explorer",
+      "args": [
+        "Ops"
+      ],
+      "returns": "false"
     }
   ]
 }

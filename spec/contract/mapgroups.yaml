@@ -1,41 +1,40 @@
 domain: mapgroups
 interface: MapGroupsBridge
 summary: >-
-  The map group tree. Kept for 0.1.0 on the assumption that TAKX Explorer user groups are the counterpart of ATAK's
-  map groups (docs/decisions/25-sdk-port-scope.md). #47 checks that first; if any of the four methods can't be
-  mapped, all four and useMapGroups/MapGroupData move to `deferred` and this file is removed from the 0.1.0 spec.
+  The map group tree on TAKX's Explorer. #47's spike found TAKX 5.8 maps it only partially (flat user groups, no
+  group visibility); the owner chose a partial mapping with recorded differences over deferring it
+  (docs/decisions/47-map-groups-spike.md). MapItemData.group is unrelated: it stays the item's CoT type (#46).
 ticket: "#47"
-fallback: "deferred (25-sdk-port-scope.md, 'Map groups deferred' fallback)"
 
 methods:
   - id: JM-getMapGroups
     signature: "getMapGroups(): string"
     kind: read
     params: []
-    returns: "JSON MapGroupData[], one per root group in a stable order (recursive); '[]' when none or on error."
+    returns: "JSON MapGroupData[], one per top-level Explorer group (Home's children), recursive, every level sorted by name ignoring case, then name, then TAKX key; '[]' when none or on error."
     returns_schema: "MapGroupData[]"
     errors: "never throws"
     threading: "EdtCall.read"
-    takx_api: "gov.takx.api.explorer.IExplorerManagerDelegate / IExplorerDelegate (explorable groups), gov.takx.api.explorer.IUserExplorableGroup; gov.takx.api.mapobject.MapObjectGroupNames"
+    takx_api: "gov.takx.api.explorer.IExplorerManagerDelegate.getDefaultExplorerDelegate(); IExplorerDelegate.getExplorables/getParent/getChildren; IExplorable.isGroup; IMapObjectExplorable (items)"
     sdk: [getMapGroups, useMapGroups]
     behaviors: [BHV-GE-33, BHV-GE-34]
     fixture: methods/getMapGroups.json
-    atak: "JM-getMapGroups; itemCount counts direct items only (atak-reactive's open question on BHV-GE-33)"
+    atak: "JM-getMapGroups; itemCount counts direct map items only (atak-reactive's open question on BHV-GE-33). TAKX's tree has fixed top-level groups (Markers, Shapes, Groups, ...) and user groups under Groups."
 
   - id: JM-createMapGroup
     signature: "createMapGroup(name: string, parentName: string): string"
     kind: write
     params:
       - { name: name, wire: string, notes: "non-empty" }
-      - { name: parentName, wire: string, notes: "'' = root; else an existing group's name" }
-    returns: "'true' when accepted; 'false' when name is empty, this plugin already owns a group with that name, or the parent doesn't exist."
+      - { name: parentName, wire: string, notes: "'' (or null) only; TAKX user groups are flat, so any other parent is refused" }
+    returns: "'true' when accepted (a TAKX user group, which TAKX lists under the Explorer's Groups); 'false' when name is empty or over 8192 characters, parentName is not empty, or this plugin already owns (or is creating) a group with that name."
     errors: "never throws"
-    threading: "validated on the JavaFX thread; parent lookup by EdtCall.read; creation queued to the EDT"
-    takx_api: "gov.takx.api.explorer.IExplorerDelegate.createManualGroup(String) / getOrAddExplorableGroup(String, List<String>, BufferedImage)"
+    threading: "validated on the JavaFX thread; ownership read by EdtCall.read; the name is held as pending; creation queued to the EDT, which checks again, creates and records ownership in one task"
+    takx_api: "gov.takx.api.explorer.IExplorerDelegate.createManualGroup(String), IUserExplorableGroup.setPersist(false); owned keys in takx-reactive/<plugin id>/bridge/mapGroups (TAKX user preferences)"
     sdk: [createMapGroup]
     behaviors: [BHV-GE-02, BHV-GE-35, BHV-TX-11]
     fixture: methods/createMapGroup.json
-    atak: "JM-createMapGroup, unchanged"
+    atak: "JM-createMapGroup; differs: no nesting (parentName must be ''), and the group appears under Groups, not at the root"
 
   - id: JM-removeMapGroup
     signature: "removeMapGroup(name: string): string"
@@ -44,12 +43,12 @@ methods:
       - { name: name, wire: string }
     returns: "'true' only for a group this plugin owns (BHV-TX-11); 'false' otherwise."
     errors: "never throws"
-    threading: "ownership check (plugin id), then removal queued to the EDT"
-    takx_api: "IExplorerDelegate (remove the manual group)"
+    threading: "guarded write: ownership (plugin id, recorded keys) read by EdtCall.read, then resolved, re-checked and removed in one EDT task"
+    takx_api: "gov.takx.api.explorer.IExplorerDelegate.removeExplorable(IExplorable, false)"
     sdk: [removeMapGroup]
     behaviors: [BHV-GE-36, BHV-TX-11]
     fixture: methods/removeMapGroup.json
-    atak: "JM-removeMapGroup, unchanged"
+    atak: "JM-removeMapGroup; ownership is the group's TAKX key, recorded in the plugin's preferences (TAKX groups carry no owner), so any of the plugin's open panels can remove it; the name is TAKX's current one (a user rename changes it). Groups live as long as the panel that made them: they aren't saved with TAKX, and only the record outlives a restart."
 
   - id: JM-setGroupVisible
     signature: "setGroupVisible(name: string, visible: string): string"
@@ -57,19 +56,19 @@ methods:
     params:
       - { name: name, wire: string, notes: "this plugin's groups first, then any group by name" }
       - { name: visible, wire: string, notes: "case-insensitive 'true' = visible; anything else hides" }
-    returns: "'true' when a group matched and the change is queued; 'false' otherwise."
+    returns: "'true' when a group matched and the change is queued; 'false' otherwise. The change shows or hides the map items this plugin owns in the group and its subgroups, as they are when the task runs."
     errors: "never throws"
-    threading: "lookup by EdtCall.read; change queued to the EDT"
-    takx_api: "gov.takx.api.explorer.IExplorable visibility / IExplorerDelegate"
+    threading: "guarded write: lookup by EdtCall.read; resolved again, items collected and changed in one EDT task"
+    takx_api: "IExplorerDelegate.getChildren (items under the group), gov.takx.api.mapobject.IMapObject.setVisible (TAKX groups have no visibility)"
     sdk: [setGroupVisible]
     behaviors: [BHV-GE-37]
     fixture: methods/setGroupVisible.json
-    atak: "JM-setGroupVisible, unchanged"
+    atak: "JM-setGroupVisible; differs: TAKX groups have no visibility, so only this plugin's items in the group change; other plugins' and the user's items, and items added later, are left as they are"
 
 types:
   - id: TY-MapGroupData
     fields:
       - { name: name, type: string, required: true, notes: "the group's display name" }
       - { name: childGroups, type: "MapGroupData[]", required: true, notes: "[] when none" }
-      - { name: itemCount, type: number, required: true, notes: "items directly in this group, not in subgroups" }
+      - { name: itemCount, type: number, required: true, notes: "map items directly in this group, not in subgroups" }
     fixture: types/MapGroupData.json
