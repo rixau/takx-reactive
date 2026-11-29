@@ -52,6 +52,42 @@ class CotDomainTest
     }
 
     @Test
+    void aReSendAppliesGroupAsTakxDoesAndBecomesTheLatestEvent() throws Exception
+    {
+        final CotRig r = new CotRig();
+        r.cot.now = 1_000_000;
+        assertEquals("true", r.bridge.sendCot("{\"uid\":\"g-1\",\"type\":\"a-f-G\",\"lat\":1,\"lng\":2,\"stale\":60,"
+                + "\"detail\":{\"__group\":{\"name\":\"cyan\",\"role\":\"Team Lead\",\"exrole\":\"Medic\",\"abbr\":\"MD\",\"typeicon\":\"true\"}}}", "internal"));
+        r.settle();
+        final FakeMapItemsHost.State s = r.map.state("g-1");
+        assertEquals("Cyan", s.meta.get("team"), "normalised by TAKX's GroupDetailHandler.ensureValidGroup");
+        assertEquals("Team Lead", s.meta.get("atakRoleType"));
+        assertEquals("Medic", s.meta.get("customRole"));
+        assertEquals("MD", s.meta.get("customRoleAbbreviation"));
+        assertEquals(Boolean.TRUE, s.meta.get("displayAsSymbologyGraphic"));
+        assertEquals(CotJson.time(1_000_000), FakeCotHost.attr(r.cot.latest.get(s), "time"));
+
+        // A re-send: an unknown colour is Pink, no role leaves the role, missing exrole/abbr/typeicon are removed.
+        r.cot.now = 2_000_000;
+        assertEquals("true", r.bridge.sendCot("{\"uid\":\"g-1\",\"type\":\"a-f-G\",\"lat\":3,\"lng\":2,\"stale\":60,"
+                + "\"detail\":{\"__group\":{\"name\":\"octarine\"}}}", "internal"));
+        r.settle();
+        assertEquals("Pink", s.meta.get("team"));
+        assertEquals("Team Lead", s.meta.get("atakRoleType"));
+        assertTrue(!s.meta.containsKey("customRole") && !s.meta.containsKey("customRoleAbbreviation")
+                && !s.meta.containsKey("displayAsSymbologyGraphic"));
+        final String latest = r.cot.latest.get(s);
+        assertEquals(CotJson.time(2_000_000), FakeCotHost.attr(latest, "time"), "the re-send is the latest event");
+        assertEquals(CotJson.time(2_060_000), FakeCotHost.attr(latest, "stale"));
+        assertEquals("3", FakeCotHost.attr(latest, "lat"));
+
+        // Without __group: team, role, custom role and abbreviation are cleared, as TAKX's MarkerImporter does.
+        assertEquals("true", r.bridge.sendCot(CotRig.cot("g-1", "a-f-G", 3, 2), "internal"));
+        r.settle();
+        assertTrue(!s.meta.containsKey("team") && !s.meta.containsKey("atakRoleType"), String.valueOf(s.meta));
+    }
+
+    @Test
     void aForeignItemAppearingBeforeTheTaskStopsTheWholeSend() throws Exception
     {
         final CotRig r = new CotRig();

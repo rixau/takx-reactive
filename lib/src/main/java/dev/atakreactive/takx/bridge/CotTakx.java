@@ -4,6 +4,7 @@ import gov.tak.api.comms.commo.ICommonCommoManager;
 import gov.tak.api.comms.commo.ICotEventListener;
 import gov.tak.api.comms.commo.ICotEventSender;
 import gov.tak.api.cot.CoordinatedTime;
+import gov.tak.api.cot.detail.GroupDetailHandler;
 import gov.tak.api.cot.event.CotAttribute;
 import gov.tak.api.cot.event.CotDetail;
 import gov.tak.api.cot.event.CotEvent;
@@ -118,7 +119,7 @@ final class CotTakx implements CotHost
     }
 
     @Override
-    public void apply(MapItem track, CotJson.Out out)
+    public void apply(MapItem track, CotJson.Out out, Object event)
     {
         final PointMapItem p = (PointMapItem) track;
         p.setPoint(new GeoPoint(out.lat, out.lng, out.alt));
@@ -130,12 +131,18 @@ final class CotTakx implements CotHost
             p.setTitle(callsign);
             p.setMetaString("callsign", callsign);
         }
-        // As MarkerImporter: an event without __group clears the team and role.
-        p.setMetaString("team", out.group == null ? null : out.group.get("name"));
-        p.setMetaString("atakRoleType", out.group == null ? null : out.group.get("role"));
+        // As TAKX's import: the kernel's GroupDetailHandler with __group, MarkerImporter's clearing without it.
+        for (Map.Entry<String, Object> e : CotJson.groupMeta(out, GroupDetailHandler::ensureValidGroup).entrySet())
+        {
+            if (e.getValue() == null) p.getAttributeSet().removeAttribute(e.getKey());
+            else if (e.getValue() instanceof Boolean b) p.setMetaBoolean(e.getKey(), b);
+            else p.setMetaString(e.getKey(), (String) e.getValue());
+        }
         final long now = CoordinatedTime.currentTimeMillis();
         p.setMetaLong("autoStaleDuration", out.staleSeconds * 1000 * 3 / 2);
         p.setMetaLong("lastUpdateTime", now);
+        // As MarkerImporter: TAKX's "Last Report" (stale in/for, the report dialog) reads the latest event.
+        p.setLatestCotEvent((CotEvent) event);
     }
 
     @Override

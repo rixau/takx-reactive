@@ -246,6 +246,38 @@ final class CotJson
         return true;
     }
 
+    /**
+     * The item meta a sent event's {@code __group} sets, as TAKX's import sets it (#67 review round 2): with
+     * {@code __group}, the kernel's {@code GroupDetailHandler} rules ({@code team} = {@code normalise(name)}, removed
+     * without a name; {@code atakRoleType} = {@code role}, left as it is without one; {@code customRole} from
+     * {@code exrole}, {@code customRoleAbbreviation} from {@code abbr}, {@code displayAsSymbologyGraphic} from
+     * {@code typeicon}, each removed when absent); without it, {@code MarkerImporter}'s clearing of {@code team},
+     * {@code atakRoleType}, {@code customRole} and {@code customRoleAbbreviation}. A {@code null} value means "remove";
+     * a key that isn't there is left alone. Values are strings or a Boolean.
+     */
+    static Map<String, Object> groupMeta(Out out, java.util.function.UnaryOperator<String> normalise)
+    {
+        final Map<String, Object> m = new LinkedHashMap<>();
+        final Map<String, String> g = out.group;
+        if (g == null)
+        {
+            for (String k : List.of("team", "atakRoleType", "customRole", "customRoleAbbreviation")) m.put(k, null);
+            return m;
+        }
+        final String name = g.get("name");
+        m.put("team", isEmpty(name) ? null : normalise.apply(name));
+        if (!isEmpty(g.get("role"))) m.put("atakRoleType", g.get("role"));
+        m.put("customRole", isEmpty(g.get("exrole")) ? null : g.get("exrole"));
+        m.put("customRoleAbbreviation", isEmpty(g.get("abbr")) ? null : g.get("abbr"));
+        m.put("displayAsSymbologyGraphic", isEmpty(g.get("typeicon")) ? null : Boolean.valueOf(Boolean.parseBoolean(g.get("typeicon"))));
+        return m;
+    }
+
+    private static boolean isEmpty(String s)
+    {
+        return s == null || s.isEmpty();
+    }
+
     // --- inbound
 
     /** One element of a received event's {@code <detail>} tree. */

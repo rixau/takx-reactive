@@ -89,6 +89,15 @@ class CotFixturesTest
                     assertEquals(List.of("broadcast takx-test-1", "apply takx-test-1"), r.cot.calls, "external, then internal");
                     assertEquals(38.8977, r.map.state("takx-test-1").lat, "moved in place");
                 }
+                case "internal, __group as TAKX imports it" -> {
+                    final FakeMapItemsHost.State s = r.map.state("takx-test-2");
+                    assertEquals(CotRig.PLUGIN, s.meta.get(Ownership.OWNER_KEY));
+                    assertEquals("Cyan", s.meta.get("team"));
+                    assertEquals("Team Lead", s.meta.get("atakRoleType"));
+                    assertEquals("Medic", s.meta.get("customRole"));
+                    assertEquals("MD", s.meta.get("customRoleAbbreviation"));
+                    assertEquals(Boolean.TRUE, s.meta.get("displayAsSymbologyGraphic"));
+                }
                 default -> fail("no check for " + name(c));
             }
         });

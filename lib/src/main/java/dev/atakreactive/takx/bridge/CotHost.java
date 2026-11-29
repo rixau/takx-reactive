@@ -57,9 +57,10 @@ interface CotHost
     /**
      * Applies an outbound event to {@code track}, a point item, as TAKX's CoT marker importer would ({@code
      * MarkerImporter}, {@code ContactDetailHandler}): position, CoT type, how, callsign and title, team and role, stale
-     * duration. On the calling (EDT) thread, at once; also inside the create initializer for a new track.
+     * duration ({@link CotJson#groupMeta}), and {@code event} as the item's latest CoT event (what TAKX's "Last
+     * Report" shows). On the calling (EDT) thread, at once; also inside the create initializer for a new track.
      */
-    void apply(gov.tak.api.maps.MapItem track, CotJson.Out out);
+    void apply(gov.tak.api.maps.MapItem track, CotJson.Out out, Object event);
 
     /** Starts telling {@code l} about CoT TAKX receives from the network. */
     void listen(Listener l);

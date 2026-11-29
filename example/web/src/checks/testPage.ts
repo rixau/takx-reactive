@@ -1045,7 +1045,7 @@ for (const [variant, op, owner] of [['', 'add', ''], ['-other-plugin', 'add-othe
 //   in place by a re-send (no duplicate, checked against TAKX's own map), and removed by cleanup's removeMarker. The
 //   bridge applies it itself, at once; TAKX's own (later) import is never used.
 
-type CotTrack = { count: number; lat?: number; lng?: number; owner?: string };
+type CotTrack = { count: number; lat?: number; lng?: number; latestTime?: number; latestStale?: number; latestLat?: number; owner?: string; team?: string };
 
 /** TAKX's own view of `uid` (TakxTruth.cotTrack). Skips without it (a browser, or not a headless run). */
 function cotTrack(uid: string): CotTrack | null {
@@ -1056,9 +1056,11 @@ function cotTrack(uid: string): CotTrack | null {
   return JSON.parse(v) as CotTrack;
 }
 
-function sendTrack(uid: string, lat: number): boolean {
+function sendTrack(uid: string, lat: number, group?: Record<string, string>): boolean {
+  const detail: Record<string, unknown> = { contact: { callsign: 'TEST' } };
+  if (group) detail.__group = group;
   return sendCot(
-    { uid, type: 'a-f-G-U-C', lat, lng: L, alt: null, how: 'h-g-i-g-o', time: 0, stale: 60, callsign: 'TEST', team: 'Cyan', detail: { contact: { callsign: 'TEST' } } },
+    { uid, type: 'a-f-G-U-C', lat, lng: L, alt: null, how: 'h-g-i-g-o', time: 0, stale: 60, callsign: 'TEST', team: 'Cyan', detail },
     'internal',
   );
 }
@@ -1117,14 +1119,20 @@ check('cot-resend-moves', async (ctx) => {
   expect(before.owner === NAMESPACE, `owner tag ${JSON.stringify(before.owner)}, want ${NAMESPACE}`);
   expect(getPluginMarkers().some((i) => i.uid === uid), 'getPluginMarkers lacks the track');
   const lat2 = P + 0.01;
-  expect(sendTrack(uid, lat2), 'the re-send returned false');
+  const sentAt = Date.now();
+  // A lower-case team: TAKX's import stores it as 'Cyan' (GroupDetailHandler), and so must the bridge.
+  expect(sendTrack(uid, lat2, { name: 'cyan', role: 'Team Lead' }), 'the re-send returned false');
   const after = await waitFor(`TAKX to move ${uid}`, () => {
     const t = cotTrack(uid);
     return t && near(t.lat ?? NaN, lat2, 1e-6) ? t : null;
   }, WAIT_MS);
   expect(after.count === 1, `${after.count} objects with uid ${uid} after the re-send`);
+  expect(after.team === 'Cyan', `team ${JSON.stringify(after.team)}, want "Cyan" as TAKX's import stores it`);
+  // TAKX's "Last Report" reads the latest CoT event: it must be the re-send (current time, stale ~60 s ahead).
+  expect(near(after.latestLat ?? NaN, lat2, 1e-6) && (after.latestTime ?? 0) >= sentAt - 5_000
+    && (after.latestStale ?? 0) > Date.now() + 30_000, `latest CoT event ${JSON.stringify(after)} is not the re-send`);
   await waitFor('useMapItems to show the move', () => near(inItems(uid)?.lat ?? NaN, lat2, 1e-6), WAIT_MS);
-  return `one track, moved ${before.lat} -> ${after.lat}, owned by ${after.owner}`;
+  return `one track, moved ${before.lat} -> ${after.lat}, owned by ${after.owner}, team ${after.team}, latest report stale in ${Math.round(((after.latestStale ?? 0) - Date.now()) / 1000)} s`;
 });
 
 // #67 review round 1: TAKX's own import of CoT runs later, on its CoT thread, and updates whatever holds the uid then.

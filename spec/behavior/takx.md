@@ -231,8 +231,11 @@ Every domain relies on them. Terms:
       manager key is `gov.tak.cot/Marker/<uid>` and a second create of the uid returns the first object instead of a
       duplicate. The owner tag, TAKX's initial CoT marker properties and the event's fields are set in the
       initializer; if it didn't run (TAKX returned an existing object), nothing is sent.
-    - **A re-send of a uid the plugin owns:** the task sets the event's fields (position, CoT type, how, callsign and
-      title, team and role, stale duration, as TAKX's `MarkerImporter` and `ContactDetailHandler` do) on the point
+    - **A re-send of a uid the plugin owns:** the task sets the event's fields as TAKX's `MarkerImporter`,
+      `ContactDetailHandler` and the kernel's `GroupDetailHandler` do: position, CoT type, how, callsign and title,
+      `__group` (team normalised by `GroupDetailHandler.ensureValidGroup`, so `cyan` → `Cyan` and an unknown colour →
+      `Pink`; role, `exrole`, `abbr`, `typeicon`), stale duration, and the event as the item's latest CoT event (what
+      TAKX's Last Report shows) on the point
       marker carrying this plugin's tag, so the track moves in place, with no duplicate. A stamped track is the
       plugin's like any marker: the plugin can re-send its uid to move it or expire it (short `stale`), and
       `removeMarker` removes it.

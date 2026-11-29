@@ -21,6 +21,8 @@ final class FakeCotHost implements CotHost
     /** The events sent to the network, as XML. */
     final List<String> sent = new CopyOnWriteArrayList<>();
     final List<Listener> listeners = new CopyOnWriteArrayList<>();
+    /** Each item's latest CoT event (TAKX: {@code MapItem.setLatestCotEvent}), as XML. */
+    final java.util.Map<FakeMapItemsHost.State, String> latest = new java.util.concurrent.ConcurrentHashMap<>();
     volatile long now = 1_764_288_000_000L;
     volatile boolean sender = true;
     volatile boolean receiver = true;
@@ -89,7 +91,7 @@ final class FakeCotHost implements CotHost
     }
 
     @Override
-    public void apply(gov.tak.api.maps.MapItem track, CotJson.Out out)
+    public void apply(gov.tak.api.maps.MapItem track, CotJson.Out out, Object event)
     {
         final FakeMapItemsHost.State s = map.state(track);
         calls.add("apply " + out.uid);
@@ -104,7 +106,12 @@ final class FakeCotHost implements CotHost
             s.title = callsign;
             s.meta.put("callsign", callsign);
         }
-        s.meta.put("team", out.group == null ? null : out.group.get("name"));
+        for (java.util.Map.Entry<String, Object> e : CotJson.groupMeta(out, gov.tak.api.cot.detail.GroupDetailHandler::ensureValidGroup).entrySet())
+        {
+            if (e.getValue() == null) s.meta.remove(e.getKey());
+            else s.meta.put(e.getKey(), e.getValue());
+        }
+        latest.put(s, (String) event);
         s.meta.put("autoStaleDuration", out.staleSeconds * 1500);
         if (map.items.contains(s)) map.change(s);
     }

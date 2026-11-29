@@ -4,6 +4,7 @@ import gov.tak.api.engine.map.IMapRendererEnums;
 import gov.tak.api.engine.map.MapRenderer;
 import gov.tak.api.engine.map.MapSceneModel;
 import gov.tak.api.location.ILocationProviderManager;
+import gov.tak.api.cot.event.CotEvent;
 import gov.tak.api.maps.MapItem;
 import gov.tak.api.maps.PointMapItem;
 import gov.tak.api.maps.coords.GeoPoint;
@@ -127,9 +128,10 @@ public final class TakxTruth
     static final String OWNER_KEY = "takx-reactive.owner";
 
     /**
-     * What TAKX's map holds under {@code uid} now (#49): {@code {"count":n,"lat":..,"lng":..,"owner":".."}}, with the
-     * position and owner tag of the last such object TAKX lists ({@code lat}/{@code lng} only for a point item, and
-     * {@code owner} {@code ""} for none). {@code count} 0 is {@code {"count":0}}. EDT.
+     * What TAKX's map holds under {@code uid} now (#49): {@code {"count":n,"lat":..,"lng":..,"latestTime":..,
+     * "latestStale":..,"latestLat":..,"owner":"..","team":".."}} for the last such object TAKX lists: its position
+     * (point items only), its latest CoT event's time, stale (epoch ms) and latitude (what TAKX's "Last Report" shows),
+     * and its owner tag and team ({@code ""} for none). {@code count} 0 is {@code {"count":0}}. EDT.
      */
     public String cotTrack(String uid)
     {
@@ -148,16 +150,29 @@ public final class TakxTruth
         {
             b.append(",\"lat\":").append(p.getPoint().getLatitude()).append(",\"lng\":").append(p.getPoint().getLongitude());
         }
-        String owner;
+        final CotEvent latest = last.getLatestCotEvent();
+        if (latest != null && latest.getTime() != null && latest.getStale() != null)
+        {
+            b.append(",\"latestTime\":").append(latest.getTime().getMilliseconds())
+                    .append(",\"latestStale\":").append(latest.getStale().getMilliseconds());
+            if (latest.getPoint() != null) b.append(",\"latestLat\":").append(latest.getPoint().getLatitude());
+        }
+        return b.append(",\"owner\":").append(json(meta(last, OWNER_KEY))).append(",\"team\":")
+                .append(json(meta(last, "team"))).append('}').toString();
+    }
+
+    /** String meta, "" when absent, "<malformed>" when it isn't a string. */
+    private static String meta(MapItem i, String key)
+    {
         try
         {
-            owner = last.getMetaString(OWNER_KEY, "");
+            return i.getMetaString(key, "");
         } catch (RuntimeException e)
         {
-            owner = "<malformed>";
+            return "<malformed>";
         }
-        return b.append(",\"owner\":\"").append(owner.replace("\\", "\\\\").replace("\"", "\\\"")).append("\"}").toString();
     }
+
 
     /** The values the page compares against, as {@code run-checks}' {@code expect} entries. EDT. */
     public Map<String, String> read()

@@ -229,13 +229,13 @@ final class CotDomain
             if (target.external) h.broadcast(event);
             // A re-send: applied here, to the object that carries this plugin's tag now (BHV-TX-11), never through
             // TAKX's asynchronous import, which would update whatever holds the uid when it runs (#67 review round 1).
-            if (track != null) h.apply(track, out);
+            if (track != null) h.apply(track, out, event);
         }
 
         /** Creates and stamps the new track; false (nothing sent) if TAKX returned an object it already had. */
         private boolean createTrack(CotHost h)
         {
-            final Ownership.StampingInitializer stamp = new Ownership.StampingInitializer(owner, new SetUp(h, out));
+            final Ownership.StampingInitializer stamp = new Ownership.StampingInitializer(owner, new SetUp(h, out, event));
             final IMapObject made = h.createTrack(out, event, stamp);
             if (stamp.createdNew(made)) return true;
             TakxBridge.log.info("[takx-reactive] sendCot: TAKX returned an existing object for {}; refused, nothing sent", out.uid);
@@ -248,18 +248,20 @@ final class CotDomain
     {
         private final CotHost host;
         private final CotJson.Out out;
+        private final Object event;
 
-        SetUp(CotHost host, CotJson.Out out)
+        SetUp(CotHost host, CotJson.Out out, Object event)
         {
             this.host = host;
             this.out = out;
+            this.event = event;
         }
 
         @Override
         public void accept(IMapObject o)
         {
             host.initialize(o, out.how);
-            host.apply(o, out);
+            host.apply(o, out, event);
         }
     }
 

@@ -39,11 +39,23 @@
   fields on it with `CotTakx.apply`, which is what TAKX's `MarkerImporter` and `ContactDetailHandler` do:
   - `setPoint`, `setCotType`, `how`;
   - `contact@callsign` → `setTitle` and `callsign`;
-  - `__group` → `team` and `atakRoleType`, cleared when absent;
-  - `autoStaleDuration` = 1.5 × stale, and `lastUpdateTime`.
+  - `__group` as the kernel's `GroupDetailHandler` applies it (#67 review round 2), with TAKX's own
+    `GroupDetailHandler.ensureValidGroup` for the team, so `cyan` → `Cyan` and an unknown colour → `Pink`:
+    - `role` → `atakRoleType`, left as it is without one;
+    - `exrole` → `customRole`, `abbr` → `customRoleAbbreviation`, `typeicon` → `displayAsSymbologyGraphic`, each
+      removed when absent;
+    - without `__group`, `team`, `atakRoleType`, `customRole` and `customRoleAbbreviation` are cleared, as
+      `MarkerImporter` does;
+    - the rules are `CotJson.groupMeta`, JUnit-tested with TAKX's normaliser;
+  - `autoStaleDuration` = 1.5 × stale, and `lastUpdateTime`;
+  - `setLatestCotEvent(event)`, as `MarkerImporter` does on every import (#67 review round 2). TAKX's Last Report
+    ("Stale In / Stale For") and its report dialog read that event, so a re-sent live track shows its latest report.
+
+  `cot-resend-moves` checks both in TAKX: the team read back as `Cyan`, and the latest event's time, stale and
+  position are the re-send's.
 
   **The track moves in place, with no duplicate**, checked in TAKX by `cot-resend-moves` against TAKX's own map
-  (`TakxTruth.cotTrack`).
+  (`TakxTruth.cotTrack`: count, position, owner tag, team, and the latest CoT event's time, stale and latitude).
 - **Checks:**
   - The read hop answers `'uid not owned: <uid>'` when any item with the uid lacks this plugin's tag, and
     `'invalid CoT event: uid … is not a point item'` for an owned uid that isn't a point marker.
