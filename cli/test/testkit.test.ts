@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { findTakxInstall, takxJvmMatcher, TEST_ROOT_ENV } from '../src/lib/takxHome';
+import { FAKE_TAKX_MARKER, findTakxInstall, findTakxJvms, takxJvmCmdlineMatcher, TEST_ROOT_ENV } from '../src/lib/takxHome';
 import { spawnSync } from 'node:child_process';
 import { cleanEnv, cleanupAll, CLI_DIR, makeFakeTakx, runCli, TEMP_ROOT } from './testkit';
 
@@ -28,11 +28,12 @@ describe('fake TAKX install', () => {
       const pid = await fake.start(['-J-Dtakx.reactive.devUrl.test=http://127.0.0.1:5180/', 'project.takx']);
       expect(fake.jvmPids()).toEqual([pid]);
       const cmdline = readFileSync(`/proc/${pid}/cmdline`, 'utf-8').split('\0').join(' ');
-      expect(takxJvmMatcher(fake.home)(cmdline)).toBe(true);
+      expect(cmdline.split(' ')).toContain(FAKE_TAKX_MARKER);
+      expect(findTakxJvms(fake.home)).toEqual([pid]);
       expect(cmdline.startsWith(`${fake.javaPath} `)).toBe(true);
       expect(fake.events()[0]).toBe('launch -J-Dtakx.reactive.devUrl.test=http://127.0.0.1:5180/ project.takx');
       expect(fake.events()[1]).toMatch(
-        new RegExp(`^start pid=${pid} -Dtakx\\.reactive\\.devUrl\\.test=http://127\\.0\\.0\\.1:5180/ .*Main_TAKX project\\.takx$`),
+        new RegExp(`^start pid=${pid} -Dtakx\\.reactive\\.fake=1 -Dtakx\\.reactive\\.devUrl\\.test=http://127\\.0\\.0\\.1:5180/ .*Main_TAKX project\\.takx$`),
       );
 
       process.kill(pid, 'SIGTERM');
@@ -60,22 +61,56 @@ describe('fake TAKX install', () => {
       expect(fake.events()).toEqual(['launch ']);
     }, 10_000);
 
-    it("is never TAKX to the lock script or to a matcher for the real install", async () => {
+    it('is only TAKX under the test guard (the marker), and the real install never is', async () => {
       const fake = makeFakeTakx();
       const pid = await fake.start();
-      const cmdline = readFileSync(`/proc/${pid}/cmdline`, 'utf-8').split('\0').join(' ');
-      expect(fake.home).toContain(' ');
-      expect(new RegExp(SESSION_PATTERN).test(cmdline)).toBe(false);
-      // The script's own pgrep -f (ERE) doesn't list it either.
-      const pg = spawnSync('pgrep', ['-f', '--', SESSION_PATTERN], { encoding: 'utf-8' });
-      expect(pg.stdout.split('\n')).not.toContain(String(pid));
-      expect(takxJvmMatcher('/opt/TAKX')(cmdline)).toBe(false);
-      // And the fake's matcher doesn't match a real install's JVM.
+      const cmdline = readFileSync(`/proc/${pid}/cmdline`, 'utf-8').replace(/\0+$/, '').split('\0').join(' ');
+      const guarded = { [TEST_ROOT_ENV]: TEMP_ROOT };
+      const unguarded = {};
       const realJvm = '/opt/TAKX/jre/bin/java -splash:x -ea -classpath /opt/TAKX/load install4j.org.jboss.modules.Main_TAKX';
-      expect(new RegExp(SESSION_PATTERN).test(realJvm)).toBe(true);
-      expect(takxJvmMatcher(fake.home)(realJvm)).toBe(false);
-      expect(takxJvmMatcher('/opt/TAKX')(realJvm)).toBe(true);
-      expect(takxJvmMatcher('/opt/TAKX')('/opt/TAKX/jre/bin/java -cp x install4j.org.jboss.modules.Main_TAKXOther')).toBe(false);
+
+      // Under the guard: the fake is TAKX, a real JVM never is.
+      expect(takxJvmCmdlineMatcher(fake.home, guarded)(cmdline)).toBe(true);
+      expect(takxJvmCmdlineMatcher('/opt/TAKX', guarded)(realJvm)).toBe(false);
+      expect(findTakxJvms('/opt/TAKX')).toEqual([]); // even with the owner's TAKX running on this machine
+      // Outside tests: the fake is never TAKX (the marker excludes it); a real JVM of the install is.
+      const saved = process.env[TEST_ROOT_ENV];
+      delete process.env[TEST_ROOT_ENV];
+      try {
+        expect(takxJvmCmdlineMatcher(fake.home, unguarded)(cmdline)).toBe(false);
+        expect(findTakxJvms(fake.home, unguarded)).toEqual([]);
+        expect(takxJvmCmdlineMatcher('/opt/TAKX', unguarded)(realJvm)).toBe(true);
+        expect(takxJvmCmdlineMatcher(fake.home, unguarded)(realJvm)).toBe(false);
+        expect(takxJvmCmdlineMatcher('/opt/TAKX', unguarded)(`${realJvm.replace(' install4j', ' x install4j')}Other`)).toBe(false);
+      } finally {
+        process.env[TEST_ROOT_ENV] = saved;
+      }
+      fake.killAll();
+    });
+
+    it("another user's TAKX is never returned (uid filter)", async () => {
+      const fake = makeFakeTakx();
+      const pid = await fake.start();
+      const me = process.getuid!();
+      expect(findTakxJvms(fake.home, process.env, me)).toEqual([pid]);
+      expect(findTakxJvms(fake.home, process.env, me + 1)).toEqual([]);
+      fake.killAll();
+    });
+
+    it("isn't listed by scripts/takx-session.sh's pgrep (and pgrep really runs)", async () => {
+      const fake = makeFakeTakx();
+      const pid = await fake.start();
+      const pgrep = (pattern: string) => {
+        const r = spawnSync('pgrep', ['-f', '--', pattern], { encoding: 'utf-8' });
+        expect(r.error, 'pgrep must be installed').toBeUndefined();
+        expect([0, 1], `pgrep rejected ${pattern}: ${r.stderr}`).toContain(r.status);
+        return r.stdout.split('\n').filter(Boolean).map(Number);
+      };
+      // Positive control: pgrep sees the live fake by its marker and home.
+      expect(pgrep(`takx\\.reactive\\.fake=1 .*${fake.home.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`)).toContain(pid);
+      // The session's own pattern doesn't list it, so a session can't refuse to start, stop it, or adopt its PID.
+      expect(pgrep(SESSION_PATTERN)).not.toContain(pid);
+      expect(new RegExp(SESSION_PATTERN).test(readFileSync(`/proc/${pid}/cmdline`, 'utf-8').split('\0').join(' '))).toBe(false);
       fake.killAll();
     });
 

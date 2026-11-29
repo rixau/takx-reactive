@@ -19,33 +19,95 @@ export const VMOPTIONS_FILES = ['common.vmoptions', 'TAKX.vmoptions'] as const;
 const TAKX_MAIN_CLASS = / install4j\.org\.jboss\.modules\.Main_TAKX(?: |$)/;
 
 /**
- * A matcher for the command line (`/proc/<pid>/cmdline`, NULs joined with spaces) of a
- * TAKX JVM started from **this** install: its argv[0] is `<home>/jre/bin/java` and it
- * runs TAKX's main class. Scoped by design: a test's fake install never matches the
- * real `/opt/TAKX` JVM, and the other way round. This is the only way to recognise TAKX.
+ * The JVM option the test kit's fake TAKX carries. Outside tests a process with it is
+ * never TAKX; under the test guard only processes with it are. So code under test can
+ * never see the real TAKX, and a real run never sees a test's fake.
  */
-export function takxJvmMatcher(home: string): (cmdline: string) => boolean {
-  const prefixes = [...new Set([resolve(home), real(home)])].map((h) => `${join(h, 'jre', 'bin', 'java')} `);
-  return (cmdline) => prefixes.some((p) => cmdline.startsWith(p)) && TAKX_MAIN_CLASS.test(cmdline);
-}
+export const FAKE_TAKX_MARKER = '-Dtakx.reactive.fake=1';
 
 /**
- * When set (by the test kit, for spawned CLIs and in-process tests alike), every
- * resolved TAKX home and its ProjectData must be inside this directory, and the real
- * install locations are refused outright. Tests can't reach the machine's TAKX.
+ * When set (by the test kit for spawned CLIs, and by test/setup.ts in the test process),
+ * every resolved TAKX home and its ProjectData must be inside this directory, the real
+ * install locations are refused outright, and only fake TAKX JVMs are recognised.
+ * Read from `process.env` as well as any `env` a caller passes, so a test that injects
+ * its own env object is still guarded.
  */
 export const TEST_ROOT_ENV = 'TAKX_REACTIVE_TEST_TAKX_ROOT';
+
+function testRoot(env: NodeJS.ProcessEnv): string | undefined {
+  return process.env[TEST_ROOT_ENV] || env[TEST_ROOT_ENV] || undefined;
+}
 
 /** Locations a test may never resolve, whatever the test root is. */
 const REAL_TAKX_LOCATIONS = [DEFAULT_TAKX_HOME, DEFAULT_PROJECTDATA_PARENT];
 
 function checkTestGuard(path: string, what: string, env: NodeJS.ProcessEnv): void {
-  const root = env[TEST_ROOT_ENV];
+  const root = testRoot(env);
   if (!root) return;
   const hit = REAL_TAKX_LOCATIONS.find((l) => isInside(path, l));
   if (hit || !isInside(path, root)) {
     throw new CliError(`Test guard: ${what} ${path} is ${hit ? `the real install location ${hit}` : `outside ${TEST_ROOT_ENV}=${root}`}.`);
   }
+}
+
+/**
+ * Internal: whether a command line (`/proc/<pid>/cmdline`, NULs joined with spaces) is a
+ * TAKX JVM started from `home` (argv[0] is `<home>/jre/bin/java`, running TAKX's main
+ * class), honouring {@link FAKE_TAKX_MARKER}. Exported for tests; use {@link findTakxJvms}.
+ */
+export function takxJvmCmdlineMatcher(home: string, env: NodeJS.ProcessEnv = process.env): (cmdline: string) => boolean {
+  const prefixes = [...new Set([resolve(home), real(home)])].map((h) => `${join(h, 'jre', 'bin', 'java')} `);
+  const wantFake = testRoot(env) !== undefined;
+  return (cmdline) =>
+    prefixes.some((p) => cmdline.startsWith(p)) &&
+    TAKX_MAIN_CLASS.test(cmdline) &&
+    cmdline.split(' ').includes(FAKE_TAKX_MARKER) === wantFake;
+}
+
+function procUid(pid: string): number | null {
+  try {
+    const m = /^Uid:\s+(\d+)/m.exec(readFileSync(`/proc/${pid}/status`, 'utf-8'));
+    return m ? Number(m[1]) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * PIDs of TAKX JVMs started from `home` and owned by the current user (real uid), from
+ * /proc (Linux; empty elsewhere). Another account's TAKX from a shared install is never
+ * returned, so callers never try to stop it. This is the only way to find a running TAKX.
+ * It doesn't know about scripts/takx-session.sh's lock: a TAKX a session runs for
+ * another agent is the same user and install, so callers that stop or start TAKX must
+ * check the lock (/tmp/takx-reactive.lock) first.
+ */
+export function findTakxJvms(
+  home: string,
+  env: NodeJS.ProcessEnv = process.env,
+  /** The owner to match; defaults to the current user. For tests. */
+  uid: number | null = typeof process.getuid === 'function' ? process.getuid() : null,
+): number[] {
+  const matches = takxJvmCmdlineMatcher(home, env);
+  let entries: string[];
+  try {
+    entries = readdirSync('/proc');
+  } catch {
+    return [];
+  }
+  const pids: number[] = [];
+  for (const e of entries) {
+    if (!/^\d+$/.test(e)) continue;
+    let cmdline: string;
+    try {
+      cmdline = readFileSync(`/proc/${e}/cmdline`, 'utf-8').replace(/\0+$/, '').split('\0').join(' ');
+    } catch {
+      continue;
+    }
+    if (!cmdline || !matches(cmdline)) continue;
+    if (uid !== null && procUid(e) !== uid) continue;
+    pids.push(Number(e));
+  }
+  return pids.sort((a, b) => a - b);
 }
 
 export type TakxHomeSource = 'flag' | 'env' | 'default';

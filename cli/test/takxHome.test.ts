@@ -16,14 +16,35 @@ afterAll(cleanupAll);
 
 const guard = { [TEST_ROOT_ENV]: TEMP_ROOT };
 
+/** Lift the process-level guard for a pure check that touches nothing on disk outside temp. */
+function withoutGuard(fn: () => void): void {
+  const saved = process.env[TEST_ROOT_ENV];
+  delete process.env[TEST_ROOT_ENV];
+  try {
+    fn();
+  } finally {
+    process.env[TEST_ROOT_ENV] = saved;
+  }
+}
+
 describe('resolveTakxHome order', () => {
   it('--takx beats TAKX_HOME beats /opt/TAKX', () => {
     const a = tempDir();
     const b = tempDir();
     expect(resolveTakxHome({ flag: a, env: { TAKX_HOME: b, ...guard } })).toEqual({ home: a, source: 'flag' });
     expect(resolveTakxHome({ env: { TAKX_HOME: b, ...guard } })).toEqual({ home: b, source: 'env' });
-    expect(resolveTakxHome({ env: {} })).toEqual({ home: DEFAULT_TAKX_HOME, source: 'default' });
-    expect(resolveTakxHome({ env: { TAKX_HOME: '' } })).toEqual({ home: DEFAULT_TAKX_HOME, source: 'default' });
+    // The default is only reachable outside tests, so check it with the guard lifted.
+    withoutGuard(() => {
+      expect(resolveTakxHome({ env: {} })).toEqual({ home: DEFAULT_TAKX_HOME, source: 'default' });
+      expect(resolveTakxHome({ env: { TAKX_HOME: '' } })).toEqual({ home: DEFAULT_TAKX_HOME, source: 'default' });
+    });
+  });
+
+  it('a test that injects its own env object (without the guard key) is still guarded', () => {
+    expect(() => resolveTakxHome({ env: {} })).toThrow('Test guard: TAKX home (from the default) /opt/TAKX');
+    expect(() => resolveTakxHome({ env: { TAKX_HOME: '/opt/TAKX' } })).toThrow('the real install location /opt/TAKX');
+    expect(() => findTakxInstall({ env: { FOO: '1' } })).toThrow('Test guard');
+    expect(() => inspectTakxInstall({ home: '/opt/TAKX', source: 'flag' }, 'linux', {})).toThrow('Test guard');
   });
 
   it('the test guard refuses the real install and anything outside the temp root', () => {
@@ -62,7 +83,9 @@ describe('resolveTakxHome order', () => {
     writeFileSync(join(fake.home, 'TAKX.vmoptions'), '-Dprojectdata.dir=/home/someone/takx\n');
     expect(() => findTakxInstall({ flag: fake.home })).toThrow(`ProjectData (from ${join(fake.home, 'TAKX.vmoptions')}) /home/someone/takx/ProjectData is outside`);
     // Without the guard (a real run) the same install is fine.
-    expect(findTakxInstall({ flag: fake.home, env: {} }).projectDataDir).toBe('/home/someone/takx/ProjectData');
+    withoutGuard(() => {
+      expect(findTakxInstall({ flag: fake.home, env: {} }).projectDataDir).toBe('/home/someone/takx/ProjectData');
+    });
   });
 });
 

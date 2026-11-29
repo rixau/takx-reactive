@@ -5,10 +5,12 @@
  * - A **fake TAKX install** (`makeFakeTakx`) laid out like /opt/TAKX: an executable `TAKX`
  *   launcher, `load/platform-5.8.0.jar`, `plugins/`, `common.vmoptions` pointing
  *   ProjectData into the fake dir. Its launcher runs a dummy "JVM" that records start,
- *   SIGTERM and stop in an event log. The JVM's argv[0] is `<home>/jre/bin/java`, so
- *   `takxJvmMatcher(home)` finds it, and the home path contains a space, so the
- *   unscoped `TAKX_PATTERN` in scripts/takx-session.sh (whose first token must end in /java) never matches
- *   it: a CLI test can't be mistaken for TAKX by a session another agent is running.
+ *   SIGTERM and stop in an event log. The JVM's argv[0] is `<home>/jre/bin/java` and it
+ *   carries `FAKE_TAKX_MARKER`, so under the test guard `findTakxJvms(home)` finds it and
+ *   outside tests nothing in the CLI treats it as TAKX. The home path also contains a
+ *   space, which keeps the unscoped `TAKX_PATTERN` in scripts/takx-session.sh (whose
+ *   first token must end in /java) from matching it until that script excludes the
+ *   marker itself (docs/decisions/70-cli-conventions.md §7).
  * - Running the **built** CLI (`dist/index.cjs`, what npm publishes) with a clean
  *   environment: no update check, HOME in a temp dir, TAKX_HOME at the fake install (or
  *   at a missing temp path), and a guard that makes any TAKX home outside the temp
@@ -32,7 +34,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PROJECT_MARKER, type ProjectConfig } from '../src/lib/project';
-import { takxJvmMatcher, TEST_ROOT_ENV } from '../src/lib/takxHome';
+import { FAKE_TAKX_MARKER, findTakxJvms, TEST_ROOT_ENV } from '../src/lib/takxHome';
 import { NO_UPDATE_CHECK_ENV } from '../src/lib/updateCheck';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -159,7 +161,7 @@ for a in "$@"; do
     *) app+=("$a") ;;
   esac
 done
-exec -a "$D/jre/bin/java" bash "$D/.fake/jvm.sh" "\${jvm[@]}" -classpath "$D/load" install4j.org.jboss.modules.Main_TAKX "\${app[@]}"
+exec -a "$D/jre/bin/java" bash "$D/.fake/jvm.sh" ${FAKE_TAKX_MARKER} "\${jvm[@]}" -classpath "$D/load" install4j.org.jboss.modules.Main_TAKX "\${app[@]}"
 `;
 
 const JVM = `# Fake TAKX JVM (cli/test/testkit.ts). argv[0] is <home>/jre/bin/java, so its command
@@ -232,11 +234,7 @@ export function makeFakeTakx(opts: FakeTakxOptions = {}): FakeTakx {
 
   const javaPath = join(home, 'jre', 'bin', 'java');
   const events = () => readFileSync(eventLog, 'utf-8').split('\n').filter(Boolean);
-  const isFakeJvm = takxJvmMatcher(home);
-  const jvmPids = () =>
-    procCmdlines()
-      .filter((p) => isFakeJvm(p.cmdline))
-      .map((p) => p.pid);
+  const jvmPids = () => findTakxJvms(home, { [TEST_ROOT_ENV]: TEMP_ROOT });
 
   const fake: FakeTakx = {
     home,

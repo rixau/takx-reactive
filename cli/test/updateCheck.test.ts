@@ -1,5 +1,5 @@
 import { createServer, type Server } from 'node:http';
-import { type AddressInfo } from 'node:net';
+import { connect, type AddressInfo } from 'node:net';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import {
   checkForUpdate,
@@ -164,28 +164,34 @@ describe('update warning in the CLI', () => {
     }
   });
 
-  it('gives up after ~1.5 s when the registry hangs, and the command still runs', async () => {
+  // The process must exit right after the command, never wait on the registry. Both
+  // cases assert the 1.5 s cap actually fired (lower bound) and that exit followed it.
+  it('exits right after the command when the registry accepts the connection and never answers', async () => {
     const url = await registry(() => 'hang');
-    const t0 = Date.now();
-    const r = await runCliAsync(['build'], withRegistry(url));
-    const took = Date.now() - t0;
-    expect(r.stderr).toContain('not implemented yet');
-    expect(r.stderr).not.toContain('Newer version');
-    expect(took).toBeGreaterThanOrEqual(1400);
-    expect(took).toBeLessThan(5000);
+    for (const _ of [1, 2]) {
+      const t0 = Date.now();
+      const r = await runCliAsync(['build'], withRegistry(url));
+      const took = Date.now() - t0;
+      expect(r.stderr).toContain('not implemented yet');
+      expect(took).toBeGreaterThanOrEqual(1400);
+      expect(took, `exited after ${took} ms`).toBeLessThan(2600);
+    }
     server!.closeAllConnections();
-  });
+  }, 15_000);
 
-  // A connect that never completes (packets dropped, as on an air-gapped or firewalled
-  // TAK network). 10.255.255.1 is non-routable; whether the network drops or rejects it,
-  // the process must exit right after the command, not when the OS gives up on the connect.
-  it('exits right after the command when the registry is unreachable (dropped packets)', async () => {
+  // A connect that never completes (packets dropped: air-gapped or firewalled TAK
+  // networks). This is the case global fetch got wrong (exit at ~10.5 s). 10.255.255.1 is
+  // non-routable; a runner whose network rejects it at once can't produce a pending
+  // connect, so the test first probes and then asserts the cap fired only when it can.
+  it('exits right after the command when the connect never completes (dropped packets)', async () => {
+    const pending = await connectStaysPending('10.255.255.1', 80, 500);
     for (const scheme of ['http', 'https']) {
       const t0 = Date.now();
       const r = await runCliAsync(['build'], withRegistry(`${scheme}://10.255.255.1/`));
       const took = Date.now() - t0;
       expect(r.stderr).toContain('not implemented yet');
       expect(r.stderr).not.toContain('Newer version');
+      if (pending) expect(took, `${scheme}: the cap didn't fire`).toBeGreaterThanOrEqual(1400);
       expect(took, `${scheme}: exited after ${took} ms`).toBeLessThan(2600);
     }
   }, 15_000);
@@ -214,3 +220,18 @@ describe('update warning in the CLI', () => {
     expect(hits).toBe(0);
   });
 });
+
+/** Whether a TCP connect to host:port is still pending after `ms` (dropped, not rejected). */
+function connectStaysPending(host: string, port: number, ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const s = connect(port, host);
+    const done = (v: boolean) => {
+      clearTimeout(t);
+      s.destroy();
+      resolve(v);
+    };
+    const t = setTimeout(() => done(true), ms);
+    s.on('connect', () => done(false));
+    s.on('error', () => done(false));
+  });
+}
