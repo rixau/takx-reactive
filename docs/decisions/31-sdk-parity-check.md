@@ -26,14 +26,15 @@ What isn't compared: the `declare global` augmentation (`window._atak` vs `windo
   - `android-only` and `deferred` explain a `missing`;
   - `takx-only` explains an `extra`;
   - `signature` explains a `changed`, and must carry **both** sides' canonical texts as the check prints them: `atak` (the reference) and `takx` (this SDK). Both must match exactly. If either side drifts (ours in a PR, or atak-reactive's at a version bump), the entry stops matching: the difference is unexplained and the entry stale. `signature` is the only category that records a signature; `android-only`, `deferred` and `takx-only` explain a one-sided presence, and `behaviour` isn't matched. (Review round 1 on PR #39: the first version stored only `takx`, so a reference bump could change `on` upstream unnoticed.)
-  - `behaviour` entries are documentation only, never matched. They must still name an export this SDK has, and their decision file must exist.
+  - `behaviour` entries are documentation only, never matched. They must still name exactly an export or `Export.member` this SDK has (no stray dots or whitespace, #79), and their decision file must exist.
 - `decision` must be an existing `docs/decisions/*.md`. `reason` is required.
 - At most one checked entry per key.
+- At most one entry per `(export, category)`, `behaviour` included (#79): a second note on the same export is merged into the first, keeping both reasons, with `decision` the newer file and the older one cited in `reason`.
 
 **4. The check fails on:**
 - any difference without a matching entry;
 - any non-`behaviour` entry that matches no difference (**stale**: the difference is gone, it has another type, or a `signature` entry's `takx` no longer matches);
-- any malformed entry.
+- any malformed entry, including a repeated `(export, category)` (named as `duplicate entry: <export> (<category>)`).
 
 The output names each one, prints both sides' texts, says how to fix it (port it, or allowlist it with a category and a decision file; for a signature the exact `atak` and `takx` strings to paste), and exits 1. `--list` prints every difference, explained or not.
 

@@ -446,9 +446,29 @@ export interface CheckResult {
   behaviour: number;
 }
 
+/** Every difference key a description set has: export names and `Export.member` paths. */
+export function keysOf(described: Map<string, Description>): Set<string> {
+  const keys = new Set<string>();
+  for (const [name, d] of described) {
+    keys.add(name);
+    for (const m of d.members?.keys() ?? []) keys.add(`${name}.${m}`);
+  }
+  return keys;
+}
+
+function normaliseKey(key: string): string {
+  return key
+    .replace(/\s+/g, '')
+    .split('.')
+    .filter(Boolean)
+    .join('.');
+}
+
 export function check(
   diffs: Difference[],
   allowlist: unknown,
+  // takxExports: every key this SDK has, export names and `Export.member` paths (keysOf); a behaviour entry must
+  // name one exactly.
   opts: { repoRoot: string; takxExports: Set<string>; atakExports: Set<string> },
 ): CheckResult {
   const result: CheckResult = { unexplained: [], stale: [], invalid: [], explained: new Map(), behaviour: 0 };
@@ -460,6 +480,7 @@ export function check(
   }
 
   const seen = new Set<string>();
+  const pairs = new Set<string>();
   for (const raw of list) {
     const e = raw as Partial<AllowlistEntry>;
     const problems: string[] = [];
@@ -478,14 +499,29 @@ export function check(
     if (e.category !== 'signature' && (e.atak !== undefined || e.takx !== undefined)) {
       problems.push('only "signature" entries take "atak" and "takx"');
     }
-    if (e.category && e.category !== 'behaviour') {
+    // One entry per (export, category), behaviour included (#79): a second note on the same export is merged into
+    // the first (both reasons kept, the other decision file cited in reason), not listed again.
+    // Compared normalised (whitespace dropped, empty dot segments removed), so `cotStore.` or `cotStore. ` collides
+    // with `cotStore` here even before the exact-key rule below rejects it.
+    const pair = `${typeof e.export === 'string' ? normaliseKey(e.export) : e.export}\u0000${e.category}`;
+    if (typeof e.export === 'string' && pairs.has(pair)) {
+      problems.push(
+        `duplicate entry: ${e.export} (${e.category}) is already listed; merge the two into one entry, ` +
+          `keeping both reasons and citing the other decision file in "reason"`,
+      );
+    } else if (e.category && e.category !== 'behaviour') {
       const id = `${e.export}`;
       if (seen.has(id)) problems.push(`more than one checked entry for ${id}`);
       seen.add(id);
     }
-    if (e.category === 'behaviour' && typeof e.export === 'string') {
+    pairs.add(pair);
+    if (e.category === 'behaviour' && typeof e.export === 'string' && !opts.takxExports.has(e.export)) {
       const root = e.export.split('.')[0]!;
-      if (!opts.takxExports.has(root)) problems.push(`behaviour entry names ${root}, which this SDK doesn't export`);
+      problems.push(
+        opts.takxExports.has(root)
+          ? `behaviour entry names ${JSON.stringify(e.export)}, which isn't ${root} or one of its members in this SDK`
+          : `behaviour entry names ${root}, which this SDK doesn't export`,
+      );
     }
     if (problems.length) result.invalid.push({ entry: raw, why: problems.join('; ') });
     else entries.push(e as AllowlistEntry);

@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { check, compare, describeDts, render, report } from './parity-lib.ts';
+import { check, compare, describeDts, keysOf, render, report } from './parity-lib.ts';
 
 const sdkDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repoRoot = path.resolve(sdkDir, '..');
@@ -49,7 +49,7 @@ if (process.argv.includes('--dump')) {
 const allowlist = JSON.parse(fs.readFileSync(allowlistFile, 'utf8'));
 const result = check(diffs, allowlist, {
   repoRoot,
-  takxExports: new Set(takx.keys()),
+  takxExports: keysOf(takx),
   atakExports: new Set(atak.keys()),
 });
 

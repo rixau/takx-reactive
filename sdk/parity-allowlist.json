@@ -1,5 +1,5 @@
 {
-  "$comment": "Intentional differences between @takx-reactive/sdk and the pinned @atak-reactive/sdk (devDependency). Checked by `npm run parity` (sdk/scripts/parity.ts); format and rules: docs/decisions/31-sdk-parity-check.md. Categories: android-only and deferred explain an export or member missing here; takx-only explains an addition; signature explains a changed signature and records both sides' texts in \"atak\" and \"takx\" (either side changing makes it stale); behaviour entries are documentation only (not matched against differences). An entry whose difference no longer exists fails the check.",
+  "$comment": "Intentional differences between @takx-reactive/sdk and the pinned @atak-reactive/sdk (devDependency). Checked by `npm run parity` (sdk/scripts/parity.ts); format and rules: docs/decisions/31-sdk-parity-check.md. Categories: android-only and deferred explain an export or member missing here; takx-only explains an addition; signature explains a changed signature and records both sides' texts in \"atak\" and \"takx\" (either side changing makes it stale); behaviour entries are documentation only (not matched against differences). An entry whose difference no longer exists fails the check. One entry per export and category: a second behaviour note on the same export is merged into the first (both reasons kept, the older decision file cited in reason, \"decision\" the newer one); a repeated entry fails the check.",
   "entries": [
     {
       "export": "registerAction",
@@ -518,8 +518,8 @@
     {
       "export": "useMapItem",
       "category": "behaviour",
-      "reason": "Follows mapItemStore's re-seed on takxready and dropDownVisible true.",
-      "decision": "docs/decisions/26-core-mapitems-port.md"
+      "reason": "Follows mapItemStore's re-seed on takxready and dropDownVisible true. (docs/decisions/26-core-mapitems-port.md) Returns a new object whenever any serialized field of the item changed (icon, remarks, alt, shape fields); atak-reactive compared six fields, so setMarkerIcon and setItemMeta changes never reached it (BHV-MI-40). (docs/decisions/46-markers-and-map-items.md)",
+      "decision": "docs/decisions/46-markers-and-map-items.md"
     },
     {
       "export": "usePluginMarkers",
@@ -560,38 +560,38 @@
     {
       "export": "useSelfLocation",
       "category": "behaviour",
-      "reason": "Re-reads on takxready and dropDownVisible true.",
-      "decision": "docs/decisions/26-core-mapitems-port.md"
+      "reason": "Re-reads on takxready and dropDownVisible true. (docs/decisions/26-core-mapitems-port.md) selfLocationChanged is coalesced to the latest fix (250 ms debounce, 1 s deadline), also reports a fix that arrives after subscribing, and is dropped while the panel is paused. (docs/decisions/45-location-camera-coords.md)",
+      "decision": "docs/decisions/45-location-camera-coords.md"
     },
     {
       "export": "removeMarker",
       "category": "behaviour",
-      "reason": "Calls the bridge before forgetting the uid, so a call that throws BridgeUnavailableError keeps it in getManagedUids().",
-      "decision": "docs/decisions/26-core-mapitems-port.md"
+      "reason": "Calls the bridge before forgetting the uid, so a call that throws BridgeUnavailableError keeps it in getManagedUids(). (docs/decisions/26-core-mapitems-port.md) Removes only markers owned by this plugin (the takx-reactive.owner tag, whichever panel created them); false for another plugin's item, a TAKX user item, network CoT or a shape. atak-reactive removed any map item by uid (BHV-MI-10). (docs/decisions/46-markers-and-map-items.md)",
+      "decision": "docs/decisions/46-markers-and-map-items.md"
     },
     {
       "export": "sendCot",
       "category": "behaviour",
-      "reason": "Warns once when stale is above 1e9 (an epoch time, not seconds from now); the host rejects such a stale and sendCot returns false.",
-      "decision": "docs/decisions/27-shapes-and-cot-port.md"
+      "reason": "Warns once when stale is above 1e9 (an epoch time, not seconds from now); the host rejects such a stale and sendCot returns false. (docs/decisions/27-shapes-and-cot-port.md) internal/both take atom types (a-…) only, and are refused with 'uid not owned: <uid>' (nothing sent, the network part included) when an item with the uid lacks this plugin's owner tag. The bridge applies internal CoT itself, at once: a new uid becomes a track owned by the plugin (removeMarker removes it), and a re-send moves that track in place with no duplicate, with TAKX's own __group rules (team normalised, e.g. cyan → Cyan) and as the track's latest report; nothing is applied later. A uid with characters TAKX strips locally (/ \\ : * ? \" < > |, ..) is refused for internal/both; stale must be a whole number of seconds (BHV-CO-07/08, BHV-TX-11). (docs/decisions/49-cot-send-receive.md)",
+      "decision": "docs/decisions/49-cot-send-receive.md"
     },
     {
       "export": "sendCotToContacts",
       "category": "behaviour",
-      "reason": "Warns once when stale is above 1e9; the host rejects such a stale and it returns false.",
-      "decision": "docs/decisions/27-shapes-and-cot-port.md"
+      "reason": "Warns once when stale is above 1e9; the host rejects such a stale and it returns false. (docs/decisions/27-shapes-and-cot-port.md) An empty or non-array uid list returns 'invalid contact uids' (BHV-CO-09); TAKX skips uids it has no contact for, and the call still returns true. (docs/decisions/49-cot-send-receive.md)",
+      "decision": "docs/decisions/49-cot-send-receive.md"
     },
     {
       "export": "removeShape",
       "category": "behaviour",
-      "reason": "Calls the host first, so a throwing call keeps the uid in getManagedShapeUids(); the host removes only this bridge's shapes ('false' for markers, routes, unknown uids).",
-      "decision": "docs/decisions/27-shapes-and-cot-port.md"
+      "reason": "Calls the host first, so a throwing call keeps the uid in getManagedShapeUids(); the host removes only this bridge's shapes ('false' for markers, routes, unknown uids). (docs/decisions/27-shapes-and-cot-port.md) Removes only shapes owned by this plugin (the takx-reactive.owner tag, whichever panel created them, archived ones after a restart included); false for a marker, another plugin's or a TAKX user's shape (BHV-GE-13). (docs/decisions/48-shapes-on-takx.md)",
+      "decision": "docs/decisions/48-shapes-on-takx.md"
     },
     {
       "export": "cotStore",
       "category": "behaviour",
-      "reason": "Starts the native CoT stream again on every takxready and stops it only if it started it.",
-      "decision": "docs/decisions/27-shapes-and-cot-port.md"
+      "reason": "Starts the native CoT stream again on every takxready and stops it only if it started it. (docs/decisions/27-shapes-and-cot-port.md) cotReceived carries CoT TAKX receives from the network only: the plugin's own internal sends never appear (TAKX doesn't loop them back). Events without a valid point are dropped, alt is null when unknown, and batches are coalesced per uid with a deadline (BHV-CO-03/05). (docs/decisions/49-cot-send-receive.md)",
+      "decision": "docs/decisions/49-cot-send-receive.md"
     },
     {
       "export": "useCotEvent",
@@ -638,8 +638,8 @@
     {
       "export": "getCoordinateFormat",
       "category": "behaviour",
-      "reason": "Any value other than dd/dm/dms/mgrs/utm reads as 'dd' (atak-reactive cast the raw value).",
-      "decision": "docs/decisions/28-coordinates-in-typescript.md"
+      "reason": "Any value other than dd/dm/dms/mgrs/utm reads as 'dd' (atak-reactive cast the raw value). (docs/decisions/28-coordinates-in-typescript.md) Never 'utm' on TAKX 5.8, whose CoordinateSystem has no UTM (Decimal Degrees, DM, DMS, MGRS map to dd, dm, dms, mgrs); unset, unknown or unreadable reads as 'dd'. (docs/decisions/45-location-camera-coords.md)",
+      "decision": "docs/decisions/45-location-camera-coords.md"
     },
     {
       "export": "useCoordinateFormat",
@@ -666,12 +666,6 @@
       "decision": "docs/decisions/25-event-map-and-on-off.md"
     },
     {
-      "export": "getCoordinateFormat",
-      "category": "behaviour",
-      "reason": "Never 'utm' on TAKX 5.8, whose CoordinateSystem has no UTM (Decimal Degrees, DM, DMS, MGRS map to dd, dm, dms, mgrs); unset, unknown or unreadable reads as 'dd'.",
-      "decision": "docs/decisions/45-location-camera-coords.md"
-    },
-    {
       "export": "panTo",
       "category": "behaviour",
       "reason": "zoom is a web map zoom level: TAKX shows Web Mercator's metres per pixel for that level at the target latitude (<= 0 keeps the zoom); non-finite or out-of-range lat/lng (or a non-finite zoom) is refused and logged; the camera flies there and its heading and tilt reset.",
@@ -684,33 +678,15 @@
       "decision": "docs/decisions/45-location-camera-coords.md"
     },
     {
-      "export": "useSelfLocation",
-      "category": "behaviour",
-      "reason": "selfLocationChanged is coalesced to the latest fix (250 ms debounce, 1 s deadline), also reports a fix that arrives after subscribing, and is dropped while the panel is paused.",
-      "decision": "docs/decisions/45-location-camera-coords.md"
-    },
-    {
       "export": "useAtakEvent",
       "category": "behaviour",
       "reason": "Calls the latest render's callback (atak-reactive kept the first one, defect BHV-HO-46).",
       "decision": "docs/decisions/46-markers-and-map-items.md"
     },
     {
-      "export": "useMapItem",
-      "category": "behaviour",
-      "reason": "Returns a new object whenever any serialized field of the item changed (icon, remarks, alt, shape fields); atak-reactive compared six fields, so setMarkerIcon and setItemMeta changes never reached it (BHV-MI-40).",
-      "decision": "docs/decisions/46-markers-and-map-items.md"
-    },
-    {
       "export": "addMarker",
       "category": "behaviour",
       "reason": "Returns null when the host refuses: a uid already on the map, or a missing, non-finite or out-of-range lat/lng (atak-reactive created a second item or a NaN marker); options.group has no effect (TAKX's group comes from the CoT type).",
-      "decision": "docs/decisions/46-markers-and-map-items.md"
-    },
-    {
-      "export": "removeMarker",
-      "category": "behaviour",
-      "reason": "Removes only markers owned by this plugin (the takx-reactive.owner tag, whichever panel created them); false for another plugin's item, a TAKX user item, network CoT or a shape. atak-reactive removed any map item by uid (BHV-MI-10).",
       "decision": "docs/decisions/46-markers-and-map-items.md"
     },
     {
@@ -810,34 +786,10 @@
       "decision": "docs/decisions/48-shapes-on-takx.md"
     },
     {
-      "export": "removeShape",
-      "category": "behaviour",
-      "reason": "Removes only shapes owned by this plugin (the takx-reactive.owner tag, whichever panel created them, archived ones after a restart included); false for a marker, another plugin's or a TAKX user's shape (BHV-GE-13).",
-      "decision": "docs/decisions/48-shapes-on-takx.md"
-    },
-    {
       "export": "getPluginShapes",
       "category": "behaviour",
       "reason": "Lists every shape carrying this plugin's owner tag, archived shapes from before a plugin or TAKX restart included; atak-reactive's set was per bridge instance and lost on any rebuild (BHV-GE-14).",
       "decision": "docs/decisions/48-shapes-on-takx.md"
-    },
-    {
-      "export": "sendCot",
-      "category": "behaviour",
-      "reason": "internal/both take atom types (a-…) only, and are refused with 'uid not owned: <uid>' (nothing sent, the network part included) when an item with the uid lacks this plugin's owner tag. The bridge applies internal CoT itself, at once: a new uid becomes a track owned by the plugin (removeMarker removes it), and a re-send moves that track in place with no duplicate, with TAKX's own __group rules (team normalised, e.g. cyan → Cyan) and as the track's latest report; nothing is applied later. A uid with characters TAKX strips locally (/ \\ : * ? \" < > |, ..) is refused for internal/both; stale must be a whole number of seconds (BHV-CO-07/08, BHV-TX-11).",
-      "decision": "docs/decisions/49-cot-send-receive.md"
-    },
-    {
-      "export": "sendCotToContacts",
-      "category": "behaviour",
-      "reason": "An empty or non-array uid list returns 'invalid contact uids' (BHV-CO-09); TAKX skips uids it has no contact for, and the call still returns true.",
-      "decision": "docs/decisions/49-cot-send-receive.md"
-    },
-    {
-      "export": "cotStore",
-      "category": "behaviour",
-      "reason": "cotReceived carries CoT TAKX receives from the network only: the plugin's own internal sends never appear (TAKX doesn't loop them back). Events without a valid point are dropped, alt is null when unknown, and batches are coalesced per uid with a deadline (BHV-CO-03/05).",
-      "decision": "docs/decisions/49-cot-send-receive.md"
     },
     {
       "export": "getMapGroups",

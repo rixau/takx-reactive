@@ -2,7 +2,7 @@ import { describe, it, expect, afterAll } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { check, compare, describeDts, type Difference } from './parity-lib.ts';
+import { check, compare, describeDts, keysOf, report, type Difference } from './parity-lib.ts';
 
 /** The parity check's comparison and allowlist rules (#31), on small hand-written declaration files. */
 
@@ -116,7 +116,7 @@ describe('check', () => {
   fs.mkdirSync(path.join(dir, 'docs', 'decisions'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'docs', 'decisions', '1-x.md'), '# x\n');
   const decision = 'docs/decisions/1-x.md';
-  const opts = { repoRoot, takxExports: new Set(['on', 'store']), atakExports: new Set(['on', 'gone']) };
+  const opts = { repoRoot, takxExports: new Set(['on', 'store', 'store.subscribe']), atakExports: new Set(['on', 'gone']) };
   const diffs: Difference[] = [
     { type: 'missing', key: 'gone', atak: 'function () => void' },
     { type: 'extra', key: 'mine', takx: 'function () => void' },
@@ -196,6 +196,65 @@ describe('check', () => {
     const r = check(diff(atakBumped, takxSrc), allowlist, opts);
     expect(r.unexplained.map((x) => x.key)).toEqual(['on']);
     expect(r.stale.map((x) => x.entry.export)).toEqual(['on']);
+  });
+
+  it('rejects a repeated (export, category) entry, behaviour notes included, naming both (#79)', () => {
+    const allowlist = {
+      entries: [
+        entry({ export: 'gone', category: 'deferred' }),
+        entry({ export: 'mine', category: 'takx-only' }),
+        entry({ export: 'on', category: 'signature', atak: 'function A', takx: 'function B' }),
+        entry({ export: 'on', category: 'behaviour' }),
+        entry({ export: 'store', category: 'behaviour', reason: 'first note' }),
+      ],
+    };
+    const ok = check(diffs, allowlist, opts);
+    expect(ok.invalid).toEqual([]);
+    expect(ok.behaviour).toBe(2);
+
+    const dup = entry({ export: 'store', category: 'behaviour', reason: 'second note' });
+    const r = check(diffs, { entries: [...allowlist.entries, dup] }, opts);
+    expect(r.invalid).toHaveLength(1);
+    expect(r.invalid[0]!.entry).toBe(dup);
+    expect(r.invalid[0]!.why).toContain('duplicate entry: store (behaviour)');
+    const lines = report(r, 'ref', 'sdk/parity-allowlist.json');
+    expect(lines.some((l) => l.startsWith('INVALID') && l.includes('duplicate entry: store (behaviour)'))).toBe(true);
+
+    const deferredTwice = check(
+      diffs,
+      { entries: [...allowlist.entries, entry({ export: 'gone', category: 'deferred' })] },
+      opts,
+    );
+    expect(deferredTwice.invalid.map((i) => i.why)).toEqual([expect.stringContaining('duplicate entry: gone (deferred)')]);
+  });
+
+  it('rejects a behaviour note on a near-duplicate or nonexistent key (#81 review)', () => {
+    const base = [entry({ export: 'store', category: 'behaviour' }), entry({ export: 'store.subscribe', category: 'behaviour' })];
+    expect(check(diffs, { entries: base }, opts).invalid).toEqual([]);
+    for (const variant of ['store.', 'store. ', 'store.x', 'store.subscribe ', 'store..subscribe']) {
+      const r = check(diffs, { entries: [...base, entry({ export: variant, category: 'behaviour' })] }, opts);
+      expect(r.invalid, variant).toHaveLength(1);
+      expect(r.behaviour, variant).toBe(2);
+    }
+    const lone = check(diffs, { entries: [entry({ export: 'store.x', category: 'behaviour' })] }, opts);
+    expect(lone.invalid[0]!.why).toContain(`"store.x", which isn't store or one of its members`);
+    const dotted = check(diffs, { entries: [...base, entry({ export: 'store.', category: 'behaviour' })] }, opts);
+    expect(dotted.invalid[0]!.why).toContain('duplicate entry: store. (behaviour)');
+  });
+
+  it('keysOf lists exports and their members', () => {
+    expect([...keysOf(describeDts(dts(BASE)))]).toEqual(
+      expect.arrayContaining(['store', 'store.subscribe', 'store.reset', 'GeoPoint.lat', 'find']),
+    );
+    expect(keysOf(describeDts(dts(BASE))).has('store.items')).toBe(false);
+  });
+
+  it('has no repeated (export, category) entry in sdk/parity-allowlist.json', () => {
+    const file = path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'parity-allowlist.json');
+    const keys = JSON.parse(fs.readFileSync(file, 'utf8')).entries.map(
+      (e: { export: string; category: string }) => `${e.export} (${e.category})`,
+    );
+    expect(keys.filter((k: string, i: number) => keys.indexOf(k) !== i)).toEqual([]);
   });
 
   it('rejects malformed entries', () => {
