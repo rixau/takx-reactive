@@ -56,6 +56,11 @@ sourceSets.main.java.srcDir(generateBuildInfo)
 
 test {
     useJUnitPlatform()
+    // ContractTest reads the SDK's bridge types and the spec (sdk/src/types, spec/; #44).
+    systemProperty 'takxReactive.repoRoot', rootProject.projectDir.absolutePath
+    inputs.dir(rootProject.file('spec')).withPropertyName('spec')
+    inputs.dir(rootProject.file('sdk/src/types')).withPropertyName('sdkTypes')
+    inputs.dir(file('src/test/java')).withPropertyName('testSources') // ContractTest scans them for fixture use
     testLogging {
         events = ['passed', 'skipped', 'failed']
         exceptionFormat = 'full'

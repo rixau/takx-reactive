@@ -358,6 +358,17 @@ public final class ReactivePanel extends JPanel
     }
 
     /**
+     * {@link #emit(String, String)}, but delivered only if {@code deliverIf} still returns true when the event
+     * reaches the JavaFX thread; it is called there, once, just before the script would run. For a producer that
+     * can be stopped while its events are queued (a stream the page stopped, a page that was replaced). It must be
+     * quick and must not block.
+     */
+    public void emit(String event, String json, java.util.function.BooleanSupplier deliverIf)
+    {
+        injector.emit(event, json, Objects.requireNonNull(deliverIf, "deliverIf"));
+    }
+
+    /**
      * The host wants the panel paused, for example because it hid the panel in its own UI. Recorded as the host's
      * intent: the panel stays paused across detach and re-attach until {@link #resume()}. EDT.
      */
