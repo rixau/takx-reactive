@@ -64,6 +64,9 @@ test {
     // launcher points the runtime at it, not into ~/.takx-reactive or ~/.java/webview.
     doFirst { delete testDataDir }
     systemProperty 'projectdata.dir', testDataDir.get().asFile.absolutePath
+    // HostEventFixturesTest runs the spec's host event fixtures against the bus (#51).
+    systemProperty 'takxReactive.repoRoot', rootProject.projectDir.absolutePath
+    inputs.dir(rootProject.file('spec/fixtures')).withPropertyName('specFixtures')
     inputs.property('release', releaseBuild)
     // JavaFX needs a display: CI runs this under xvfb-run (docs/decisions/6-ci-xvfb-runtime-tests.md).
     testLogging {

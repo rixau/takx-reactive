@@ -48,6 +48,8 @@ public class TakxBridge implements PanelBridge, CoreBridge, LocationBridge, Coor
     static final Pending PENDING = Pending.NONE;
     /** Core's event: the runtime sends it for the bridge (docs/decisions/8-panel-lifecycle.md). */
     static final List<String> EVENTS = List.of("dropDownVisible");
+    /** Event names the runtime reserves (docs/decisions/10-custom-bridge-names.md, 30-host-event-bus.md). */
+    static final String RESERVED_EVENT_PREFIX = "__takx";
 
     private final Supplier<String> takxVersion; // read on the EDT
     private volatile String cachedTakxVersion;
@@ -165,9 +167,16 @@ public class TakxBridge implements PanelBridge, CoreBridge, LocationBridge, Coor
      * JSON value is logged and dropped.
      *
      * @param json the event data as JSON text; null sends {@code null}
+     * @throws IllegalArgumentException {@code event} starts with {@code __takx}: the runtime's own channels (the host
+     *                                  event bus's {@code __takxHostEvent}) can't be sent by a plugin
      */
     public void emit(String event, String json)
     {
+        if (event != null && event.startsWith(RESERVED_EVENT_PREFIX))
+        {
+            throw new IllegalArgumentException("event names starting with " + RESERVED_EVENT_PREFIX
+                    + " are reserved for the runtime: " + event);
+        }
         ctx.events.emitText(event, json);
     }
 

@@ -33,6 +33,7 @@ final class BridgeContext
     private final List<Runnable> destroyedHooks = new CopyOnWriteArrayList<>();
     private volatile String owner;
     private volatile PanelAccess panel;
+    private volatile HostEventPort hostEvents;
     private volatile boolean destroyed;
 
     BridgeContext(TakxServices services, BridgeCalls calls, Batcher.Scheduler scheduler)
@@ -71,6 +72,31 @@ final class BridgeContext
 
         /** The Swing component TAKX docks (for {@code IUISpaceManager}). */
         java.awt.Component component();
+    }
+
+    /**
+     * The panel's page on the runtime's host event bus (#51): {@code ReactivePanel.publishHostEvent} and friends. The
+     * bus does the checks, limits and delivery. JavaFX thread, as the panel requires.
+     */
+    interface HostEventPort
+    {
+        String publish(String topic, String payloadJson);
+
+        void subscribe(String topic);
+
+        void unsubscribe(String topic);
+    }
+
+    /** The panel's host event port, or null before the panel exists. JavaFX thread. */
+    HostEventPort hostEvents()
+    {
+        return hostEvents;
+    }
+
+    /** Tests: a fake host event port. */
+    void hostEvents(HostEventPort port)
+    {
+        this.hostEvents = port;
     }
 
     /** The panel, or null before it exists. EDT only (Swing). */
@@ -128,6 +154,7 @@ final class BridgeContext
     void attach(ReactivePanel panel)
     {
         final PanelTarget t = new PanelTarget(panel);
+        hostEvents = t;
         attach(panel.owner(), t, t);
         panel.addLifecycleListener(new PanelEvents(this));
     }
@@ -184,7 +211,7 @@ final class BridgeContext
     }
 
     /** The real event target: the panel's gated emit. A named class (Jandex). */
-    static final class PanelTarget implements EventSink.Target, PanelAccess
+    static final class PanelTarget implements EventSink.Target, PanelAccess, HostEventPort
     {
         private final ReactivePanel panel;
 
@@ -222,6 +249,24 @@ final class BridgeContext
         public java.awt.Component component()
         {
             return panel;
+        }
+
+        @Override
+        public String publish(String topic, String payloadJson)
+        {
+            return panel.publishHostEvent(topic, payloadJson);
+        }
+
+        @Override
+        public void subscribe(String topic)
+        {
+            panel.subscribeHostEvent(topic);
+        }
+
+        @Override
+        public void unsubscribe(String topic)
+        {
+            panel.unsubscribeHostEvent(topic);
         }
     }
 

@@ -218,7 +218,7 @@ public final class Json
                         int v = 0;
                         for (int k = 0; k < 4; k++)
                         {
-                            final int d = Character.digit(s.charAt(i + k), 16);
+                            final int d = hexDigit(s.charAt(i + k)); // ASCII only: Character.digit takes any script's digits
                             if (d < 0) throw new ParseException("bad \\u escape", i + k);
                             v = v * 16 + d;
                         }
@@ -254,6 +254,14 @@ public final class Json
             final double d = Double.parseDouble(s.substring(start, i));
             if (!Double.isFinite(d)) throw new ParseException("number out of range", start);
             return d;
+        }
+
+        static int hexDigit(char c)
+        {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+            return -1;
         }
 
         boolean digits()

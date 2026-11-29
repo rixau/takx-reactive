@@ -404,6 +404,29 @@ check('use-host-event', async () => {
   return `useHostEvent('${topic}') = ${JSON.stringify(e.payload)} from ${e.from}`;
 });
 
+check('host-event-from-java', async () => {
+  need('publishHostEvent', 'subscribeHostEvent', 'unsubscribeHostEvent');
+  mockCant('plugin Java code on the host event bus');
+  // ExamplePlugin.HOST_PING/HOST_PONG: the plugin's Java side answers a ping with a pong published from Java.
+  const ping = `${NAMESPACE}/java/ping`;
+  const pong = `${NAMESPACE}/java/pong`;
+  const n = nonce();
+  let got: HostEvent | null = null;
+  const stop = subscribeHostEvent(pong, (e) => {
+    if ((e.payload as { n?: string })?.n === n) got = e;
+  });
+  try {
+    publishHostEvent(ping, { n });
+    const e = await waitFor("the plugin's Java answer", () => got, WAIT_MS);
+    expect(e.panel === null, `event.panel is ${JSON.stringify(e.panel)}, want null (published by Java)`);
+    expect(e.from === NAMESPACE, `event.from is ${e.from}, want ${NAMESPACE}`);
+    expect(e.self === false, `event.self is ${e.self}, want false`);
+    return `Java answered ${ping} on ${pong}: from ${e.from}, panel null`;
+  } finally {
+    stop();
+  }
+});
+
 // --- self location and map centre
 
 /**
