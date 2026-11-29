@@ -48,6 +48,10 @@ final class MapItemsDomain
     private final StreamRelay relay = new StreamRelay(this);
     private final SelectionRelay selection = new SelectionRelay(this);
     private boolean selectionAttached; // EDT
+    /** Orders change capture against removals ({@link #itemChanged}). */
+    private final Object changeLock = new Object();
+    /** Tests only: runs inside {@link #itemChanged}'s lock, before anything is checked. */
+    volatile Runnable inChangeLockForTest;
 
     MapItemsDomain(BridgeContext ctx)
     {
@@ -76,7 +80,7 @@ final class MapItemsDomain
         if (uid == null || uid.isEmpty()) return "null";
         return ctx.calls.read("getMapItem", () -> {
             final MapItemsHost h = host();
-            final MapItem i = h.byUid(uid);
+            final MapItem i = h.resolve(uid, ctx.owner(), null);
             return i == null ? "null" : MapItemSerializer.toJson(h.read(i));
         }, "null");
     }
@@ -134,26 +138,41 @@ final class MapItemsDomain
         ctx.calls.run("stopMapItemStream", stream::stop);
     }
 
-    /** A change seen by TAKX's listeners: serialized now (BHV-MI-27) and added to the open batch. Any thread. */
+    /**
+     * A change seen by TAKX's listeners: serialized now (BHV-MI-27) and added to the open batch. Any thread.
+     * <p>
+     * <b>Ordering (BHV-MI-41, across batches; #46 review round 1):</b> the on-map check, the serialization and the
+     * append of an add or update, and the append of a removal, all happen under {@link #changeLock}. TAKX takes an item
+     * off the manager before it notifies the removal, so an update either sees the item gone (and is dropped) or is
+     * appended before the removal, whichever batch either lands in. Without the lock, an update that passed the check
+     * could be appended after the removal's batch had flushed, alone in a later batch, and the SDK store would re-add
+     * the removed item. Serializing under the lock only serializes TAKX's own notifications; nothing under it waits on
+     * another thread.
+     */
     void itemChanged(MapItemsBatch.Kind kind, MapItem item)
     {
         if (!stream.active()) return;
         final String uid = safeUid(item);
         if (uid == null || uid.equals("?")) return;
-        try
+        synchronized (changeLock)
         {
-            switch (kind)
+            final Runnable hook = inChangeLockForTest;
+            if (hook != null) hook.run();
+            try
             {
-                case REMOVED -> stream.add(MapItemsBatch.Change.removed(uid));
-                case ADDED -> stream.add(MapItemsBatch.Change.added(uid, MapItemSerializer.toObj(host().read(item))));
-                case UPDATED -> {
-                    if (!host().isOnMap(item)) return; // BHV-MI-25: off the map, dropped at the source
-                    stream.add(MapItemsBatch.Change.updated(uid, MapItemSerializer.toObj(host().read(item))));
+                switch (kind)
+                {
+                    case REMOVED -> stream.add(MapItemsBatch.Change.removed(uid));
+                    case ADDED -> stream.add(MapItemsBatch.Change.added(uid, MapItemSerializer.toObj(host().read(item))));
+                    case UPDATED -> {
+                        if (!host().isOnMap(item)) return; // BHV-MI-25: off the map, dropped at the source
+                        stream.add(MapItemsBatch.Change.updated(uid, MapItemSerializer.toObj(host().read(item))));
+                    }
                 }
+            } catch (RuntimeException e)
+            {
+                TakxBridge.log.debug("[takx-reactive] mapItemsChanged: {} {} skipped: {}", kind, uid, e.toString());
             }
-        } catch (RuntimeException e)
-        {
-            TakxBridge.log.debug("[takx-reactive] mapItemsChanged: {} {} skipped: {}", kind, uid, e.toString());
         }
     }
 
@@ -234,7 +253,7 @@ final class MapItemsDomain
             JsonArgs.nonEmpty("key", key);
             if (value == null) throw new BridgeCalls.InvalidInput("missing value");
             if (Ownership.isReservedKey(key)) throw new BridgeCalls.InvalidInput(key + " is reserved");
-        }, () -> host().byUid(uid), i -> i != null, i -> {
+        }, () -> host().resolve(uid, ctx.owner(), null), i -> i != null, i -> {
             host().setMeta(i, key, value);
             host().touch(i);
         });
@@ -245,7 +264,7 @@ final class MapItemsDomain
         if (uid == null || uid.isEmpty() || key == null || key.isEmpty()) return "null";
         return ctx.calls.read("getItemMeta", () -> {
             final MapItemsHost h = host();
-            final MapItem i = h.byUid(uid);
+            final MapItem i = h.resolve(uid, ctx.owner(), null);
             if (i == null) return "null";
             final String v = h.metaText(i, key);
             return v == null ? "null" : v;

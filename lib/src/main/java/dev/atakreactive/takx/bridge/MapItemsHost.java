@@ -2,6 +2,7 @@ package dev.atakreactive.takx.bridge;
 
 import gov.tak.api.maps.MapItem;
 import gov.takx.api.mapobject.IMapObject;
+import gov.takx.api.mapobject.IMapObjectManager;
 
 import java.util.List;
 import java.util.Map;
@@ -80,6 +81,25 @@ interface MapItemsHost
         if (uid == null) return null;
         for (MapItem i : items()) if (uid.equals(i.getUid())) return i;
         return null;
+    }
+
+    /**
+     * The item {@code uid} names, for reads and writes on an existing item. Uids aren't unique in TAKX (decision §2):
+     * among the items with {@code uid} that pass {@code kind} (null: any), the one carrying {@code owner}'s tag if there
+     * is one, so a plugin's write never lands on another object while its own exists; otherwise the first in TAKX's
+     * order ({@link IMapObjectManager#getMapObjects()}, then the self marker). Null if none. EDT.
+     */
+    default MapItem resolve(String uid, String owner, java.util.function.Predicate<MapItem> kind)
+    {
+        if (uid == null) return null;
+        MapItem first = null;
+        for (MapItem i : items())
+        {
+            if (!uid.equals(i.getUid()) || (kind != null && !kind.test(i))) continue;
+            if (owner != null && Ownership.isOwnedBy(i, owner)) return i;
+            if (first == null) first = i;
+        }
+        return first;
     }
 
     /** Whether {@code item} is still on the map (not deleted). Any thread. */

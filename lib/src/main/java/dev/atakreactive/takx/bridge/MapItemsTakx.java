@@ -134,9 +134,9 @@ final class MapItemsTakx implements MapItemsHost
         final String type = item.getCotType();
         i.type = type == null || NO_TYPE.equals(type) ? "" : type;
         i.title = item.getTitle();
-        i.callsign = item.getMetaString("callsign", "");
-        i.team = item.getMetaString("team", "");
-        i.how = item.getMetaString("how", "");
+        i.callsign = metaString(item, "callsign");
+        i.team = metaString(item, "team");
+        i.how = metaString(item, "how");
         i.remarks = item.getRemarks();
         i.speed = item.getSpeedInMps();
         i.bearing = item.getHeading();
@@ -177,6 +177,18 @@ final class MapItemsTakx implements MapItemsHost
             }
         }
         return i;
+    }
+
+    /** String meta, or '' when absent or stored as another type (TAKX's getMetaString throws then). */
+    private static String metaString(MapItem item, String key)
+    {
+        try
+        {
+            return item.getMetaString(key, "");
+        } catch (RuntimeException e)
+        {
+            return "";
+        }
     }
 
     private static boolean metaBool(MapItem item, String key, boolean fallback)

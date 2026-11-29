@@ -207,12 +207,11 @@ final class MarkersDomain
         });
     }
 
-    /** The first point marker with {@code uid}, or null. EDT. */
+    /** The point marker {@code uid} names ({@link MapItemsHost#resolve}: ours first), or null. EDT. */
     private MapItem pointMarker(String uid)
     {
         final MapItemsHost h = host();
-        for (MapItem i : h.items()) if (uid.equals(i.getUid()) && h.isPointMarker(i)) return i;
-        return null;
+        return h.resolve(uid, ctx.owner(), h::isPointMarker);
     }
 
     // --- removeMarker

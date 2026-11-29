@@ -105,7 +105,24 @@ TAKX 5.8's `MapItem.getMetaString(key, default)` throws `NullPointerException` f
 first TAKX session: every create failed inside the stamping initializer). `Ownership` now passes `""` (an empty tag
 already counted as none), and the JUnit fakes (`FakeItems`, `FakeMapItemsHost`) refuse a null default the same way.
 
-### 9. SDK
+### 9. Review round 1 on PR #62
+- **`asset://` stays inside the plugin jar.** A plugin's module loader falls back to TAKX's platform jar and the JDK,
+  so `getResource` alone let `asset://gov/takx/…/IMapObject.class` resolve into `platform-5.8.0.jar`. The resolved URL
+  is now accepted only if it is exactly `<plugin jar root><path>` (the root taken from `MarkerIcons.class`'s own URL),
+  and only image files (`png`, `jpg`, `jpeg`, `gif`, `bmp`, any scheme) are icons; `%` in an asset path is refused.
+- **A malformed owner tag** (a non-string `takx-reactive.owner`, settable with TAKX's API, on which TAKX's
+  `getMetaString` throws) reads as `Ownership.MALFORMED`: foreign to every plugin, never re-tagged, and one such item
+  no longer empties `getPluginMarkers`. Display meta (`callsign`, `team`, `how`) is read the same defensive way.
+- **No ghost across batches (BHV-MI-41).** The on-map check, serialization and append of an add/update, and the append
+  of a removal, run under one domain lock. TAKX takes an item off the manager before notifying the removal, so an
+  update that passed the check is appended before the removal whichever batch each lands in; before, it could land
+  alone in a later batch and the SDK store re-added the item. Reproduced deterministically in JUnit.
+- **Duplicate uids:** `getMapItem`, `getItemMeta`, `updateMarker`, `setMarkerIcon` and `setItemMeta*` resolve to the
+  object carrying this plugin's tag when one has the uid, otherwise the first in TAKX's order (`getMapObjects()`,
+  then the self marker). So a plugin never restyles another object while its own exists; the residual in §2 only
+  means two objects can share a uid.
+
+### 10. SDK
 - `useAtakEvent` calls the latest render's callback through a ref (BHV-HO-46, as #27 did for `useCotEvent`).
 - `useMapItem` returns a new object when any serialized field changed, by deep equality (BHV-MI-40).
 - Parity `behaviour` entries for both, and for `addMarker`, `removeMarker`, `setMarkerIcon`, `updateMarker`,

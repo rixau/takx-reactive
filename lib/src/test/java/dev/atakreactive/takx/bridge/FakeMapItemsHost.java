@@ -43,7 +43,22 @@ final class FakeMapItemsHost implements MapItemsHost
         MapItemSerializer.Item fixed;
     }
 
+    static
+    {
+        allowTestIcons();
+    }
+
+    /** Lets asset:// resolve the test resources (icons/rally.png) as the plugin's own, as the jar's entries are in TAKX. */
+    static void allowTestIcons()
+    {
+        final java.net.URL u = FakeMapItemsHost.class.getClassLoader().getResource("icons/rally.png");
+        final String root = u.toString().substring(0, u.toString().length() - "icons/rally.png".length());
+        if (!MarkerIcons.pluginRoots.contains(root)) MarkerIcons.pluginRoots.add(root);
+    }
+
     final List<State> items = new CopyOnWriteArrayList<>();
+    /** If set, runs inside read() (to hold a serialization open while another thread acts). */
+    volatile Runnable duringRead;
     final List<ItemListener> itemListeners = new CopyOnWriteArrayList<>();
     final List<SelectionListener> selectionListeners = new CopyOnWriteArrayList<>();
     final List<String> calls = new CopyOnWriteArrayList<>();
@@ -127,7 +142,17 @@ final class FakeMapItemsHost implements MapItemsHost
                     case "getUid" -> s.uid;
                     case "getCotType" -> s.type;
                     case "getTitle" -> s.title;
-                    case "getMetaString" -> s.meta.get(a[0]) instanceof String v ? v : java.util.Objects.requireNonNull((String) a[1], "'param1' must not be null (as TAKX)");
+                    case "getMetaString" -> {
+                        final Object v = s.meta.get(a[0]);
+                        java.util.Objects.requireNonNull((String) a[1], "'param1' must not be null (as TAKX)");
+                        if (v != null && !(v instanceof String))
+                        {
+                            // As TAKX's AttributeSet: a getter of the wrong type throws.
+                            throw new IllegalArgumentException("Wrong type for '" + a[0] + "'; wanted String, got "
+                                    + v.getClass().getSimpleName());
+                        }
+                        yield v != null ? v : a[1];
+                    }
                     case "setMetaString" -> {
                         s.meta.put((String) a[0], a[1]);
                         yield null;
@@ -185,6 +210,8 @@ final class FakeMapItemsHost implements MapItemsHost
     public MapItemSerializer.Item read(MapItem item)
     {
         final State s = state(item);
+        final Runnable dr = duringRead;
+        if (dr != null) dr.run();
         if (s.fixed != null) return s.fixed;
         final MapItemSerializer.Item i = new MapItemSerializer.Item();
         i.uid = s.uid;
