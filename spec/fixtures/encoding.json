@@ -1,0 +1,46 @@
+{
+  "rule": "BHV-TX-03",
+  "note": "Each value is a string; json is the exact text the bridge JSON encoder writes for it (quotes included).",
+  "cases": [
+    {
+      "name": "plain",
+      "value": "Rally point",
+      "json": "\"Rally point\""
+    },
+    {
+      "name": "quote and backslash",
+      "value": "a\"b\\c",
+      "json": "\"a\\\"b\\\\c\""
+    },
+    {
+      "name": "newline, return, tab",
+      "value": "a\nb\rc\td",
+      "json": "\"a\\nb\\rc\\td\""
+    },
+    {
+      "name": "other control characters",
+      "value": "a\u0000b\bc\u001fd",
+      "json": "\"a\\u0000b\\u0008c\\u001fd\""
+    },
+    {
+      "name": "line and paragraph separators",
+      "value": "a\u2028b\u2029c",
+      "json": "\"a\\u2028b\\u2029c\""
+    },
+    {
+      "name": "script close tag",
+      "value": "</script><!--",
+      "json": "\"\\u003c/script\\u003e\\u003c!--\""
+    },
+    {
+      "name": "non-ASCII written as itself",
+      "value": "Zürich 東京 🛰",
+      "json": "\"Zürich 東京 🛰\""
+    },
+    {
+      "name": "hostile",
+      "value": "a\"b\\c\nd\u2028e\u2029f</script><!--'); alert(1);//",
+      "json": "\"a\\\"b\\\\c\\nd\\u2028e\\u2029f\\u003c/script\\u003e\\u003c!--'); alert(1);//\""
+    }
+  ]
+}

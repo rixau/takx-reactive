@@ -1,0 +1,14 @@
+{
+  "method": "closeDropdown",
+  "contract": "JM-closeDropdown",
+  "cases": [
+    {
+      "name": "close",
+      "args": [],
+      "sdk": {
+        "call": "closeDropdown",
+        "args": []
+      }
+    }
+  ]
+}

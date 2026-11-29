@@ -1,0 +1,12 @@
+{
+  "type": "ShapeUpdateOptions",
+  "cases": [
+    {
+      "name": "circle radius (width ignored)",
+      "value": {
+        "radius": 900,
+        "width": 5
+      }
+    }
+  ]
+}

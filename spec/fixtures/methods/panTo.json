@@ -1,0 +1,45 @@
+{
+  "method": "panTo",
+  "contract": "JM-panTo",
+  "cases": [
+    {
+      "name": "keep zoom",
+      "args": [
+        38.9,
+        -77.04,
+        0
+      ],
+      "sdk": {
+        "call": "panTo",
+        "args": [
+          38.9,
+          -77.04
+        ]
+      }
+    },
+    {
+      "name": "with zoom",
+      "args": [
+        38.9,
+        -77.04,
+        12
+      ],
+      "sdk": {
+        "call": "panTo",
+        "args": [
+          38.9,
+          -77.04,
+          12
+        ]
+      }
+    },
+    {
+      "name": "out of range: refused, nothing queued",
+      "args": [
+        91,
+        0,
+        0
+      ]
+    }
+  ]
+}

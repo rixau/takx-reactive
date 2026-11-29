@@ -1,0 +1,42 @@
+{
+  "method": "setItemMeta",
+  "contract": "JM-setItemMeta",
+  "cases": [
+    {
+      "name": "existing item",
+      "args": [
+        "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+        "remarks",
+        "on station"
+      ],
+      "returns": "true",
+      "sdk": {
+        "call": "setItemMeta",
+        "args": [
+          "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+          "remarks",
+          "on station"
+        ],
+        "result": true
+      }
+    },
+    {
+      "name": "unknown uid",
+      "args": [
+        "nope",
+        "k",
+        "v"
+      ],
+      "returns": "false",
+      "sdk": {
+        "call": "setItemMeta",
+        "args": [
+          "nope",
+          "k",
+          "v"
+        ],
+        "result": false
+      }
+    }
+  ]
+}

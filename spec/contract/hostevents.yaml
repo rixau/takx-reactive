@@ -1,0 +1,78 @@
+domain: hostevents
+interface: HostEventsBridge
+summary: >-
+  The host event bus, the TAKX replacement for Android intents: named JSON events between pages, plugins and Java
+  in one TAKX JVM, with runtime-stamped senders. docs/decisions/30-host-event-bus.md is the full design; this file
+  is its wire contract and behavior/hostevents.md its rules.
+ticket: "#51"
+
+methods:
+  - id: JM-publishHostEvent
+    signature: "publishHostEvent(topic: string, payloadJson: string): string"
+    kind: write
+    params:
+      - { name: topic, wire: string, notes: "<namespace>/<name>; namespace = the runtime's plugin-id grammar, name = ASCII letters, digits and . _ - : / with no empty segment; at most 200 characters" }
+      - { name: payloadJson, wire: string, notes: "exactly one JSON value (RFC 8259, depth <= 64), at most 64 KiB as UTF-8; the SDK sends 'null' for no payload" }
+    returns: "'true' when accepted, else 'refused:<reason>', reason one of topic, namespace, reserved, payload, size, rate, bytes (checked in that order: topic, namespace/reserved, size, payload, rate/bytes)."
+    side_effects: [ "delivered asynchronously, never before the call returns, to every subscriber of the exact topic, this page included (self: true)" ]
+    errors: "never throws"
+    threading: "checked on the JavaFX thread; fan-out by Platform.runLater per recipient page and SwingUtilities.invokeLater per Java listener; nothing waits"
+    takx_api: "none (runtime HostEventBus, docs/decisions/30-host-event-bus.md 'Phase 3: the Java side')"
+    sdk: [publishHostEvent]
+    behaviors: [BHV-HE-01, BHV-HE-02, BHV-HE-03, BHV-HE-04, BHV-HE-06]
+    fixture: methods/publishHostEvent.json
+    atak: "replaces sendBroadcast (android-only)"
+
+  - id: JM-subscribeHostEvent
+    signature: "subscribeHostEvent(topic: string): void"
+    kind: write
+    params:
+      - { name: topic, wire: string, notes: "exact topic; no wildcards" }
+    returns: "void"
+    side_effects: [ "this page receives the topic from now on; idempotent; dropped on the next page load (pageLoading); the 257th topic of a page is ignored and logged" ]
+    errors: "never throws"
+    threading: "JavaFX thread"
+    takx_api: "none (runtime HostEventBus)"
+    sdk: [subscribeHostEvent, useHostEvent, useHostEventCallback]
+    behaviors: [BHV-HE-05, BHV-HE-06, BHV-TX-06]
+    fixture: methods/subscribeHostEvent.json
+    atak: "replaces registerAction (android-only)"
+
+  - id: JM-unsubscribeHostEvent
+    signature: "unsubscribeHostEvent(topic: string): void"
+    kind: write
+    params:
+      - { name: topic, wire: string }
+    returns: "void"
+    side_effects: [ "stops delivering the topic to this page; idempotent" ]
+    errors: "never throws"
+    threading: "JavaFX thread"
+    takx_api: "none (runtime HostEventBus)"
+    sdk: [unsubscribeHostEvent]
+    behaviors: [BHV-HE-05]
+    fixture: methods/unsubscribeHostEvent.json
+    atak: "replaces unregisterAction (android-only)"
+
+events:
+  - id: EV-__takxHostEvent
+    payload: HostEvent
+    schema: "HostEvent"
+    trigger: "an event published on a topic this page subscribed to, by any page (this one included) or plugin Java code"
+    gating: "subscribeHostEvent topics of this page"
+    delivery: "window.__atakBridge.emit('__takxHostEvent', envelope), through the pause-gated internal path only; FIFO per publisher and recipient; dropped while paused; no replay. ReactivePanel.emit refuses names starting with __takx, so plugin Java can't forge it."
+    takx_api: "none (runtime: ReactivePanel.deliverHostEvent -> BridgeInjector.emit)"
+    sdk: [subscribeHostEvent, useHostEvent, useHostEventCallback]
+    behaviors: [BHV-HE-03, BHV-HE-04, BHV-HE-05, BHV-TX-07]
+    fixture: events/__takxHostEvent.json
+    atak: "replaces EV-intentReceived (android-only)"
+
+types:
+  - id: TY-HostEvent
+    fields:
+      - { name: payload, type: unknown, required: true, notes: "the canonical re-serialised payload; first key of the envelope" }
+      - { name: topic, type: string, required: true }
+      - { name: from, type: string, required: true, notes: "publisher's plugin id, or 'takx'; stamped by the runtime" }
+      - { name: panel, type: "string | null", required: true, notes: "publishing panel's name; null when plugin Java code published" }
+      - { name: self, type: boolean, required: true, notes: "true for the publishing page's own copy" }
+    notes: "Key order on the wire: payload first, then the stamped fields, so JSON.parse keeps the stamped values even if a payload could add keys (it can't: it is re-serialised from a strict parse)."
+    fixture: types/HostEvent.json

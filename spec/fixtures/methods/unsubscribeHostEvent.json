@@ -1,0 +1,32 @@
+{
+  "method": "unsubscribeHostEvent",
+  "contract": "JM-unsubscribeHostEvent",
+  "cases": [
+    {
+      "name": "last listener for a topic",
+      "args": [
+        "my-plugin/target-picked"
+      ],
+      "sdk": {
+        "steps": [
+          {
+            "call": "subscribeHostEvent",
+            "args": [
+              "my-plugin/target-picked",
+              {
+                "$fn": "a"
+              }
+            ]
+          }
+        ],
+        "call": "unsubscribeHostEvent",
+        "args": [
+          "my-plugin/target-picked",
+          {
+            "$fn": "a"
+          }
+        ]
+      }
+    }
+  ]
+}

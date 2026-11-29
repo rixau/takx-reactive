@@ -1,0 +1,32 @@
+{
+  "method": "unsubscribe",
+  "contract": "JM-unsubscribe",
+  "cases": [
+    {
+      "name": "last listener unsubscribes",
+      "args": [
+        "mapClick"
+      ],
+      "sdk": {
+        "steps": [
+          {
+            "call": "on",
+            "args": [
+              "mapClick",
+              {
+                "$fn": "a"
+              }
+            ]
+          }
+        ],
+        "call": "off",
+        "args": [
+          "mapClick",
+          {
+            "$fn": "a"
+          }
+        ]
+      }
+    }
+  ]
+}

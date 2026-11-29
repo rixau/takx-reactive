@@ -1,0 +1,86 @@
+{
+  "method": "addCircle",
+  "contract": "JM-addCircle",
+  "cases": [
+    {
+      "name": "circle",
+      "given": "uid generated as shown",
+      "args": [
+        {
+          "json": {
+            "center": {
+              "lat": 38.8977,
+              "lng": -77.0365
+            },
+            "radius": 500,
+            "rings": 3
+          },
+          "schema": "CircleOptions"
+        }
+      ],
+      "returns": "circle-1",
+      "sdk": {
+        "call": "addCircle",
+        "args": [
+          {
+            "center": {
+              "lat": 38.8977,
+              "lng": -77.0365
+            },
+            "radius": 500,
+            "rings": 3
+          }
+        ],
+        "result": "circle-1"
+      }
+    },
+    {
+      "name": "radius 0",
+      "args": [
+        {
+          "json": {
+            "center": {
+              "lat": 0,
+              "lng": 0
+            },
+            "radius": 0
+          },
+          "schema": "CircleOptions"
+        }
+      ],
+      "returns": "null",
+      "sdk": {
+        "call": "addCircle",
+        "args": [
+          {
+            "center": {
+              "lat": 0,
+              "lng": 0
+            },
+            "radius": 0
+          }
+        ],
+        "result": null
+      }
+    },
+    {
+      "name": "caller's uid already on the map",
+      "given": "circle-1 exists",
+      "args": [
+        {
+          "json": {
+            "center": {
+              "lat": 38.8977,
+              "lng": -77.0365
+            },
+            "radius": 500,
+            "rings": 3,
+            "uid": "circle-1"
+          },
+          "schema": "CircleOptions"
+        }
+      ],
+      "returns": "null"
+    }
+  ]
+}

@@ -1,0 +1,100 @@
+domain: cot
+interface: CotBridge
+summary: >-
+  Sending CoT and streaming received CoT, per docs/decisions/27-shapes-and-cot-port.md's host contract. One type,
+  CotEventData, describes both directions, with different meanings for some fields (BHV-CO-05, BHV-CO-07): on
+  receive `time`/`stale` are epoch ms; on send `stale` is whole seconds from now and `time` is the host's clock.
+ticket: "#49"
+
+methods:
+  - id: JM-startCotStream
+    signature: "startCotStream(): void"
+    kind: write
+    params: []
+    returns: "void"
+    side_effects: [ "increments this page's CoT stream count; on 0 -> 1 TAKX's CoT listener is attached on the EDT and cotReceived starts" ]
+    errors: "never throws"
+    threading: "count on the JavaFX thread; attach queued to the EDT"
+    takx_api: "gov.tak.api.comms.commo.ICommonCommoManager.addCotEventListener(ICotEventListener) (or gov.tak.api.cot.ICotEventReceiver; #49 picks the source and answers the loopback question)"
+    sdk: [cotStore, useCotStream, useCotEvent]
+    behaviors: [BHV-CO-02, BHV-CO-12, BHV-CO-30, BHV-CO-31, BHV-TX-06]
+    fixture: methods/startCotStream.json
+    atak: "JM-startCotStream; the count resets in pageLoading (defect BHV-CO-30, docs/decisions/27-shapes-and-cot-port.md)"
+
+  - id: JM-stopCotStream
+    signature: "stopCotStream(): void"
+    kind: write
+    params: []
+    returns: "void"
+    side_effects: [ "decrements (never below 0); at 0 detaches the listener, then drops the pending batch; no cotReceived after that" ]
+    errors: "never throws; extra stops are harmless"
+    threading: "JavaFX thread; detach queued to the EDT"
+    takx_api: "ICommonCommoManager.removeCotEventListener(ICotEventListener)"
+    sdk: [cotStore]
+    behaviors: [BHV-CO-02, BHV-CO-04]
+    fixture: methods/stopCotStream.json
+    atak: "JM-stopCotStream, unchanged"
+
+  - id: JM-sendCot
+    signature: "sendCot(cotJson: string, dispatch: string): string"
+    kind: write
+    params:
+      - { name: cotJson, wire: string, schema: CotEventData, notes: "read: uid, type, lat, lng (required); how (default 'h-g-i-g-o'); alt (default 0; null/NaN -> 0); stale (whole seconds from now, default 300, must be > 0 and <= 1e9); detail.contact and detail.__group (each key an attribute, its value stringified). Ignored: time, callsign, team, other detail children (BHV-CO-07)." }
+      - { name: dispatch, wire: string, schema: CotDispatchTarget, notes: "exactly 'external' | 'internal' | 'both'" }
+    returns: "Exactly 'true' when accepted; otherwise an error string and nothing is sent (BHV-TX-01): 'invalid CoT event: <reason>', 'invalid stale: <value>', 'invalid dispatch target: <value>', 'CoT sending not available'."
+    side_effects: [ "'external': network outputs only; 'internal': processed locally as if received; 'both': external, then internal" ]
+    errors: "never throws; checks in order: JSON and required fields, stale, dispatch, TAKX CoT service"
+    threading: "validated on the JavaFX thread; dispatch queued to the EDT"
+    takx_api: "gov.tak.api.cot.event.CotEvent built from the JSON; external: gov.tak.api.comms.commo.ICotEventSender.broadcastEvent(CotEvent); internal: TAKX's local CoT processing (#49 maps it)"
+    sdk: [sendCot]
+    behaviors: [BHV-CO-07, BHV-CO-08, BHV-CO-10]
+    fixture: methods/sendCot.json
+    atak: "JM-sendCot; stale above 1e9 is refused instead of truncated (defect BHV-CO-07, docs/decisions/27-shapes-and-cot-port.md)"
+
+  - id: JM-sendCotToContacts
+    signature: "sendCotToContacts(cotJson: string, contactUidsJson: string): string"
+    kind: write
+    params:
+      - { name: cotJson, wire: string, schema: CotEventData, notes: "as sendCot" }
+      - { name: contactUidsJson, wire: string, schema: "string[]", notes: "JSON array of contact uids, non-empty" }
+    returns: "Exactly 'true' when accepted; otherwise an error string: those of sendCot, plus 'invalid contact uids'. Nothing is processed locally."
+    errors: "never throws"
+    threading: "as sendCot"
+    takx_api: "gov.tak.api.comms.commo.ICotEventSender.sendEvent(CotEvent, Collection<String>)"
+    fallback: "if the addressed send can't be made to work, the method returns 'contact sending not available' and the export moves to the parity allowlist (docs/decisions/27-shapes-and-cot-port.md)"
+    sdk: [sendCotToContacts]
+    behaviors: [BHV-CO-07, BHV-CO-09, BHV-CO-10]
+    fixture: methods/sendCotToContacts.json
+    atak: "JM-sendCotToContacts; an empty uid array is refused (atak-reactive's open question)"
+
+events:
+  - id: EV-cotReceived
+    payload: "CotEventData[] (a JSON array, never a single object, length >= 1)"
+    schema: "AtakEventMap['cotReceived']"
+    trigger: "valid CoT events reach TAKX while the page's CoT stream count > 0"
+    gating: "the CoT stream count, not the subscription set (BHV-CO-31)"
+    delivery: "coalesced per uid (latest wins) and flushed on a debounce or a deadline, whichever first; the batch is swapped out atomically (BHV-CO-03, BHV-HI-02, BHV-HI-15); dropped while the panel is paused (the stream keeps running)"
+    takx_api: "as JM-startCotStream; gov.tak.api.cot.event.CotEvent -> CotEventData"
+    sdk: [cotStore, useCotStream, useCotEvent]
+    behaviors: [BHV-CO-03, BHV-CO-04, BHV-CO-05, BHV-CO-06, BHV-CO-11, BHV-CO-29, BHV-HI-02, BHV-HI-15, BHV-TX-07, BHV-TX-09]
+    fixture: events/cotReceived.json
+    atak: "EV-cotReceived; a deadline is added and the flush race fixed (defect BHV-HI-15/BHV-HI-02)"
+
+types:
+  - id: TY-CotEventData
+    fields:
+      - { name: uid, type: string, required: true }
+      - { name: type, type: string, required: true }
+      - { name: lat, type: number, required: true, notes: "received: always present; an event without a valid point is dropped (BHV-CO-05)" }
+      - { name: lng, type: number, required: true }
+      - { name: alt, type: "number | null", required: true, notes: "HAE metres; received: null when unknown (NaN or TAK's 9999999 sentinel)" }
+      - { name: how, type: string, required: true }
+      - { name: time, type: number, required: true, notes: "received: epoch ms; sent: ignored" }
+      - { name: stale, type: number, required: true, notes: "received: epoch ms; sent: whole seconds from now, 1..1e9, default 300" }
+      - { name: callsign, type: string, required: true, notes: "received: detail/contact@callsign or ''; sent: ignored" }
+      - { name: team, type: string, required: true, notes: "received: detail/__group@name or ''; sent: ignored" }
+      - { name: detail, type: "Record<string, unknown>", required: true, notes: "received: the detail tree (BHV-CO-06), {} when none; sent: only contact and __group are read" }
+    fixture: types/CotEventData.json
+  - id: TY-CotDispatchTarget
+    fields:
+      - { name: "(value)", type: "'external' | 'internal' | 'both'", required: true }

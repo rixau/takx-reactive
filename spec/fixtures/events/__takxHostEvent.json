@@ -1,0 +1,89 @@
+{
+  "event": "__takxHostEvent",
+  "contract": "EV-__takxHostEvent",
+  "schema": "HostEvent",
+  "cases": [
+    {
+      "name": "from another page",
+      "payload": {
+        "payload": {
+          "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17"
+        },
+        "topic": "my-plugin/target-picked",
+        "from": "my-plugin",
+        "panel": "main",
+        "self": false
+      },
+      "sdk": {
+        "listen": "subscribeHostEvent",
+        "topic": "my-plugin/target-picked"
+      }
+    },
+    {
+      "name": "own echo",
+      "payload": {
+        "payload": {
+          "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17"
+        },
+        "topic": "my-plugin/target-picked",
+        "from": "my-plugin",
+        "panel": "main",
+        "self": true
+      },
+      "sdk": {
+        "listen": "subscribeHostEvent",
+        "topic": "my-plugin/target-picked"
+      }
+    },
+    {
+      "name": "published by plugin Java",
+      "payload": {
+        "payload": [
+          1,
+          2,
+          3
+        ],
+        "topic": "nav-plugin/route-changed",
+        "from": "nav-plugin",
+        "panel": null,
+        "self": false
+      },
+      "sdk": {
+        "listen": "subscribeHostEvent",
+        "topic": "nav-plugin/route-changed"
+      }
+    },
+    {
+      "name": "no payload",
+      "payload": {
+        "payload": null,
+        "topic": "my-plugin/ping",
+        "from": "my-plugin",
+        "panel": "main",
+        "self": true
+      },
+      "sdk": {
+        "listen": "subscribeHostEvent",
+        "topic": "my-plugin/ping"
+      }
+    },
+    {
+      "name": "payload keys named like stamped fields",
+      "payload": {
+        "payload": {
+          "from": "evil",
+          "panel": "x",
+          "self": true
+        },
+        "topic": "my-plugin/inbox/req",
+        "from": "other-plugin",
+        "panel": "side",
+        "self": false
+      },
+      "sdk": {
+        "listen": "subscribeHostEvent",
+        "topic": "my-plugin/inbox/req"
+      }
+    }
+  ]
+}

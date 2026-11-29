@@ -1,0 +1,34 @@
+{
+  "method": "removePreference",
+  "contract": "JM-removePreference",
+  "cases": [
+    {
+      "name": "existing key",
+      "args": [
+        "k"
+      ],
+      "returns": "true",
+      "sdk": {
+        "call": "removePreference",
+        "args": [
+          "k"
+        ],
+        "result": true
+      }
+    },
+    {
+      "name": "missing key",
+      "args": [
+        "definitely-unset"
+      ],
+      "returns": "true",
+      "sdk": {
+        "call": "removePreference",
+        "args": [
+          "definitely-unset"
+        ],
+        "result": true
+      }
+    }
+  ]
+}

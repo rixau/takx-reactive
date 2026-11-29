@@ -1,0 +1,17 @@
+{
+  "event": "mapLongPress",
+  "contract": "EV-mapLongPress",
+  "schema": "AtakEventMap['mapLongPress']",
+  "cases": [
+    {
+      "name": "long press",
+      "payload": {
+        "lat": -33.8688,
+        "lng": 151.2093
+      },
+      "sdk": {
+        "listen": "on"
+      }
+    }
+  ]
+}

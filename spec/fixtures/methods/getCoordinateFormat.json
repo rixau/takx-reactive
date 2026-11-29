@@ -1,0 +1,56 @@
+{
+  "method": "getCoordinateFormat",
+  "contract": "JM-getCoordinateFormat",
+  "cases": [
+    {
+      "name": "MGRS",
+      "given": "TAKX CoordinateSystem.MGRS",
+      "args": [],
+      "returns": "mgrs",
+      "sdk": {
+        "call": "getCoordinateFormat",
+        "args": [],
+        "result": "mgrs"
+      }
+    },
+    {
+      "name": "decimal degrees",
+      "given": "CoordinateSystem.DECIMAL_DEGREES",
+      "args": [],
+      "returns": "dd",
+      "sdk": {
+        "call": "getCoordinateFormat",
+        "args": [],
+        "result": "dd"
+      }
+    },
+    {
+      "name": "degrees minutes",
+      "given": "CoordinateSystem.DM_DEGREES",
+      "args": [],
+      "returns": "dm",
+      "sdk": {
+        "call": "getCoordinateFormat",
+        "args": [],
+        "result": "dm"
+      }
+    },
+    {
+      "name": "degrees minutes seconds",
+      "given": "CoordinateSystem.DMS_DEGREES",
+      "args": [],
+      "returns": "dms",
+      "sdk": {
+        "call": "getCoordinateFormat",
+        "args": [],
+        "result": "dms"
+      }
+    },
+    {
+      "name": "unset or unknown",
+      "given": "no coordinate system preference",
+      "args": [],
+      "returns": "dd"
+    }
+  ]
+}

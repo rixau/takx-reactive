@@ -1,0 +1,32 @@
+{
+  "event": "selfLocationChanged",
+  "contract": "EV-selfLocationChanged",
+  "schema": "AtakEventMap['selfLocationChanged']",
+  "cases": [
+    {
+      "name": "fix",
+      "payload": {
+        "lat": 38.8977,
+        "lng": -77.0365,
+        "alt": 15.2,
+        "bearing": 45,
+        "speed": 1.5
+      },
+      "sdk": {
+        "listen": "on"
+      }
+    },
+    {
+      "name": "unknown altitude",
+      "payload": {
+        "lat": 38.8977,
+        "lng": -77.0365,
+        "bearing": 0,
+        "speed": 0
+      },
+      "sdk": {
+        "listen": "on"
+      }
+    }
+  ]
+}

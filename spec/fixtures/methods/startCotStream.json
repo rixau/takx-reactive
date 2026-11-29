@@ -1,0 +1,18 @@
+{
+  "method": "startCotStream",
+  "contract": "JM-startCotStream",
+  "cases": [
+    {
+      "name": "first subscriber starts the stream",
+      "args": [],
+      "sdk": {
+        "call": "cotStore.subscribeRaw",
+        "args": [
+          {
+            "$fn": "a"
+          }
+        ]
+      }
+    }
+  ]
+}

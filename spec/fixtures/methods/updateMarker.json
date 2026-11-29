@@ -1,0 +1,102 @@
+{
+  "method": "updateMarker",
+  "contract": "JM-updateMarker",
+  "cases": [
+    {
+      "name": "title",
+      "given": "uid is a marker on the map",
+      "args": [
+        "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+        {
+          "json": {
+            "title": "B"
+          },
+          "schema": "MarkerUpdateOptions"
+        }
+      ],
+      "returns": "true",
+      "sdk": {
+        "call": "updateMarker",
+        "args": [
+          "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+          {
+            "title": "B"
+          }
+        ],
+        "result": true
+      }
+    },
+    {
+      "name": "unknown uid",
+      "args": [
+        "nope",
+        {
+          "json": {
+            "title": "B"
+          },
+          "schema": "MarkerUpdateOptions"
+        }
+      ],
+      "returns": "false",
+      "sdk": {
+        "call": "updateMarker",
+        "args": [
+          "nope",
+          {
+            "title": "B"
+          }
+        ],
+        "result": false
+      }
+    },
+    {
+      "name": "shape uid",
+      "given": "shape-1 is a polygon",
+      "args": [
+        "shape-1",
+        {
+          "json": {
+            "title": "B"
+          },
+          "schema": "MarkerUpdateOptions"
+        }
+      ],
+      "returns": "false"
+    },
+    {
+      "name": "lat without lng: accepted, position unchanged",
+      "args": [
+        "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+        {
+          "json": {
+            "lat": 1
+          },
+          "schema": "MarkerUpdateOptions"
+        }
+      ],
+      "returns": "true"
+    },
+    {
+      "name": "invalid coordinates",
+      "args": [
+        "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+        {
+          "json": {
+            "lat": 1,
+            "lng": 181
+          },
+          "schema": "MarkerUpdateOptions"
+        }
+      ],
+      "returns": "false"
+    },
+    {
+      "name": "invalid JSON",
+      "args": [
+        "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+        "{bad"
+      ],
+      "returns": "false"
+    }
+  ]
+}

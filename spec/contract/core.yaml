@@ -1,0 +1,109 @@
+domain: core
+interface: CoreBridge
+summary: >-
+  The bridge core and the Java-to-page event transport. The runtime injects one bridge object per panel as
+  window._takx after the page's load event, then dispatches `takxready` (docs/decisions/25-missing-bridge-methods.md).
+  Every method runs on the JavaFX thread and is synchronous. Arguments and results cross as strings, numbers and
+  booleans, with JSON text for structure (BHV-TX-01). Java pushes events with
+  window.__atakBridge.emit(name, JSON.parse("<json>")) on the JavaFX thread (docs/decisions/9-event-global-name.md),
+  and drops them while the panel is paused (BHV-TX-07). This domain also owns the version handshake and the panel
+  visibility event.
+ticket: "#9 (done)"
+
+methods:
+  - id: JM-getBridgeVersion
+    signature: "getBridgeVersion(): string"
+    kind: read
+    params: []
+    returns: "The bridge jar's version from version.txt (e.g. '0.1.0'); 'unknown' in a build from source. The SDK mock returns 'mock'."
+    errors: "never throws; constant"
+    threading: "any thread; constant, no EDT hop"
+    takx_api: "none (BridgeInfo, stamped at build time from version.txt)"
+    sdk: [getVersionInfo]
+    behaviors: [BHV-HO-12, BHV-HO-14, BHV-HI-28, BHV-HI-43]
+    fixture: methods/getBridgeVersion.json
+    atak: "JM-getBridgeVersion, unchanged"
+
+  - id: JM-getBridgeTakxVersion
+    signature: "getBridgeTakxVersion(): string"
+    kind: read
+    params: []
+    returns: "The TAKX version the bridge was compiled against (e.g. '5.8.0'), or 'unknown'."
+    errors: "never throws; constant"
+    threading: "any thread; constant"
+    takx_api: "none (stamped at build time from the platform jar version)"
+    sdk: [getVersionInfo]
+    behaviors: [BHV-HO-13, BHV-HO-14]
+    fixture: methods/getBridgeTakxVersion.json
+    atak: "replaces JM-getBridgeAtakVersion (docs/decisions/9-bridge-host-versions.md)"
+
+  - id: JM-getRuntimeVersion
+    signature: "getRuntimeVersion(): string"
+    kind: read
+    params: []
+    returns: "Version of the shared takx-reactive runtime plugin the panel runs on, or 'unknown'."
+    errors: "never throws"
+    threading: "any thread"
+    takx_api: "none (runtime VERSION resource)"
+    sdk: [getVersionInfo]
+    behaviors: [BHV-HO-12]
+    fixture: methods/getRuntimeVersion.json
+    atak: "TAKX-only (docs/decisions/9-bridge-host-versions.md)"
+
+  - id: JM-getTakxVersion
+    signature: "getTakxVersion(): string"
+    kind: read
+    params: []
+    returns: "Version of the running TAKX (e.g. '5.8.0'), or 'unknown'."
+    errors: "never throws"
+    threading: "any thread"
+    takx_api: "gov.takx.api.configuration.IProgramEnvironment.getPlatformVersionString(), read on the EDT once and cached"
+    sdk: [getVersionInfo]
+    behaviors: [BHV-HO-12]
+    fixture: methods/getTakxVersion.json
+    atak: "TAKX-only (docs/decisions/9-bridge-host-versions.md)"
+
+  - id: JM-subscribe
+    signature: "subscribe(eventName: string): void"
+    kind: write
+    params:
+      - { name: eventName, wire: string, notes: "any string; unknown names are stored without error" }
+    returns: "void"
+    side_effects:
+      - "adds eventName to this page's subscription set (idempotent set add, not counted)"
+      - "from now on the gated events with that name are produced: mapClick, mapLongPress, itemSelected, selfLocationChanged (BHV-HO-06)"
+    errors: "never throws"
+    threading: "JavaFX thread; the set is concurrent. Starting a TAKX listener for a gated event is queued to the EDT."
+    takx_api: "none (TakxBridge subscription set)"
+    sdk: [on]
+    behaviors: [BHV-HO-06, BHV-HO-07, BHV-TX-06]
+    fixture: methods/subscribe.json
+    atak: "JM-subscribe; TAKX resets the set in pageLoading (answers atak-reactive's open question on BHV-HO-06)"
+
+  - id: JM-unsubscribe
+    signature: "unsubscribe(eventName: string): void"
+    kind: write
+    params:
+      - { name: eventName, wire: string }
+    returns: "void"
+    side_effects: [ "removes eventName from the set; no-op when absent" ]
+    errors: "never throws"
+    threading: "JavaFX thread"
+    takx_api: "none"
+    sdk: [off]
+    behaviors: [BHV-HO-06, BHV-HO-07]
+    fixture: methods/unsubscribe.json
+    atak: "JM-unsubscribe, unchanged"
+
+events:
+  - id: EV-dropDownVisible
+    payload: "bare JSON boolean"
+    schema: "boolean"
+    trigger: "the panel went on screen (true) or off screen / paused by the host (false); only changes are reported (docs/decisions/8-panel-lifecycle.md)"
+    gating: "none (not subscription-gated); always delivered, including the transition into pause"
+    delivery: "on the JavaFX thread in the same task that records window._takxPanel.isVisible()"
+    takx_api: "java.awt.event.HierarchyEvent.SHOWING_CHANGED on the ReactivePanel; ReactivePanel.pause()/resume()"
+    sdk: [useDropdownVisible]
+    behaviors: [BHV-HO-19, BHV-TX-07]
+    fixture: events/dropDownVisible.json
+    atak: "EV-dropDownVisible; the hook seeds from window._takxPanel.isVisible() (docs/decisions/29-panel-hooks.md)"

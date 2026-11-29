@@ -1,0 +1,281 @@
+{
+  "type": "MapItemData",
+  "cases": [
+    {
+      "name": "marker",
+      "given": "a marker created by addMarker({lat:38.8977,lng:-77.0365,title:\"Rally point\"}) in group Markers; altitude unknown",
+      "value": {
+        "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+        "type": "a-u-G",
+        "title": "Rally point",
+        "lat": 38.8977,
+        "lng": -77.0365,
+        "alt": null,
+        "visible": true,
+        "group": "Markers",
+        "callsign": "",
+        "team": "",
+        "speed": 0,
+        "bearing": 0,
+        "remarks": "",
+        "how": "h-g-i-g-o",
+        "editable": true,
+        "movable": true,
+        "iconUri": null
+      }
+    },
+    {
+      "name": "marker with icon and remarks",
+      "given": "the marker above after setMarkerIcon and setItemMeta(uid,\"remarks\",\"on station\")",
+      "value": {
+        "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+        "type": "a-u-G",
+        "title": "Rally point",
+        "lat": 38.8977,
+        "lng": -77.0365,
+        "alt": null,
+        "visible": true,
+        "group": "Markers",
+        "callsign": "",
+        "team": "",
+        "speed": 0,
+        "bearing": 0,
+        "remarks": "on station",
+        "how": "h-g-i-g-o",
+        "editable": true,
+        "movable": true,
+        "iconUri": "asset://icons/rally.png"
+      }
+    },
+    {
+      "name": "CoT track",
+      "given": "a friendly ground unit received over CoT: callsign ALPHA-1, team Cyan, HAE 120.5, 4.2 m/s, course 87.5",
+      "value": {
+        "uid": "ANDROID-358240051111110",
+        "type": "a-f-G-U-C",
+        "title": "ALPHA-1",
+        "lat": 38.9012,
+        "lng": -77.0401,
+        "alt": 120.5,
+        "visible": true,
+        "group": "Cyan",
+        "callsign": "ALPHA-1",
+        "team": "Cyan",
+        "speed": 4.2,
+        "bearing": 87.5,
+        "remarks": "",
+        "how": "m-g",
+        "editable": false,
+        "movable": false,
+        "iconUri": null
+      }
+    },
+    {
+      "name": "no group, no position, no title",
+      "given": "an item outside any group with NaN lat/lng, no title, not visible",
+      "value": {
+        "uid": "orphan-1",
+        "type": "b-m-p-s-m",
+        "title": "",
+        "lat": null,
+        "lng": null,
+        "alt": null,
+        "visible": false,
+        "group": null,
+        "callsign": "",
+        "team": "",
+        "speed": 0,
+        "bearing": 0,
+        "remarks": "",
+        "how": "",
+        "editable": false,
+        "movable": false,
+        "iconUri": null
+      }
+    },
+    {
+      "name": "polygon",
+      "given": "addShape with three points at HAE 15, closed",
+      "value": {
+        "alt": null,
+        "visible": true,
+        "group": "Drawing Objects",
+        "callsign": "",
+        "team": "",
+        "speed": 0,
+        "bearing": 0,
+        "remarks": "",
+        "how": "",
+        "editable": true,
+        "movable": true,
+        "iconUri": null,
+        "uid": "shape-1",
+        "type": "u-d-f",
+        "title": "Area",
+        "lat": null,
+        "lng": null,
+        "points": [
+          {
+            "lat": 38.897,
+            "lng": -77.036,
+            "alt": 15
+          },
+          {
+            "lat": 38.898,
+            "lng": -77.035,
+            "alt": 15
+          },
+          {
+            "lat": 38.897,
+            "lng": -77.034,
+            "alt": 15
+          }
+        ],
+        "closed": true,
+        "strokeColor": "#FFFF0000",
+        "fillColor": "#33FF0000",
+        "strokeWeight": 1
+      }
+    },
+    {
+      "name": "untitled polyline, no type, one vertex without altitude",
+      "given": "a polyline drawn in TAKX with no title and no CoT type; the second vertex has no altitude",
+      "value": {
+        "alt": null,
+        "visible": true,
+        "group": "Drawing Objects",
+        "callsign": "",
+        "team": "",
+        "speed": 0,
+        "bearing": 0,
+        "remarks": "",
+        "how": "",
+        "editable": true,
+        "movable": true,
+        "iconUri": null,
+        "uid": "line-1",
+        "type": "",
+        "title": "",
+        "lat": null,
+        "lng": null,
+        "points": [
+          {
+            "lat": 38.9,
+            "lng": -77.05,
+            "alt": 10
+          },
+          {
+            "lat": 38.91,
+            "lng": -77.04
+          }
+        ],
+        "closed": false,
+        "strokeColor": "#FF00FF00",
+        "fillColor": "#00000000",
+        "strokeWeight": 2
+      }
+    },
+    {
+      "name": "circle (centre in lat/lng)",
+      "given": "addCircle({center:{lat:38.8977,lng:-77.0365},radius:500})",
+      "value": {
+        "alt": null,
+        "visible": true,
+        "group": "Drawing Objects",
+        "callsign": "",
+        "team": "",
+        "speed": 0,
+        "bearing": 0,
+        "remarks": "",
+        "how": "",
+        "editable": true,
+        "movable": true,
+        "iconUri": null,
+        "uid": "circle-1",
+        "type": "u-d-c-c",
+        "title": "Circle",
+        "lat": 38.8977,
+        "lng": -77.0365,
+        "radius": 500,
+        "rings": 1,
+        "strokeColor": "#FFFF0000",
+        "fillColor": "#33000000",
+        "strokeWeight": 1
+      }
+    },
+    {
+      "name": "ellipse (centre in lat/lng)",
+      "given": "addEllipse({center:{lat:38.8977,lng:-77.0365},width:400,length:200,angle:30})",
+      "value": {
+        "alt": null,
+        "visible": true,
+        "group": "Drawing Objects",
+        "callsign": "",
+        "team": "",
+        "speed": 0,
+        "bearing": 0,
+        "remarks": "",
+        "how": "",
+        "editable": true,
+        "movable": true,
+        "iconUri": null,
+        "uid": "ellipse-1",
+        "type": "u-d-c-e",
+        "title": "Ellipse",
+        "lat": 38.8977,
+        "lng": -77.0365,
+        "width": 400,
+        "length": 200,
+        "angle": 30,
+        "strokeColor": "#FF00FF00",
+        "fillColor": "#33FFFF00",
+        "strokeWeight": 1
+      }
+    },
+    {
+      "name": "rectangle (corners in points)",
+      "given": "addRectangle with four corners",
+      "value": {
+        "alt": null,
+        "visible": true,
+        "group": "Drawing Objects",
+        "callsign": "",
+        "team": "",
+        "speed": 0,
+        "bearing": 0,
+        "remarks": "",
+        "how": "",
+        "editable": true,
+        "movable": true,
+        "iconUri": null,
+        "uid": "rect-1",
+        "type": "u-d-r",
+        "title": "Rectangle",
+        "lat": null,
+        "lng": null,
+        "points": [
+          {
+            "lat": 38.89,
+            "lng": -77.04
+          },
+          {
+            "lat": 38.89,
+            "lng": -77.03
+          },
+          {
+            "lat": 38.9,
+            "lng": -77.03
+          },
+          {
+            "lat": 38.9,
+            "lng": -77.04
+          }
+        ],
+        "closed": true,
+        "strokeColor": "#FFFFFFFF",
+        "fillColor": "#00000000",
+        "strokeWeight": 1
+      }
+    }
+  ]
+}

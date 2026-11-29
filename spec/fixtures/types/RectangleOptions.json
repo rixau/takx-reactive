@@ -1,0 +1,29 @@
+{
+  "type": "RectangleOptions",
+  "cases": [
+    {
+      "name": "rectangle",
+      "value": {
+        "points": [
+          {
+            "lat": 38.89,
+            "lng": -77.04
+          },
+          {
+            "lat": 38.89,
+            "lng": -77.03
+          },
+          {
+            "lat": 38.9,
+            "lng": -77.03
+          },
+          {
+            "lat": 38.9,
+            "lng": -77.04
+          }
+        ],
+        "title": "Box"
+      }
+    }
+  ]
+}

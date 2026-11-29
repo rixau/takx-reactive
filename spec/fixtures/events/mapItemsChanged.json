@@ -1,0 +1,115 @@
+{
+  "event": "mapItemsChanged",
+  "contract": "EV-mapItemsChanged",
+  "schema": "AtakEventMap['mapItemsChanged']",
+  "cases": [
+    {
+      "name": "added",
+      "payload": {
+        "added": [
+          {
+            "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+            "type": "a-u-G",
+            "title": "Rally point",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "visible": true,
+            "group": "Markers",
+            "callsign": "",
+            "team": "",
+            "speed": 0,
+            "bearing": 0,
+            "remarks": "",
+            "how": "h-g-i-g-o",
+            "editable": true,
+            "movable": true,
+            "iconUri": null
+          }
+        ],
+        "removed": [],
+        "updated": []
+      },
+      "sdk": {
+        "listen": "on"
+      }
+    },
+    {
+      "name": "updated",
+      "payload": {
+        "added": [],
+        "removed": [],
+        "updated": [
+          {
+            "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+            "type": "a-u-G",
+            "title": "Rally point",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "visible": true,
+            "group": "Markers",
+            "callsign": "",
+            "team": "",
+            "speed": 0,
+            "bearing": 0,
+            "remarks": "on station",
+            "how": "h-g-i-g-o",
+            "editable": true,
+            "movable": true,
+            "iconUri": "asset://icons/rally.png"
+          }
+        ]
+      },
+      "sdk": {
+        "listen": "on"
+      }
+    },
+    {
+      "name": "removed",
+      "payload": {
+        "added": [],
+        "removed": [
+          "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17"
+        ],
+        "updated": []
+      },
+      "sdk": {
+        "listen": "on"
+      }
+    },
+    {
+      "name": "removed and re-added in one batch",
+      "payload": {
+        "added": [
+          {
+            "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+            "type": "a-u-G",
+            "title": "Rally point",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "visible": true,
+            "group": "Markers",
+            "callsign": "",
+            "team": "",
+            "speed": 0,
+            "bearing": 0,
+            "remarks": "",
+            "how": "h-g-i-g-o",
+            "editable": true,
+            "movable": true,
+            "iconUri": null
+          }
+        ],
+        "removed": [
+          "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17"
+        ],
+        "updated": []
+      },
+      "sdk": {
+        "listen": "on"
+      }
+    }
+  ]
+}

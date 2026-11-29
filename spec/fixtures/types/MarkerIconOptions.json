@@ -1,0 +1,12 @@
+{
+  "type": "MarkerIconOptions",
+  "cases": [
+    {
+      "name": "tinted",
+      "value": {
+        "iconUri": "asset://icons/rally.png",
+        "iconColor": 4294901760
+      }
+    }
+  ]
+}

@@ -1,0 +1,67 @@
+{
+  "type": "HostEvent",
+  "cases": [
+    {
+      "name": "from another page",
+      "value": {
+        "payload": {
+          "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17"
+        },
+        "topic": "my-plugin/target-picked",
+        "from": "my-plugin",
+        "panel": "main",
+        "self": false
+      }
+    },
+    {
+      "name": "own echo",
+      "value": {
+        "payload": {
+          "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17"
+        },
+        "topic": "my-plugin/target-picked",
+        "from": "my-plugin",
+        "panel": "main",
+        "self": true
+      }
+    },
+    {
+      "name": "published by plugin Java",
+      "value": {
+        "payload": [
+          1,
+          2,
+          3
+        ],
+        "topic": "nav-plugin/route-changed",
+        "from": "nav-plugin",
+        "panel": null,
+        "self": false
+      }
+    },
+    {
+      "name": "no payload",
+      "value": {
+        "payload": null,
+        "topic": "my-plugin/ping",
+        "from": "my-plugin",
+        "panel": "main",
+        "self": true
+      }
+    },
+    {
+      "name": "payload keys named like stamped fields",
+      "value": {
+        "payload": {
+          "from": "evil",
+          "panel": "x",
+          "self": true
+        },
+        "topic": "my-plugin/inbox/req",
+        "from": "other-plugin",
+        "panel": "side",
+        "self": false
+      }
+    }
+  ]
+}

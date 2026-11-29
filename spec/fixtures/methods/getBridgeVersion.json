@@ -1,0 +1,34 @@
+{
+  "method": "getBridgeVersion",
+  "contract": "JM-getBridgeVersion",
+  "cases": [
+    {
+      "name": "release build",
+      "args": [],
+      "returns": "0.1.0",
+      "sdk": {
+        "call": "getVersionInfo",
+        "args": [],
+        "result": {
+          "native": true,
+          "bridge": "0.1.0"
+        },
+        "partial": true
+      }
+    },
+    {
+      "name": "build from source",
+      "args": [],
+      "returns": "unknown",
+      "sdk": {
+        "call": "getVersionInfo",
+        "args": [],
+        "result": {
+          "bridge": "unknown",
+          "mismatch": null
+        },
+        "partial": true
+      }
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "type": "MapGroupData",
+  "cases": [
+    {
+      "name": "group with a child",
+      "given": "Explorer group Ops (1 item) containing Team A (2 items)",
+      "value": {
+        "name": "Ops",
+        "childGroups": [
+          {
+            "name": "Team A",
+            "childGroups": [],
+            "itemCount": 2
+          }
+        ],
+        "itemCount": 1
+      }
+    },
+    {
+      "name": "empty group",
+      "value": {
+        "name": "Empty",
+        "childGroups": [],
+        "itemCount": 0
+      }
+    }
+  ]
+}

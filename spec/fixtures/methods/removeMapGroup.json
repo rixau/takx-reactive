@@ -1,0 +1,34 @@
+{
+  "method": "removeMapGroup",
+  "contract": "JM-removeMapGroup",
+  "cases": [
+    {
+      "name": "this bridge's group",
+      "args": [
+        "Ops"
+      ],
+      "returns": "true",
+      "sdk": {
+        "call": "removeMapGroup",
+        "args": [
+          "Ops"
+        ],
+        "result": true
+      }
+    },
+    {
+      "name": "a group this bridge didn't create",
+      "args": [
+        "Cyan"
+      ],
+      "returns": "false",
+      "sdk": {
+        "call": "removeMapGroup",
+        "args": [
+          "Cyan"
+        ],
+        "result": false
+      }
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "method": "stopMapItemStream",
+  "contract": "JM-stopMapItemStream",
+  "cases": [
+    {
+      "name": "stop",
+      "args": [],
+      "sdk": {
+        "call": "stopMapItemStream",
+        "args": []
+      }
+    }
+  ]
+}

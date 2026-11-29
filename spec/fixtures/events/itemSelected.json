@@ -1,0 +1,32 @@
+{
+  "event": "itemSelected",
+  "contract": "EV-itemSelected",
+  "schema": "AtakEventMap['itemSelected']",
+  "cases": [
+    {
+      "name": "point item",
+      "payload": {
+        "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+        "type": "a-u-G",
+        "title": "Rally point",
+        "lat": 38.8977,
+        "lng": -77.0365
+      },
+      "sdk": {
+        "listen": "on"
+      }
+    },
+    {
+      "name": "untitled shape",
+      "payload": {
+        "uid": "line-1",
+        "type": "",
+        "title": ""
+      },
+      "sdk": {
+        "listen": "on"
+      },
+      "given": "a polyline with no title and no point position"
+    }
+  ]
+}

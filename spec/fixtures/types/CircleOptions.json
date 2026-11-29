@@ -1,0 +1,16 @@
+{
+  "type": "CircleOptions",
+  "cases": [
+    {
+      "name": "circle",
+      "value": {
+        "center": {
+          "lat": 38.8977,
+          "lng": -77.0365
+        },
+        "radius": 500,
+        "rings": 3
+      }
+    }
+  ]
+}

@@ -1,0 +1,43 @@
+{
+  "method": "removeMarker",
+  "contract": "JM-removeMarker",
+  "cases": [
+    {
+      "name": "this plugin's marker",
+      "given": "uid was created by this bridge",
+      "args": [
+        "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17"
+      ],
+      "returns": "true",
+      "sdk": {
+        "call": "removeMarker",
+        "args": [
+          "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17"
+        ],
+        "result": true
+      }
+    },
+    {
+      "name": "another plugin's or TAKX's item",
+      "given": "ANDROID-358240051111110 is a CoT track",
+      "args": [
+        "ANDROID-358240051111110"
+      ],
+      "returns": "false",
+      "sdk": {
+        "call": "removeMarker",
+        "args": [
+          "ANDROID-358240051111110"
+        ],
+        "result": false
+      }
+    },
+    {
+      "name": "unknown uid",
+      "args": [
+        "nope"
+      ],
+      "returns": "false"
+    }
+  ]
+}

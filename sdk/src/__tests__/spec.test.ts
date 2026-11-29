@@ -1,0 +1,355 @@
+// Coverage check for the TAKX spec (spec/, docs/decisions/43-takx-spec.md): every NativeBridge method and every
+// AtakEventMap event (plus the host event channel) has exactly one contract entry whose signature matches
+// sdk/src/types/bridge.ts, a TAKX API mapping, behaviour clauses that exist, and a golden fixture; every
+// atak-reactive clause is accounted for; and every fixture value type-checks against the SDK's own types.
+import fs from 'node:fs';
+import path from 'node:path';
+import ts from 'typescript';
+import { describe, expect, it } from 'vitest';
+import { HOST_EVENT_CHANNEL } from '../bridge/hostEventRules';
+import {
+  encodeJson,
+  eventFixtures,
+  isJsonWire,
+  listJson,
+  methodFixtures,
+  readJson,
+  sdkDir,
+  specDir,
+  typeFixtures,
+} from './specFiles';
+
+// ---------- the SDK's declared surface ----------
+
+function sourceFile(rel: string): ts.SourceFile {
+  const file = path.join(sdkDir, rel);
+  return ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.ES2020, true);
+}
+
+/** NativeBridge's methods: name -> { signature, interface }. */
+function bridgeMethods(): Map<string, { signature: string; iface: string }> {
+  const sf = sourceFile('src/types/bridge.ts');
+  const ifaces = new Map<string, ts.InterfaceDeclaration>();
+  sf.forEachChild((n) => {
+    if (ts.isInterfaceDeclaration(n)) ifaces.set(n.name.text, n);
+  });
+  const native = ifaces.get('NativeBridge');
+  if (!native) throw new Error('NativeBridge not found in bridge.ts');
+  const parts: [string, ts.InterfaceDeclaration][] = [['NativeBridge', native]];
+  for (const h of native.heritageClauses ?? []) {
+    for (const t of h.types) {
+      const name = t.expression.getText(sf);
+      const decl = ifaces.get(name);
+      if (!decl) throw new Error(`NativeBridge extends ${name}, which isn't declared in bridge.ts`);
+      parts.push([name, decl]);
+    }
+  }
+  const out = new Map<string, { signature: string; iface: string }>();
+  for (const [iface, decl] of parts) {
+    for (const m of decl.members) {
+      if (!ts.isMethodSignature(m) && !ts.isPropertySignature(m)) continue;
+      const name = m.name.getText(sf);
+      if (!ts.isMethodSignature(m)) throw new Error(`${iface}.${name} is a property; bridge members are methods`);
+      const params = m.parameters.map((p) => `${p.name.getText(sf)}: ${p.type?.getText(sf) ?? 'any'}`).join(', ');
+      out.set(name, { signature: `${name}(${params}): ${m.type?.getText(sf) ?? 'any'}`, iface });
+    }
+  }
+  return out;
+}
+
+/** AtakEventMap's keys, plus the host event bus channel. */
+function eventNames(): string[] {
+  const sf = sourceFile('src/types/events.ts');
+  let names: string[] | undefined;
+  sf.forEachChild((n) => {
+    if (ts.isTypeAliasDeclaration(n) && n.name.text === 'AtakEventMap' && ts.isTypeLiteralNode(n.type)) {
+      names = n.type.members.map((m) => m.name!.getText(sf));
+    }
+  });
+  if (!names) throw new Error('AtakEventMap not found in events.ts');
+  return [...names, HOST_EVENT_CHANNEL];
+}
+
+// ---------- the spec ----------
+
+interface Entry {
+  id: string;
+  section: string;
+  file: string;
+  fields: Map<string, string>;
+}
+
+/**
+ * The contract files are YAML in a fixed layout (spec/README.md): top-level keys at column 0, entries as
+ * `  - id: XX-name`, entry fields as `    key: value` on one line. Read that layout without a YAML dependency.
+ */
+function contract(): { entries: Entry[]; files: Map<string, Map<string, string>>; text: string } {
+  const entries: Entry[] = [];
+  const files = new Map<string, Map<string, string>>();
+  let text = '';
+  for (const file of fs.readdirSync(path.join(specDir, 'contract')).filter((f) => f.endsWith('.yaml')).sort()) {
+    const src = fs.readFileSync(path.join(specDir, 'contract', file), 'utf8');
+    text += src;
+    const top = new Map<string, string>();
+    files.set(file, top);
+    let section = '';
+    let current: Entry | undefined;
+    for (const line of src.split('\n')) {
+      const topKey = /^([a-z_]+):\s*(.*)$/.exec(line);
+      if (topKey) {
+        section = topKey[1]!;
+        top.set(section, topKey[2]!.replace(/^"|"$/g, ''));
+        current = undefined;
+        continue;
+      }
+      const id = /^ {2}- id: (\S+)\s*$/.exec(line);
+      if (id) {
+        current = { id: id[1]!, section, file, fields: new Map() };
+        entries.push(current);
+        continue;
+      }
+      const field = /^ {4}([a-z_]+):\s*(.*)$/.exec(line);
+      if (field && current) current.fields.set(field[1]!, field[2]!.replace(/^"|"$/g, ''));
+    }
+  }
+  return { entries, files, text };
+}
+
+function behaviourText(): string {
+  return fs
+    .readdirSync(path.join(specDir, 'behavior'))
+    .filter((f) => f.endsWith('.md'))
+    .sort()
+    .map((f) => fs.readFileSync(path.join(specDir, 'behavior', f), 'utf8'))
+    .join('\n');
+}
+
+function listOf(v: string | undefined): string[] {
+  const m = /^\[(.*)\]$/.exec(v ?? '');
+  return m ? m[1]!.split(',').map((s) => s.trim()).filter(Boolean) : [];
+}
+
+const methods = bridgeMethods();
+const events = eventNames();
+const spec = contract();
+const behaviour = behaviourText();
+const clauseHeaders = [...behaviour.matchAll(/^### (BHV-[A-Z]{2}-\d{2}) — /gm)].map((m) => m[1]!);
+const clauseRows = [...behaviour.matchAll(/^\| (BHV-[A-Z]{2}-\d{2}) \|/gm)].map((m) => m[1]!);
+
+describe('spec coverage of the 0.1.0 bridge', () => {
+  it('reads a plausible surface (guards the parsers)', () => {
+    expect(methods.size).toBeGreaterThanOrEqual(40);
+    expect(methods.get('panTo')?.signature).toBe('panTo(lat: number, lng: number, zoom: number): void');
+    expect(events).toContain('mapItemsChanged');
+    expect(events).toContain('__takxHostEvent');
+    expect(spec.entries.length).toBeGreaterThan(50);
+  });
+
+  it('every NativeBridge method has exactly one contract entry, with the same signature', () => {
+    const problems: string[] = [];
+    const jm = spec.entries.filter((e) => e.id.startsWith('JM-'));
+    for (const [name, { signature, iface }] of methods) {
+      const found = jm.filter((e) => e.id === `JM-${name}`);
+      if (found.length !== 1) {
+        problems.push(`JM-${name}: ${found.length} contract entries (want 1)`);
+        continue;
+      }
+      const e = found[0]!;
+      if (e.section !== 'methods') problems.push(`JM-${name} (${e.file}) is under ${e.section}:, not methods:`);
+      if (e.fields.get('signature') !== signature) {
+        problems.push(`JM-${name} (${e.file}): signature "${e.fields.get('signature')}" != bridge.ts "${signature}"`);
+      }
+      const fileIface = spec.files.get(e.file)?.get('interface');
+      if (fileIface !== iface) problems.push(`JM-${name} is in ${e.file} (interface ${fileIface}); bridge.ts has it in ${iface}`);
+    }
+    for (const e of jm) {
+      if (!methods.has(e.id.slice(3))) problems.push(`${e.id} (${e.file}) is not a NativeBridge method`);
+    }
+    expect(problems).toEqual([]);
+  });
+
+  it('every AtakEventMap event and the host event channel has exactly one contract entry', () => {
+    const problems: string[] = [];
+    const ev = spec.entries.filter((e) => e.id.startsWith('EV-'));
+    for (const name of events) {
+      const found = ev.filter((e) => e.id === `EV-${name}`);
+      if (found.length !== 1) problems.push(`EV-${name}: ${found.length} contract entries (want 1)`);
+      else if (found[0]!.section !== 'events') problems.push(`EV-${name} is under ${found[0]!.section}:, not events:`);
+    }
+    for (const e of ev) if (!events.includes(e.id.slice(3))) problems.push(`${e.id} (${e.file}) is not an event in events.ts`);
+    expect(problems).toEqual([]);
+  });
+
+  it('every method and event entry names its TAKX API, its clauses and its fixture', () => {
+    const problems: string[] = [];
+    for (const e of spec.entries.filter((x) => x.id.startsWith('JM-') || x.id.startsWith('EV-'))) {
+      const name = e.id.slice(3);
+      if (!e.fields.get('takx_api')) problems.push(`${e.id}: no takx_api`);
+      if (listOf(e.fields.get('behaviors')).length === 0) problems.push(`${e.id}: no behaviors`);
+      const want = `${e.id.startsWith('JM-') ? 'methods' : 'events'}/${name}.json`;
+      if (e.fields.get('fixture') !== want) problems.push(`${e.id}: fixture "${e.fields.get('fixture')}" (want ${want})`);
+    }
+    expect(problems).toEqual([]);
+  });
+
+  it('every clause the contract or a clause refers to exists, once', () => {
+    const dupes = clauseHeaders.filter((c, i) => clauseHeaders.indexOf(c) !== i);
+    expect(dupes).toEqual([]);
+    const defined = new Set(clauseHeaders);
+    const referenced = new Set([...`${spec.text}\n${behaviour}`.matchAll(/\bBHV-(?:TX|HE|HO|MI|GE|CO|HI)-\d{2}\b/g)].map((m) => m[0]));
+    const rows = new Set(clauseRows);
+    const missing = [...referenced].filter((c) => !defined.has(c) && !rows.has(c)).sort();
+    expect(missing).toEqual([]);
+    // A contract entry may only cite clauses that are in 0.1.0 (headers), not ones listed as out of scope.
+    const cited = new Set(spec.entries.flatMap((e) => listOf(e.fields.get('behaviors'))));
+    expect([...cited].filter((c) => !defined.has(c)).sort()).toEqual([]);
+  });
+
+  it("every JM/EV/TY id a clause refers to is defined in the contract", () => {
+    const defined = new Set(spec.entries.map((e) => e.id));
+    const referenced = new Set([...behaviour.matchAll(/\b(?:JM|EV|TY)-[A-Za-z_]+\b/g)].map((m) => m[0]));
+    expect([...referenced].filter((id) => !defined.has(id)).sort()).toEqual([]);
+  });
+
+  it("accounts for every atak-reactive clause (BHV-HO/MI/GE/CO/HI), exactly once", () => {
+    // Clause counts in atak-reactive's spec at 3fb707b (its README's size table). Tooling (BHV-TO-01..84) is
+    // Phase 4 as a whole (spec/README.md).
+    const atak: Record<string, number> = { HO: 50, MI: 41, GE: 44, CO: 31, HI: 43 };
+    const seen = [...clauseHeaders, ...clauseRows];
+    const problems: string[] = [];
+    for (const [prefix, n] of Object.entries(atak)) {
+      for (let i = 1; i <= n; i++) {
+        const id = `BHV-${prefix}-${String(i).padStart(2, '0')}`;
+        const count = seen.filter((c) => c === id).length;
+        if (count !== 1) problems.push(`${id}: accounted for ${count} times (want 1, as a clause or a "Not in 0.1.0" row)`);
+      }
+      const extra = seen.filter((c) => c.startsWith(`BHV-${prefix}-`) && Number(c.slice(-2)) > n);
+      for (const c of extra) problems.push(`${c}: atak-reactive has no such clause`);
+    }
+    expect(problems).toEqual([]);
+  });
+
+  it('has exactly one golden fixture per method and per event, and every type fixture belongs to a TY entry', () => {
+    expect(listJson('fixtures/methods')).toEqual([...methods.keys()].map((m) => `${m}.json`).sort());
+    expect(listJson('fixtures/events')).toEqual(events.map((e) => `${e}.json`).sort());
+    const tyFixtures = spec.entries.filter((e) => e.id.startsWith('TY-') && e.fields.has('fixture')).map((e) => e.fields.get('fixture'));
+    expect(listJson('fixtures/types').map((f) => `types/${f}`)).toEqual([...new Set(tyFixtures)].sort());
+  });
+
+  it('each fixture names its method or event, and has at least one case decoded through the SDK', () => {
+    const problems: string[] = [];
+    for (const f of methodFixtures()) {
+      if (f.contract !== `JM-${f.method}`) problems.push(`${f.method}.json: contract ${f.contract}`);
+      if (!f.cases.some((c) => c.sdk)) problems.push(`${f.method}.json: no case with an sdk step`);
+      const isVoid = methods.get(f.method)?.signature.endsWith('): void');
+      for (const c of f.cases) {
+        if (isVoid && 'returns' in c) problems.push(`${f.method}.json "${c.name}": a void method has no returns`);
+        if (!isVoid && !('returns' in c)) problems.push(`${f.method}.json "${c.name}": no returns`);
+        for (const w of [...c.args, c.returns]) {
+          if (isJsonWire(w) && !w.schema) problems.push(`${f.method}.json "${c.name}": a json value without a schema`);
+        }
+      }
+    }
+    for (const f of eventFixtures()) {
+      if (f.contract !== `EV-${f.event}`) problems.push(`${f.event}.json: contract ${f.contract}`);
+      if (f.cases.length === 0) problems.push(`${f.event}.json: no cases`);
+    }
+    expect(problems).toEqual([]);
+  });
+
+  it('encoding.json matches the BHV-TX-03 encoder and round-trips', () => {
+    const enc = readJson<{ cases: { name: string; value: string; json: string }[] }>(path.join(specDir, 'fixtures/encoding.json'));
+    expect(enc.cases.length).toBeGreaterThan(5);
+    for (const c of enc.cases) {
+      expect(encodeJson(c.value), c.name).toBe(c.json);
+      expect(JSON.parse(c.json), c.name).toBe(c.value);
+      expect(c.json, c.name).not.toMatch(/[\u2028\u2029<>]/);
+    }
+  });
+});
+
+// ---------- every fixture value against the SDK's TypeScript types ----------
+
+interface Typed {
+  label: string;
+  schema: string;
+  value: unknown;
+}
+
+function typedValues(): Typed[] {
+  const out: Typed[] = [];
+  for (const f of typeFixtures()) for (const c of f.cases) out.push({ label: `types/${f.type}.json "${c.name}"`, schema: f.type, value: c.value });
+  for (const f of methodFixtures()) {
+    for (const c of f.cases) {
+      c.args.forEach((a, i) => {
+        if (isJsonWire(a)) out.push({ label: `methods/${f.method}.json "${c.name}" arg ${i}`, schema: a.schema, value: a.json });
+      });
+      if (isJsonWire(c.returns)) out.push({ label: `methods/${f.method}.json "${c.name}" returns`, schema: c.returns.schema, value: c.returns.json });
+    }
+  }
+  for (const f of eventFixtures()) for (const c of f.cases) out.push({ label: `events/${f.event}.json "${c.name}"`, schema: f.schema, value: c.payload });
+  return out;
+}
+
+/** Type-checks `const v: <schema> = <value>` for every value in one in-memory program; returns errors by label. */
+function typeCheck(values: Typed[]): Map<string, string[]> {
+  const virtual = path.join(sdkDir, 'src', '__spec_fixtures__.ts');
+  const lines = [
+    "import type * as T from './types';",
+    "import type { HostEvent } from './types/hostEvents';",
+    'type AtakEventMap = T.AtakEventMap;',
+    ...[
+      'GeoPoint', 'SelfLocation', 'MarkerOptions', 'MarkerUpdateOptions', 'MarkerIconOptions', 'MapItemData',
+      'MapGroupData', 'MapItemsChangedEvent', 'MapClickEvent', 'ItemSelectedEvent', 'CotEventData', 'ShapeOptions',
+      'CircleOptions', 'EllipseOptions', 'RectangleOptions', 'ShapeUpdateOptions',
+    ].map((t) => `type ${t} = T.${t};`),
+    'export type { HostEvent };',
+  ];
+  const first = lines.length;
+  values.forEach((v, i) => lines.push(`export const v${i}: ${v.schema} = ${JSON.stringify(v.value)};`));
+  const text = lines.join('\n');
+  const options: ts.CompilerOptions = {
+    target: ts.ScriptTarget.ES2020,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    strict: true,
+    noUncheckedIndexedAccess: true,
+    skipLibCheck: true,
+    noEmit: true,
+    lib: ['lib.es2020.d.ts', 'lib.dom.d.ts'],
+    types: [],
+  };
+  const host = ts.createCompilerHost(options);
+  const getSourceFile = host.getSourceFile.bind(host);
+  host.getSourceFile = (name, lang, ...rest) =>
+    path.resolve(name) === virtual ? ts.createSourceFile(name, text, lang, true) : getSourceFile(name, lang, ...rest);
+  const fileExists = host.fileExists.bind(host);
+  host.fileExists = (name) => path.resolve(name) === virtual || fileExists(name);
+  const program = ts.createProgram([virtual], options, host);
+  const sf = program.getSourceFile(virtual)!;
+  const errors = new Map<string, string[]>();
+  for (const d of [...program.getSyntacticDiagnostics(sf), ...program.getSemanticDiagnostics(sf)]) {
+    const line = d.start === undefined ? -1 : sf.getLineAndCharacterOfPosition(d.start).line;
+    const label = line >= first ? values[line - first]!.label : '(preamble)';
+    const msg = ts.flattenDiagnosticMessageText(d.messageText, ' ');
+    errors.set(label, [...(errors.get(label) ?? []), msg]);
+  }
+  return errors;
+}
+
+describe('golden fixtures type-check against the SDK types', () => {
+  it('rejects a value that breaks its type (guards the check itself)', () => {
+    const bad = typeCheck([
+      { label: 'missing title', schema: 'MapItemData', value: { uid: 'x' } },
+      { label: 'null for an optional field', schema: 'SelfLocation', value: { lat: 1, lng: 2, alt: null, bearing: 0, speed: 0 } },
+      { label: 'extra field', schema: 'MapClickEvent', value: { lat: 1, lng: 2, alt: 3 } },
+    ]);
+    expect([...bad.keys()].sort()).toEqual(['extra field', 'missing title', 'null for an optional field']);
+  });
+
+  it('every json value in spec/fixtures matches its declared type', () => {
+    const values = typedValues();
+    expect(values.length).toBeGreaterThan(100);
+    expect(Object.fromEntries(typeCheck(values))).toEqual({});
+  });
+});

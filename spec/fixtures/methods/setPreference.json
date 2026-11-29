@@ -1,0 +1,55 @@
+{
+  "method": "setPreference",
+  "contract": "JM-setPreference",
+  "cases": [
+    {
+      "name": "accepted",
+      "args": [
+        "k",
+        "v"
+      ],
+      "returns": "true",
+      "sdk": {
+        "call": "setPreference",
+        "args": [
+          "k",
+          "v"
+        ],
+        "result": true
+      }
+    },
+    {
+      "name": "hostile key and value",
+      "args": [
+        "a\"b\\c\nd\u2028e\u2029f</script><!--'); alert(1);//",
+        "a\"b\\c\nd\u2028e\u2029f</script><!--'); alert(1);//"
+      ],
+      "returns": "true",
+      "sdk": {
+        "call": "setPreference",
+        "args": [
+          "a\"b\\c\nd\u2028e\u2029f</script><!--'); alert(1);//",
+          "a\"b\\c\nd\u2028e\u2029f</script><!--'); alert(1);//"
+        ],
+        "result": true
+      }
+    },
+    {
+      "name": "store unavailable",
+      "given": "the plugin's preference store can't be reached",
+      "args": [
+        "k",
+        "v"
+      ],
+      "returns": "false",
+      "sdk": {
+        "call": "setPreference",
+        "args": [
+          "k",
+          "v"
+        ],
+        "result": false
+      }
+    }
+  ]
+}

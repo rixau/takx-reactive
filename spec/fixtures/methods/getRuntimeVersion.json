@@ -1,0 +1,19 @@
+{
+  "method": "getRuntimeVersion",
+  "contract": "JM-getRuntimeVersion",
+  "cases": [
+    {
+      "name": "runtime 0.1.0",
+      "args": [],
+      "returns": "0.1.0",
+      "sdk": {
+        "call": "getVersionInfo",
+        "args": [],
+        "result": {
+          "runtime": "0.1.0"
+        },
+        "partial": true
+      }
+    }
+  ]
+}

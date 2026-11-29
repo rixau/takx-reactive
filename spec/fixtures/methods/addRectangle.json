@@ -1,0 +1,71 @@
+{
+  "method": "addRectangle",
+  "contract": "JM-addRectangle",
+  "cases": [
+    {
+      "name": "four corners",
+      "given": "uid generated as shown",
+      "args": [
+        {
+          "json": {
+            "points": [
+              {
+                "lat": 38.89,
+                "lng": -77.04
+              },
+              {
+                "lat": 38.89,
+                "lng": -77.03
+              },
+              {
+                "lat": 38.9,
+                "lng": -77.03
+              },
+              {
+                "lat": 38.9,
+                "lng": -77.04
+              }
+            ],
+            "title": "Box"
+          },
+          "schema": "RectangleOptions"
+        }
+      ],
+      "returns": "rect-1",
+      "sdk": {
+        "call": "addRectangle",
+        "args": [
+          {
+            "points": [
+              {
+                "lat": 38.89,
+                "lng": -77.04
+              },
+              {
+                "lat": 38.89,
+                "lng": -77.03
+              },
+              {
+                "lat": 38.9,
+                "lng": -77.03
+              },
+              {
+                "lat": 38.9,
+                "lng": -77.04
+              }
+            ],
+            "title": "Box"
+          }
+        ],
+        "result": "rect-1"
+      }
+    },
+    {
+      "name": "three corners",
+      "args": [
+        "{\"points\":[{\"lat\":38.89,\"lng\":-77.04},{\"lat\":38.89,\"lng\":-77.03},{\"lat\":38.9,\"lng\":-77.03}]}"
+      ],
+      "returns": "null"
+    }
+  ]
+}

@@ -1,0 +1,73 @@
+{
+  "method": "getItemMeta",
+  "contract": "JM-getItemMeta",
+  "cases": [
+    {
+      "name": "string value",
+      "given": "setItemMeta(uid,\"remarks\",\"on station\") applied",
+      "args": [
+        "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+        "remarks"
+      ],
+      "returns": "on station",
+      "sdk": {
+        "call": "getItemMeta",
+        "args": [
+          "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+          "remarks"
+        ],
+        "result": "on station"
+      }
+    },
+    {
+      "name": "double value",
+      "given": "setItemMetaDouble(uid,\"range\",1234.5) applied",
+      "args": [
+        "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+        "range"
+      ],
+      "returns": "1234.5",
+      "sdk": {
+        "call": "getItemMeta",
+        "args": [
+          "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+          "range"
+        ],
+        "result": "1234.5"
+      }
+    },
+    {
+      "name": "boolean value",
+      "given": "setItemMetaBool(uid,\"flag\",true) applied",
+      "args": [
+        "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+        "flag"
+      ],
+      "returns": "true",
+      "sdk": {
+        "call": "getItemMeta",
+        "args": [
+          "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+          "flag"
+        ],
+        "result": "true"
+      }
+    },
+    {
+      "name": "absent key",
+      "args": [
+        "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+        "missing"
+      ],
+      "returns": "null",
+      "sdk": {
+        "call": "getItemMeta",
+        "args": [
+          "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+          "missing"
+        ],
+        "result": null
+      }
+    }
+  ]
+}

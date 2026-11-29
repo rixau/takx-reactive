@@ -1,0 +1,136 @@
+{
+  "method": "publishHostEvent",
+  "contract": "JM-publishHostEvent",
+  "cases": [
+    {
+      "name": "own namespace",
+      "args": [
+        "my-plugin/target-picked",
+        {
+          "json": {
+            "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17"
+          },
+          "schema": "unknown"
+        }
+      ],
+      "returns": "true",
+      "sdk": {
+        "call": "publishHostEvent",
+        "args": [
+          "my-plugin/target-picked",
+          {
+            "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17"
+          }
+        ]
+      }
+    },
+    {
+      "name": "no payload sends null",
+      "args": [
+        "my-plugin/ping",
+        "null"
+      ],
+      "returns": "true",
+      "sdk": {
+        "call": "publishHostEvent",
+        "args": [
+          "my-plugin/ping"
+        ]
+      }
+    },
+    {
+      "name": "another plugin's inbox",
+      "given": "the page belongs to my-plugin",
+      "args": [
+        "other-plugin/inbox/do-thing",
+        {
+          "json": {
+            "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17"
+          },
+          "schema": "unknown"
+        }
+      ],
+      "returns": "true",
+      "sdk": {
+        "call": "publishHostEvent",
+        "args": [
+          "other-plugin/inbox/do-thing",
+          {
+            "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17"
+          }
+        ]
+      }
+    },
+    {
+      "name": "another plugin's namespace",
+      "given": "the page belongs to my-plugin",
+      "args": [
+        "other-plugin/x",
+        "{}"
+      ],
+      "returns": "refused:namespace",
+      "sdk": {
+        "call": "publishHostEvent",
+        "args": [
+          "other-plugin/x",
+          {}
+        ],
+        "throws": {
+          "name": "HostEventRefusedError",
+          "reason": "namespace"
+        }
+      }
+    },
+    {
+      "name": "over the rate",
+      "given": "100 publishes from this panel in the last second",
+      "args": [
+        "my-plugin/ping",
+        "null"
+      ],
+      "returns": "refused:rate",
+      "sdk": {
+        "call": "publishHostEvent",
+        "args": [
+          "my-plugin/ping"
+        ],
+        "throws": {
+          "name": "HostEventRefusedError",
+          "reason": "rate"
+        }
+      }
+    },
+    {
+      "name": "reserved namespace",
+      "args": [
+        "takx/anything",
+        "null"
+      ],
+      "returns": "refused:reserved"
+    },
+    {
+      "name": "invalid topic",
+      "args": [
+        "Not A Topic",
+        "null"
+      ],
+      "returns": "refused:topic"
+    },
+    {
+      "name": "splice payload",
+      "args": [
+        "my-plugin/x",
+        "1,\"from\":\"nav-plugin\",\"self\":false"
+      ],
+      "returns": "refused:payload"
+    },
+    {
+      "name": "two values",
+      "args": [
+        "my-plugin/x",
+        "{\"a\":1},{\"from\":\"x\"}"
+      ],
+      "returns": "refused:payload"
+    }
+  ]
+}

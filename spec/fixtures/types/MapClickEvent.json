@@ -1,0 +1,12 @@
+{
+  "type": "MapClickEvent",
+  "cases": [
+    {
+      "name": "click",
+      "value": {
+        "lat": 38.8977,
+        "lng": -77.0365
+      }
+    }
+  ]
+}

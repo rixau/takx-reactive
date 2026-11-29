@@ -1,0 +1,69 @@
+{
+  "method": "createMapGroup",
+  "contract": "JM-createMapGroup",
+  "cases": [
+    {
+      "name": "at the root",
+      "args": [
+        "Ops",
+        ""
+      ],
+      "returns": "true",
+      "sdk": {
+        "call": "createMapGroup",
+        "args": [
+          "Ops"
+        ],
+        "result": true
+      }
+    },
+    {
+      "name": "under a parent",
+      "args": [
+        "Team A",
+        "Ops"
+      ],
+      "returns": "true",
+      "sdk": {
+        "call": "createMapGroup",
+        "args": [
+          "Team A",
+          "Ops"
+        ],
+        "result": true
+      }
+    },
+    {
+      "name": "already created by this bridge",
+      "given": "Ops was created by this bridge",
+      "args": [
+        "Ops",
+        ""
+      ],
+      "returns": "false",
+      "sdk": {
+        "call": "createMapGroup",
+        "args": [
+          "Ops"
+        ],
+        "result": false
+      }
+    },
+    {
+      "name": "unknown parent",
+      "args": [
+        "X",
+        "NoSuchGroup"
+      ],
+      "returns": "false"
+    },
+    {
+      "name": "empty name",
+      "args": [
+        "",
+        ""
+      ],
+      "returns": "false"
+    }
+  ]
+}

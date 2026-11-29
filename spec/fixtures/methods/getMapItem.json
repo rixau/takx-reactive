@@ -1,0 +1,73 @@
+{
+  "method": "getMapItem",
+  "contract": "JM-getMapItem",
+  "cases": [
+    {
+      "name": "found",
+      "args": [
+        "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17"
+      ],
+      "returns": {
+        "json": {
+          "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+          "type": "a-u-G",
+          "title": "Rally point",
+          "lat": 38.8977,
+          "lng": -77.0365,
+          "alt": null,
+          "visible": true,
+          "group": "Markers",
+          "callsign": "",
+          "team": "",
+          "speed": 0,
+          "bearing": 0,
+          "remarks": "",
+          "how": "h-g-i-g-o",
+          "editable": true,
+          "movable": true,
+          "iconUri": null
+        },
+        "schema": "MapItemData"
+      },
+      "sdk": {
+        "call": "getMapItem",
+        "args": [
+          "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17"
+        ],
+        "result": {
+          "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
+          "type": "a-u-G",
+          "title": "Rally point",
+          "lat": 38.8977,
+          "lng": -77.0365,
+          "alt": null,
+          "visible": true,
+          "group": "Markers",
+          "callsign": "",
+          "team": "",
+          "speed": 0,
+          "bearing": 0,
+          "remarks": "",
+          "how": "h-g-i-g-o",
+          "editable": true,
+          "movable": true,
+          "iconUri": null
+        }
+      }
+    },
+    {
+      "name": "not found",
+      "args": [
+        "nope"
+      ],
+      "returns": "null",
+      "sdk": {
+        "call": "getMapItem",
+        "args": [
+          "nope"
+        ],
+        "result": null
+      }
+    }
+  ]
+}

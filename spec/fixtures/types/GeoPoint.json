@@ -1,0 +1,22 @@
+{
+  "type": "GeoPoint",
+  "cases": [
+    {
+      "name": "map centre (no alt)",
+      "given": "getMapCenter: the globe centre",
+      "value": {
+        "lat": 38.8977,
+        "lng": -77.0365
+      }
+    },
+    {
+      "name": "point with altitude",
+      "given": "a polygon vertex with a known HAE",
+      "value": {
+        "lat": 38.897,
+        "lng": -77.036,
+        "alt": 15
+      }
+    }
+  ]
+}

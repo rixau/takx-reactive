@@ -1,0 +1,21 @@
+{
+  "event": "dropDownVisible",
+  "contract": "EV-dropDownVisible",
+  "schema": "boolean",
+  "cases": [
+    {
+      "name": "off screen",
+      "payload": false,
+      "sdk": {
+        "listen": "on"
+      }
+    },
+    {
+      "name": "on screen",
+      "payload": true,
+      "sdk": {
+        "listen": "on"
+      }
+    }
+  ]
+}

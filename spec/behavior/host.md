@@ -1,0 +1,284 @@
+# Host behaviour (BHV-HO)
+
+Clause ids and titles are atak-reactive's (`behavior/host.md` at 3fb707b). Each **Rule** is the TAKX rule. **TAKX**
+says how it differs from atak-reactive and why (a decision file, or "as atak-reactive"). Clauses that don't apply to
+0.1.0 are listed at the end with the reason, not copied.
+
+## Transport
+
+### BHV-HO-01 — One bridge object, injected after load
+- **Rule:** The runtime exposes one bridge object per panel as `window._takx`, injected after the page's load event,
+  followed by a `takxready` event (and again after every page load). The object stays the same for the panel's life,
+  including across page loads. Every call is synchronous; arguments and results are strings, numbers and booleans,
+  structure is JSON text.
+- **TAKX:** atak-reactive injected `_atak` before any page script. In TAKX the page can run first, so SDK calls
+  before `takxready` throw `BridgeNotReadyError` and hooks re-read on `takxready` (`25-missing-bridge-methods.md`).
+- **Verify:** `typeof window._takx` is `object` after `takxready`; the same object after a reload.
+- **Refs:** JM-getBridgeVersion
+
+### BHV-HO-02 — Absent and boolean results are string literals
+- **Rule:** See BHV-TX-01: `'null'` for no value, `'true'`/`'false'` for booleans, never a Java null.
+- **TAKX:** as atak-reactive; generalised in BHV-TX-01.
+- **Verify:** `getPreference('unset')` is exactly `'null'`.
+- **Refs:** JM-getPreference, JM-getSelfLocation, JM-getMapCenter, JM-setPreference, JM-removePreference
+
+### BHV-HO-03 — Threading: reads hop to the EDT, writes are queued
+- **Rule:** See BHV-TX-04. Calls arrive on the JavaFX thread. Reads wait for the EDT with a timeout; writes return
+  at once and apply later on the EDT. The EDT never waits on the JavaFX thread.
+- **TAKX:** atak-reactive read on the binder thread without marshalling; TAKX's object model is read on the EDT
+  (`0000-write-contract-sync.md`).
+- **Verify:** `panTo` then `getMapCenter` in one task: no block, either centre is conformant.
+- **Refs:** JM-panTo, JM-closeDropdown
+
+### BHV-HO-04 — Event delivery through `window.__atakBridge.emit`
+- **Rule:** Java delivers an event by running `window.__atakBridge.emit("<name>", JSON.parse("<json>"))` on the
+  JavaFX thread, the name and the JSON passed as JS string literals. If the SDK hasn't installed `__atakBridge` yet,
+  the event is dropped. Events emitted from one thread reach the page in order. Delivery is fire-and-forget. While the
+  panel is paused, events are dropped (BHV-TX-07).
+- **TAKX:** atak-reactive spliced raw JSON into the script; TAKX parses (`9-event-global-name.md`).
+- **Verify:** Emit `a` then `b` from one thread: the listener sees `a` then `b`. Invalid JSON is logged and dropped.
+- **Refs:** EV-dropDownVisible
+
+### BHV-HO-05 — Payloads are encoder-built and JS-safe
+- **Rule:** See BHV-TX-03 for every event, not only `preferenceChanged`.
+- **TAKX:** atak-reactive defect BHV-HI-14/BHV-HO-05 (only `preferenceChanged` escaped). Fixed in the transport by
+  `9-event-global-name.md`; the encoder rule (BHV-TX-03) is #44's.
+- **Verify:** `spec/fixtures/encoding.json`; `preferenceChanged` with a hostile value arrives byte for byte.
+- **Refs:** EV-preferenceChanged
+
+### BHV-HO-06 — The subscription set gates the map input events
+- **Rule:** `subscribe(name)`/`unsubscribe(name)` add and remove names in a per-page set (idempotent, not counted).
+  Java produces `mapClick`, `mapLongPress`, `itemSelected` and `selfLocationChanged` only while their name is in the
+  set, and attaches the TAKX listener for one only while it is. Everything else is delivered whatever the set holds:
+  `dropDownVisible`, `preferenceChanged`, `mapItemsChanged` (gated by its stream count), `cotReceived` (gated by its
+  stream count), `__takxHostEvent` (gated by host event topics) and a plugin's own events. Unknown names are stored.
+  `pageLoading` clears the set (BHV-TX-06).
+- **TAKX:** atak-reactive never cleared the set (its open question). `navVisible`, `radialMenuChanged` aren't in 0.1.0.
+- **Verify:** With nothing subscribed, click the map: no `mapClick`. Subscribe and click: one event.
+- **Refs:** JM-subscribe, JM-unsubscribe, EV-mapClick, EV-mapLongPress, EV-itemSelected, EV-selfLocationChanged
+
+### BHV-HO-07 — SDK listener registry: subscribe on first, unsubscribe on last
+- **Rule:** `on(event, fn)` calls `subscribe(event)` when the first listener for that event is added; `off` calls
+  `unsubscribe` when the last one goes. Duplicates collapse. A throwing listener is logged and the others still run.
+  Subscriptions made before `window._takx` exists are sent on `takxready`, and every `takxready` re-sends the set.
+- **TAKX:** the `takxready` replay answers atak-reactive's open question (a first `on()` before injection was lost).
+- **Verify:** Two listeners → one subscribe; remove both → one unsubscribe. `on()` before injection → subscribe on `takxready`.
+- **Refs:** JM-subscribe, JM-unsubscribe
+
+### BHV-HO-08 — `window.__atakBridge` is created once per page
+- **Rule:** The SDK installs `window.__atakBridge = { emit }` when its events module loads, and keeps an existing one.
+- **TAKX:** as atak-reactive (same global, `9-event-global-name.md`).
+- **Verify:** `typeof window.__atakBridge.emit === 'function'` after the SDK loads.
+- **Refs:** EV-dropDownVisible
+
+### BHV-HO-09 — Events while the panel is off screen
+- **Rule:** See BHV-TX-07: dropped, never queued, never replayed into a new page.
+- **TAKX:** atak-reactive held them in the view's queue and replayed them (BHV-HI-31). TAKX picks drop and re-sync
+  (`8-panel-lifecycle.md`).
+- **Verify:** Pause the panel, emit from Java, resume: the page doesn't get the event.
+- **Refs:** EV-dropDownVisible
+
+### BHV-HO-10 — TAKX listeners exist only while something needs them
+- **Rule:** A TAKX listener for a gated event is attached when its name enters the subscription set and removed when
+  it leaves (or on `pageLoading`/`destroy()`); stream listeners follow their stream counts. Attaching is idempotent,
+  and each listener is removed from the exact object it was registered on. A service that isn't available yet is
+  looked up again on the next attach, never latched as missing.
+- **TAKX:** atak-reactive tied listeners to panel open/close; a TAKX panel isn't reloaded on show, so listeners
+  follow subscriptions instead (pausing only stops delivery).
+- **Verify:** Subscribe twice, unsubscribe once: no TAKX listener left. #44's JUnit with fakes.
+- **Refs:** JM-subscribe, JM-startMapItemStream, JM-startCotStream
+
+### BHV-HO-11 — Self location reaches a page that subscribed before the first fix
+- **Rule:** While `selfLocationChanged` is subscribed, a self position that becomes available later (first fix, or
+  a fixed location set after start) is delivered.
+- **TAKX:** atak-reactive's SHOULD is a MUST: listen to TAKX's location changes, not to the self marker that existed
+  at start.
+- **Verify:** Subscribe with no fix, then set a fixed location: the event arrives.
+- **Refs:** EV-selfLocationChanged
+
+## Version handshake and mock
+
+### BHV-HO-12 — Version methods report real build versions
+- **Rule:** `getBridgeVersion()` returns the bridge jar's version from `version.txt`, `'unknown'` in a build from
+  source. `getRuntimeVersion()` and `getTakxVersion()` return the runtime's and TAKX's versions or `'unknown'`.
+- **TAKX:** done in #9 (`9-bridge-host-versions.md`); CI checks the stamps.
+- **Verify:** On a release build, equals `version.txt`.
+- **Refs:** JM-getBridgeVersion, JM-getRuntimeVersion, JM-getTakxVersion
+
+### BHV-HO-13 — getBridgeTakxVersion reports the TAKX the bridge was built against
+- **Rule:** `getBridgeTakxVersion()` returns the TAKX version the bridge was compiled against, or `'unknown'`. The
+  SDK tolerates its absence.
+- **TAKX:** replaces `getBridgeAtakVersion` (`9-bridge-host-versions.md`).
+- **Verify:** Returns `5.8.0` for a 5.8 build.
+- **Refs:** JM-getBridgeTakxVersion
+
+### BHV-HO-14 — SDK version check: once, skipping mock and unknown
+- **Rule:** The SDK reads `getBridgeVersion()` until it latches on the first answer that isn't `'mock'`, and warns
+  once when it differs from `SDK_VERSION` (neither being `'unknown'`), naming the TAKX build when known and telling
+  the user to run `npx @takx-reactive/cli init`. Every bridge call path triggers the check, not only `core.ts`'s.
+- **TAKX:** atak-reactive checked only from `bridge/core.ts` (its note); takx-reactive checks in `callBridge`.
+- **Verify:** Bridge version `9.9.9`: exactly one warning naming `9.9.9` and the SDK version.
+- **Refs:** JM-getBridgeVersion, JM-getBridgeTakxVersion
+
+### BHV-HO-15 — The mock is used only outside any host
+- **Rule:** Outside TAKX (no `TakxReactive/` or `JavaFX/` token in the user agent) the SDK answers from its mock.
+  Inside TAKX it never does: before injection feature calls throw `BridgeNotReadyError`, hooks return their empty
+  value. `isNative()` is `typeof window._takx !== 'undefined'`, never cached.
+- **TAKX:** atak-reactive fell back to the mock whenever `_atak` was missing (`25-missing-bridge-methods.md`).
+- **Verify:** `__tests__/bridgeCall.test.ts`.
+- **Refs:** JM-getBridgeVersion
+
+## Panel
+
+### BHV-HO-19 — Visibility: `dropDownVisible`
+- **Rule:** The runtime sends `dropDownVisible` (bare boolean) on every change of "running and on screen": `false`
+  when the panel leaves the screen or the host pauses it, `true` when it comes back. Not subscription-gated. The
+  current value is `window._takxPanel.isVisible()`, recorded in the same JavaFX task that delivers each event.
+  `useDropdownVisible()` seeds from it, re-reads after subscribing and on `takxready`, and is `true` without it.
+- **TAKX:** done in #8/#29 (`8-panel-lifecycle.md`, `29-panel-hooks.md`); atak-reactive's hook started at `true`.
+- **Verify:** Collapse the flap: `false`; show it: `true`; `isVisible()` agrees after each.
+- **Refs:** EV-dropDownVisible
+
+### BHV-HO-21 — closeDropdown: asynchronous, safe to repeat
+- **Rule:** `closeDropdown()` posts one task to the EDT and returns. The task does nothing unless the bridge is bound
+  to a panel that is `!isDestroyed() && isShowing()` when it runs; then it calls `IUISpaceManager.hideComponent(panel)`
+  and the panel sends `dropDownVisible false`. Twice in a row hides once; it never calls `hideComponent` on a hidden or
+  collapsed panel. Popped out, it hides the externalized window (#52 verifies; if TAKX re-docks instead, #52 records
+  it). Nothing is thrown into the page. The SDK's `closeDropdown()` is a warn-once no-op when the bridge lacks it.
+- **TAKX:** `29-panel-hooks.md` item 2; there is no `dropDownClose` event (only the host destroys a panel).
+- **Verify:** #52's lifecycle checks: twice → one pause; while collapsed → no churn; after `destroy()` → nothing.
+- **Refs:** JM-closeDropdown
+
+### BHV-HO-23 — Destroying the bridge removes what the page created
+- **Rule:** See BHV-TX-10.
+- **TAKX:** only `ReactivePanel.destroy()` disposes the bridge; there is no renderer death in JavaFX (defect BHV-HI-10
+  doesn't apply). Archived shapes stay.
+- **Verify:** As BHV-TX-10.
+- **Refs:** JM-addMarker, JM-addShape, JM-createMapGroup
+
+### BHV-HO-50 — Custom events from the host
+- **Rule:** A plugin's Java code sends its own events with `ReactivePanel.emit(name, json)` (or `TakxBridge.emit`).
+  The name must be non-empty and must not start with `__takx`; `json` must be valid JSON text. They are delivered
+  ungated, through BHV-HO-04, and pages receive them with `on(name, fn)`. The handle is stable for the panel's life.
+- **TAKX:** `9-event-global-name.md` (JSON validated, name as a literal), `30-host-event-bus.md` (`__takx` reserved);
+  atak-reactive's emitter was replaced on renderer death (its open question).
+- **Verify:** `emit("custom", "{\"a\":1}")` reaches `on('custom')`; `emit("__takxHostEvent", …)` throws.
+- **Refs:** EV-__takxHostEvent
+
+## Preferences
+
+### BHV-HO-37 — Preference value encoding
+- **Rule:** A preference crosses as a string whatever TAKX stored: string as is; boolean `'true'`/`'false'`; integer
+  and long in decimal; float and double as Java's `Float.toString`/`Double.toString` (`1.5`, `1.0`, `1.0E10`);
+  a string set as a JSON array string (encoder-built); absent → `null`. Reads use the stored type, never a String
+  getter on a non-string value.
+- **TAKX:** as atak-reactive; TAKX's `IPreferenceManager` typed getters (#50). The test page's typed checks write
+  `test.reactive.typed.{bool,int,long,float,set}` through TAKX's API (`32-test-page-port.md` item 5).
+- **Verify:** `spec/fixtures/methods/getPreference.json` typed cases.
+- **Refs:** JM-getPreference, EV-preferenceChanged
+
+### BHV-HO-38 — get/set/remove
+- **Rule:** `getPreference(key)` returns the encoded value or `'null'` (absent, error, timeout). `setPreference(key,
+  value)` stores `value` as a string and returns `'true'` when accepted (queued). `removePreference(key)` returns
+  `'true'`, also for a missing key. `'false'` only when the store is unavailable. A read after a write sees it
+  (BHV-TX-04).
+- **TAKX:** writes are queued (`'true'` = accepted). Same drift as atak-reactive: a stored string `"null"` reads as
+  `null` through `getPreference` but arrives as `"null"` in `preferenceChanged`.
+- **Verify:** `setPreference('k','v')` then `getPreference('k')` in one task returns `'v'`.
+- **Refs:** JM-getPreference, JM-setPreference, JM-removePreference
+
+### BHV-HO-39 — preferenceChanged
+- **Rule:** For every change to a key in the plugin's preference store, by anyone, Java emits `preferenceChanged`
+  `{key, value}` with `value` encoded per BHV-HO-37, `null` on removal. A change notification without a key is
+  ignored. One listener per bridge, removed on `destroy()`. Not subscription-gated; dropped while paused. Writing the
+  same value again need not produce an event, and pages must not rely on either.
+- **TAKX:** atak-reactive reported every key of ATAK's shared store; TAKX reports the plugin's own store (#50).
+- **Verify:** Change the plugin's key from Java: the page gets the key and value.
+- **Refs:** EV-preferenceChanged
+
+### BHV-HO-40 — usePreference
+- **Rule:** `usePreference(key)` returns `[value, set]`, seeded from `getPreference`, re-read when `key` changes, on
+  `takxready` and on `dropDownVisible true`, and updated by `preferenceChanged` for the same key. `set(v)` is
+  optimistic only when `isSupported('setPreference')`; it never throws.
+- **TAKX:** `26-core-mapitems-port.md` items 2 and 4.
+- **Verify:** `__tests__/preferences.test.ts`.
+- **Refs:** JM-getPreference, JM-setPreference, EV-preferenceChanged
+
+## Map input, self location, centre, panTo
+
+### BHV-HO-42 — mapClick / mapLongPress
+- **Rule:** While subscribed, a click on the globe surface (not on an item) is converted to WGS84 and sent as
+  `mapClick` `{lat, lng}`; the desktop counterpart of a long press is sent as `mapLongPress`. A click with no
+  geographic point is dropped. A click on an item is `itemSelected`.
+- **TAKX:** OPEN: TAKX 5.8 has no known passive globe-click listener (`IGlobeClickService.activate` is a pick mode with
+  a banner). #46 finds the source or records a mapping, and which gesture is a long press, in a decision file.
+- **Verify:** Click empty globe with a subscriber: `lat`/`lng` near the click.
+- **Refs:** EV-mapClick, EV-mapLongPress
+
+### BHV-HO-43 — Self location payload
+- **Rule:** `getSelfLocation()` and `selfLocationChanged` share one payload `{lat, lng, alt?, bearing, speed}`:
+  `alt` metres HAE, **omitted when unknown**; `bearing` degrees true (0 when unknown); `speed` m/s (0 when unknown).
+  `'null'` when TAKX has no self position. `useSelfLocation()` starts `null`, reads on mount, on `takxready` and on
+  `dropDownVisible true`, then follows events.
+- **TAKX:** atak-reactive returned `'null'` for the whole fix when the altitude was NaN (its open question).
+- **Verify:** `spec/fixtures/methods/getSelfLocation.json`.
+- **Refs:** JM-getSelfLocation, EV-selfLocationChanged
+
+### BHV-HO-44 — getMapCenter
+- **Rule:** `getMapCenter()` returns `{lat, lng}` of the globe's centre, `'null'` on any error or timeout.
+- **TAKX:** as atak-reactive.
+- **Verify:** After `panTo(a,b)` has applied, the centre is about (a,b).
+- **Refs:** JM-getMapCenter
+
+### BHV-HO-45 — panTo
+- **Rule:** `panTo(lat, lng, zoom)` moves the camera to (lat, lng) on the EDT; `zoom > 0` also sets the zoom,
+  `zoom <= 0` keeps it. Non-finite or out-of-range coordinates are refused and logged.
+- **TAKX:** the unit of `zoom` is #45's decision (atak-reactive's open question).
+- **Verify:** `panTo(10,20)` keeps the zoom; `panTo(10,20,z)` changes it.
+- **Refs:** JM-panTo
+
+## Hooks and SDK caching
+
+### BHV-HO-46 — Generic event hooks
+- **Rule:** `useMapEvent(event)` returns the last payload since mount, or `null`. `useAtakEvent(event, cb)` registers
+  a listener for its whole life and **calls the latest render's `cb`** (through a ref); it re-registers only when
+  `event` changes. Both go through `on`/`off`.
+- **TAKX:** atak-reactive defect BHV-HO-46: `useCallback(callback, [])` kept the first render's callback. The ported
+  SDK still does (`sdk/src/hooks/useEvents.ts`); **#46 must fix it** (with a parity-allowlist `behaviour` entry), as
+  #27 did for `useCotEvent`.
+- **Verify:** Render with callback A, re-render with B, emit: B is called.
+- **Refs:** EV-mapClick, EV-itemSelected
+
+### BHV-HO-47 — managedUids is a page-local cache
+- **Rule:** The SDK keeps the uids `addMarker` returned on this page. `removeMarker` calls the bridge first and
+  forgets the uid once the bridge answered (`'true'` or `'false'`); if the call throws, the uid stays. A reload
+  empties the set; the host's set (`getPluginMarkers`) survives.
+- **TAKX:** `26-core-mapitems-port.md` item 3 (atak-reactive forgot the uid before calling).
+- **Verify:** `__tests__/core.test.ts`.
+- **Refs:** JM-addMarker, JM-removeMarker
+
+## Not in 0.1.0
+
+| Clause | Title | Status |
+|---|---|---|
+| BHV-HO-16 | Construction: build the web view later | Replaced by the runtime's `ReactivePanel` (`6-runtime-library-plugin.md`, `8-panel-lifecycle.md`) |
+| BHV-HO-17 | Every open reloads the app | Replaced: a TAKX page loads once and survives hide/show (`8-panel-lifecycle.md`) |
+| BHV-HO-18 | Close: emit dropDownClose first | Android-only: `dropDownClose` is dropped (`25-sdk-port-scope.md`) |
+| BHV-HO-20 | Panel size | Deferred: drop-down sizing (`25-sdk-port-scope.md`) |
+| BHV-HO-22 | Dispose: final teardown | Replaced by `ReactivePanel.destroy()` (`8-panel-lifecycle.md`); bridge part in BHV-TX-10 |
+| BHV-HO-24 | App served offline from the plugin package | Replaced by the loopback asset server (`6-asset-server-per-plugin.md`, `7-session-token-and-port.md`) |
+| BHV-HO-25 | History is cleared when the app URL commits | Android-only (WebView history for the back button) |
+| BHV-HO-26 | Web view settings | Replaced by runtime hardening (`7-navigation-lock.md`, `7-csp.md`) |
+| BHV-HO-27 | Dev mode | Phase 4 (CLI `dev`) |
+| BHV-HO-28 | Renderer death | Not applicable: JavaFX WebKit runs in-process |
+| BHV-HO-29 | Page console forwarded to the host log | Replaced by the runtime's console routing (`10-custom-bridge-names.md`) |
+| BHV-HO-30 | Extra bridges: naming and timing | Replaced by explicit bridge names (`10-custom-bridge-names.md`) |
+| BHV-HO-31 | Embedded container lifecycle | Replaced: one `ReactivePanel` lifecycle (`8-panel-lifecycle.md`) |
+| BHV-HO-32 | The embedded container emits no panel events | Not applicable (no separate embedded container) |
+| BHV-HO-33 | Back press decision order | Android-only (no back button) |
+| BHV-HO-34 | Back-handler flag | Android-only |
+| BHV-HO-35 | useBackHandler | Android-only |
+| BHV-HO-36 | Nav button visibility | Android-only |
+| BHV-HO-41 | radialMenuChanged | Deferred: radial menu (`25-sdk-port-scope.md`) |
+| BHV-HO-48 | What a plugin author must do: full panel | Replaced by `ReactivePanel.builder` (README) |
+| BHV-HO-49 | What a plugin author must do: embedded view | Not applicable (no separate embedded container) |
