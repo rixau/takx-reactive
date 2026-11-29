@@ -78,12 +78,15 @@ bus (`behavior/hostevents.md`).
   `'both'` (external, then internal). The result is exactly `'true'`, or an error string and nothing dispatched:
   `'invalid CoT event: <reason>'`, `'invalid stale: <value>'`, `'invalid dispatch target: <value>'`,
   `'uid not owned: <uid>'` (`internal`/`both` with the uid of an existing item that lacks this plugin's owner tag,
-  BHV-TX-11), `'CoT sending not available'`, checked in that order. An internal track the plugin sent is its own
-  only if #49's initializer stamping path works (BHV-TX-11); if it doesn't, the item stays untagged and the
-  plugin's next `internal`/`both` send for that uid is refused, so each internal track can be sent once (no moves,
-  no short-stale expiry), a difference #49 records.
+  BHV-TX-11), `'CoT sending not available'`, checked in that order. `internal`/`both` take atom types only
+  (`a-…`); others are `'invalid CoT event: …'`. An internal track the plugin sends for a new uid is its own: the
+  bridge creates and stamps it, a re-send moves it in place, and the bridge applies both itself, at once, never
+  through TAKX's later import (BHV-TX-11, #49). The plugin's own internal sends never appear in `cotReceived` (#49).
 - **TAKX:** error strings reworded for TAKX; atak-reactive's open question on a null dispatch is answered by
-  BHV-TX-05 (invalid input, an error string).
+  BHV-TX-05 (invalid input, an error string). atak-reactive dispatched any type internally; TAKX takes atoms only
+  (#49). Two more `'invalid CoT event: …'` cases come from TAKX: an event its
+  parser refuses, and, for `internal`/`both`, a uid with characters TAKX's CoT receiver strips (`/ \ : * ? " < > |`,
+  `..`), which would otherwise be applied to another uid.
 - **Verify:** `sendCot(valid,'bogus')` → `'invalid dispatch target: bogus'`.
 - **Refs:** JM-sendCot, TY-CotDispatchTarget
 

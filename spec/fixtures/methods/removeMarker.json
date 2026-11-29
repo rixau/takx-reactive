@@ -19,7 +19,7 @@
     },
     {
       "name": "CoT this plugin sent internally",
-      "given": "this plugin sent sendCot({uid:\"takx-test-1\",…},\"internal\") for a new uid, and #49's local path (getOrCreateMapObject with a stamping initializer) created and stamped the item. If #49 records that path as unworkable, this case changes to 'false' with its decision file",
+      "given": "this plugin sent sendCot({uid:\"takx-test-1\",type:\"a-f-G\",…},\"internal\") for a new uid: the bridge created the track with getOrCreateMapObject keyed by the uid and stamped it in the initializer (#49)",
       "args": [
         "takx-test-1"
       ],

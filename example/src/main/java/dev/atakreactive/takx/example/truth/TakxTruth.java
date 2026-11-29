@@ -4,6 +4,8 @@ import gov.tak.api.engine.map.IMapRendererEnums;
 import gov.tak.api.engine.map.MapRenderer;
 import gov.tak.api.engine.map.MapSceneModel;
 import gov.tak.api.location.ILocationProviderManager;
+import gov.tak.api.cot.event.CotEvent;
+import gov.tak.api.maps.MapItem;
 import gov.tak.api.maps.PointMapItem;
 import gov.tak.api.maps.coords.GeoPoint;
 import gov.tak.api.maps.coords.GeoPointMetaData;
@@ -121,6 +123,56 @@ public final class TakxTruth
                 : renderer.getMapSceneModel(false, IMapRendererEnums.DisplayOrigin.UpperLeft);
         return scene == null ? Double.NaN : scene.gsd;
     }
+
+    /** The owner tag the bridge stamps (BHV-TX-11); read here as TAKX stores it, not through the bridge. */
+    static final String OWNER_KEY = "takx-reactive.owner";
+
+    /**
+     * What TAKX's map holds under {@code uid} now (#49): {@code {"count":n,"lat":..,"lng":..,"latestTime":..,
+     * "latestStale":..,"latestLat":..,"owner":"..","team":".."}} for the last such object TAKX lists: its position
+     * (point items only), its latest CoT event's time, stale (epoch ms) and latitude (what TAKX's "Last Report" shows),
+     * and its owner tag and team ({@code ""} for none). {@code count} 0 is {@code {"count":0}}. EDT.
+     */
+    public String cotTrack(String uid)
+    {
+        if (mapObjects == null || uid == null) return "null";
+        int count = 0;
+        MapItem last = null;
+        for (MapItem i : mapObjects.getMapObjects())
+        {
+            if (!uid.equals(i.getUid())) continue;
+            count++;
+            last = i;
+        }
+        if (last == null) return "{\"count\":0}";
+        final StringBuilder b = new StringBuilder("{\"count\":").append(count);
+        if (last instanceof PointMapItem p && p.getPoint() != null && p.getPoint().isValid())
+        {
+            b.append(",\"lat\":").append(p.getPoint().getLatitude()).append(",\"lng\":").append(p.getPoint().getLongitude());
+        }
+        final CotEvent latest = last.getLatestCotEvent();
+        if (latest != null && latest.getTime() != null && latest.getStale() != null)
+        {
+            b.append(",\"latestTime\":").append(latest.getTime().getMilliseconds())
+                    .append(",\"latestStale\":").append(latest.getStale().getMilliseconds());
+            if (latest.getPoint() != null) b.append(",\"latestLat\":").append(latest.getPoint().getLatitude());
+        }
+        return b.append(",\"owner\":").append(json(meta(last, OWNER_KEY))).append(",\"team\":")
+                .append(json(meta(last, "team"))).append('}').toString();
+    }
+
+    /** String meta, "" when absent, "<malformed>" when it isn't a string. */
+    private static String meta(MapItem i, String key)
+    {
+        try
+        {
+            return i.getMetaString(key, "");
+        } catch (RuntimeException e)
+        {
+            return "<malformed>";
+        }
+    }
+
 
     /** The values the page compares against, as {@code run-checks}' {@code expect} entries. EDT. */
     public Map<String, String> read()

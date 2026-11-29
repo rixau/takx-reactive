@@ -217,6 +217,101 @@ public final class ExampleChecksBridge
         }
     }
 
+    /** TAKX's map under a uid (TakxTruth.cotTrack, run on the EDT), set like {@link #selfMover} (#49). */
+    volatile java.util.function.UnaryOperator<String> cotReader;
+    /** TAKX's commo receive entry ({@link CotInjection}), set like {@link #selfMover} (#49). */
+    volatile CotInjection cotInjector;
+
+    /**
+     * The Test page's {@code cot-resend-moves} check (#49): what TAKX's own map holds under {@code uid}
+     * ({@code TakxTruth.cotTrack}), read on the EDT (the JavaFX thread waits up to 2 s, like a bridge read).
+     * {@code 'null'} outside a headless run or on a timeout.
+     */
+    public String cotTrack(String uid)
+    {
+        final java.util.function.UnaryOperator<String> reader = cotReader;
+        if (reader == null || uid == null) return "null";
+        final FutureTask<String> task = new FutureTask<>(new ReadCotTrack(reader, uid));
+        SwingUtilities.invokeLater(task);
+        try
+        {
+            final String v = task.get(2, TimeUnit.SECONDS);
+            return v == null ? "null" : v;
+        } catch (Exception e)
+        {
+            task.cancel(false);
+            return "null";
+        }
+    }
+
+    /** {@link #cotTrack}'s EDT read. A named class (Jandex). */
+    static final class ReadCotTrack implements java.util.concurrent.Callable<String>
+    {
+        private final java.util.function.UnaryOperator<String> reader;
+        private final String uid;
+
+        ReadCotTrack(java.util.function.UnaryOperator<String> reader, String uid)
+        {
+            this.reader = reader;
+            this.uid = uid;
+        }
+
+        @Override
+        public String call()
+        {
+            return reader.apply(uid);
+        }
+    }
+
+    /**
+     * The Test page's {@code cot-stream-receives} check (#49): CoT {@code uid} of {@code type} at (lat, lng) arrives as
+     * if from the network, through TAKX's commo receive entry ({@link CotInjection}), not the bridge. Nothing is sent.
+     * Queued to the EDT; {@code 'true'} if queued, {@code 'false'} outside a headless run or for invalid input.
+     */
+    public String receiveCot(String uid, String type, String lat, String lng)
+    {
+        final CotInjection injector = cotInjector;
+        if (injector == null || uid == null || uid.isEmpty() || type == null || type.isEmpty()) return "false";
+        final double a;
+        final double b;
+        try
+        {
+            a = Double.parseDouble(lat);
+            b = Double.parseDouble(lng);
+        } catch (RuntimeException e)
+        {
+            return "false";
+        }
+        if (!(Math.abs(a) <= 90 && Math.abs(b) <= 180)) return "false";
+        SwingUtilities.invokeLater(new ReceiveCot(injector, uid, type, a, b));
+        return "true";
+    }
+
+    /** {@link #receiveCot}'s EDT task. A named class (Jandex). */
+    static final class ReceiveCot implements Runnable
+    {
+        private final CotInjection injector;
+        private final String uid;
+        private final String type;
+        private final double lat;
+        private final double lng;
+
+        ReceiveCot(CotInjection injector, String uid, String type, double lat, double lng)
+        {
+            this.injector = injector;
+            this.uid = uid;
+            this.type = type;
+            this.lat = lat;
+            this.lng = lng;
+        }
+
+        @Override
+        public void run()
+        {
+            injector.receive(uid, type, lat, lng);
+        }
+    }
+
     /**
      * The Test page's shape checks (#48): the shape map object {@code uid} as TAKX holds it ({@link TakxTruth#shape}),
      * read on the EDT (the JavaFX thread waits up to 2 s, like a bridge read; the EDT never waits on it).

@@ -410,6 +410,38 @@
         "internal"
       ],
       "returns": "true"
+    },
+    {
+      "name": "internal, __group as TAKX imports it",
+      "given": "TAKX's GroupDetailHandler: team 'cyan' is stored as 'Cyan' (an unknown colour as 'Pink'); role, exrole, abbr and typeicon become atakRoleType, customRole, customRoleAbbreviation and displayAsSymbologyGraphic (#49, #67 review round 2)",
+      "args": [
+        {
+          "json": {
+            "uid": "takx-test-2",
+            "type": "a-f-G",
+            "lat": 38.8977,
+            "lng": -77.0365,
+            "alt": null,
+            "how": "h-g-i-g-o",
+            "time": 0,
+            "stale": 60,
+            "callsign": "",
+            "team": "",
+            "detail": {
+              "__group": {
+                "name": "cyan",
+                "role": "Team Lead",
+                "exrole": "Medic",
+                "abbr": "MD",
+                "typeicon": "true"
+              }
+            }
+          },
+          "schema": "CotEventData"
+        },
+        "internal"
+      ],
+      "returns": "true"
     }
   ]
 }

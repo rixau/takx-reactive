@@ -219,24 +219,37 @@ Every domain relies on them. Terms:
     before the refusal returned `'true'` and are no-ops (`removeMarker`, `updateShape`) or restyle the other owner's
     item (`updateMarker`, `setMarkerIcon`, `setItemMeta*`), as for any item.
   - **CoT the plugin sent:** `sendCot` with dispatch `internal` or `both` may only **create** a uid, or update an
-    item this plugin already owns. The read hop answers `'uid not owned: <uid>'` when an item with that uid exists
-    and doesn't carry this plugin's owner tag, and nothing is dispatched, not even externally (BHV-CO-08). The
-    dispatch task checks again (if it now fails, it sends nothing, external part included, and logs it), sends
-    externally (`both`), then processes the CoT locally. TAKX's own local paths return no object
-    (`ICotEventReceiver.cotEventReceived` → `CompletableFuture<ImportResult>`, `CotEventImporter.importData` →
-    `ImportResult`), so they can't be stamped. **#49 evaluates first:** the local part creates the item itself with
-    `IMapObjectManager.getOrCreateMapObject(MapObjectSpec.builder(…).uid(uid).cotEvent(event).initializer(stamp)
-    .build())`, stamping in the initializer exactly as for markers (a new object only; an existing one, i.e. this
-    plugin's own track, is updated from the event without a stamp). #49 checks that this counts as "processed locally
-    as if received": it appears on the CoT stream (loopback) and the Test page's `cot-stream-receives` passes. Nothing
-    is kept pending and nothing waits for the uid to appear. A stamped item is the plugin's like any marker, so the
-    plugin can re-send its uid to move or expire it (short `stale`), and `removeMarker` removes it.
-  - **If that path doesn't work in TAKX**, `sendCot` stamps nothing, and #49 records the difference from
-    atak-reactive in its decision file with a parity entry: items TAKX creates from the plugin's internal CoT stay
-    untagged, so `removeMarker` returns `'false'` for them **and the plugin's next `internal`/`both` send for that uid
-    is refused** (`'uid not owned: <uid>'`). A plugin can send each internal track once: it can't move it or expire it
-    with a short-stale resend; the track goes when its stale time passes. There is no uid-based or time-bound
-    fallback.
+    item this plugin already owns, and takes atom types only (`a-…`, not TAKX's filtered `a-u-X` and
+    `a-f-G-E-S-rad…`; anything else → `'invalid CoT event: …'`). The read hop answers `'uid not owned: <uid>'` when an
+    item with that uid exists and doesn't carry this plugin's owner tag, and nothing is dispatched, not even
+    externally (BHV-CO-08). Then **one EDT task** checks again (if it now fails, it sends nothing, external part
+    included, and logs it), applies the event, and sends externally (`both`). How (#49, `javap`/`cfr` on TAKX 5.8,
+    `docs/decisions/49-cot-send-receive.md`):
+    - **A new uid:** the bridge creates the track with
+      `IMapObjectManager.getOrCreateMapObject(MapObjectSpec.builder("gov.tak.cot", "Marker", uid).uid(uid)
+      .initializer(stamp).build())`: TAKX's own CoT marker family and type, with the **uid as the unit id**, so the
+      manager key is `gov.tak.cot/Marker/<uid>` and a second create of the uid returns the first object instead of a
+      duplicate. The owner tag, TAKX's initial CoT marker properties and the event's fields are set in the
+      initializer; if it didn't run (TAKX returned an existing object), nothing is sent.
+    - **A re-send of a uid the plugin owns:** the task sets the event's fields as TAKX's `MarkerImporter`,
+      `ContactDetailHandler` and the kernel's `GroupDetailHandler` do: position, CoT type, how, callsign and title,
+      `__group` (team normalised by `GroupDetailHandler.ensureValidGroup`, so `cyan` → `Cyan` and an unknown colour →
+      `Pink`; role, `exrole`, `abbr`, `typeicon`), stale duration, and the event as the item's latest CoT event (what
+      TAKX's Last Report shows) on the point
+      marker carrying this plugin's tag, so the track moves in place, with no duplicate. A stamped track is the
+      plugin's like any marker: the plugin can re-send its uid to move it or expire it (short `stale`), and
+      `removeMarker` removes it.
+    - **TAKX's own local CoT entry (`ICotEventReceiver.cotEventReceived`) is never used.** It only queues the event;
+      TAKX's importer applies it later, on its CoT thread, to whatever `Marker` holds the uid then, with no owner
+      check. A send accepted while the uid was free could then move an item another plugin's (or the page's own)
+      `addMarker` created in between (#67 review round 1, reproduced in TAKX with a backlog of received CoT). Nothing
+      the bridge accepts is applied after its task, so a `removeMarker` right after a send leaves nothing behind.
+    - Nothing is kept pending and nothing waits for the uid to appear: there is no uid-based or time-bound
+      fallback. Residual, as for markers (#46): an item created under the uid on another thread between the task's
+      check and its create call (TAKX's CoT thread importing network CoT with that uid); both objects then exist,
+      only the bridge's is tagged, and the plugin's next send is refused because the other one lacks the tag.
+    - The bridge's internal CoT doesn't pass through `ICommonCommoManager`'s CoT listeners, the source of
+      `cotReceived`, so a plugin doesn't see its own internal CoT on the stream (BHV-CO-08).
   - So no send or create can make an item the plugin didn't create removable: another plugin's (takx-reactive or
     raw TAKX API), a TAKX user item or network CoT, whoever creates the uid first and on whatever thread, except
     for the shape identity-check residual above if #48 has to record one.
@@ -248,6 +261,11 @@ Every domain relies on them. Terms:
   every rebuild without a global delete.
 - **Verify:** Panel A adds a marker, panel B of the same plugin removes it: `'true'`. Plugin B's page sends internal
   CoT with plugin A's marker uid: `'uid not owned: <uid>'`, and B's `removeMarker(uid)` then returns `'false'`.
+  Plugin A sends internal CoT for a new atom uid: the track carries A's tag, A's `removeMarker` → `'true'`, and A's
+  re-send at another position moves it with no second object (Test page `cot-resend-moves`, against TAKX's own map).
+  With a backlog on TAKX's CoT thread, a page's internal send and then its own `addMarker` for the uid: `addMarker` →
+  `null`, one object at the sent position, never moved afterwards; `removeMarker` right after a re-send leaves no
+  object (Test page `cot-no-late-write`; JUnit `rally2AnotherPluginCreatesTheUidAfterTheSendWasAccepted`).
   Plugin B sends internal CoT for a new uid, and before TAKX creates an item from it plugin A's `addMarker` creates
   that uid: A's `getPluginMarkers` lists it, A's `removeMarker` → `'true'`, B's `removeMarker` → `'false'`, B's next
   internal send for it → `'uid not owned: <uid>'` (`addMarker.json`, `removeMarker.json`, `sendCot.json`). Two

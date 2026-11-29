@@ -103,6 +103,8 @@ final class HeadlessChecks
     /** Appended by the check thread, read by the watchdog. */
     private final List<Check> checks = new CopyOnWriteArrayList<>();
     private final TakxTruth truth;
+    /** CoT arriving as if from the network, for the Test page's stream check (#49); not ground truth. */
+    private final CotInjection cotInjection;
     /** What the check thread is doing now, and since when (nanoTime); read by the watchdog. */
     private volatile String step = "starting";
     private volatile long stepSince = System.nanoTime();
@@ -119,6 +121,7 @@ final class HeadlessChecks
         this.truth = new TakxTruth(plugin.programEnvironment(), takxService(IMapObjectManager.class),
                 takxService(IGlobeManager.class), takxService(ILocationProviderManager.class),
                 takxService(IUserPreferenceManager.class));
+        this.cotInjection = new CotInjection(takxService(gov.tak.api.comms.commo.ICommonCommoManager.class));
     }
 
     /** The docked panel's bridge version override: see {@link HeadlessGate#bridgeVersionOverride}. */
@@ -380,6 +383,8 @@ final class HeadlessChecks
             channel.selfMover = truth::moveSelf;
             channel.scaleReader = truth::metresPerPixel;
             channel.shapeTruth = truth;
+            channel.cotReader = truth::cotTrack;
+            channel.cotInjector = cotInjection;
             waitForStillCamera();
             got.addAll(runPageChecks(SET_TEST_PAGE, panel, bridge, channel));
         } catch (Exception e)
@@ -440,6 +445,8 @@ final class HeadlessChecks
             sc.selfMover = truth::moveSelf; // the stub must fail selfLocationChanged on a real move, not on a refusal
             sc.scaleReader = truth::metresPerPixel; // and pan-to-zoom on TAKX's real scale
             sc.shapeTruth = truth; // and the shape checks on TAKX's real shapes
+            sc.cotReader = truth::cotTrack; // and the CoT checks on real CoT arriving and TAKX's real map
+            sc.cotInjector = cotInjection;
             final ReactivePanel other = onEdt(() -> ReactivePanel.builder(ExamplePlugin.OWNER + "-stub-bridge",
                     ExamplePlugin.class).bridge(sb).addBridge(ExampleChecksBridge.NAME, sc).build());
             try

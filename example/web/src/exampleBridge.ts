@@ -20,6 +20,16 @@ export interface ChecksBridge {
   shapeTruth?(uid: string): string;
   /** Test page helper (#48): 'add' puts a circle `uid` on the map through TAKX, not the bridge; 'delete' removes it. */
   foreignShape?(op: string, uid: string): string;
+  /**
+   * Test page helper (#49): CoT `uid` of `type` at (lat, lng) arrives as if from the network, through TAKX's commo
+   * receive entry, not the bridge; nothing is sent. 'true' if queued, 'false' outside a headless run.
+   */
+  receiveCot?(uid: string, type: string, lat: string, lng: string): string;
+  /**
+   * Test page ground truth (#49): what TAKX's map holds under `uid`, as JSON `{count, lat?, lng?, owner?}`, read from
+   * TAKX itself (TakxTruth.cotTrack); 'null' outside a headless run.
+   */
+  cotTrack?(uid: string): string;
 }
 
 declare global {
