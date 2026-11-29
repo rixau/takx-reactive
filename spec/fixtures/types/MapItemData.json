@@ -26,7 +26,7 @@
     },
     {
       "name": "marker with icon and remarks",
-      "given": "the marker above after setItemMeta(uid,\"remarks\",\"on station\") and an icon set from the plugin jar; iconUri is what IMapObject.getIconImageURI() reports (its form for an SDK asset:// URI is OPEN for #46, BHV-MI-09)",
+      "given": "the marker above after setItemMeta(uid,\"remarks\",\"on station\") and an icon set from the plugin jar; iconUri is what IMapObject.getIconImageURI() reports: an SDK asset:// URI becomes the plugin jar's jar: URI (BHV-MI-09, #46)",
       "value": {
         "uid": "7f3c2a9e-1d4b-4c8e-9a51-2b6f0d3e8c17",
         "type": "a-u-G",

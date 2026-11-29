@@ -20,7 +20,7 @@ methods:
       - "while the item stream runs, the add arrives in mapItemsChanged.added"
     errors: "never throws; refusal -> 'null'"
     threading: "validated and uid generated on the JavaFX thread; created on the EDT"
-    takx_api: "gov.takx.api.mapobject.IMapObjectManager.getOrCreateMapObject(MapObjectSpec) with MapObjectSpec.Builder.uid(uid) and .initializer(stamp): the initializer runs only for a newly built object, so the owner tag is set there and a create whose initializer didn't run is refused (BHV-TX-11; IPointDropperService.dropPoint only for generated uids, it can't set a uid); gov.tak.api.maps.MapItem.setTitle / setCotType; icon: gov.takx.api.mapobject.IMapObject.setIconImage(URI) (OPEN for iconUri/iconColor, see JM-setMarkerIcon)"
+    takx_api: "gov.takx.api.mapobject.IMapObjectManager.getOrCreateMapObject(MapObjectSpec) with MapObjectSpec.Builder.uid(uid) and .initializer(stamp): the initializer runs only for a newly built object, so the owner tag is set there and a create whose initializer didn't run is refused (BHV-TX-11; IPointDropperService.dropPoint only for generated uids, it can't set a uid); gov.tak.api.maps.MapItem.setTitle / setCotType; icon: gov.takx.api.mapobject.IMapObject.setIconImage(URI) (asset:// and iconColor as JM-setMarkerIcon)"
     sdk: [addMarker, getManagedUids]
     behaviors: [BHV-MI-01, BHV-MI-02, BHV-MI-03, BHV-MI-04, BHV-MI-34, BHV-GE-05, BHV-TX-04, BHV-TX-11]
     fixture: methods/addMarker.json
@@ -67,10 +67,9 @@ methods:
     side_effects: [ "a mapItemsChanged update for the uid while the stream runs; its iconUri equals the given URI" ]
     errors: "never throws"
     threading: "as updateMarker"
-    takx_api: "gov.takx.api.mapobject.IMapObject.setIconImage(URI), read back with getIconImageURI(); resetIconImage() for the type's default. TAKX resolves the schemes in IIconMapObject.PROTOCOL_SCHEME_* (shell, vfs, file, jar); there is no tint API (the only other setter, setExternalIconImage(BufferedImage), drops the URI). OPEN for #46: how ATAK-style asset:// URIs map (e.g. onto the plugin jar's resources as a jar: URI) or are refused, and whether iconColor is ignored or rendered into a BufferedImage. Each choice is a parity behaviour entry."
+    takx_api: "gov.takx.api.mapobject.IMapObject.setIconImage(URI), read back with getIconImageURI(); resetIconImage() for the type's default. TAKX resolves the schemes in IIconMapObject.PROTOCOL_SCHEME_* (shell, vfs, file, jar); there is no tint API (the only other setter, setExternalIconImage(BufferedImage), drops the URI). Decided by #46 (docs/decisions/46-markers-and-map-items.md): asset://<path> is the plugin jar's resource <path> as a jar: URI; other schemes TAKX can't load are refused; iconColor is ignored. Parity behaviour entry."
     sdk: [setMarkerIcon]
     behaviors: [BHV-MI-05, BHV-MI-06, BHV-MI-09]
-    open: "#46: asset:// mapping and iconColor (see takx_api)"
     fixture: methods/setMarkerIcon.json
     atak: "JM-setMarkerIcon, unchanged"
 
@@ -82,8 +81,8 @@ types:
       - { name: title, type: string, required: true, notes: "TS-required; host default 'Marker'" }
       - { name: type, type: string, required: false, notes: "CoT type; default 'a-u-G'" }
       - { name: uid, type: string, required: false, notes: "default random UUID; one already on the map -> 'null'" }
-      - { name: iconUri, type: string, required: false, notes: "a URI TAKX can load (shell, vfs, file, jar); asset:// is OPEN for #46" }
-      - { name: iconColor, type: number, required: false, notes: "32-bit ARGB, signed or unsigned form; only with iconUri; TAKX 5.8 has no tint API (OPEN for #46)" }
+      - { name: iconUri, type: string, required: false, notes: "a URI TAKX can load (shell, vfs, file, jar), or asset://<path> for the plugin jar's resource <path> (#46)" }
+      - { name: iconColor, type: number, required: false, notes: "32-bit ARGB, signed or unsigned form; only with iconUri; TAKX 5.8 has no tint API: accepted and ignored (#46)" }
       - { name: group, type: string, required: false, notes: "TAKX group name; unknown -> the default group, never created (BHV-MI-02)" }
     fixture: types/MarkerOptions.json
   - id: TY-MarkerUpdateOptions

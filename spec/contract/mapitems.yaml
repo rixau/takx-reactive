@@ -16,7 +16,7 @@ methods:
     returns_schema: "MapItemData[]"
     errors: "never throws; failure -> '[]'"
     threading: "EdtCall.read (TAKX's object model is read on the EDT, unlike atak-reactive's binder-thread walk)"
-    takx_api: "gov.takx.api.mapobject.IMapObjectManager.getMapObjects(); gov.takx.api.shapes.IShapeService.getShapes() for shapes; #46 decides which TAKX object types count"
+    takx_api: "gov.takx.api.mapobject.IMapObjectManager.getMapObjects(); every IMapObject the manager holds plus the self marker (#46, docs/decisions/46-markers-and-map-items.md)"
     sdk: [getMapItemsSnapshot, mapItemStore, useMapItems]
     behaviors: [BHV-MI-11, BHV-MI-12, BHV-MI-13, BHV-MI-14, BHV-MI-19, BHV-TX-02]
     fixture: methods/getMapItemsSnapshot.json
@@ -176,7 +176,7 @@ events:
     trigger: "a click on the globe surface, not on an item, converted to WGS84"
     gating: "subscription 'mapClick'"
     delivery: "one per click; dropped when the click has no geographic point, and while paused"
-    takx_api: "OPEN for #46. Candidate to try first: gov.takx.api.globe.IGlobeDelegate.addSelectListener(IMapObjectSelectListener) delivers gov.takx.api.mapobject.MapObjectSelectEvent with isLeftClick()/isRightClick()/hasMapObjects()/getMouseEvent(); a left click with !hasMapObjects() -> mapClick at IGlobeDelegate.getGlobeLocationFromPoint(event.getMouseEvent().getPoint()). Unverified whether it fires for a click on the bare globe. Not IGlobeClickService.activate(...), which is a pick mode with a banner. Fallback: a mouse listener on the globe component + getGlobeLocationFromPoint."
+    takx_api: "gov.takx.api.globe.IGlobeDelegate.addSelectListener(IMapObjectSelectListener) on the primary globe: MapObjectSelectEvent.isLeftClick() && !hasMapObjects() -> mapClick at IGlobeDelegate.getGlobeLocationFromPoint(event.getMouseEvent().getPoint()); TAKX passes every WorldWind select event, bare-globe clicks included (#46, docs/decisions/46-markers-and-map-items.md)."
     sdk: [useMapEvent, useAtakEvent, on]
     behaviors: [BHV-HO-42]
     fixture: events/mapClick.json
@@ -185,10 +185,10 @@ events:
   - id: EV-mapLongPress
     payload: MapClickEvent
     schema: "AtakEventMap['mapLongPress']"
-    trigger: "the desktop counterpart of a long press on the globe surface; #46 decides which gesture (e.g. a right click) and records it"
+    trigger: "a right click on the globe surface, not on an item: the desktop counterpart of a long press (#46)"
     gating: "subscription 'mapLongPress'"
     delivery: "as mapClick"
-    takx_api: "OPEN for #46, as EV-mapClick: candidate MapObjectSelectEvent.isRightClick() (or isRightPress()) with !hasMapObjects() -> mapLongPress"
+    takx_api: "as EV-mapClick: MapObjectSelectEvent.isRightClick() && !hasMapObjects() -> mapLongPress (a right click is the desktop's long press; #46)"
     sdk: [useMapEvent, useAtakEvent, on]
     behaviors: [BHV-HO-42]
     fixture: events/mapLongPress.json

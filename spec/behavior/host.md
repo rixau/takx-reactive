@@ -218,13 +218,13 @@ says how it differs from atak-reactive and why (a decision file, or "as atak-rea
 - **Rule:** While subscribed, a click on the globe surface (not on an item) is converted to WGS84 and sent as
   `mapClick` `{lat, lng}`; the desktop counterpart of a long press is sent as `mapLongPress`. A click with no
   geographic point is dropped. A click on an item is `itemSelected`.
-- **TAKX:** OPEN for #46, which records the answer in a decision file and here. **Try first:** the globe's select
-  listener (`IGlobeDelegate.addSelectListener`), whose `MapObjectSelectEvent` has `isLeftClick()`, `isRightClick()`,
-  `hasMapObjects()` and `getMouseEvent()`: a left click with no map objects → `mapClick`, a right click with none →
-  `mapLongPress`, at `IGlobeDelegate.getGlobeLocationFromPoint(mouseEvent.getPoint())`; with map objects it's
-  `itemSelected`. It is not yet known whether the event fires for a click on the bare globe; if not, a mouse listener
-  on the globe component plus `getGlobeLocationFromPoint`. `IGlobeClickService.activate` is a pick mode with a
-  banner, not a passive source.
+- **TAKX:** decided by #46 (`docs/decisions/46-markers-and-map-items.md` §6): the primary globe's select listener
+  (`IGlobeDelegate.addSelectListener`), attached while the page subscribes. TAKX's `WWSelectListener` passes on every
+  WorldWind select event, bare-globe clicks included, so it is a passive source: a left click with no map object →
+  `mapClick`, a right click with none → `mapLongPress` (the desktop's context gesture), at
+  `IGlobeDelegate.getGlobeLocationFromPoint(mouseEvent.getPoint())`. "No map object" means no marker-like object
+  under the cursor, so a click on a drawn shape is a map click. Not `IGlobeClickService.activate` (a pick mode with a
+  banner). Not checked by the headless Test page (it would need real mouse input); JUnit covers the relay.
 - **Verify:** Click empty globe with a subscriber: `lat`/`lng` near the click.
 - **Refs:** EV-mapClick, EV-mapLongPress
 

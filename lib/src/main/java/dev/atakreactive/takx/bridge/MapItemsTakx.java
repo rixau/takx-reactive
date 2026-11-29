@@ -76,15 +76,26 @@ final class MapItemsTakx implements MapItemsHost
     /** Items carrying {@link #changeRelay} (identity). EDT, or TAKX's add/remove thread, under its lock. */
     private final Set<IMapObject> observed = Collections.newSetFromMap(new IdentityHashMap<>());
     private IGlobeDelegate selectionGlobe; // EDT
+    private volatile IMapObjectManager manager;
 
     MapItemsTakx(TakxServices services)
     {
         this.services = services;
     }
 
+    /**
+     * TAKX's map object manager. Resolved on the EDT the first time (TakxServices resolves on the EDT only), then
+     * cached, so a change TAKX reports on another thread (BHV-MI-26/27) can still ask {@link #isOnMap}.
+     */
     private IMapObjectManager manager()
     {
-        return services.get(IMapObjectManager.class);
+        IMapObjectManager m = manager;
+        if (m == null)
+        {
+            m = services.get(IMapObjectManager.class);
+            manager = m;
+        }
+        return m;
     }
 
     @Override
