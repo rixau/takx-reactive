@@ -56,11 +56,34 @@ final class Ownership
         return key != null && key.startsWith(RESERVED_PREFIX);
     }
 
-    /** The item's owner tag, or null if it has none (an empty tag counts as none). EDT. */
+    /**
+     * What {@link #ownerOf} reports for a tag that isn't a string (any plugin using TAKX's API directly can store, say,
+     * a boolean under the key, and TAKX's {@code getMetaString} then throws). It never equals a plugin id
+     * ({@code RuntimeData.validId}: {@code [a-z0-9._-]}), so such an item is foreign to everyone and is never re-tagged.
+     */
+    static final String MALFORMED = "<malformed owner tag>";
+
+    /**
+     * The item's owner tag, or null if it has none (an empty tag counts as none); {@link #MALFORMED} if the stored
+     * value isn't a string or can't be read. Never throws for one bad item (#46 review round 1). EDT.
+     */
     static String ownerOf(MapItem item)
     {
         requireEdt();
-        final String v = item.getMetaString(OWNER_KEY, null);
+        return rawOwner(item);
+    }
+
+    /** {@link #ownerOf} without the thread check (the initializer runs inside TAKX's create call). */
+    static String rawOwner(MapItem item)
+    {
+        final String v;
+        try
+        {
+            v = item.getMetaString(OWNER_KEY, "");
+        } catch (RuntimeException e)
+        {
+            return MALFORMED; // TAKX: "Wrong type for 'takx-reactive.owner'; wanted String, got Boolean"
+        }
         return v == null || v.isEmpty() ? null : v;
     }
 
@@ -120,8 +143,8 @@ final class Ownership
         public void accept(IMapObject created)
         {
             if (then != null) then.accept(created);
-            final String current = created.getMetaString(OWNER_KEY, null);
-            if (current == null || current.isEmpty())
+            final String current = rawOwner(created);
+            if (current == null)
             {
                 created.setMetaString(OWNER_KEY, plugin);
                 stamp = Stamp.STAMPED;

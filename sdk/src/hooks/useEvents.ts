@@ -1,7 +1,7 @@
 // useSelfLocation, useMapEvent, useAtakEvent (#26), ported from @atak-reactive/sdk@0.5.1.
 // Rule (docs/decisions/25-missing-bridge-methods.md): never throw a bridge error from render or an effect; reads go
 // through callBridgeOr and are repeated on takxready and dropDownVisible true (hooks/resync.ts).
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import type { AtakEventMap, AtakEventName, SelfLocation } from '../types';
 import { callBridgeOr } from '../bridge/native';
 import { onResync } from './resync';
@@ -51,15 +51,16 @@ export function useMapEvent<E extends AtakEventName>(event: E): AtakEventMap[E] 
 }
 
 /**
- * Hook that subscribes to a TAKX map event and calls the provided callback. As in `@atak-reactive/sdk`, the callback
- * from the first render is the one kept.
+ * Hook that subscribes to a TAKX map event and calls the provided callback. It calls the latest render's callback
+ * (atak-reactive kept the first one, defect BHV-HO-46); re-rendering with a new callback doesn't re-subscribe.
  */
 export function useAtakEvent<E extends AtakEventName>(event: E, callback: (data: AtakEventMap[E]) => void): void {
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const stableCallback = useCallback(callback, []);
+  const ref = useRef(callback);
+  ref.current = callback;
 
   useEffect(() => {
-    on(event, stableCallback);
-    return () => off(event, stableCallback);
-  }, [event, stableCallback]);
+    const handler = (data: AtakEventMap[E]) => ref.current(data);
+    on(event, handler);
+    return () => off(event, handler);
+  }, [event]);
 }

@@ -17,7 +17,9 @@ Clause ids and titles are atak-reactive's (`behavior/mapitems.md` at 3fb707b); e
 ### BHV-MI-02 — Marker group resolution
 - **Rule:** A marker goes into the TAKX group named `options.group` when one exists, otherwise TAKX's default group
   for user markers (#46 names it). An unknown name never fails the call and never creates a group.
-- **TAKX:** groups are TAKX's (`IMapObject.getGroupName()`); otherwise as atak-reactive.
+- **TAKX:** groups are TAKX's (`IMapObject.getGroupName()`), and TAKX 5.8 sets an item's group from its type's plugin
+  definition with no setter, so `options.group` is validated and has no effect: the marker is in TAKX's group for
+  its CoT type (#46, `docs/decisions/46-markers-and-map-items.md` §2).
 - **Verify:** `addMarker({…, group:'NoSuchGroup'})` returns a uid; the item's `group` is the default.
 - **Refs:** JM-addMarker
 
@@ -71,12 +73,12 @@ Clause ids and titles are atak-reactive's (`behavior/mapitems.md` at 3fb707b); e
 ### BHV-MI-09 — setMarkerIcon requires iconUri
 - **Rule:** No `iconUri` → `'false'`, nothing changes. A URI TAKX can't load → `'false'`. Otherwise the icon is set
   with `IMapObject.setIconImage(URI)` and the item's `iconUri` is what `getIconImageURI()` reports.
-- **TAKX:** **OPEN for #46, and a difference either way.** TAKX loads icons from `shell:`, `vfs:`, `file:` and `jar:`
-  URIs (`IIconMapObject.PROTOCOL_SCHEME_*`), not ATAK's `asset://`, and has no tint API: `iconColor` can only be
-  ignored, or rendered into an image with `setExternalIconImage(BufferedImage)`, which drops the URI. #46 decides how
-  `asset://` maps (e.g. onto the plugin jar as a `jar:` URI) or is refused, and what `iconColor` does, updates this
-  clause and the fixtures, and adds parity `behaviour` entries. The Test page's `set-marker-icon` uses `asset://`
-  with a tint, so its expectation follows that decision.
+- **TAKX:** **a difference, decided by #46** (`docs/decisions/46-markers-and-map-items.md` §3). TAKX loads icons from
+  `shell:`, `vfs:`, `file:` and `jar:` URIs (`IIconMapObject.PROTOCOL_SCHEME_*`), not ATAK's `asset://`, and has no
+  tint API. `asset://<path>` is the plugin jar's resource `<path>`: the bridge sets the `jar:file:…!/<path>` URI, which
+  is also what `iconUri` then reports; only an entry of the plugin's own jar counts (never a parent loader's), and
+  only image files. `shell:`/`vfs:` pass through, `file:` must exist, `jar:` must open; anything
+  else is `'false'`. `iconColor` is accepted and ignored. Parity `behaviour` entry on `setMarkerIcon`.
 - **Verify:** `setMarkerIcon(uid,{})` → `'false'`.
 - **Refs:** JM-setMarkerIcon, TY-MarkerIconOptions
 
@@ -160,8 +162,9 @@ Clause ids and titles are atak-reactive's (`behavior/mapitems.md` at 3fb707b); e
   `Boolean` as `'true'`/`'false'`. Any other stored type (nested attribute sets, arrays, blobs) reads as `'null'`. It
   never calls a getter of the wrong type, so it can't throw `ClassCastException`. This holds for keys written by TAKX
   or another plugin as much as by this bridge.
-- **TAKX:** atak-reactive read string meta only (its open question). #46 confirms the concrete `IMapObject` classes
-  don't override `getAttributeSet()` in a way that hides meta written through `setMeta*`.
+- **TAKX:** atak-reactive read string meta only (its open question). Confirmed by #46 on TAKX 5.8: `MapObject` returns
+  its own set and no concrete class (`PointMapObject`, `MarkerMapObject`, `IconMapObject`) overrides
+  `getAttributeSet()`; the stored types are boxed `Boolean`/`Integer`/`Long`/`Double`/`String`.
 - **Verify:** `setItemMetaBool(uid,'k',true)` then `getItemMeta(uid,'k')` → `'true'`; a double 42.5 TAKX stored itself
   → `'42.5'`.
 - **Refs:** JM-getItemMeta
@@ -249,7 +252,8 @@ Clause ids and titles are atak-reactive's (`behavior/mapitems.md` at 3fb707b); e
 - **Refs:** TY-MapItemsChangedEvent
 
 ### BHV-MI-41 — An update never follows a removal of the same uid in one batch
-- **Rule:** Once a uid's removal is in the pending batch, a later update for it does not go into `updated` unless the
+- **Rule:** An update observed before a removal is never delivered after it, in that batch or a later one (#46:
+  check, serialize and append under one lock with the removal's append). Once a uid's removal is in the pending batch, a later update for it does not go into `updated` unless the
   uid was re-added in the same batch (then it replaces the `added` entry). The check runs under the same lock as the
   removal, after serialization: an update notification serialized before the removal and appended after it is
   discarded.

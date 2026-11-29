@@ -14,4 +14,27 @@ package dev.atakreactive.takx.bridge;
  */
 public interface MarkersBridge
 {
+    /** {@code addMarker(optionsJson)}: the uid (accepted, created on the EDT) or {@code 'null'}. */
+    default String addMarker(String optionsJson)
+    {
+        return Domains.of(this).markers.addMarker(optionsJson);
+    }
+
+    /** {@code updateMarker(uid, optionsJson)}: {@code 'true'} (queued) or {@code 'false'}. */
+    default String updateMarker(String uid, String optionsJson)
+    {
+        return Domains.of(this).markers.updateMarker(uid, optionsJson);
+    }
+
+    /** {@code removeMarker(uid)}: {@code 'true'} for this plugin's point marker (queued), else {@code 'false'}. */
+    default String removeMarker(String uid)
+    {
+        return Domains.of(this).markers.removeMarker(uid);
+    }
+
+    /** {@code setMarkerIcon(uid, optionsJson)}: {@code 'true'} (queued) or {@code 'false'}. */
+    default String setMarkerIcon(String uid, String optionsJson)
+    {
+        return Domains.of(this).markers.setMarkerIcon(uid, optionsJson);
+    }
 }

@@ -659,6 +659,35 @@ check('plugin-markers', async (ctx) => {
   return `${getPluginMarkers().length} plugin marker(s), including ${vals.marker}`;
 });
 
+check('item-selected', async (ctx) => {
+  requires(ctx, 'add-marker');
+  need('getMapItem');
+  mockCant('selection');
+  const select = checksBridge()?.selectMapItem?.bind(checksBridge());
+  if (!select) skip('example bridge has no selectMapItem (Phase 3)');
+  const item = await waitFor('the marker on the map', () => getMapItem(vals.marker), WAIT_MS);
+  // Selected through TAKX itself (IMapObjectManager.setSelected), not the bridge; the expectation is our own uid.
+  const got = await new Promise<{ uid: string; type: string; title: string; lat?: number; lng?: number } | null>((resolve) => {
+    const handler = (e: { uid: string; type: string; title: string; lat?: number; lng?: number }) => {
+      if (e.uid !== vals.marker) return;
+      finish(e);
+    };
+    const timer = setTimeout(() => finish(null), WAIT_MS);
+    function finish(e: { uid: string; type: string; title: string; lat?: number; lng?: number } | null) {
+      clearTimeout(timer);
+      off('itemSelected', handler);
+      resolve(e);
+    }
+    on('itemSelected', handler);
+    select!(vals.marker);
+  });
+  select!('');
+  expect(got !== null, `no itemSelected for ${vals.marker} within ${WAIT_MS} ms`);
+  expect(got!.title === item.title && got!.type === item.type, `itemSelected ${JSON.stringify(got)}, item ${item.title} (${item.type})`);
+  expect(near(got!.lat ?? NaN, P, 1e-5) && near(got!.lng ?? NaN, L, 1e-5), `at ${got!.lat}, ${got!.lng}`);
+  return `itemSelected ${got!.uid}: ${got!.title} at ${got!.lat}, ${got!.lng}`;
+});
+
 check('remove-marker', (ctx) => {
   requires(ctx, 'add-marker');
   expect(removeMarker(vals.marker), 'removeMarker returned false');

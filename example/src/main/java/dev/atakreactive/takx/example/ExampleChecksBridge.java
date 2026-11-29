@@ -213,4 +213,13 @@ public final class ExampleChecksBridge
             return reader.getAsDouble();
         }
     }
+
+    /**
+     * Test page helper (#46): selects the map item {@code uid} through TAKX itself ({@link MapItemActions}), as a click
+     * in TAKX's UI would, so the page can check {@code itemSelected}. {@code ''} deselects. Queued; returns at once.
+     */
+    public void selectMapItem(String uid)
+    {
+        MapItemActions.select(uid);
+    }
 }

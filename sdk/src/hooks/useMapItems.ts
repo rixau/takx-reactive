@@ -40,7 +40,9 @@ export function useMapItems(filter?: MapItemFilter): MapItemData[] {
 }
 
 /**
- * Hook that returns a single map item by UID, with live updates.
+ * Hook that returns a single map item by UID, with live updates: a new object whenever any serialized field of the
+ * item changed (icon, remarks, alt, shape fields included), the previous one only when nothing did (BHV-MI-40;
+ * atak-reactive compared six fields, so setMarkerIcon and setItemMeta changes never reached it).
  */
 export function useMapItem(uid: string): MapItemData | null {
   const [item, setItem] = useState<MapItemData | null>(null);
@@ -51,21 +53,25 @@ export function useMapItem(uid: string): MapItemData | null {
       setItem((prev) => {
         if (prev === found) return prev;
         if (prev === null || found === null) return found;
-        if (
-          prev.uid === found.uid &&
-          prev.lat === found.lat &&
-          prev.lng === found.lng &&
-          prev.title === found.title &&
-          prev.visible === found.visible &&
-          prev.type === found.type
-        )
-          return prev;
-        return found;
+        return sameItem(prev, found) ? prev : found;
       });
     });
   }, [uid]);
 
   return item;
+}
+
+/** Whether two JSON values (MapItemData) are equal, field by field and deeply; key order doesn't matter. */
+function sameItem(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const ka = Object.keys(a);
+  const kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  const ra = a as Record<string, unknown>;
+  const rb = b as Record<string, unknown>;
+  return ka.every((k) => Object.prototype.hasOwnProperty.call(rb, k) && sameItem(ra[k], rb[k]));
 }
 
 function readMapGroups(): MapGroupData[] {
