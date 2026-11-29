@@ -148,8 +148,10 @@ Every domain relies on them. Terms:
 ### BHV-TX-10 — destroy() removes what the panel created, except archived shapes
 - **Rule:** When the host destroys a panel (`ReactivePanel.destroy()`, normally from the plugin's `stop()`), the
   bridge removes from TAKX the markers and map groups created through that panel and the shapes it created with
-  `archive: false`, and stops every stream the panel's page started. Shapes created with `archive: true` (the
-  default) stay, as a hand-drawn shape would, and stay owned by the plugin: after a plugin or TAKX restart the
+  `archive: false`, and stops every stream the panel's page started. Each removal checks, in its EDT task, that the
+  item still carries the plugin's owner tag (BHV-TX-11), so a uid that was deleted and re-created by someone else
+  is left alone. Shapes created with `archive: true` (the default) stay, as a hand-drawn shape would, and stay
+  owned by the plugin: after a plugin or TAKX restart the
   plugin lists, updates and removes them like any of its shapes (BHV-TX-11). Items created through the plugin's other
   panels are untouched. A page reload, a pause or `closeDropdown` removes nothing. JavaFX's WebKit runs in the TAKX
   process, so there is no renderer-death path that disposes the bridge.
@@ -175,15 +177,38 @@ Every domain relies on them. Terms:
     metadata setters (`setItemMeta`, `setItemMetaDouble`, `setItemMetaBool`) return `'false'` for a reserved key and
     write nothing, whatever the item. This is the one definition; every other clause and contract entry refers here.
     `getItemMeta` may read them.
-  - **Map groups:** owned by plugin id too; #47 records how (groups aren't map items), with the same restart rule.
+  - **Map groups:** owned by plugin id too; #47 records how (groups aren't map items), with the same restart rule
+    and the same check-and-act-in-one-EDT-task rule below.
+  - **The bridge never stamps an item it didn't create.** The tag is written only by the EDT task that creates the
+    item (`addMarker`, `add*`) or that dispatches the CoT the item comes from (`sendCot`), never inside a listener
+    callback or by a later task (the one exception is #49's bounded fallback below), and only onto an item that has
+    **no** owner tag. A stamp never overwrites a tag.
+  - **Check and act in one EDT task.** A write's read hop only decides its return value (BHV-TX-04). The EDT task
+    that applies it repeats the ownership check and acts in the same task, so nothing can change in between:
+    - a create checks that no item with the uid exists, creates it and stamps it; if the uid exists by then (another
+      plugin's create or CoT got there first), it creates and stamps nothing and logs it. It never adopts the item a
+      get-or-create call returns;
+    - `removeMarker`, `updateShape`, `removeShape` and `destroy()` (BHV-TX-10) act only if the item still carries this
+      plugin's tag when the task runs, so an item deleted and re-created by someone else in between is untouched.
   - **CoT the plugin sent:** `sendCot` with dispatch `internal` or `both` may only **create** a uid, or update an
-    item this plugin already owns. Before dispatching, the bridge reads (EDT hop) whether an item with that uid
-    exists; if it does and doesn't carry this plugin's owner tag, the send is refused with `'uid not owned: <uid>'`
-    and nothing is dispatched, not even externally (BHV-CO-08). For a new uid the bridge stamps the owner tag on the
-    item TAKX creates from the CoT, as soon as it appears (it keeps the uid pending until then, and drops it if the
-    item doesn't appear within the session). From then on the item is the plugin's like any marker, so `removeMarker`
-    removes it: that is how a plugin cleans up its own test or simulated tracks (#49's Test page `cleanup`). A send
-    can never make another plugin's or TAKX's item removable.
+    item this plugin already owns. The read hop answers `'uid not owned: <uid>'` when an item with that uid exists
+    and doesn't carry this plugin's owner tag, and nothing is dispatched, not even externally (BHV-CO-08). The
+    dispatch task then, in one EDT task: repeats that check (if it now fails, it sends nothing, external part
+    included, and logs it); notes whether the uid existed; sends externally (`both`); hands the CoT to TAKX's local
+    processing; and, if the uid didn't exist at the start of the task and TAKX's processing has created the item by
+    the end of it with no owner tag, stamps it. Nothing is kept pending and nothing waits for the uid to appear: if
+    the item isn't there at the end of that task, it is not stamped and the plugin doesn't own it. From then on a
+    stamped item is the plugin's like any marker, so `removeMarker` removes it: that is how a plugin cleans up its own
+    test or simulated tracks (#49's Test page `cleanup`). A send can never make another plugin's or TAKX's item
+    removable, whoever creates the uid first.
+  - **#49 confirms** that TAKX's local CoT processing creates the item within the dispatching EDT task (a
+    synchronous import path). If TAKX only creates it later, #49 may keep the uid pending, with its own decision file,
+    only under all of these: the entry ends at the uid's **first** appearance whoever created it, or after a short
+    bound (seconds, recorded), never at session end; the check and the stamp run in one EDT task queued from the
+    appearance event, not inside the listener callback, so they run after the task that created the item; the stamp
+    goes only onto an item with no owner tag. The decision file records what that leaves open (an untagged TAKX or
+    network item that first appears with the uid inside the bound), or closes it (e.g. a bridge nonce in the CoT
+    detail that the stamp checks on the item).
   - **Everything else** (another plugin's items, TAKX user items, network CoT) can be read and, where the contract
     says so, restyled (`updateMarker`, `setMarkerIcon`, `setItemMeta*`, `setGroupVisible`), but not removed. 0.1.0
     has no generic delete; atak-reactive's `removeMarker` was one (BHV-MI-10).
@@ -192,6 +217,10 @@ Every domain relies on them. Terms:
   every rebuild without a global delete.
 - **Verify:** Panel A adds a marker, panel B of the same plugin removes it: `'true'`. Plugin B's page sends internal
   CoT with plugin A's marker uid: `'uid not owned: <uid>'`, and B's `removeMarker(uid)` then returns `'false'`.
+  Plugin B sends internal CoT for a new uid, and before TAKX creates an item from it plugin A's `addMarker` creates
+  that uid: A's `getPluginMarkers` lists it, A's `removeMarker` → `'true'`, B's `removeMarker` → `'false'`, B's next
+  internal send for it → `'uid not owned: <uid>'` (`addMarker.json`, `removeMarker.json`, `sendCot.json`). Two
+  creates of one uid queued back to back: the second creates nothing and the item keeps the first owner's tag.
   `setItemMetaBool(<A's shape>, 'takx-reactive.owner', true)` → `'false'`, the tag unchanged. Add an archived shape, restart
   TAKX: `getPluginShapes()` lists it and `updateShape`/`removeShape` act on it. Another plugin's `removeShape` on it: `'false'`.
 - **Refs:** JM-addMarker, JM-removeMarker, JM-addShape, JM-updateShape, JM-removeShape, JM-getPluginMarkers, JM-getPluginShapes, JM-createMapGroup, JM-removeMapGroup, JM-sendCot; BHV-MI-10, BHV-MI-34, BHV-GE-11, BHV-GE-13, BHV-GE-14, BHV-GE-36.

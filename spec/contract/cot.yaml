@@ -42,9 +42,9 @@ methods:
       - { name: cotJson, wire: string, schema: CotEventData, notes: "read: uid, type, lat, lng (required); how (default 'h-g-i-g-o'); alt (default 0; null/NaN -> 0); stale (whole seconds from now, default 300, must be > 0 and <= 1e9); detail.contact and detail.__group (each key an attribute, its value stringified). Ignored: time, callsign, team, other detail children (BHV-CO-07)." }
       - { name: dispatch, wire: string, values: CotDispatchTarget, notes: "exactly 'external' | 'internal' | 'both'" }
     returns: "Exactly 'true' when accepted; otherwise an error string and nothing is sent (BHV-TX-01): 'invalid CoT event: <reason>', 'invalid stale: <value>', 'invalid dispatch target: <value>', 'uid not owned: <uid>' (internal/both only), 'CoT sending not available'."
-    side_effects: [ "'external': network outputs only; 'internal': processed locally as if received; 'both': external, then internal", "for 'internal'/'both': a uid that exists and lacks this plugin's owner tag is refused ('uid not owned: <uid>', nothing sent); a new uid's resulting item is stamped with the owner tag, so removeMarker can remove it (BHV-TX-11)" ]
+    side_effects: [ "'external': network outputs only; 'internal': processed locally as if received; 'both': external, then internal", "for 'internal'/'both': a uid that exists and lacks this plugin's owner tag is refused ('uid not owned: <uid>', nothing sent); the dispatch task repeats that check, sends, and stamps the owner tag only on an item TAKX created from this send within that same EDT task and that has no owner tag; nothing waits for the uid to appear, and a uid another plugin creates first keeps its owner (BHV-TX-11)" ]
     errors: "never throws; checks in order: JSON and required fields, stale, dispatch, uid ownership (internal/both, an EDT read), TAKX CoT service"
-    threading: "validated on the JavaFX thread; dispatch queued to the EDT"
+    threading: "validated on the JavaFX thread; ownership read by EdtCall.read for the result; check, dispatch and stamp in one queued EDT task"
     takx_api: "gov.tak.api.cot.event.CotEvent built from the JSON; external: gov.tak.api.comms.commo.ICotEventSender.broadcastEvent(CotEvent); internal: TAKX's local CoT processing (#49 maps it)"
     sdk: [sendCot]
     behaviors: [BHV-CO-07, BHV-CO-08, BHV-CO-10, BHV-TX-11]

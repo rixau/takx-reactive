@@ -76,6 +76,21 @@
         ],
         "result": false
       }
+    },
+    {
+      "name": "a uid this page sent CoT for, created first by another plugin",
+      "given": "this page called sendCot({uid:'rally-2',…},'internal') for a new uid and got 'true'; before TAKX created an item from that CoT, other-plugin's addMarker({uid:'rally-2'}) created it with other-plugin's owner tag. The bridge stamps only an item with no owner tag and never overwrites one, so rally-2 keeps other-plugin's tag (BHV-TX-11)",
+      "args": [
+        "rally-2"
+      ],
+      "returns": "false",
+      "sdk": {
+        "call": "removeMarker",
+        "args": [
+          "rally-2"
+        ],
+        "result": false
+      }
     }
   ]
 }

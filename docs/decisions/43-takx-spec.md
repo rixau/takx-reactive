@@ -70,13 +70,37 @@ entry where an SDK caller can see the difference.
   way (#47 records how). Every panel of a plugin acts on the same items, and a plugin reclaims its archived shapes
   after a plugin or TAKX restart. Ownership comes only from that tag, set by the bridge at creation. `removeMarker`
   removes point items carrying the plugin's tag: its markers, and items TAKX created from CoT it sent internally with
-  a **new** uid (the bridge tags them when they appear), so #49's `cleanup` works. An internal or `both` `sendCot`
+  a **new** uid, so #49's `cleanup` works. The bridge stamps only an item it created, with no owner tag yet, in the
+  EDT task that creates it or dispatches its CoT, and never overwrites a tag (#54, below). An internal or `both` `sendCot`
   with the uid of an existing item the plugin doesn't own is refused (`'uid not owned: <uid>'`, review round 2), so a
   send can't take over another plugin's or TAKX's item. Every key starting `takx-reactive.` is reserved: all three
   metadata setters refuse it, so the tag can't be overwritten; `updateShape`/`removeShape` act on the plugin's
   shapes. Other plugins' items, TAKX user items and network CoT can be restyled but not removed: atak-reactive's
   `removeMarker` was a generic delete (BHV-MI-10) and 0.1.0 has none. `updateMarker`/`setMarkerIcon`/`setItemMeta*`/
   `setGroupVisible` still work on any item.
+- **No owner-stamp race** (#54, the round-3 finding left open when #53 merged). The first version kept a new
+  `sendCot` uid pending and stamped the plugin's tag on the item "as soon as it appears", until session end. If
+  another plugin created that uid first (its `addMarker` succeeds, since the uid isn't on the map yet), the pending
+  stamp overwrote that plugin's tag and took the item over; a network track first arriving with the uid was claimed
+  the same way. Now (BHV-TX-11):
+  - a tag is written only onto an item with no owner tag, and never overwritten;
+  - every write repeats its ownership check in the EDT task that applies it and acts in that task: a create whose
+    uid has appeared in the meantime creates and stamps nothing (it never adopts what a get-or-create returns), and
+    `removeMarker`, `updateShape`, `removeShape` and `destroy()` act only if the item still carries the plugin's tag;
+  - `sendCot` checks, dispatches and stamps in one EDT task and keeps nothing pending: the item is stamped only if
+    TAKX created it from this send within that task. If #49 finds TAKX only creates it later, its own decision file
+    may keep the uid pending, bounded (ends at the uid's first appearance or after seconds, check and stamp in one
+    EDT task queued from the appearance, untagged items only), and records or closes the residual.
+
+  Fixtures: `addMarker.json`, `removeMarker.json` and `sendCot.json` cover "another plugin creates the uid first"
+  (rally-2); under the old clause the sender's `removeMarker` would return `'true'`.
+
+  End-to-end re-check of other takeover paths: the tag is reachable only through the bridge's creates (the three
+  meta setters refuse `takx-reactive.*`; `addMarker`/`updateMarker`/`setMarkerIcon`/`add*` options carry no meta;
+  `sendCot` reads only `contact` and `__group`); an existing uid makes `addMarker`/`add*` return `'null'` and a
+  non-owned uid makes `sendCot` return `'uid not owned'`. The one path besides the pending stamp was the gap between
+  a write's read hop and its queued EDT task (two plugins' creates of one uid both accepted, the second adopting the
+  first's item; a removal hitting a uid deleted and re-created in between); the one-task re-check closes it.
 - **Validation:** non-finite or out-of-range coordinates are refused (`addMarker`, shapes, `panTo`); a uid already on
   the map makes a create fail (atak-reactive created a duplicate); JSON `null` options count as absent; colour strings
   of the wrong length are refused; `updateShape` validates every key first and applies all or nothing;
@@ -134,6 +158,10 @@ and null encoding follows atak-reactive's spec, after the Phase 3 defect triage"
 - *Ownership per bridge instance (this file's first version), as atak-reactive.* Rejected in review round 1: a plugin
   restart or TAKX restart orphans archived shapes, panels of one plugin can't act on each other's items, and the
   plugin's own CoT tracks become undeletable. Stamping the plugin id on the item survives all three.
+- *Keep a new `sendCot` uid pending and stamp it when it appears (this file's round-2 version).* Rejected in #54:
+  the stamp could land on an item another plugin created first, or on a network track, and overwrite or claim it.
+  The narrower round-3 fix (pending ends at first appearance, untagged only) still claims an untagged item that
+  beats the CoT, so it is only #49's fallback if TAKX's local import isn't synchronous.
 - *Remove archived shapes on `destroy()`, as atak-reactive.* Rejected: `archive: true` means "persist like a
   hand-drawn shape"; removing them at every plugin stop (including TAKX exit) would defeat it. Reversible by #48.
 - *Capture fixtures from TAKX first.* Not possible before the bridge exists; Phase 3 tickets refine them.
@@ -150,22 +178,28 @@ and null encoding follows atak-reactive's spec, after the Phase 3 defect triage"
   - **#45:** `getCoordinateFormat` never returns `'utm'` on 5.8 (BHV-GE-29); `panTo` refuses invalid coordinates
     (BHV-HO-45); `selfLocationChanged` coalesced with a deadline and fixes arriving after subscribe (BHV-HO-11,
     BHV-TX-09); unknown altitude omits `alt` (BHV-HO-43); speed in m/s.
-  - **#46:** `useAtakEvent` latest callback and `useMapItem` full comparison (SDK changes); plugin ownership and
+  - **#46:** `useAtakEvent` latest callback and `useMapItem` full comparison (SDK changes); since #54, `addMarker`'s
+    EDT task re-checks the uid and creates/stamps nothing if it appeared, and `removeMarker`'s removal task re-checks
+    the tag (BHV-TX-11); plugin ownership and
     `removeMarker`'s narrower reach (owner tag only, BHV-TX-11, BHV-MI-10); reserved meta keys in all three setters; invalid coordinates and duplicate
     uids refused by `addMarker` (BHV-MI-01); icons (BHV-MI-09, OPEN); typed `getItemMeta` by stored type (BHV-MI-17); `itemSelected` encoding
     (BHV-MI-30); `mapClick` source (BHV-HO-42); BHV-MI-41; read-your-writes (BHV-HI-26).
   - **#47:** plugin ownership of groups across restarts (BHV-TX-11); `itemCount` = direct items (BHV-GE-33).
-  - **#48:** `updateShape`/`removeShape` on the plugin's shapes only, incl. archived ones after a restart, and whether
+  - **#48:** since #54, the same one-task re-check for `add*`, `updateShape`, `removeShape` and `destroy()`
+    (BHV-TX-11); `updateShape`/`removeShape` on the plugin's shapes only, incl. archived ones after a restart, and whether
     TAKX persists the owner tag (BHV-TX-11, BHV-GE-11/13/14); archived shapes survive `destroy()` (BHV-TX-10);
     strict colours, points and duplicate uids, all-or-nothing `updateShape` (BHV-GE-03/04/05/12); circle/ellipse
     centre and rectangle corners in `MapItemData` (BHV-MI-13).
   - **#49:** internal/`both` `sendCot` refuses an existing uid the plugin doesn't own (`'uid not owned: <uid>'`) and
-    tags the item a new uid creates, so `removeMarker` can remove it (BHV-TX-11, BHV-CO-08); empty uid
+    tags the item a new uid creates, so `removeMarker` can remove it (BHV-TX-11, BHV-CO-08); since #54: check,
+    dispatch and stamp in one EDT task, untagged items only, nothing pending, and #49 confirms TAKX's local import
+    creates the item in that task (or records the bounded fallback); empty uid
     list refused (BHV-CO-09); received `alt: null` for 9999999 and point-less CoT dropped (BHV-CO-05); `stale` bound.
   - **#50:** `preferenceChanged` limited to the plugin's own store (BHV-HO-39).
 - The fixtures are a best guess until TAKX runs them; a ticket that changes one records why.
 - Reversible: every behaviour choice in 4 can be revised by the implementing ticket with a decision file. The
   encoding rules in 2 are API once 0.1.0 ships.
 
-**Made by:** implementer agent, #43 (§4 ownership revised after review rounds 1 and 2 on PR #53). Flagged for the owner:
+**Made by:** implementer agent, #43 (§4 ownership revised after review rounds 1 and 2 on PR #53; the owner-stamp
+race closed by #54's implementer after round 3). Flagged for the owner:
 the ownership rules (4: no generic delete in 0.1.0) and archived shapes surviving `destroy()`.

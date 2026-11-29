@@ -16,7 +16,7 @@ methods:
     returns: "The uid actually used (the caller's uid when given, else a generated one), or 'null' when the JSON is invalid, lat/lng are missing, non-finite or out of range, or the uid is already on the map."
     side_effects:
       - "the uid is generated on the JavaFX thread and returned at once; the marker is created on the EDT afterwards (BHV-MI-03)"
-      - "the marker is stamped with the plugin's owner tag (BHV-TX-11)"
+      - "the marker is stamped with the plugin's owner tag in the EDT task that creates it; if the uid is on the map by the time that task runs, nothing is created or stamped (BHV-TX-11)"
       - "while the item stream runs, the add arrives in mapItemsChanged.added"
     errors: "never throws; refusal -> 'null'"
     threading: "validated and uid generated on the JavaFX thread; created on the EDT"
@@ -48,9 +48,9 @@ methods:
     params:
       - { name: uid, wire: string, notes: "a point item carrying this plugin's owner tag" }
     returns: "'true' when the uid is a point item carrying this plugin's owner tag (a marker it created, or an item TAKX created from CoT it sent internally with a new uid, BHV-TX-11) and the removal is queued; 'false' otherwise (another plugin's item, a TAKX user item, network CoT, a shape, an unknown uid)."
-    side_effects: [ "the uid leaves the created-marker set; mapItemsChanged.removed while the stream runs" ]
+    side_effects: [ "the removal task re-reads the owner tag and removes the item only if it still carries this plugin's tag (BHV-TX-11); if a panel of this plugin created it, the uid leaves that panel's destroy() list (BHV-TX-10); mapItemsChanged.removed while the stream runs" ]
     errors: "never throws"
-    threading: "owner tag read by EdtCall.read; removal queued to the EDT"
+    threading: "owner tag read by EdtCall.read for the result; removal queued to the EDT, which checks the tag again in the same task"
     takx_api: "gov.takx.api.mapobject.IMapObjectManager.deleteMapObject(IMapObject)"
     sdk: [removeMarker]
     behaviors: [BHV-MI-03, BHV-MI-10, BHV-MI-34, BHV-TX-11]

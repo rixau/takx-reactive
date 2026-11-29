@@ -80,7 +80,8 @@ Clause ids and titles are atak-reactive's (`behavior/mapitems.md` at 3fb707b); e
 
 ### BHV-MI-10 — removeMarker removes this plugin's markers and its own CoT
 - **Rule:** `removeMarker(uid)` removes, and returns `'true'` for, a point item carrying this plugin's owner tag
-  (BHV-TX-11): a marker it created, or an item TAKX created from CoT it sent internally with a new uid. For anything
+  (BHV-TX-11): a marker it created, or an item TAKX created from CoT it sent internally with a new uid and the bridge
+  stamped (never one another plugin created first). For anything
   else (another plugin's item, a TAKX user item, network CoT, a shape, an unknown uid) it returns `'false'` and removes
   nothing. Ownership is the tag only, never "a uid this plugin once sent".
 - **TAKX:** **changed**: atak-reactive removed any map item by uid; it was the SDK's only generic delete. TAKX
