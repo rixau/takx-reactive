@@ -1,4 +1,4 @@
-import { chmodSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
@@ -26,10 +26,43 @@ describe('resolveTakxHome order', () => {
     expect(resolveTakxHome({ env: { TAKX_HOME: '' } })).toEqual({ home: DEFAULT_TAKX_HOME, source: 'default' });
   });
 
-  it('the test guard refuses a home outside the temp root (so tests never reach /opt/TAKX)', () => {
-    expect(() => resolveTakxHome({ env: guard })).toThrow(/Test guard: TAKX home \/opt\/TAKX \(from the default\)/);
-    expect(() => resolveTakxHome({ flag: '/opt/TAKX', env: guard })).toThrow('Test guard');
-    expect(() => resolveTakxHome({ env: { TAKX_HOME: `${TEMP_ROOT}/../etc`, ...guard } })).toThrow('Test guard');
+  it('the test guard refuses the real install and anything outside the temp root', () => {
+    expect(() => resolveTakxHome({ env: guard })).toThrow(
+      'Test guard: TAKX home (from the default) /opt/TAKX is the real install location /opt/TAKX.',
+    );
+    expect(() => resolveTakxHome({ flag: '/opt/TAKX/plugins', env: guard })).toThrow('the real install location /opt/TAKX');
+    expect(() => resolveTakxHome({ flag: '/usr/local/TAKX', env: guard })).toThrow('the real install location /usr/local/TAKX');
+    expect(() => resolveTakxHome({ env: { TAKX_HOME: `${TEMP_ROOT}/../etc`, ...guard } })).toThrow(`outside ${TEST_ROOT_ENV}`);
+    expect(() => inspectTakxInstall({ home: '/opt/TAKX', source: 'flag' }, 'linux', guard)).toThrow('Test guard');
+  });
+
+  it('in-process code that falls back to process.env is guarded too (test/setup.ts)', () => {
+    expect(process.env[TEST_ROOT_ENV]).toBe(TEMP_ROOT);
+    const r = resolveTakxHome();
+    expect(r.source).toBe('env');
+    expect(r.home.startsWith(TEMP_ROOT)).toBe(true);
+    expect(() => findTakxInstall()).toThrow("No usable TAKX install"); // the missing temp path, not /opt/TAKX
+    expect(() => findTakxInstall({ flag: '/opt/TAKX' })).toThrow('Test guard');
+    const saved = process.env.TAKX_HOME;
+    delete process.env.TAKX_HOME;
+    try {
+      expect(() => resolveTakxHome()).toThrow('Test guard: TAKX home (from the default) /opt/TAKX');
+      expect(() => findTakxInstall()).toThrow('Test guard');
+    } finally {
+      process.env.TAKX_HOME = saved;
+    }
+  });
+
+  it('the guard covers ProjectData: a test install never resolves to /usr/local/TAKX/ProjectData or outside the temp root', () => {
+    const fake = makeFakeTakx();
+    writeFileSync(join(fake.home, 'common.vmoptions'), '-ea\n'); // TAKX's default, /usr/local/TAKX
+    expect(() => findTakxInstall({ flag: fake.home })).toThrow(
+      'Test guard: ProjectData (from default) /usr/local/TAKX/ProjectData is the real install location /usr/local/TAKX.',
+    );
+    writeFileSync(join(fake.home, 'TAKX.vmoptions'), '-Dprojectdata.dir=/home/someone/takx\n');
+    expect(() => findTakxInstall({ flag: fake.home })).toThrow(`ProjectData (from ${join(fake.home, 'TAKX.vmoptions')}) /home/someone/takx/ProjectData is outside`);
+    // Without the guard (a real run) the same install is fine.
+    expect(findTakxInstall({ flag: fake.home, env: {} }).projectDataDir).toBe('/home/someone/takx/ProjectData');
   });
 });
 
@@ -106,9 +139,10 @@ describe('ProjectData', () => {
     writeFileSync(join(h, 'common.vmoptions'), '-Dprojectdata.dir="/q"\n# -Dprojectdata.dir=/commented\n');
     expect(readProjectDataDir(h).dir).toBe('/q/ProjectData');
   });
-  it('the fake install can leave the setting out', () => {
+  it('the fake install with projectDataParent: null points at a missing temp path, never the real default', () => {
     const fake = makeFakeTakx({ projectDataParent: null });
-    expect(fake.projectDataDir).toBeNull();
-    expect(readProjectDataDir(fake.home).dir).toBe('/usr/local/TAKX/ProjectData');
+    expect(fake.projectDataDir.startsWith(TEMP_ROOT)).toBe(true);
+    expect(existsSync(fake.projectDataDir)).toBe(false);
+    expect(findTakxInstall({ flag: fake.home }).projectDataDir).toBe(fake.projectDataDir);
   });
 });

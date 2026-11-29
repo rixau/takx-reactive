@@ -5,9 +5,11 @@ import {
   checkForUpdate,
   compareVersions,
   type FetchLike,
+  FORCE_UPDATE_CHECK_ENV,
   isNewerVersion,
   latestUrl,
   NO_UPDATE_CHECK_ENV,
+  skipReason,
 } from '../src/lib/updateCheck';
 import { cleanupAll, REPO_VERSION, runCliAsync } from './testkit';
 
@@ -44,26 +46,26 @@ describe('compareVersions', () => {
 describe('checkForUpdate', () => {
   const env = {};
   it('newer → the newer version', async () => {
-    expect(await checkForUpdate({ current: '0.1.2', env, fetch: respond(200, { version: '0.1.13' }) })).toBe('0.1.13');
+    expect(await checkForUpdate({ isTTY: true, current: '0.1.2', env, fetch: respond(200, { version: '0.1.13' }) })).toBe('0.1.13');
   });
   it('same → null', async () => {
-    expect(await checkForUpdate({ current: '0.1.2', env, fetch: respond(200, { version: '0.1.2' }) })).toBeNull();
+    expect(await checkForUpdate({ isTTY: true, current: '0.1.2', env, fetch: respond(200, { version: '0.1.2' }) })).toBeNull();
   });
   it('older → null', async () => {
-    expect(await checkForUpdate({ current: '0.2.0', env, fetch: respond(200, { version: '0.1.13' }) })).toBeNull();
+    expect(await checkForUpdate({ isTTY: true, current: '0.2.0', env, fetch: respond(200, { version: '0.1.13' }) })).toBeNull();
   });
   it('404 (not published yet) → null', async () => {
-    expect(await checkForUpdate({ current: '0.1.0', env, fetch: respond(404, { error: 'Not found' }) })).toBeNull();
+    expect(await checkForUpdate({ isTTY: true, current: '0.1.0', env, fetch: respond(404, { error: 'Not found' }) })).toBeNull();
   });
   it('bad body or network error → null', async () => {
-    expect(await checkForUpdate({ current: '0.1.0', env, fetch: respond(200, null) })).toBeNull();
-    expect(await checkForUpdate({ current: '0.1.0', env, fetch: respond(200, { version: 5 }) })).toBeNull();
+    expect(await checkForUpdate({ isTTY: true, current: '0.1.0', env, fetch: respond(200, null) })).toBeNull();
+    expect(await checkForUpdate({ isTTY: true, current: '0.1.0', env, fetch: respond(200, { version: 5 }) })).toBeNull();
     const failing: FetchLike = async () => {
       throw new Error('getaddrinfo ENOTFOUND');
     };
-    expect(await checkForUpdate({ current: '0.1.0', env, fetch: failing })).toBeNull();
+    expect(await checkForUpdate({ isTTY: true, current: '0.1.0', env, fetch: failing })).toBeNull();
     const badJson: FetchLike = async () => ({ ok: true, json: async () => JSON.parse('{') });
-    expect(await checkForUpdate({ current: '0.1.0', env, fetch: badJson })).toBeNull();
+    expect(await checkForUpdate({ isTTY: true, current: '0.1.0', env, fetch: badJson })).toBeNull();
   });
   it('timeout → null, within the timeout, even if fetch ignores the abort', async () => {
     let aborted = false;
@@ -72,7 +74,7 @@ describe('checkForUpdate', () => {
         init.signal.addEventListener('abort', () => (aborted = true));
       });
     const t0 = Date.now();
-    expect(await checkForUpdate({ current: '0.1.0', env, fetch: hang, timeoutMs: 100 })).toBeNull();
+    expect(await checkForUpdate({ isTTY: true, current: '0.1.0', env, fetch: hang, timeoutMs: 100 })).toBeNull();
     expect(Date.now() - t0).toBeLessThan(1000);
     expect(aborted).toBe(true);
   });
@@ -82,11 +84,35 @@ describe('checkForUpdate', () => {
       called = true;
       return { ok: true, json: async () => ({ version: '9.9.9' }) };
     };
-    expect(await checkForUpdate({ current: '0.1.0', env: { [NO_UPDATE_CHECK_ENV]: '1' }, fetch: spy })).toBeNull();
+    expect(await checkForUpdate({ isTTY: true, current: '0.1.0', env: { [NO_UPDATE_CHECK_ENV]: '1' }, fetch: spy })).toBeNull();
     expect(called).toBe(false);
     // "0" and "" don't opt out.
-    expect(await checkForUpdate({ current: '0.1.0', env: { [NO_UPDATE_CHECK_ENV]: '0' }, fetch: spy })).toBe('9.9.9');
+    expect(await checkForUpdate({ isTTY: true, current: '0.1.0', env: { [NO_UPDATE_CHECK_ENV]: '0' }, fetch: spy })).toBe('9.9.9');
   });
+  it('is skipped offline, in CI and when stdout is not a terminal, unless forced; the opt-out and offline always win', () => {
+    expect(skipReason({}, true)).toBeNull();
+    expect(skipReason({}, false)).toBe('stdout is not a terminal');
+    expect(skipReason({ CI: 'true' }, true)).toBe('CI');
+    expect(skipReason({ npm_config_offline: 'true' }, true)).toBe('npm offline mode');
+    expect(skipReason({ NPM_CONFIG_OFFLINE: '1' }, true)).toBe('npm offline mode');
+    expect(skipReason({ npm_config_offline: 'false' }, true)).toBeNull();
+    expect(skipReason({ [FORCE_UPDATE_CHECK_ENV]: '1', CI: '1' }, false)).toBeNull();
+    expect(skipReason({ [FORCE_UPDATE_CHECK_ENV]: '1', npm_config_offline: 'true' }, true)).toBe('npm offline mode');
+    expect(skipReason({ [FORCE_UPDATE_CHECK_ENV]: '1', [NO_UPDATE_CHECK_ENV]: '1' }, true)).toBe(NO_UPDATE_CHECK_ENV);
+  });
+
+  it('makes no request when skipped (non-TTY, CI, offline)', async () => {
+    let calls = 0;
+    const spy: FetchLike = async () => {
+      calls++;
+      return { ok: true, json: async () => ({ version: '9.9.9' }) };
+    };
+    expect(await checkForUpdate({ current: '0.1.0', env: {}, fetch: spy })).toBeNull();
+    expect(await checkForUpdate({ current: '0.1.0', env: { CI: '1' }, isTTY: true, fetch: spy })).toBeNull();
+    expect(await checkForUpdate({ current: '0.1.0', env: { npm_config_offline: 'true' }, isTTY: true, fetch: spy })).toBeNull();
+    expect(calls).toBe(0);
+  });
+
   it('asks the registry npm is configured with, for the scoped package', () => {
     expect(latestUrl({})).toBe('https://registry.npmjs.org/@takx-reactive%2fcli/latest');
     expect(latestUrl({ npm_config_registry: 'http://127.0.0.1:4873' })).toBe('http://127.0.0.1:4873/@takx-reactive%2fcli/latest');
@@ -109,7 +135,10 @@ describe('update warning in the CLI', () => {
       server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${(server!.address() as AddressInfo).port}/`));
     });
   }
-  const withRegistry = (url: string) => ({ env: { [NO_UPDATE_CHECK_ENV]: undefined, npm_config_registry: url } });
+  // The CLI's stdout is a pipe here, so the check must be forced on.
+  const withRegistry = (url: string) => ({
+    env: { [NO_UPDATE_CHECK_ENV]: undefined, [FORCE_UPDATE_CHECK_ENV]: '1', npm_config_registry: url },
+  });
 
   it('prints the newer version and the npx @latest hint, after the banner', async () => {
     const seen: string[] = [];
@@ -147,6 +176,20 @@ describe('update warning in the CLI', () => {
     server!.closeAllConnections();
   });
 
+  // A connect that never completes (packets dropped, as on an air-gapped or firewalled
+  // TAK network). 10.255.255.1 is non-routable; whether the network drops or rejects it,
+  // the process must exit right after the command, not when the OS gives up on the connect.
+  it('exits right after the command when the registry is unreachable (dropped packets)', async () => {
+    for (const scheme of ['http', 'https']) {
+      const t0 = Date.now();
+      const r = await runCliAsync(['build'], withRegistry(`${scheme}://10.255.255.1/`));
+      const took = Date.now() - t0;
+      expect(r.stderr).toContain('not implemented yet');
+      expect(r.stderr).not.toContain('Newer version');
+      expect(took, `${scheme}: exited after ${took} ms`).toBeLessThan(2600);
+    }
+  }, 15_000);
+
   it('is not run for --help, --version or a usage error', async () => {
     let hits = 0;
     const url = await registry(() => {
@@ -166,7 +209,7 @@ describe('update warning in the CLI', () => {
       hits++;
       return { status: 200, body: { version: '99.0.0' } };
     });
-    const r = await runCliAsync(['build'], { env: { npm_config_registry: url } }); // the kit sets the opt-out
+    const r = await runCliAsync(['build'], { env: { [FORCE_UPDATE_CHECK_ENV]: '1', npm_config_registry: url } }); // the kit sets the opt-out
     expect(r.stderr).not.toContain('Newer version');
     expect(hits).toBe(0);
   });

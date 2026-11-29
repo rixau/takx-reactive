@@ -10,5 +10,7 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
+    // Guards TAKX_HOME and ProjectData for in-process tests too (test/setup.ts).
+    setupFiles: ['test/setup.ts'],
   },
 });

@@ -11,6 +11,8 @@ export interface MainOptions {
   cwd?: string;
   log?: Logger;
   commands?: readonly Command[];
+  /** Whether stdout is a terminal (default: process.stdout.isTTY). The update check only runs on one. */
+  stdoutIsTTY?: boolean;
 }
 
 const HELP_FLAGS = new Set(['--help', '-h']);
@@ -102,7 +104,7 @@ export async function main(argv: readonly string[], opts: MainOptions = {}): Pro
     return e.exitCode;
   }
 
-  const latest = await checkForUpdate({ current: CLI_VERSION, env });
+  const latest = await checkForUpdate({ current: CLI_VERSION, env, isTTY: opts.stdoutIsTTY ?? Boolean(process.stdout.isTTY) });
   if (latest) {
     const [headline, hint] = updateWarning(latest, CLI_VERSION, cmd.name);
     log.warn(headline!);

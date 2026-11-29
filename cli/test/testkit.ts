@@ -4,8 +4,11 @@
  * - Temp dirs (`tempDir`) and takx-reactive projects (`makeProject`), removed by `cleanupAll`.
  * - A **fake TAKX install** (`makeFakeTakx`) laid out like /opt/TAKX: an executable `TAKX`
  *   launcher, `load/platform-5.8.0.jar`, `plugins/`, `common.vmoptions` pointing
- *   ProjectData into the fake dir. Its launcher runs a dummy "JVM" whose command line
- *   matches TAKX's process pattern and records start, SIGTERM and stop in an event log.
+ *   ProjectData into the fake dir. Its launcher runs a dummy "JVM" that records start,
+ *   SIGTERM and stop in an event log. The JVM's argv[0] is `<home>/jre/bin/java`, so
+ *   `takxJvmMatcher(home)` finds it, and the home path contains a space, so the
+ *   unscoped `TAKX_PATTERN` in scripts/takx-session.sh (whose first token must end in /java) never matches
+ *   it: a CLI test can't be mistaken for TAKX by a session another agent is running.
  * - Running the **built** CLI (`dist/index.cjs`, what npm publishes) with a clean
  *   environment: no update check, HOME in a temp dir, TAKX_HOME at the fake install (or
  *   at a missing temp path), and a guard that makes any TAKX home outside the temp
@@ -29,7 +32,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PROJECT_MARKER, type ProjectConfig } from '../src/lib/project';
-import { TAKX_JVM_PATTERN, TEST_ROOT_ENV } from '../src/lib/takxHome';
+import { takxJvmMatcher, TEST_ROOT_ENV } from '../src/lib/takxHome';
 import { NO_UPDATE_CHECK_ENV } from '../src/lib/updateCheck';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -106,7 +109,8 @@ export interface FakeTakxOptions {
   platformJar?: boolean;
   /**
    * `-Dprojectdata.dir` written into `common.vmoptions`. Default: `<home>/data`, so
-   * ProjectData is `<home>/data/ProjectData`. `null` writes vmoptions without it.
+   * ProjectData is `<home>/data/ProjectData` (created). `null` points it at a temp path
+   * that doesn't exist. Never TAKX's real default.
    */
   projectDataParent?: string | null;
   /** Jars (or any files) to put in `plugins/`, name → content. */
@@ -118,8 +122,8 @@ export interface FakeTakx {
   launcher: string;
   pluginsDir: string;
   platformJar: string;
-  /** `<projectDataParent>/ProjectData` (created), or null when vmoptions doesn't set it. */
-  projectDataDir: string | null;
+  /** `<projectDataParent>/ProjectData`. */
+  projectDataDir: string;
   /** The path the fake JVM's argv[0] carries, as a real install's JRE would. */
   javaPath: string;
   /** Lines from the event log, oldest first: `launch <args>`, `start pid=<n> <jvm args>`, `sigterm pid=<n>`, `stop pid=<n>`, `sigterm-ignored pid=<n>`. */
@@ -172,7 +176,8 @@ fi
 while :; do sleep 0.1 & wait $!; done
 `;
 
-function procCmdlines(): Array<{ pid: number; cmdline: string }> {
+/** Every process's command line (NULs joined with spaces), from /proc. Empty off Linux. */
+export function procCmdlines(): Array<{ pid: number; cmdline: string }> {
   const out: Array<{ pid: number; cmdline: string }> = [];
   let entries: string[];
   try {
@@ -194,7 +199,9 @@ function procCmdlines(): Array<{ pid: number; cmdline: string }> {
 
 export function makeFakeTakx(opts: FakeTakxOptions = {}): FakeTakx {
   const version = opts.version ?? '5.8.0';
-  const home = tempDir('takx-cli-faketakx-');
+  // The space is deliberate: see the header comment.
+  const home = join(tempDir('takx-cli-faketakx-'), 'TAKX install');
+  mkdirSync(home);
   const fakeDir = join(home, '.fake');
   const eventLog = join(fakeDir, 'events.log');
   mkdirSync(fakeDir);
@@ -213,21 +220,22 @@ export function makeFakeTakx(opts: FakeTakxOptions = {}): FakeTakx {
   if (opts.platformJar !== false) writeFileSync(platformJar, 'not a real jar');
   for (const other of ['bootstrap', 'client']) writeFileSync(join(home, 'load', `${other}-${version}.jar`), 'stub');
 
-  const pdParent = opts.projectDataParent === undefined ? join(home, 'data') : opts.projectDataParent;
-  const vm = ['-ea', '-Dawt.useSystemAAFontSettings=lcd'];
-  if (pdParent !== null) vm.push(`-Dprojectdata.dir=${pdParent}`);
+  const pdParent =
+    opts.projectDataParent === undefined ? join(home, 'data') : opts.projectDataParent ?? join(home, 'missing-data');
+  const vm = ['-ea', '-Dawt.useSystemAAFontSettings=lcd', `-Dprojectdata.dir=${pdParent}`];
   writeFileSync(join(home, 'common.vmoptions'), `${vm.join('\n')}\n`);
   writeFileSync(join(home, 'TAKX.vmoptions'), '-Xmx4g\n');
-  const projectDataDir = pdParent === null ? null : join(pdParent, 'ProjectData');
-  if (projectDataDir && projectDataDir.startsWith(home)) mkdirSync(projectDataDir, { recursive: true });
+  const projectDataDir = join(pdParent, 'ProjectData');
+  if (opts.projectDataParent === undefined) mkdirSync(projectDataDir, { recursive: true });
 
   if (opts.plugins) writeTree(join(home, 'plugins'), opts.plugins);
 
   const javaPath = join(home, 'jre', 'bin', 'java');
   const events = () => readFileSync(eventLog, 'utf-8').split('\n').filter(Boolean);
+  const isFakeJvm = takxJvmMatcher(home);
   const jvmPids = () =>
     procCmdlines()
-      .filter((p) => TAKX_JVM_PATTERN.test(p.cmdline) && p.cmdline.startsWith(`${javaPath} `))
+      .filter((p) => isFakeJvm(p.cmdline))
       .map((p) => p.pid);
 
   const fake: FakeTakx = {

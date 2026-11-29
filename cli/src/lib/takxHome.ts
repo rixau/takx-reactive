@@ -15,18 +15,38 @@ export const DEFAULT_PROJECTDATA_PARENT = '/usr/local/TAKX';
 /** vmoptions files read for `-Dprojectdata.dir`, in order; a later match wins. */
 export const VMOPTIONS_FILES = ['common.vmoptions', 'TAKX.vmoptions'] as const;
 
-/**
- * How to recognise a TAKX JVM in a process list (`pgrep -f`), the same pattern as
- * `scripts/takx-session.sh`. The leading path is `<TAKX home>/jre/bin/java` for the
- * install's own JRE, so callers can scope a match to one install.
- */
-export const TAKX_JVM_PATTERN = /^[^ ]*\/java .*install4j\.org\.jboss\.modules\.Main_TAKX/;
+/** TAKX's main class on the JVM command line (as in `TAKX_PATTERN` in scripts/takx-session.sh). */
+const TAKX_MAIN_CLASS = / install4j\.org\.jboss\.modules\.Main_TAKX(?: |$)/;
 
 /**
- * When set (by the test kit), every resolved TAKX home must be inside this directory.
- * A guard so no test can reach the machine's real `/opt/TAKX`.
+ * A matcher for the command line (`/proc/<pid>/cmdline`, NULs joined with spaces) of a
+ * TAKX JVM started from **this** install: its argv[0] is `<home>/jre/bin/java` and it
+ * runs TAKX's main class. Scoped by design: a test's fake install never matches the
+ * real `/opt/TAKX` JVM, and the other way round. This is the only way to recognise TAKX.
+ */
+export function takxJvmMatcher(home: string): (cmdline: string) => boolean {
+  const prefixes = [...new Set([resolve(home), real(home)])].map((h) => `${join(h, 'jre', 'bin', 'java')} `);
+  return (cmdline) => prefixes.some((p) => cmdline.startsWith(p)) && TAKX_MAIN_CLASS.test(cmdline);
+}
+
+/**
+ * When set (by the test kit, for spawned CLIs and in-process tests alike), every
+ * resolved TAKX home and its ProjectData must be inside this directory, and the real
+ * install locations are refused outright. Tests can't reach the machine's TAKX.
  */
 export const TEST_ROOT_ENV = 'TAKX_REACTIVE_TEST_TAKX_ROOT';
+
+/** Locations a test may never resolve, whatever the test root is. */
+const REAL_TAKX_LOCATIONS = [DEFAULT_TAKX_HOME, DEFAULT_PROJECTDATA_PARENT];
+
+function checkTestGuard(path: string, what: string, env: NodeJS.ProcessEnv): void {
+  const root = env[TEST_ROOT_ENV];
+  if (!root) return;
+  const hit = REAL_TAKX_LOCATIONS.find((l) => isInside(path, l));
+  if (hit || !isInside(path, root)) {
+    throw new CliError(`Test guard: ${what} ${path} is ${hit ? `the real install location ${hit}` : `outside ${TEST_ROOT_ENV}=${root}`}.`);
+  }
+}
 
 export type TakxHomeSource = 'flag' | 'env' | 'default';
 
@@ -69,10 +89,7 @@ export function resolveTakxHome(opts: ResolveOptions = {}): ResolvedTakxHome {
   else if (env.TAKX_HOME) r = { home: resolve(env.TAKX_HOME), source: 'env' };
   else r = { home: DEFAULT_TAKX_HOME, source: 'default' };
 
-  const testRoot = env[TEST_ROOT_ENV];
-  if (testRoot && !isInside(r.home, testRoot)) {
-    throw new CliError(`Test guard: TAKX home ${r.home} (from ${sourceLabel(r)}) is outside ${TEST_ROOT_ENV}=${testRoot}.`);
-  }
+  checkTestGuard(r.home, `TAKX home (from ${sourceLabel(r)})`, env);
   return r;
 }
 
@@ -159,8 +176,13 @@ function launcherName(platform: NodeJS.Platform): string {
  * and `load/platform-*.jar`) and read its version and ProjectData location. Throws a
  * {@link CliError} that says what's missing and how to point the CLI elsewhere.
  */
-export function inspectTakxInstall(resolved: ResolvedTakxHome, platform: NodeJS.Platform = process.platform): TakxInstall {
+export function inspectTakxInstall(
+  resolved: ResolvedTakxHome,
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): TakxInstall {
   const { home } = resolved;
+  checkTestGuard(home, `TAKX home (from ${sourceLabel(resolved)})`, env);
   const hint = 'Point the CLI at your TAKX install with --takx <path> or TAKX_HOME.';
   const fail = (why: string) => new CliError(`No usable TAKX install at ${home} (from ${sourceLabel(resolved)}): ${why}.`, 1, hint);
 
@@ -184,6 +206,7 @@ export function inspectTakxInstall(resolved: ResolvedTakxHome, platform: NodeJS.
   if (!v) throw fail('no load/platform-<version>.jar');
 
   const pd = readProjectDataDir(home);
+  checkTestGuard(pd.dir, `ProjectData (from ${pd.from})`, env);
   return {
     home,
     source: resolved.source,
@@ -198,5 +221,5 @@ export function inspectTakxInstall(resolved: ResolvedTakxHome, platform: NodeJS.
 
 /** Resolve (`--takx`, `TAKX_HOME`, `/opt/TAKX`) and validate in one call. */
 export function findTakxInstall(opts: ResolveOptions = {}): TakxInstall {
-  return inspectTakxInstall(resolveTakxHome(opts));
+  return inspectTakxInstall(resolveTakxHome(opts), process.platform, opts.env ?? process.env);
 }

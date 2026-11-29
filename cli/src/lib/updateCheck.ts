@@ -1,3 +1,5 @@
+import { get as httpGet, type ClientRequest, type IncomingMessage } from 'node:http';
+import { get as httpsGet } from 'node:https';
 import { PACKAGE_NAME } from './version';
 
 /**
@@ -7,6 +9,8 @@ import { PACKAGE_NAME } from './version';
  */
 
 export const NO_UPDATE_CHECK_ENV = 'TAKX_REACTIVE_NO_UPDATE_CHECK';
+/** Runs the check even when stdout isn't a TTY or `CI` is set (the opt-out and offline still win). For tests. */
+export const FORCE_UPDATE_CHECK_ENV = 'TAKX_REACTIVE_FORCE_UPDATE_CHECK';
 export const UPDATE_CHECK_TIMEOUT_MS = 1500;
 export const DEFAULT_REGISTRY = 'https://registry.npmjs.org/';
 
@@ -64,6 +68,9 @@ export interface UpdateCheckOptions {
   current: string;
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
+  /** Whether stdout is a terminal. The check only runs for a person at a terminal. */
+  isTTY?: boolean;
+  /** Replaces the default transport (tests). */
   fetch?: FetchLike;
 }
 
@@ -74,17 +81,66 @@ export function latestUrl(env: NodeJS.ProcessEnv): string {
   return `${registry}${PACKAGE_NAME.replace('/', '%2f')}/latest`;
 }
 
+const truthy =(v: string | undefined) => v !== undefined && v !== '' && v !== '0' && v.toLowerCase() !== 'false';
+
+/**
+ * Why the check is skipped, or null to run it. In order: the opt-out env var, npm's
+ * offline mode (`npx --offline` sets `npm_config_offline`), then, unless forced,
+ * `CI` and a stdout that isn't a terminal (scripts, pipes, `$(…)`).
+ */
+export function skipReason(env: NodeJS.ProcessEnv, isTTY: boolean): string | null {
+  if (truthy(env[NO_UPDATE_CHECK_ENV])) return NO_UPDATE_CHECK_ENV;
+  if (truthy(env.npm_config_offline) || truthy(env.NPM_CONFIG_OFFLINE)) return 'npm offline mode';
+  if (truthy(env[FORCE_UPDATE_CHECK_ENV])) return null;
+  if (truthy(env.CI)) return 'CI';
+  if (!isTTY) return 'stdout is not a terminal';
+  return null;
+}
+
+/**
+ * The default transport: one GET with node:http(s). Unlike global `fetch`, aborting it
+ * destroys the socket at once (global fetch leaves the connect pending until undici's
+ * 10 s connect timeout), and the socket is unref'd, so a connect that never completes
+ * (a network that drops packets) can't keep the process alive after the command.
+ */
+export const nodeGet: FetchLike = (url, init) =>
+  new Promise((resolve, reject) => {
+    let req: ClientRequest;
+    try {
+      req = (url.startsWith('https:') ? httpsGet : httpGet)(url, { headers: init.headers, agent: false }, (res: IncomingMessage) => {
+        let body = '';
+        res.setEncoding('utf-8');
+        res.on('data', (d: string) => (body += d));
+        res.on('end', () => {
+          const status = res.statusCode ?? 0;
+          resolve({ ok: status >= 200 && status < 300, json: async () => JSON.parse(body) });
+        });
+        res.on('error', reject);
+      });
+    } catch (e) {
+      reject(e);
+      return;
+    }
+    req.on('socket', (s) => s.unref());
+    req.on('error', reject);
+    const abort = () => {
+      req.destroy();
+      reject(new Error('aborted'));
+    };
+    if (init.signal.aborted) abort();
+    else init.signal.addEventListener('abort', abort, { once: true });
+  });
+
 /**
  * The newest published version when it is newer than `current`, else null. Any
  * failure (offline, DNS, timeout, 404 before the first publish, bad JSON) is null.
- * Skipped entirely when `TAKX_REACTIVE_NO_UPDATE_CHECK` is set (non-empty, not "0").
+ * Never holds the process open afterwards: when the race settles the timer is cleared
+ * and an in-flight request is destroyed (its socket is unref'd as well).
  */
 export async function checkForUpdate(opts: UpdateCheckOptions): Promise<string | null> {
   const env = opts.env ?? process.env;
-  const off = env[NO_UPDATE_CHECK_ENV];
-  if (off !== undefined && off !== '' && off !== '0') return null;
-  const doFetch = opts.fetch ?? (globalThis.fetch as unknown as FetchLike | undefined);
-  if (!doFetch) return null;
+  if (skipReason(env, opts.isTTY ?? false) !== null) return null;
+  const doFetch = opts.fetch ?? nodeGet;
 
   const ctrl = new AbortController();
   let timer: NodeJS.Timeout | undefined;
@@ -93,6 +149,8 @@ export async function checkForUpdate(opts: UpdateCheckOptions): Promise<string |
       ctrl.abort();
       resolve(null);
     }, opts.timeoutMs ?? UPDATE_CHECK_TIMEOUT_MS);
+    // Deliberately ref'd: it keeps the process alive while the check is awaited (the
+    // socket is unref'd). It is cleared as soon as the race settles.
   });
   const lookup = (async () => {
     try {
@@ -106,10 +164,12 @@ export async function checkForUpdate(opts: UpdateCheckOptions): Promise<string |
     }
   })();
   try {
-    // The race bounds the whole lookup, body included, even if a fetch ignores the signal.
+    // The race bounds the whole lookup, body included, even if a transport ignores the signal.
     return await Promise.race([lookup, timeout]);
   } finally {
     clearTimeout(timer);
+    // Release the request if it is still in flight (an answer arrived but its body didn't).
+    ctrl.abort();
   }
 }
 
