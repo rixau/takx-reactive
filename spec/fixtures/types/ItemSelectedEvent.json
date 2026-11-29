@@ -19,6 +19,25 @@
         "type": "",
         "title": ""
       }
+    },
+    {
+      "name": "hostile title",
+      "value": {
+        "uid": "hostile-1",
+        "type": "a-u-G",
+        "title": "a\"b\\c\nd\u2028e\u2029f</script><!--'); alert(1);//",
+        "lat": 38.8977,
+        "lng": -77.0365
+      }
+    },
+    {
+      "name": "non-finite position omits lat/lng",
+      "given": "a point item whose position is NaN",
+      "value": {
+        "uid": "orphan-1",
+        "type": "b-m-p-s-m",
+        "title": ""
+      }
     }
   ]
 }

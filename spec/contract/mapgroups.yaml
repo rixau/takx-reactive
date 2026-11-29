@@ -28,12 +28,12 @@ methods:
     params:
       - { name: name, wire: string, notes: "non-empty" }
       - { name: parentName, wire: string, notes: "'' = root; else an existing group's name" }
-    returns: "'true' when accepted; 'false' when name is empty, this bridge already created that name, or the parent doesn't exist."
+    returns: "'true' when accepted; 'false' when name is empty, this plugin already owns a group with that name, or the parent doesn't exist."
     errors: "never throws"
     threading: "validated on the JavaFX thread; parent lookup by EdtCall.read; creation queued to the EDT"
     takx_api: "gov.takx.api.explorer.IExplorerDelegate.createManualGroup(String) / getOrAddExplorableGroup(String, List<String>, BufferedImage)"
     sdk: [createMapGroup]
-    behaviors: [BHV-GE-02, BHV-GE-35]
+    behaviors: [BHV-GE-02, BHV-GE-35, BHV-TX-11]
     fixture: methods/createMapGroup.json
     atak: "JM-createMapGroup, unchanged"
 
@@ -42,12 +42,12 @@ methods:
     kind: write
     params:
       - { name: name, wire: string }
-    returns: "'true' only for a group this bridge created; 'false' otherwise."
+    returns: "'true' only for a group this plugin owns (BHV-TX-11); 'false' otherwise."
     errors: "never throws"
-    threading: "JavaFX thread checks the bridge's own set; removal queued to the EDT"
+    threading: "ownership check (plugin id), then removal queued to the EDT"
     takx_api: "IExplorerDelegate (remove the manual group)"
     sdk: [removeMapGroup]
-    behaviors: [BHV-GE-36]
+    behaviors: [BHV-GE-36, BHV-TX-11]
     fixture: methods/removeMapGroup.json
     atak: "JM-removeMapGroup, unchanged"
 
@@ -55,7 +55,7 @@ methods:
     signature: "setGroupVisible(name: string, visible: string): string"
     kind: write
     params:
-      - { name: name, wire: string, notes: "this bridge's groups first, then any group by name" }
+      - { name: name, wire: string, notes: "this plugin's groups first, then any group by name" }
       - { name: visible, wire: string, notes: "case-insensitive 'true' = visible; anything else hides" }
     returns: "'true' when a group matched and the change is queued; 'false' otherwise."
     errors: "never throws"

@@ -51,7 +51,11 @@ export interface EventCase {
   name: string;
   given?: string;
   payload: unknown;
-  sdk: { listen: 'on' | 'subscribeHostEvent'; topic?: string };
+  /**
+   * How the test listens: `on`, `subscribeHostEvent` (with `topic`), or through a store: `mapItemStore` (seeded from
+   * `getMapItemsSnapshot` = `seed`) or `cotStore`, whose items after the event must equal `expect` (by uid).
+   */
+  sdk: { listen: 'on' | 'subscribeHostEvent' | 'mapItemStore' | 'cotStore'; topic?: string; seed?: unknown[]; expect?: unknown[] };
 }
 
 export interface EventFixture {

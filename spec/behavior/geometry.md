@@ -85,10 +85,10 @@ coordinate conversion and distance moved to the SDK (`28-coordinates-in-typescri
 - **Verify:** Add a default shape, restart TAKX: it's there.
 - **Refs:** JM-addShape, TY-ShapeOptions
 
-### BHV-GE-11 — updateShape targets this bridge's shapes
-- **Rule:** `updateShape(uid, opts)` returns `'false'` unless `uid` is a shape this bridge created and every present
+### BHV-GE-11 — updateShape targets this plugin's shapes
+- **Rule:** `updateShape(uid, opts)` returns `'false'` unless `uid` is a shape this plugin owns (BHV-TX-11) and every present
   key is valid; otherwise `'true'`, before anything applies. After applying, the item is refreshed so the stream sees it.
-- **TAKX:** **changed**: atak-reactive matched any shape on the map. TAKX limits it to the bridge's own shapes, as
+- **TAKX:** **changed**: atak-reactive matched any shape on the map. TAKX limits it to the plugin's own shapes (any of its panels, also after a restart, BHV-TX-11), as
   #48's ticket and `27-shapes-and-cot-port.md` do for `removeShape` (`docs/decisions/43-takx-spec.md`).
 - **Verify:** `updateShape('nope', {})` → `'false'`; on a TAKX user shape → `'false'`.
 - **Refs:** JM-updateShape, EV-mapItemsChanged
@@ -104,19 +104,21 @@ coordinate conversion and distance moved to the SDK (`28-coordinates-in-typescri
 - **Verify:** `updateShape(circle, {radius:900, width:5})` → `'true'`, radius 900; `updateShape(rect, {points:[a,b]})` → `'false'`.
 - **Refs:** JM-updateShape, TY-ShapeUpdateOptions
 
-### BHV-GE-13 — removeShape removes this bridge's shapes only
-- **Rule:** `removeShape(uid)` removes a shape this bridge created and returns `'true'`; for a marker, route, another
+### BHV-GE-13 — removeShape removes this plugin's shapes only
+- **Rule:** `removeShape(uid)` removes a shape this plugin owns (BHV-TX-11) and returns `'true'`; for a marker, route, another
   plugin's or TAKX's shape, or an unknown uid it returns `'false'` and removes nothing. The SDK calls the host first,
   then drops the uid from its own set whatever the answer.
 - **TAKX:** atak-reactive defect (removed any item). Fixed by `27-shapes-and-cot-port.md`; #48 implements.
 - **Verify:** `removeShape(markerUid)` → `'false'`, the marker stays.
 - **Refs:** JM-removeShape
 
-### BHV-GE-14 — getPluginShapes lists this bridge's live shapes
-- **Rule:** One MapItemData per shape this bridge created that is still on the map; a shape the user deleted is
-  skipped. The set belongs to the panel's bridge (survives page loads, not a TAKX restart). Order unspecified.
-- **TAKX:** as atak-reactive, apart from surviving page loads.
-- **Verify:** Add two circles, delete one in TAKX: one item.
+### BHV-GE-14 — getPluginShapes lists this plugin's live shapes
+- **Rule:** One MapItemData per shape on the map that this plugin owns (BHV-TX-11), created through any of its panels,
+  including archived shapes from before a plugin or TAKX restart; a shape the user deleted is gone. Order unspecified.
+- **TAKX:** atak-reactive's set was per bridge instance and lost on any rebuild, so archived shapes became
+  unreachable; ownership is on the item instead.
+- **Verify:** Add two circles, delete one in TAKX: one item. Add an archived shape, restart TAKX: it's listed and
+  `removeShape` removes it.
 - **Refs:** JM-getPluginShapes
 
 ### BHV-GE-15 — SDK managed shape uids are a local cache
@@ -165,20 +167,20 @@ All four depend on #47 mapping them onto TAKX Explorer groups; otherwise they ar
 - **Refs:** JM-getMapGroups, EV-mapItemsChanged
 
 ### BHV-GE-35 — createMapGroup
-- **Rule:** `'false'` when `name` is empty, this bridge already created that name, or a non-empty `parentName` matches
+- **Rule:** `'false'` when `name` is empty, this plugin already owns a group with that name, or a non-empty `parentName` matches
   no group. `''` is the root. Otherwise the group is created (visible in TAKX's Explorer) and `'true'` returned.
 - **TAKX:** TAKX Explorer manual groups (#47).
 - **Verify:** `createMapGroup('Ops','')` → `'true'`; again → `'false'`.
 - **Refs:** JM-createMapGroup
 
-### BHV-GE-36 — removeMapGroup only removes this bridge's groups
-- **Rule:** `'false'` for any name this bridge didn't create; otherwise the group is removed and `'true'` returned.
+### BHV-GE-36 — removeMapGroup only removes this plugin's groups
+- **Rule:** `'false'` for any group this plugin doesn't own (BHV-TX-11); otherwise the group is removed and `'true'` returned.
 - **TAKX:** as atak-reactive.
 - **Verify:** `removeMapGroup(<TAKX group>)` → `'false'`.
 - **Refs:** JM-removeMapGroup
 
 ### BHV-GE-37 — setGroupVisible works on any group
-- **Rule:** `visible` is a string; case-insensitive `'true'` shows, anything else hides. This bridge's groups are
+- **Rule:** `visible` is a string; case-insensitive `'true'` shows, anything else hides. This plugin's groups are
   matched first, then any group by name. `'false'` when none matches.
 - **TAKX:** as atak-reactive.
 - **Verify:** `setGroupVisible('Ops','false')` → `'true'`, the group hides.
@@ -187,8 +189,8 @@ All four depend on #47 mapping them onto TAKX Explorer groups; otherwise they ar
 ## Lifecycle
 
 ### BHV-GE-38 — destroy() removes plugin-created geometry
-- **Rule:** See BHV-TX-10: non-archived shapes and the bridge's map groups are removed on `destroy()`; archived shapes
-  stay. A page reload removes nothing.
+- **Rule:** See BHV-TX-10: non-archived shapes and map groups created through the destroyed panel are removed;
+  archived shapes stay, still owned by the plugin (BHV-TX-11). A page reload removes nothing.
 - **TAKX:** atak-reactive also disposed on renderer death and removed archived shapes.
 - **Verify:** As BHV-TX-10.
 - **Refs:** JM-addShape, JM-createMapGroup

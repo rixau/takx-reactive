@@ -41,15 +41,15 @@ methods:
     signature: "getPluginMarkers(): string"
     kind: read
     params: []
-    returns: "JSON MapItemData[] for each marker this bridge created that is still on the map; '[]' when none or on error."
+    returns: "JSON MapItemData[] for each marker this plugin owns that is still on the map (any of its panels); '[]' when none or on error."
     returns_schema: "MapItemData[]"
     errors: "never throws"
     threading: "EdtCall.read"
-    takx_api: "the bridge's created-marker set + IMapObjectManager.getMapObject(String)"
+    takx_api: "IMapObjectManager.getMapObjects() filtered by the owner tag (gov.tak.api.maps.MapItem.getMetaString)"
     sdk: [getPluginMarkers]
-    behaviors: [BHV-MI-34, BHV-MI-35]
+    behaviors: [BHV-MI-34, BHV-MI-35, BHV-TX-11]
     fixture: methods/getPluginMarkers.json
-    atak: "JM-getPluginMarkers; the set is per panel bridge and survives page reloads (the bridge object does)"
+    atak: "JM-getPluginMarkers; atak-reactive's set was per bridge instance; TAKX's is the plugin's (BHV-TX-11)"
 
   - id: JM-startMapItemStream
     signature: "startMapItemStream(): void"
@@ -88,13 +88,13 @@ methods:
       - { name: uid, wire: string, notes: "any map item" }
       - { name: key, wire: string }
       - { name: value, wire: string }
-    returns: "'true' when an item with that uid existed at the call and the write is queued; 'false' otherwise."
-    side_effects: [ "string metadata written on the EDT, then an item update while the stream runs (BHV-MI-05)" ]
+    returns: "'true' when an item with that uid existed at the call and the write is queued; 'false' otherwise, and for the reserved keys takx-reactive.owner and takx-reactive.type.* (BHV-TX-11, BHV-MI-17)."
+    side_effects: [ "string metadata written on the EDT (and the key's type marker cleared), then an item update while the stream runs (BHV-MI-05)" ]
     errors: "never throws"
     threading: "lookup by EdtCall.read; write queued to the EDT. A later getItemMeta queues behind it, so it reads the new value (BHV-HI-26)"
     takx_api: "gov.tak.api.maps.MapItem.setMetaString(String, String)"
     sdk: [setItemMeta]
-    behaviors: [BHV-MI-03, BHV-MI-05, BHV-MI-15, BHV-MI-16, BHV-HI-26]
+    behaviors: [BHV-MI-03, BHV-MI-05, BHV-MI-15, BHV-MI-16, BHV-HI-26, BHV-TX-11]
     fixture: methods/setItemMeta.json
     atak: "JM-setItemMeta; read-your-writes now holds (atak-reactive defect BHV-HI-26)"
 
@@ -108,7 +108,7 @@ methods:
     returns: "'true' when the item exists and value is finite; 'false' otherwise."
     errors: "never throws"
     threading: "as setItemMeta"
-    takx_api: "gov.tak.api.maps.MapItem.setMetaDouble(String, double)"
+    takx_api: "gov.tak.api.maps.MapItem.setMetaDouble(String, double) + setMetaString(\"takx-reactive.type.<key>\", \"double\") (BHV-MI-17)"
     sdk: [setItemMetaDouble]
     behaviors: [BHV-MI-15, BHV-MI-16, BHV-HI-26]
     fixture: methods/setItemMetaDouble.json
@@ -124,7 +124,7 @@ methods:
     returns: "'true' when the item exists; 'false' otherwise."
     errors: "never throws"
     threading: "as setItemMeta"
-    takx_api: "gov.tak.api.maps.MapItem.setMetaBoolean(String, boolean)"
+    takx_api: "gov.tak.api.maps.MapItem.setMetaBoolean(String, boolean) + setMetaString(\"takx-reactive.type.<key>\", \"boolean\") (BHV-MI-17)"
     sdk: [setItemMetaBool]
     behaviors: [BHV-MI-15, BHV-MI-16, BHV-HI-26]
     fixture: methods/setItemMetaBool.json
@@ -136,10 +136,10 @@ methods:
     params:
       - { name: uid, wire: string }
       - { name: key, wire: string }
-    returns: "The value as a string (a string as is; a double as Java Double.toString; a boolean as 'true'/'false'), or 'null' when the item or key is absent."
+    returns: "The value as a string, or 'null' when the item or key is absent. Typed values the bridge wrote read back as Java Double.toString / 'true'/'false' through the type marker; a non-string key written by anyone else reads as getMetaString's answer (BHV-MI-17)."
     errors: "never throws"
     threading: "EdtCall.read, queued behind earlier writes"
-    takx_api: "gov.tak.api.maps.MapItem.hasMetaValue / getMetaString / getMetaDouble / getMetaBoolean"
+    takx_api: "gov.tak.api.maps.MapItem.hasMetaValue / getMetaString / getMetaDouble / getMetaBoolean; MapItem has no stored-type query, so the type comes from the bridge's takx-reactive.type.<key> marker"
     sdk: [getItemMeta]
     behaviors: [BHV-MI-17, BHV-HI-26]
     fixture: methods/getItemMeta.json
@@ -176,7 +176,7 @@ events:
     trigger: "a click on the globe surface, not on an item, converted to WGS84"
     gating: "subscription 'mapClick'"
     delivery: "one per click; dropped when the click has no geographic point, and while paused"
-    takx_api: "OPEN: TAKX 5.8 has no known passive globe-click listener; gov.takx.api.globe.IGlobeClickService.activate(...) is a pick mode with a banner. #46 finds the source or records a mapping in a decision file (e.g. a mouse listener on the globe component + pick)."
+    takx_api: "OPEN for #46. Candidate to try first: gov.takx.api.globe.IGlobeDelegate.addSelectListener(IMapObjectSelectListener) delivers gov.takx.api.mapobject.MapObjectSelectEvent with isLeftClick()/isRightClick()/hasMapObjects()/getMouseEvent(); a left click with !hasMapObjects() -> mapClick at IGlobeDelegate.getGlobeLocationFromPoint(event.getMouseEvent().getPoint()). Unverified whether it fires for a click on the bare globe. Not IGlobeClickService.activate(...), which is a pick mode with a banner. Fallback: a mouse listener on the globe component + getGlobeLocationFromPoint."
     sdk: [useMapEvent, useAtakEvent, on]
     behaviors: [BHV-HO-42]
     fixture: events/mapClick.json
@@ -188,7 +188,7 @@ events:
     trigger: "the desktop counterpart of a long press on the globe surface; #46 decides which gesture (e.g. a right click) and records it"
     gating: "subscription 'mapLongPress'"
     delivery: "as mapClick"
-    takx_api: "OPEN, as EV-mapClick"
+    takx_api: "OPEN for #46, as EV-mapClick: candidate MapObjectSelectEvent.isRightClick() (or isRightPress()) with !hasMapObjects() -> mapLongPress"
     sdk: [useMapEvent, useAtakEvent, on]
     behaviors: [BHV-HO-42]
     fixture: events/mapLongPress.json

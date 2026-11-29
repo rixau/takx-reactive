@@ -40,14 +40,14 @@ methods:
     kind: write
     params:
       - { name: cotJson, wire: string, schema: CotEventData, notes: "read: uid, type, lat, lng (required); how (default 'h-g-i-g-o'); alt (default 0; null/NaN -> 0); stale (whole seconds from now, default 300, must be > 0 and <= 1e9); detail.contact and detail.__group (each key an attribute, its value stringified). Ignored: time, callsign, team, other detail children (BHV-CO-07)." }
-      - { name: dispatch, wire: string, schema: CotDispatchTarget, notes: "exactly 'external' | 'internal' | 'both'" }
+      - { name: dispatch, wire: string, values: CotDispatchTarget, notes: "exactly 'external' | 'internal' | 'both'" }
     returns: "Exactly 'true' when accepted; otherwise an error string and nothing is sent (BHV-TX-01): 'invalid CoT event: <reason>', 'invalid stale: <value>', 'invalid dispatch target: <value>', 'CoT sending not available'."
-    side_effects: [ "'external': network outputs only; 'internal': processed locally as if received; 'both': external, then internal" ]
+    side_effects: [ "'external': network outputs only; 'internal': processed locally as if received; 'both': external, then internal", "for 'internal'/'both', the uid joins the plugin's sent-CoT set for this TAKX session, so removeMarker can remove the resulting item (BHV-TX-11)" ]
     errors: "never throws; checks in order: JSON and required fields, stale, dispatch, TAKX CoT service"
     threading: "validated on the JavaFX thread; dispatch queued to the EDT"
     takx_api: "gov.tak.api.cot.event.CotEvent built from the JSON; external: gov.tak.api.comms.commo.ICotEventSender.broadcastEvent(CotEvent); internal: TAKX's local CoT processing (#49 maps it)"
     sdk: [sendCot]
-    behaviors: [BHV-CO-07, BHV-CO-08, BHV-CO-10]
+    behaviors: [BHV-CO-07, BHV-CO-08, BHV-CO-10, BHV-TX-11]
     fixture: methods/sendCot.json
     atak: "JM-sendCot; stale above 1e9 is refused instead of truncated (defect BHV-CO-07, docs/decisions/27-shapes-and-cot-port.md)"
 

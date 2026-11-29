@@ -48,6 +48,33 @@
       }
     },
     {
+      "name": "received, hostile and non-ASCII strings",
+      "given": "callsign, contact@callsign and <remarks> hold the hostile string; a detail element with a non-ASCII name",
+      "value": {
+        "uid": "hostile-cot",
+        "type": "a-u-G",
+        "lat": 0.5,
+        "lng": 10.25,
+        "alt": null,
+        "how": "h-e",
+        "time": 1764288000000,
+        "stale": 1764288060000,
+        "callsign": "a\"b\\c\nd\u2028e\u2029f</script><!--'); alert(1);//",
+        "team": "Zürich 東京 🛰 ‎",
+        "detail": {
+          "contact": {
+            "callsign": "a\"b\\c\nd\u2028e\u2029f</script><!--'); alert(1);//"
+          },
+          "remarks": {
+            "_text": "a\"b\\c\nd\u2028e\u2029f</script><!--'); alert(1);//"
+          },
+          "Zürich 東京 🛰 ‎": {
+            "k": "Zürich 東京 🛰 ‎"
+          }
+        }
+      }
+    },
+    {
       "name": "outbound (sendCot argument)",
       "given": "stale is seconds from now; time, callsign and team are ignored",
       "value": {

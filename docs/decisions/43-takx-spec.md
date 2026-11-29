@@ -8,7 +8,7 @@
 and `__takxHostEvent`. It is derived from atak-reactive's local-only spec (at atak-reactive 3fb707b). atak-reactive's
 clause ids and titles are kept so the two can be compared: 130 of its 209 bridge, SDK and history clauses are kept
 with a TAKX rule, 79 are listed as deferred, Android-only, replaced, not applicable or Phase 4, and its 84 tooling
-clauses are Phase 4. 16 clauses are new (BHV-TX, the TAKX-wide rules; BHV-HE, the host event bus from
+clauses are Phase 4. 17 clauses are new (BHV-TX, the TAKX-wide rules; BHV-HE, the host event bus from
 `30-host-event-bus.md`). Each method names the TAKX API it maps to (from `javap` on `platform-5.8.0.jar`), or OPEN
 with the ticket that decides.
 
@@ -65,9 +65,14 @@ lists) are SDK changes in #46.
 ### 4. Behaviour this spec sets that differs from atak-reactive
 Beyond the defects. Each is in its clause, and the ticket that implements it adds the parity-allowlist `behaviour`
 entry where an SDK caller can see the difference.
-- **Ownership:** `removeMarker` removes only this plugin's markers (BHV-MI-10; atak-reactive removed any item), as #46's
-  ticket and #27's `removeShape` rule say. `updateShape` acts only on this bridge's shapes (BHV-GE-11), as #48's ticket
-  says. `updateMarker`/`setMarkerIcon`/`setItemMeta*`/`setGroupVisible` still work on any item, as in atak-reactive.
+- **Ownership is the plugin's, stamped on the item** (BHV-TX-11, review round 1). The owner is the plugin id, not a
+  panel or bridge object: markers and shapes carry the string meta `takx-reactive.owner`; map groups are owned the same
+  way (#47 records how). Every panel of a plugin acts on the same items, and a plugin reclaims its archived shapes
+  after a plugin or TAKX restart. `removeMarker` removes the plugin's markers and items TAKX created from CoT the
+  plugin sent internally this session (so #49's `cleanup` works); `updateShape`/`removeShape` act on the plugin's
+  shapes. Other plugins' items, TAKX user items and network CoT can be restyled but not removed: atak-reactive's
+  `removeMarker` was a generic delete (BHV-MI-10) and 0.1.0 has none. `updateMarker`/`setMarkerIcon`/`setItemMeta*`/
+  `setGroupVisible` still work on any item.
 - **Validation:** non-finite or out-of-range coordinates are refused (`addMarker`, shapes, `panTo`); a uid already on
   the map makes a create fail (atak-reactive created a duplicate); JSON `null` options count as absent; colour strings
   of the wrong length are refused; `updateShape` validates every key first and applies all or nothing;
@@ -81,6 +86,14 @@ entry where an SDK caller can see the difference.
   (`archive: true`, the default) stay, like hand-drawn shapes (BHV-TX-10; atak-reactive removed them too). Events
   that fire before a panel exists are dropped (BHV-TX-08), as #44's ticket proposed.
 - **Scope of `preferenceChanged`:** the plugin's own store, not every key in TAKX (follows #50's ticket).
+- **Typed metadata** (BHV-MI-17): TAKX's `MapItem` can't report a key's stored type, so the bridge writes a
+  `takx-reactive.type.<key>` marker with every typed write; a non-string key someone else wrote reads as
+  `getMetaString` answers. The owner and type keys are reserved (`setItemMeta*` → `'false'`).
+- **Icons** (BHV-MI-09, review round 1): TAKX sets icons with `IMapObject.setIconImage(URI)` from `shell:`, `vfs:`,
+  `file:` and `jar:` URIs and has no tint API. ATAK's `asset://` URIs and `iconColor` are OPEN for #46 and are a
+  parity difference whichever way it goes.
+- **`mapClick`/`mapLongPress`:** still OPEN for #46, with the globe's select listener (`MapObjectSelectEvent`,
+  `getGlobeLocationFromPoint`) named as the first candidate (BHV-HO-42).
 
 ### 5. Golden fixtures are hand-written, not captured
 #1 assumed golden fixtures captured from a real host. atak-reactive never captured any (its spec's "next steps"),
@@ -113,6 +126,9 @@ and null encoding follows atak-reactive's spec, after the Phase 3 defect triage"
   (`removeMarker` forgets the uid on any answer), and a read hop is allowed by the threading rule.
 - *`removeMarker` on any item, as atak-reactive.* Rejected: a page could delete other plugins' items and CoT tracks;
   #27 already chose ownership for shapes, and #46's ticket for markers.
+- *Ownership per bridge instance (this file's first version), as atak-reactive.* Rejected in review round 1: a plugin
+  restart or TAKX restart orphans archived shapes, panels of one plugin can't act on each other's items, and the
+  plugin's own CoT tracks become undeletable. Stamping the plugin id on the item survives all three.
 - *Remove archived shapes on `destroy()`, as atak-reactive.* Rejected: `archive: true` means "persist like a
   hand-drawn shape"; removing them at every plugin stop (including TAKX exit) would defeat it. Reversible by #48.
 - *Capture fixtures from TAKX first.* Not possible before the bridge exists; Phase 3 tickets refine them.
@@ -124,12 +140,26 @@ and null encoding follows atak-reactive's spec, after the Phase 3 defect triage"
 **Consequences:**
 - Phase 3 tickets implement against `spec/`, and their JUnit reads `spec/fixtures/`. A change to `bridge.ts` or
   `events.ts` without a spec change fails `npm test`.
-- #46 picks up two SDK changes (`useAtakEvent` latest callback, `useMapItem` full comparison) and parity `behaviour`
-  entries for them and for `removeMarker`'s ownership; #48 one for `updateShape`'s ownership; #45 one for
-  `getCoordinateFormat` never returning `'utm'` on TAKX 5.8. Comment left on #46.
+- **Hand-offs** (comments posted on each ticket). Each implementing ticket adds the parity-allowlist `behaviour`
+  entries for the differences an SDK caller can see:
+  - **#45:** `getCoordinateFormat` never returns `'utm'` on 5.8 (BHV-GE-29); `panTo` refuses invalid coordinates
+    (BHV-HO-45); `selfLocationChanged` coalesced with a deadline and fixes arriving after subscribe (BHV-HO-11,
+    BHV-TX-09); unknown altitude omits `alt` (BHV-HO-43); speed in m/s.
+  - **#46:** `useAtakEvent` latest callback and `useMapItem` full comparison (SDK changes); plugin ownership and
+    `removeMarker`'s narrower reach incl. the sent-CoT path (BHV-TX-11, BHV-MI-10); invalid coordinates and duplicate
+    uids refused (BHV-MI-01); icons (BHV-MI-09, OPEN); typed `getItemMeta` (BHV-MI-17); `itemSelected` encoding
+    (BHV-MI-30); `mapClick` source (BHV-HO-42); BHV-MI-41; read-your-writes (BHV-HI-26).
+  - **#47:** plugin ownership of groups across restarts (BHV-TX-11); `itemCount` = direct items (BHV-GE-33).
+  - **#48:** `updateShape`/`removeShape` on the plugin's shapes only, incl. archived ones after a restart, and whether
+    TAKX persists the owner tag (BHV-TX-11, BHV-GE-11/13/14); archived shapes survive `destroy()` (BHV-TX-10);
+    strict colours, points and duplicate uids, all-or-nothing `updateShape` (BHV-GE-03/04/05/12); circle/ellipse
+    centre and rectangle corners in `MapItemData` (BHV-MI-13).
+  - **#49:** the sent-CoT set that lets `removeMarker` remove the plugin's internally sent CoT (BHV-TX-11); empty uid
+    list refused (BHV-CO-09); received `alt: null` for 9999999 and point-less CoT dropped (BHV-CO-05); `stale` bound.
+  - **#50:** `preferenceChanged` limited to the plugin's own store (BHV-HO-39).
 - The fixtures are a best guess until TAKX runs them; a ticket that changes one records why.
 - Reversible: every behaviour choice in 4 can be revised by the implementing ticket with a decision file. The
   encoding rules in 2 are API once 0.1.0 ships.
 
-**Made by:** implementer agent, #43. Flagged for the owner: the ownership rules (4) and archived shapes surviving
-`destroy()`.
+**Made by:** implementer agent, #43 (§4 ownership revised after review round 1 on PR #53). Flagged for the owner:
+the ownership rules (4: no generic delete in 0.1.0) and archived shapes surviving `destroy()`.

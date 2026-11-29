@@ -36,8 +36,8 @@ then the domain your ticket implements.
 | `hostevents.yaml` | `HostEventsBridge` | 3 | `__takxHostEvent` | #51 |
 | **Total** | | **45** | **9** | |
 
-**Size:** 45 methods, 9 events, 19 payload types; 146 behaviour clauses (130 of atak-reactive's 209 kept with a TAKX
-rule, 16 new); 72 fixture files with 189 cases.
+**Size:** 45 methods, 9 events, 19 payload types; 147 behaviour clauses (130 of atak-reactive's 209 kept with a TAKX
+rule, 17 new); 72 fixture files with 209 cases.
 
 ## Conventions
 
@@ -78,7 +78,8 @@ don't matter, except in `encoding.json`, which pins the exact escaped text (BHV-
 
 **`events/<event>.json`:** `{ event, contract, schema, cases }`; each case's `payload` is the JSON value Java emits
 (encoded per BHV-TX-03 and passed to `JSON.parse` by the runtime), and `sdk.listen` is how the test listens (`on`, or
-`subscribeHostEvent` with `topic`).
+`subscribeHostEvent` with `topic`, or through `mapItemStore` (seeded with `seed`) / `cotStore`, whose items after
+the event must equal `expect`).
 
 **`types/<Type>.json`:** `{ type, cases: [{ name, given, value }] }`: canonical values for each payload type,
 including the null and edge cases (unknown altitude, no group, untitled, circle centre, rectangle corners, hostile
@@ -99,11 +100,14 @@ text. Every `json` value is type-checked against the SDK types in CI, so a fixtu
 - a clause or id referenced anywhere doesn't exist;
 - one of atak-reactive's BHV-HO/MI/GE/CO/HI clauses isn't accounted for exactly once (kept, or a "Not in 0.1.0" row);
 - a method or event has no fixture, or a fixture has no case decoded through the SDK;
+- a fixture's `schema` isn't the one its method's contract param / `returns_schema`, its event (`AtakEventMap[…]`,
+  `HostEvent`) or its file name implies;
 - any fixture value doesn't type-check against the SDK's TypeScript types (one in-memory `tsc` program);
 - `encoding.json` doesn't match the BHV-TX-03 encoder.
 
 `sdk/src/__tests__/specFixtures.test.ts` decodes every case with an `sdk` step through the real SDK functions (a fresh
-SDK per case), and every event through `on`/`subscribeHostEvent`. #44's JUnit contract test checks `TakxBridge`
+SDK per case), every event through `on`/`subscribeHostEvent`, and `mapItemsChanged`/`cotReceived` through the real
+`mapItemStore`/`cotStore`; a store that applies `added` before `removed` fails it. #44's JUnit contract test checks `TakxBridge`
 against `bridge.ts`; together they are the three-way check atak-reactive's spec asked for (BHV-HI-42).
 
 ## Not in 0.1.0
@@ -126,6 +130,7 @@ atak-reactive's spec listed what a port must decide rather than copy. The decisi
 - **Batch latency:** a debounce plus a deadline on every batched stream (BHV-TX-09).
 - **Page reload versus host state:** `pageLoading` resets subscriptions, host event topics, stream counts and pending
   batches; created items stay until `destroy()` (BHV-TX-06, BHV-TX-10).
+- **Ownership:** by plugin id, stamped on the item, so it survives page loads, panels and restarts (BHV-TX-11).
 - **Null encoding:** `'null'`/`'true'`/`'false'` strings, explicit `null` for `T | null` fields, omitted optional
   fields, never a dropped key or NaN (BHV-TX-01, BHV-TX-02, `docs/decisions/43-takx-spec.md`).
 - **Synchronous calls:** reads wait for the EDT with a timeout; writes are validated, then queued (BHV-TX-04,
@@ -133,8 +138,9 @@ atak-reactive's spec listed what a port must decide rather than copy. The decisi
 
 ## Left open for Phase 3 tickets
 
-Each is named in its clause: `panTo`'s zoom unit (#45); `mapClick`/`mapLongPress`'s TAKX source and gesture, the
-default marker group, which TAKX objects count as map items (#46); whether map groups map onto Explorer groups (#47);
-ellipse axes and angle, and `archive` in TAKX (#48); the CoT source and the loopback question (#49); where plugin
+Each is named in its clause: `panTo`'s zoom unit (#45); `mapClick`/`mapLongPress`'s TAKX source and gesture (try
+the globe's select listener first, BHV-HO-42), icons (`asset://` and `iconColor`, BHV-MI-09), the default marker group,
+which TAKX objects count as map items (#46); whether map groups map onto Explorer groups (#47);
+ellipse axes and angle, `archive` in TAKX, and whether item meta (the owner tag) persists with an archived shape (#48); the CoT source and the loopback question (#49); where plugin
 preferences live (#50); `closeDropdown` on a popped-out panel (#52); batch timings (#44). A ticket that answers one
 updates the clause in this spec.

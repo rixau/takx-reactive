@@ -12,7 +12,7 @@ methods:
     kind: write
     params:
       - { name: topic, wire: string, notes: "<namespace>/<name>; namespace = the runtime's plugin-id grammar, name = ASCII letters, digits and . _ - : / with no empty segment; at most 200 characters" }
-      - { name: payloadJson, wire: string, notes: "exactly one JSON value (RFC 8259, depth <= 64), at most 64 KiB as UTF-8; the SDK sends 'null' for no payload" }
+      - { name: payloadJson, wire: string, schema: unknown, notes: "exactly one JSON value (RFC 8259, depth <= 64), at most 64 KiB as UTF-8; the SDK sends 'null' for no payload" }
     returns: "'true' when accepted, else 'refused:<reason>', reason one of topic, namespace, reserved, payload, size, rate, bytes (checked in that order: topic, namespace/reserved, size, payload, rate/bytes)."
     side_effects: [ "delivered asynchronously, never before the call returns, to every subscriber of the exact topic, this page included (self: true)" ]
     errors: "never throws"

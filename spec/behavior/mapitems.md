@@ -60,25 +60,35 @@ Clause ids and titles are atak-reactive's (`behavior/mapitems.md` at 3fb707b); e
 - **Refs:** JM-updateMarker, TY-MarkerUpdateOptions
 
 ### BHV-MI-08 — updateMarker/setMarkerIcon target any marker
-- **Rule:** They resolve the uid among this bridge's markers, then all point markers in TAKX, and return `'false'`
+- **Rule:** They resolve the uid among all point markers in TAKX, and return `'false'`
   for an unknown uid, a non-marker item, or invalid JSON.
 - **TAKX:** as atak-reactive (plugins restyle CoT and user markers).
 - **Verify:** On a TAKX user marker: `'true'`; on a shape uid: `'false'`.
 - **Refs:** JM-updateMarker, JM-setMarkerIcon
 
 ### BHV-MI-09 — setMarkerIcon requires iconUri
-- **Rule:** No `iconUri` → `'false'`, nothing changes. `iconColor` is 32-bit ARGB, 0 or absent = no tint. Afterwards
-  the item's `iconUri` equals the URI given.
-- **TAKX:** as atak-reactive.
+- **Rule:** No `iconUri` → `'false'`, nothing changes. A URI TAKX can't load → `'false'`. Otherwise the icon is set
+  with `IMapObject.setIconImage(URI)` and the item's `iconUri` is what `getIconImageURI()` reports.
+- **TAKX:** **OPEN for #46, and a difference either way.** TAKX loads icons from `shell:`, `vfs:`, `file:` and `jar:`
+  URIs (`IIconMapObject.PROTOCOL_SCHEME_*`), not ATAK's `asset://`, and has no tint API: `iconColor` can only be
+  ignored, or rendered into an image with `setExternalIconImage(BufferedImage)`, which drops the URI. #46 decides how
+  `asset://` maps (e.g. onto the plugin jar as a `jar:` URI) or is refused, and what `iconColor` does, updates this
+  clause and the fixtures, and adds parity `behaviour` entries. The Test page's `set-marker-icon` uses `asset://`
+  with a tint, so its expectation follows that decision.
 - **Verify:** `setMarkerIcon(uid,{})` → `'false'`.
 - **Refs:** JM-setMarkerIcon, TY-MarkerIconOptions
 
-### BHV-MI-10 — removeMarker removes this plugin's markers only
-- **Rule:** `removeMarker(uid)` removes a marker this bridge created and returns `'true'`; for anything else (another
-  plugin's or TAKX's item, a shape, an unknown uid) it returns `'false'` and removes nothing.
-- **TAKX:** **changed**: atak-reactive removed any map item by uid. TAKX follows the ownership rule #27 set for
-  `removeShape` (BHV-GE-13) and #46's ticket (`docs/decisions/43-takx-spec.md`; needs a parity `behaviour` entry).
-- **Verify:** `removeMarker(<TAKX user marker>)` → `'false'`, the marker stays.
+### BHV-MI-10 — removeMarker removes this plugin's markers and its own CoT
+- **Rule:** `removeMarker(uid)` removes, and returns `'true'` for, a marker this plugin owns (BHV-TX-11) or an item TAKX
+  created from CoT this plugin sent with `sendCot(…, 'internal' | 'both')` in this TAKX session. For anything else
+  (another plugin's item, a TAKX user item, network CoT, a shape, an unknown uid) it returns `'false'` and removes
+  nothing.
+- **TAKX:** **changed**: atak-reactive removed any map item by uid; it was the SDK's only generic delete. TAKX
+  follows the ownership rule #27 set for `removeShape` (BHV-GE-13) and #46's ticket. The cost: 0.1.0 has no way for a
+  page to delete another plugin's items, TAKX user items or network CoT (`docs/decisions/43-takx-spec.md`; #46 adds
+  the parity `behaviour` entry). The CoT half keeps #49's Test page `cleanup` possible.
+- **Verify:** `removeMarker(<TAKX user marker>)` → `'false'`, the marker stays; `sendCot(e,'internal')` then
+  `removeMarker(e.uid)` → `'true'`, the track goes.
 - **Refs:** JM-removeMarker
 
 ## Serialization (MapItemData)
@@ -137,11 +147,18 @@ Clause ids and titles are atak-reactive's (`behavior/mapitems.md` at 3fb707b); e
 - **Verify:** `setItemMeta(uid,'remarks','x')` → an update with `remarks: 'x'`; `setItemMeta(uid,'foo','y')` → an update without `foo`.
 - **Refs:** JM-setItemMeta, TY-MapItemData
 
-### BHV-MI-17 — getItemMeta reads any meta value as a string
-- **Rule:** `getItemMeta(uid, key)` returns the value as a string: a string as is, a double as Java
-  `Double.toString`, a boolean `'true'`/`'false'`; `'null'` when the item or key is absent.
-- **TAKX:** atak-reactive read string meta only (its open question).
-- **Verify:** `setItemMetaBool(uid,'k',true)` then `getItemMeta(uid,'k')` → `'true'`.
+### BHV-MI-17 — getItemMeta reads what the bridge wrote, as a string
+- **Rule:** `getItemMeta(uid, key)` returns the value as a string, or `'null'` when the item or key is absent.
+  `gov.tak.api.maps.MapItem` can't report a key's stored type (only `hasMetaValue` and typed getters with
+  defaults), so the bridge records it: `setItemMetaDouble`/`setItemMetaBool` write the typed value **and** the string
+  meta `takx-reactive.type.<key>` = `double` / `boolean`; `setItemMeta` writes a string and clears that marker.
+  `getItemMeta` uses the marker to pick the getter: a double as Java `Double.toString`, a boolean `'true'`/`'false'`,
+  otherwise `getMetaString(key, null)`. A key that TAKX or another plugin stored as a non-string (no marker) reads
+  as whatever `getMetaString` returns, `'null'` if nothing.
+- **TAKX:** atak-reactive read string meta only (its open question). The marker keys are visible to `getItemMeta`.
+  #46 may choose another mechanism with a decision file; the fixtures' typed cases stay the contract.
+- **Verify:** `setItemMetaBool(uid,'k',true)` then `getItemMeta(uid,'k')` → `'true'`; a double written by TAKX itself
+  with no marker → `'null'` (documented difference).
 - **Refs:** JM-getItemMeta
 
 ## The item stream (Java side)
@@ -269,10 +286,10 @@ Clause ids and titles are atak-reactive's (`behavior/mapitems.md` at 3fb707b); e
 - **Verify:** `__tests__/MapItemStore.test.ts`.
 - **Refs:** JM-startMapItemStream, JM-stopMapItemStream
 
-### BHV-MI-34 — The host marker set is per bridge and removed on destroy
-- **Rule:** The bridge tracks the uids it created with `addMarker` (dropping them on `removeMarker`). The set belongs
-  to the panel's bridge object, so it survives page loads. `getPluginMarkers` serializes those still on the map.
-  `destroy()` removes them from TAKX (BHV-TX-10).
+### BHV-MI-34 — Plugin markers are owned by the plugin and removed on destroy
+- **Rule:** Markers created with `addMarker` are owned by the plugin (BHV-TX-11), whichever panel created them.
+  `getPluginMarkers` serializes the plugin's markers still on the map; it survives page loads. Destroying a panel
+  removes the markers created through it (BHV-TX-10).
 - **TAKX:** no renderer death (defect BHV-HI-10 doesn't apply).
 - **Verify:** `addMarker`, reload the page, `getPluginMarkers()` still lists it; stop the plugin: it's gone.
 - **Refs:** JM-getPluginMarkers, JM-addMarker, JM-removeMarker

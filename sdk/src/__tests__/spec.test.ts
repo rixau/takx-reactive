@@ -8,6 +8,9 @@ import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { HOST_EVENT_CHANNEL } from '../bridge/hostEventRules';
 import {
+  type EventFixture,
+  type MethodFixture,
+  type TypeFixture,
   encodeJson,
   eventFixtures,
   isJsonWire,
@@ -72,11 +75,17 @@ function eventNames(): string[] {
 
 // ---------- the spec ----------
 
+interface Param {
+  name: string;
+  schema?: string;
+}
+
 interface Entry {
   id: string;
   section: string;
   file: string;
   fields: Map<string, string>;
+  params: Param[];
 }
 
 /**
@@ -104,8 +113,14 @@ function contract(): { entries: Entry[]; files: Map<string, Map<string, string>>
       }
       const id = /^ {2}- id: (\S+)\s*$/.exec(line);
       if (id) {
-        current = { id: id[1]!, section, file, fields: new Map() };
+        current = { id: id[1]!, section, file, fields: new Map(), params: [] };
         entries.push(current);
+        continue;
+      }
+      const param = /^ {6}- \{ name: (\w+),(.*)\}\s*$/.exec(line);
+      if (param && current) {
+        const schema = /\bschema: ("[^"]*"|[^,}\s]+)/.exec(param[2]!)?.[1]?.replace(/^"|"$/g, '');
+        current.params.push({ name: param[1]!, ...(schema ? { schema } : {}) });
         continue;
       }
       const field = /^ {4}([a-z_]+):\s*(.*)$/.exec(line);
@@ -265,6 +280,81 @@ describe('spec coverage of the 0.1.0 bridge', () => {
       expect(JSON.parse(c.json), c.name).toBe(c.value);
       expect(c.json, c.name).not.toMatch(/[\u2028\u2029<>]/);
     }
+  });
+});
+
+// ---------- fixtures are bound to the contract's types, not their own ----------
+
+/** The SDK type an event's payload must have, from AtakEventMap (or HostEvent for the bus channel). */
+function eventSchema(event: string): string {
+  return event === HOST_EVENT_CHANNEL ? 'HostEvent' : `AtakEventMap['${event}']`;
+}
+
+/**
+ * A fixture's `schema` must be the one its method or event implies: each JSON argument's the contract param's
+ * `schema`, a JSON result the entry's `returns_schema`, an event's `eventSchema`, a type file's its file name.
+ * Otherwise a fixture could declare `unknown` and type-check anything.
+ */
+function bindingProblems(mf: MethodFixture[], ef: EventFixture[], tf: TypeFixture[], files: string[]): string[] {
+  const problems: string[] = [];
+  const byId = new Map(spec.entries.map((e) => [e.id, e]));
+  for (const f of mf) {
+    const entry = byId.get(`JM-${f.method}`);
+    if (!entry) {
+      problems.push(`${f.method}.json: no contract entry`);
+      continue;
+    }
+    const returnsSchema = entry.fields.get('returns_schema');
+    for (const c of f.cases) {
+      const at = `${f.method}.json "${c.name}"`;
+      if (c.args.length !== entry.params.length) problems.push(`${at}: ${c.args.length} args, the contract has ${entry.params.length}`);
+      c.args.forEach((a, i) => {
+        const want = entry.params[i]?.schema;
+        if (isJsonWire(a)) {
+          if (a.schema !== want) problems.push(`${at} arg ${i}: schema "${a.schema}", the contract says "${want ?? '(none: not JSON)'}"`);
+        } else if (want && want !== 'unknown' && c.sdk) {
+          problems.push(`${at} arg ${i}: raw text where the contract has ${want}; only wire-only cases may send malformed input`);
+        }
+      });
+      if (isJsonWire(c.returns)) {
+        if (c.returns.schema !== returnsSchema) problems.push(`${at} returns: schema "${c.returns.schema}", the contract says "${returnsSchema ?? '(none: not JSON)'}"`);
+      } else if (returnsSchema && c.returns !== 'null' && c.returns !== '[]') {
+        problems.push(`${at} returns: raw ${JSON.stringify(c.returns)} where the contract returns ${returnsSchema}`);
+      }
+    }
+  }
+  for (const f of ef) {
+    const want = eventSchema(f.event);
+    if (f.schema !== want) problems.push(`events/${f.event}.json: schema "${f.schema}" (want ${want})`);
+    const entrySchema = byId.get(`EV-${f.event}`)?.fields.get('schema');
+    if (entrySchema !== want) problems.push(`EV-${f.event}: contract schema "${entrySchema}" (want ${want})`);
+  }
+  tf.forEach((f, i) => {
+    if (`${f.type}.json` !== files[i]) problems.push(`types/${files[i]}: type "${f.type}" doesn't match the file name`);
+  });
+  return problems;
+}
+
+describe('fixtures are bound to the contract', () => {
+  it('every fixture uses the type its method, event or file implies', () => {
+    expect(bindingProblems(methodFixtures(), eventFixtures(), typeFixtures(), listJson('fixtures/types'))).toEqual([]);
+  });
+
+  it('rejects a fixture that declares its own type (guards the binding)', () => {
+    const mf = structuredClone(methodFixtures());
+    const ef = structuredClone(eventFixtures());
+    const getMapItem = mf.find((f) => f.method === 'getMapItem')!;
+    const found = getMapItem.cases.find((c) => isJsonWire(c.returns))!;
+    (found.returns as { schema: string }).schema = 'unknown';
+    const addMarker = mf.find((f) => f.method === 'addMarker')!;
+    (addMarker.cases[0]!.args[0] as { schema: string }).schema = 'unknown';
+    ef.find((f) => f.event === 'mapClick')!.schema = 'unknown';
+    ef.find((f) => f.event === 'cotReceived')!.schema = 'unknown[]';
+    const problems = bindingProblems(mf, ef, typeFixtures(), listJson('fixtures/types'));
+    expect(problems.some((p) => p.startsWith('getMapItem.json') && p.includes('returns'))).toBe(true);
+    expect(problems.some((p) => p.startsWith('addMarker.json') && p.includes('arg 0'))).toBe(true);
+    expect(problems.some((p) => p.startsWith('events/mapClick.json'))).toBe(true);
+    expect(problems.some((p) => p.startsWith('events/cotReceived.json'))).toBe(true);
   });
 });
 

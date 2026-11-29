@@ -69,10 +69,10 @@ Every domain relies on them. Terms:
     the EDT and return. A uid or `'true'` means accepted, not applied.
   - **A write whose result reports a lookup** (`'false'` = no such item, e.g. `updateMarker`, `setItemMeta`,
     `setGroupVisible`) resolves the target with a read hop first, then queues the change. If the target is gone by
-    the time the change runs, the change is a logged no-op. A write that checks only the bridge's own sets
-    (`removeMarker`, `removeShape`, `removeMapGroup`) answers from those sets without a hop; the sets are updated on
-    the JavaFX thread when the write is accepted, so an add followed by an update or remove in the same JS task works
-    (BHV-MI-03).
+    the time the change runs, the change is a logged no-op. Ownership checks (`removeMarker`, `updateShape`,
+    `removeShape`, `removeMapGroup`, BHV-TX-11) are lookups too. The bridge also keeps, on the JavaFX thread, the
+    uids its plugin has created and not yet seen applied, so an add followed by an update or remove in the same JS
+    task works before the item exists (BHV-MI-03).
   - **Read-your-writes:** a read made after a write queues behind it on the EDT, so it sees the write (FIFO). This
     is what fixes atak-reactive's `setItemMeta` → `getItemMeta` stale read (BHV-HI-26).
   - **The EDT never waits on the JavaFX thread** (`0000-write-contract-sync.md`). Nothing called on the EDT blocks on
@@ -100,9 +100,8 @@ Every domain relies on them. Terms:
   - the map item stream count and the CoT stream count, detaching their TAKX listeners when they reach 0, and
     **dropping any pending batch** of `mapItemsChanged`, `cotReceived` and `selfLocationChanged`.
 
-  It does **not** remove items the bridge created, or forget them: the created-marker, shape and group sets belong
-  to the panel's bridge object, which survives page loads, so `getPluginMarkers`/`getPluginShapes` still list them
-  and `destroy()` still removes them.
+  It does **not** remove or disown items the plugin created: ownership is on the items (BHV-TX-11), so
+  `getPluginMarkers`/`getPluginShapes` still list them and `destroy()` still removes the non-archived ones.
 
   The SDK starts streams again on every `takxready` without a matching stop (`26-core-mapitems-port.md`,
   `27-shapes-and-cot-port.md`), so the counts stay at 1 per page.
@@ -146,15 +145,44 @@ Every domain relies on them. Terms:
   deadline; a change arriving during a flush lands in the next batch.
 - **Refs:** EV-mapItemsChanged, EV-cotReceived, EV-selfLocationChanged; BHV-MI-22, BHV-HI-01, BHV-HI-02, BHV-HI-15, BHV-CO-03.
 
-### BHV-TX-10 — destroy() removes what the bridge created; nothing else does
-- **Rule:** When the host destroys the panel (`ReactivePanel.destroy()`, normally from the plugin's `stop()`), the
-  bridge removes from TAKX the markers and map groups it created and the shapes it created with `archive: false`,
-  stops every stream it started and forgets its sets. Shapes created with `archive: true` (the default) stay, as a
-  hand-drawn shape would. A page reload, a pause or `closeDropdown` removes nothing. JavaFX's WebKit runs in the
-  TAKX process, so there is no renderer-death path that disposes the bridge.
+### BHV-TX-10 — destroy() removes what the panel created, except archived shapes
+- **Rule:** When the host destroys a panel (`ReactivePanel.destroy()`, normally from the plugin's `stop()`), the
+  bridge removes from TAKX the markers and map groups created through that panel and the shapes it created with
+  `archive: false`, and stops every stream the panel's page started. Shapes created with `archive: true` (the
+  default) stay, as a hand-drawn shape would, and stay owned by the plugin: after a plugin or TAKX restart the
+  plugin lists, updates and removes them like any of its shapes (BHV-TX-11). Items created through the plugin's other
+  panels are untouched. A page reload, a pause or `closeDropdown` removes nothing. JavaFX's WebKit runs in the TAKX
+  process, so there is no renderer-death path that disposes the bridge.
 - **Why:** atak-reactive disposed the bridge on WebView renderer death too, so a crash wiped the plugin's items from
   the map (defect BHV-HI-10). Plugin markers must not outlive the plugin (BHV-MI-34).
 - **Verify:** Add a marker, an archived and a non-archived shape, and a group; stop the plugin: the marker, the
   non-archived shape and the group are gone, the archived shape stays.
 - **Refs:** JM-addMarker, JM-addShape, JM-createMapGroup; BHV-HO-23, BHV-MI-34, BHV-GE-38, BHV-HI-10.
 - **Decision:** `docs/decisions/43-takx-spec.md` (archived shapes kept). #46/#48 may revise it with their own decision file.
+
+### BHV-TX-11 — Ownership belongs to the plugin, is stamped on the item, and survives restarts
+- **Rule:** Items created through the bridge are owned by the **plugin**: the plugin id the panel was built with
+  (`ReactivePanel.builder(owner, …)`), never a panel or a bridge object. Every panel of a plugin sees and acts on the
+  same items.
+  - **Markers and shapes:** when the bridge creates one, it stamps the string meta `takx-reactive.owner` = plugin id
+    on the item (`gov.tak.api.maps.MapItem.setMetaString`). Every ownership check (`removeMarker`, `updateShape`,
+    `removeShape`) and every plugin list (`getPluginMarkers`, `getPluginShapes`) reads that tag, so a plugin
+    reclaims its archived shapes after a plugin stop/start or a TAKX restart. #48 checks that TAKX persists item meta
+    with an archived shape; if it doesn't, the plugin keeps the uids it owns in its own preference node (#50's
+    store) instead, with the same behaviour. The tag is visible to `getItemMeta`, and a page can't change it:
+    `setItemMeta*` on `takx-reactive.owner` returns `'false'`.
+  - **Map groups:** owned by plugin id too; #47 records how (groups aren't map items), with the same restart rule.
+  - **CoT the plugin sent:** TAKX creates the item for an internally dispatched CoT itself, so it carries no tag.
+    The bridge records, per plugin and for the TAKX session, the uid of every accepted `sendCot` with dispatch
+    `internal` or `both`; `removeMarker` removes such an item (BHV-MI-10). That is how a plugin cleans up its own
+    test or simulated tracks (#49's Test page `cleanup`).
+  - **Everything else** (another plugin's items, TAKX user items, network CoT) can be read and, where the contract
+    says so, restyled (`updateMarker`, `setMarkerIcon`, `setItemMeta*`, `setGroupVisible`), but not removed. 0.1.0
+    has no generic delete; atak-reactive's `removeMarker` was one (BHV-MI-10).
+- **Why:** atak-reactive tracked ownership per bridge instance, so anything that rebuilt the bridge orphaned the
+  plugin's archived geometry, which its global-fallback delete then papered over. Ownership on the item survives
+  every rebuild without a global delete.
+- **Verify:** Panel A adds a marker, panel B of the same plugin removes it: `'true'`. Add an archived shape, restart
+  TAKX: `getPluginShapes()` lists it and `updateShape`/`removeShape` act on it. Another plugin's `removeShape` on it: `'false'`.
+- **Refs:** JM-addMarker, JM-removeMarker, JM-addShape, JM-updateShape, JM-removeShape, JM-getPluginMarkers, JM-getPluginShapes, JM-createMapGroup, JM-removeMapGroup, JM-sendCot; BHV-MI-10, BHV-MI-34, BHV-GE-11, BHV-GE-13, BHV-GE-14, BHV-GE-36.
+- **Decision:** `docs/decisions/43-takx-spec.md` §4.

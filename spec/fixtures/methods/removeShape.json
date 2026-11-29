@@ -32,6 +32,22 @@
       }
     },
     {
+      "name": "archived shape from before a TAKX restart",
+      "given": "shape-old was created by this plugin with archive:true before TAKX restarted; it carries the owner tag",
+      "args": [
+        "shape-old"
+      ],
+      "returns": "true"
+    },
+    {
+      "name": "another plugin's shape",
+      "given": "shape-x carries takx-reactive.owner = other-plugin",
+      "args": [
+        "shape-x"
+      ],
+      "returns": "false"
+    },
+    {
       "name": "unknown uid",
       "args": [
         "nope"

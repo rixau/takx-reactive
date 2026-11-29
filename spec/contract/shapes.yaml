@@ -3,7 +3,7 @@ interface: ShapesBridge
 summary: >-
   Polylines/polygons, circles, ellipses and rectangles the plugin draws, per docs/decisions/27-shapes-and-cot-port.md's
   host contract. Each add validates its JSON on the JavaFX thread and returns the new uid synchronously; the shape is
-  created on the EDT through TAKX's shape service. updateShape and removeShape act only on shapes this bridge created.
+  created on the EDT through TAKX's shape service. updateShape and removeShape act only on shapes this plugin owns (BHV-TX-11).
   Shapes appear in the item stream and snapshot with MapItemData's shape fields.
 ticket: "#48"
 
@@ -14,12 +14,12 @@ methods:
     params:
       - { name: optionsJson, wire: string, schema: ShapeOptions }
     returns: "The new uid, or 'null' (invalid JSON, empty points, an invalid point or colour, a uid already on the map)."
-    side_effects: [ "uid joins this bridge's shape set; mapItemsChanged.added while the stream runs" ]
+    side_effects: [ "the shape is stamped with the plugin's owner tag (BHV-TX-11); mapItemsChanged.added while the stream runs" ]
     errors: "never throws"
     threading: "validated on the JavaFX thread; created on the EDT"
     takx_api: "gov.takx.api.shapes.IShapeService.createPolygonMapObject(IMutablePolygon, ShapeOptions) when closed, createPolylineMapObject(IMutablePolyline, ShapeOptions) when not"
     sdk: [addShape, getManagedShapeUids]
-    behaviors: [BHV-GE-01, BHV-GE-02, BHV-GE-03, BHV-GE-04, BHV-GE-05, BHV-GE-06, BHV-GE-10]
+    behaviors: [BHV-GE-01, BHV-GE-02, BHV-GE-03, BHV-GE-04, BHV-GE-05, BHV-GE-06, BHV-GE-10, BHV-TX-11]
     fixture: methods/addShape.json
     atak: "JM-addShape; TAKX refuses non-finite points and duplicate uids"
 
@@ -69,30 +69,30 @@ methods:
     signature: "updateShape(uid: string, optionsJson: string): string"
     kind: write
     params:
-      - { name: uid, wire: string, notes: "a shape this bridge created" }
+      - { name: uid, wire: string, notes: "a shape this plugin owns" }
       - { name: optionsJson, wire: string, schema: ShapeUpdateOptions, notes: "partial, type-directed (BHV-GE-12); every present key is validated before anything is applied" }
-    returns: "'true' when the uid is this bridge's shape and every present key is valid (the patch is queued); 'false' otherwise. Keys that don't apply to the shape's kind are ignored, not errors."
+    returns: "'true' when the uid is a shape this plugin owns and every present key is valid (the patch is queued); 'false' otherwise. Keys that don't apply to the shape's kind are ignored, not errors."
     side_effects: [ "an item update while the stream runs" ]
     errors: "never throws; a key that fails validation fails the whole call and applies nothing (atak-reactive applied a prefix)"
     threading: "validated on the JavaFX thread; queued to the EDT"
     takx_api: "gov.takx.api.shapes.IShapeService.getShape(String) -> IMutableShape (IMutableCircle/Ellipse/Rectangle/Polygon/Polyline setters)"
     sdk: [updateShape]
-    behaviors: [BHV-GE-02, BHV-GE-03, BHV-GE-11, BHV-GE-12, BHV-HI-06, BHV-HI-11]
+    behaviors: [BHV-GE-02, BHV-GE-03, BHV-GE-11, BHV-GE-12, BHV-HI-06, BHV-HI-11, BHV-TX-11]
     fixture: methods/updateShape.json
-    atak: "JM-updateShape matched any shape on the map; TAKX limits it to this bridge's shapes (#48)"
+    atak: "JM-updateShape matched any shape on the map; TAKX limits it to this plugin's shapes (#48)"
 
   - id: JM-removeShape
     signature: "removeShape(uid: string): string"
     kind: write
     params:
       - { name: uid, wire: string }
-    returns: "'true' when the uid is one of this bridge's shapes and the removal is queued; 'false' for a marker, route, another plugin's or TAKX's shape, or an unknown uid."
-    side_effects: [ "the uid leaves the bridge's shape set; mapItemsChanged.removed while the stream runs" ]
+    returns: "'true' when the uid is a shape this plugin owns and the removal is queued; 'false' for a marker, route, another plugin's or TAKX's shape, or an unknown uid."
+    side_effects: [ "mapItemsChanged.removed while the stream runs" ]
     errors: "never throws"
     threading: "JavaFX thread checks the set; removal queued to the EDT"
     takx_api: "gov.takx.api.shapes.IShapeService.deleteShape(String)"
     sdk: [removeShape]
-    behaviors: [BHV-GE-13, BHV-GE-15]
+    behaviors: [BHV-GE-13, BHV-GE-15, BHV-TX-11]
     fixture: methods/removeShape.json
     atak: "JM-removeShape removed ANY item (defect BHV-GE-13); fixed by docs/decisions/27-shapes-and-cot-port.md"
 
@@ -100,13 +100,13 @@ methods:
     signature: "getPluginShapes(): string"
     kind: read
     params: []
-    returns: "JSON MapItemData[] for each of this bridge's shapes still on the map; '[]' when none or on error."
+    returns: "JSON MapItemData[] for each shape this plugin owns still on the map, archived ones from before a restart included; '[]' when none or on error."
     returns_schema: "MapItemData[]"
     errors: "never throws"
     threading: "EdtCall.read"
-    takx_api: "the bridge's shape set + gov.takx.api.shapes.IShapeService.getShape(String)"
+    takx_api: "gov.takx.api.shapes.IShapeService.getShapes() filtered by the owner tag (gov.tak.api.maps.MapItem.getMetaString)"
     sdk: [getPluginShapes]
-    behaviors: [BHV-GE-14]
+    behaviors: [BHV-GE-14, BHV-TX-11]
     fixture: methods/getPluginShapes.json
     atak: "JM-getPluginShapes, unchanged"
 

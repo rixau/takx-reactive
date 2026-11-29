@@ -1,7 +1,7 @@
 {
   "event": "dropDownVisible",
   "contract": "EV-dropDownVisible",
-  "schema": "boolean",
+  "schema": "AtakEventMap['dropDownVisible']",
   "cases": [
     {
       "name": "off screen",

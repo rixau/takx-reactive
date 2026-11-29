@@ -105,14 +105,25 @@ describe.each(methodFixtures().map((f) => [f.method, f] as const))('method fixtu
   });
 });
 
+type Item = { uid: string };
+const byUid = (items: unknown[]) => [...(items as Item[])].sort((a, b) => a.uid.localeCompare(b.uid));
+
 describe.each(eventFixtures().map((f) => [f.event, f] as const))('event fixture %s', (event, fixture) => {
   it.each(fixture.cases.map((c) => [c.name, c] as const))('%s', async (_name, c) => {
     const sdk = await freshSdk();
-    window._takx = createMockBridge({ getBridgeVersion: () => 'unknown' });
+    window._takx = createMockBridge({
+      getBridgeVersion: () => 'unknown',
+      getMapItemsSnapshot: () => encodeJson(c.sdk.seed ?? []),
+    });
     const got: unknown[] = [];
     const listener = (data: unknown) => got.push(data);
-    if (c.sdk.listen === 'subscribeHostEvent') {
+    const listen = c.sdk.listen;
+    if (listen === 'subscribeHostEvent') {
       (sdk.subscribeHostEvent as (topic: string, fn: (e: unknown) => void) => void)(c.sdk.topic!, listener);
+    } else if (listen === 'mapItemStore' || listen === 'cotStore') {
+      const store = sdk[listen] as { subscribe(filter: undefined, cb: (items: unknown[]) => void): () => void };
+      store.subscribe(undefined, listener);
+      if (listen === 'mapItemStore') expect(byUid(got.at(-1) as unknown[]), 'seeded').toEqual(byUid(c.sdk.seed ?? []));
     } else {
       (sdk.on as (event: string, fn: (d: unknown) => void) => void)(event, listener);
     }
@@ -120,6 +131,33 @@ describe.each(eventFixtures().map((f) => [f.event, f] as const))('event fixture 
     const text = encodeJson(c.payload);
     expect(text).not.toMatch(/[\u2028\u2029<>]/);
     window.__atakBridge!.emit(event, JSON.parse(text));
-    expect(got).toEqual([c.payload]);
+    if (listen === 'mapItemStore' || listen === 'cotStore') {
+      expect(byUid(got.at(-1) as unknown[])).toEqual(byUid(c.sdk.expect!));
+    } else {
+      expect(got).toEqual([c.payload]);
+    }
+  });
+});
+
+// The store cases are only worth having if a store that applies a batch in the wrong order fails them (BHV-MI-24).
+describe('mapItemsChanged store fixtures', () => {
+  const fixture = eventFixtures().find((f) => f.event === 'mapItemsChanged')!;
+
+  it('every case goes through mapItemStore', () => {
+    expect(fixture.cases.every((c) => c.sdk.listen === 'mapItemStore' && c.sdk.expect)).toBe(true);
+  });
+
+  it('catch a store that applies added before removed', () => {
+    const wrongOrder = (seed: unknown[], ev: { added: Item[]; removed: string[]; updated: Item[] }) => {
+      const items = new Map((seed as Item[]).map((i) => [i.uid, i]));
+      for (const i of ev.added) items.set(i.uid, i);
+      for (const i of ev.updated) items.set(i.uid, i);
+      for (const uid of ev.removed) items.delete(uid);
+      return byUid([...items.values()]);
+    };
+    const caught = fixture.cases.filter(
+      (c) => JSON.stringify(wrongOrder(c.sdk.seed!, c.payload as never)) !== JSON.stringify(byUid(c.sdk.expect!)),
+    );
+    expect(caught.map((c) => c.name)).toContain('removed and re-added in one batch (apply removed first)');
   });
 });

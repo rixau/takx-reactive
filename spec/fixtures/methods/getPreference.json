@@ -96,12 +96,7 @@
       "args": [
         "test.reactive.typed.set"
       ],
-      "returns": {
-        "json": [
-          "a"
-        ],
-        "schema": "string[]"
-      },
+      "returns": "[\"a\"]",
       "sdk": {
         "call": "getPreference",
         "args": [

@@ -98,7 +98,7 @@ methods:
 events:
   - id: EV-dropDownVisible
     payload: "bare JSON boolean"
-    schema: "boolean"
+    schema: "AtakEventMap['dropDownVisible']"
     trigger: "the panel went on screen (true) or off screen / paused by the host (false); only changes are reported (docs/decisions/8-panel-lifecycle.md)"
     gating: "none (not subscription-gated); always delivered, including the transition into pause"
     delivery: "on the JavaFX thread in the same task that records window._takxPanel.isVisible()"

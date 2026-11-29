@@ -18,8 +18,31 @@
       }
     },
     {
-      "name": "another plugin's or TAKX's item",
-      "given": "ANDROID-358240051111110 is a CoT track",
+      "name": "CoT this plugin sent internally",
+      "given": "this plugin called sendCot({uid:\"takx-test-1\",…},\"internal\") earlier this session",
+      "args": [
+        "takx-test-1"
+      ],
+      "returns": "true",
+      "sdk": {
+        "call": "removeMarker",
+        "args": [
+          "takx-test-1"
+        ],
+        "result": true
+      }
+    },
+    {
+      "name": "a marker another panel of this plugin created",
+      "given": "the item carries takx-reactive.owner = this plugin id",
+      "args": [
+        "rally-1"
+      ],
+      "returns": "true"
+    },
+    {
+      "name": "another plugin's item or network CoT",
+      "given": "ANDROID-358240051111110 is a CoT track received from the network",
       "args": [
         "ANDROID-358240051111110"
       ],

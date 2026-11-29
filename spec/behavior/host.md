@@ -210,8 +210,13 @@ says how it differs from atak-reactive and why (a decision file, or "as atak-rea
 - **Rule:** While subscribed, a click on the globe surface (not on an item) is converted to WGS84 and sent as
   `mapClick` `{lat, lng}`; the desktop counterpart of a long press is sent as `mapLongPress`. A click with no
   geographic point is dropped. A click on an item is `itemSelected`.
-- **TAKX:** OPEN: TAKX 5.8 has no known passive globe-click listener (`IGlobeClickService.activate` is a pick mode with
-  a banner). #46 finds the source or records a mapping, and which gesture is a long press, in a decision file.
+- **TAKX:** OPEN for #46, which records the answer in a decision file and here. **Try first:** the globe's select
+  listener (`IGlobeDelegate.addSelectListener`), whose `MapObjectSelectEvent` has `isLeftClick()`, `isRightClick()`,
+  `hasMapObjects()` and `getMouseEvent()`: a left click with no map objects → `mapClick`, a right click with none →
+  `mapLongPress`, at `IGlobeDelegate.getGlobeLocationFromPoint(mouseEvent.getPoint())`; with map objects it's
+  `itemSelected`. It is not yet known whether the event fires for a click on the bare globe; if not, a mouse listener
+  on the globe component plus `getGlobeLocationFromPoint`. `IGlobeClickService.activate` is a pick mode with a
+  banner, not a passive source.
 - **Verify:** Click empty globe with a subscriber: `lat`/`lng` near the click.
 - **Refs:** EV-mapClick, EV-mapLongPress
 
