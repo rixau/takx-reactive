@@ -8,6 +8,7 @@
 #            runs-sigkill-first runs-takx-dies dump dump-sigquit external-term log-rotation
 #            display-retry display-twice display-not-back display-absent start-fail-display-ok display-stall
 #            display-owner-restart display-owner-pending display-frozen display-frozen-cap
+#            handover handover-crash handover-left-running handover-owner-data handover-session-killed handover-usage
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 S=${TAKX_SESSION_SCRIPT:-scripts/takx-session.sh}
@@ -683,6 +684,164 @@ scenario_display_stall() {
   x_kill; display_common display-stall
 }
 
+# Hand-over (#78): a stand-in for the CLI's `build --install`/`dev`, following the contract in scripts/README.md
+# ("Handing TAKX to a command"): it installs the probe jar into $TAKX_HOME/plugins (backing up into
+# $XDG_STATE_HOME, and, as a careless CLI might, into backup folders inside the install), writes the probe's
+# auto-start entry into the throw-away ProjectData, and starts and stops TAKX on $TAKX_PROJECTDATA_DIR.
+# Modes: ok (waits for the probe's results, stops TAKX), crash (SIGKILLs itself halfway through copying the jar),
+# leave-running (exits once TAKX is up, like `dev`), owner-data (writes a file into the owner's ProjectData and
+# starts TAKX without the -J override, i.e. on the owner's ProjectData), hang (like leave-running, plus a file in the
+# owner's ProjectData, then sleeps: the selftest SIGKILLs the session).
+HANDOVER_MARK=takx-reactive-handover-selftest
+fake_cli() {
+  local f=$ROOT/fake-cli.sh
+  cat >"$f" <<EOF
+#!/usr/bin/env bash
+set -u
+mode=\$1 jar=\$2 owner_pd=\$3
+: "\${TAKX_HOME:?}" "\${TAKX_PROJECTDATA_DIR:?}" "\${XDG_STATE_HOME:?}"
+echo "fake-cli \$mode: TAKX_HOME=\$TAKX_HOME TAKX_PROJECTDATA_DIR=\$TAKX_PROJECTDATA_DIR XDG_STATE_HOME=\$XDG_STATE_HOME"
+plugins=\$TAKX_HOME/plugins name=\$(basename "\$jar")
+mkdir -p "\$XDG_STATE_HOME/takx-reactive/replaced/selftest" && echo "replaced jars go here" >"\$XDG_STATE_HOME/takx-reactive/replaced/selftest/README"
+mkdir -p "\$TAKX_HOME/$HANDOVER_MARK-backup" && echo backup >"\$TAKX_HOME/$HANDOVER_MARK-backup/README"
+mkdir -p "\$plugins/.$HANDOVER_MARK-replaced" && cp "\$jar" "\$plugins/.$HANDOVER_MARK-replaced/"
+if [ "\$mode" = crash ]; then head -c 4096 "\$jar" >"\$plugins/\$name"; echo "crashing mid-install"; kill -KILL \$\$; fi
+cp "\$jar" "\$plugins/\$name.part" && mv "\$plugins/\$name.part" "\$plugins/\$name"
+pd=\$TAKX_PROJECTDATA_DIR/ProjectData
+cat >"\$pd/ProgramProperties.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!DOCTYPE preferences SYSTEM "http://java.sun.com/dtd/preferences.dtd">
+<preferences EXTERNAL_XML_VERSION="1.0"><root type="user"><map/><node name="rx"><map/><node name="program_user_changes"><map/>
+<node name="apps"><map/><node name="configuration"><map><entry key="$APP" value="start"/></map></node></node></node></node></root></preferences>
+XML
+pdarg="-J-Dprojectdata.dir=\$TAKX_PROJECTDATA_DIR"
+case \$mode in owner-data|hang) echo touched >"\$owner_pd/$HANDOVER_MARK.txt" ;; esac
+[ "\$mode" = owner-data ] && pdarg="-J-Dtakx.reactive.selftest=no-projectdata-override"
+(cd "\$TAKX_HOME" && setsid ./TAKX "\$pdarg" </dev/null >"\$XDG_STATE_HOME/takx.out" 2>&1 &)
+t=0; until pid=\$(pgrep -f -- '$PATTERN'); do sleep 0.2; t=\$((t + 1)); [ \$t -ge 150 ] && { echo "no TAKX"; exit 3; }; done
+echo "started TAKX \$pid"
+case \$mode in
+  leave-running) echo "leaving TAKX running"; exit 0 ;;
+  owner-data|hang) exec sleep 300 ;;
+esac
+t=0; until [ -f "\$TAKX_REACTIVE_RESULTS_DIR/takx-probe.json" ]; do sleep 0.5; t=\$((t + 1)); [ \$t -ge 480 ] && { echo "no results"; exit 4; }; done
+kill -TERM \$pid; t=0; while kill -0 \$pid 2>/dev/null; do sleep 0.2; t=\$((t + 1)); [ \$t -ge 150 ] && { echo "TAKX did not stop"; exit 5; }; done
+echo "stopped TAKX \$pid; done"
+EOF
+  chmod +x "$f"; echo "$f"
+}
+handover_common() { # handover_common NAME: what must hold after every hand-over session
+  local d=$ROOT/$1
+  baseline_ok "$1"; no_session_takx "$1"
+  [ ! -e "/opt/TAKX/$HANDOVER_MARK-backup" ] && [ ! -e "/opt/TAKX/plugins/.$HANDOVER_MARK-replaced" ] &&
+    ok "$1: the backup folders the command made inside the install are gone" || bad "$1: a backup folder is left in /opt/TAKX"
+  [ ! -e "$OWNER_PD/$HANDOVER_MARK.txt" ] && ok "$1: nothing the command wrote is left in the owner's ProjectData" || bad "$1: $OWNER_PD/$HANDOVER_MARK.txt left behind"
+  [ ! -e "${TAKX_STATE_DIR:-/tmp/takx-reactive.state}/handover" ] && [ ! -e "${TAKX_HANDOVER_DIR:-$HOME/.local/state/takx-reactive/handover}" ] &&
+    ok "$1: hand-over marker and snapshot removed" || bad "$1: hand-over marker or snapshot left behind"
+  if grep -q "out=$d\$" "${TAKX_STATE_DIR:-/tmp/takx-reactive.state}/holder" 2>/dev/null; then bad "$1: still the lock holder"; else ok "$1: lock released"; fi
+  local pid taken=""
+  for pid in $(grep -o 'the hand-over command started TAKX (pid [0-9]*)' "$d/session.log" | grep -o '[0-9]*'); do
+    grep -q "stopping a TAKX this session did not start (pid $pid," "$d/session.log" && taken="$taken $pid"
+  done
+  [ -z "$taken" ] && ok "$1: no TAKX the command started was taken for the owner's" || bad "$1: TAKX$taken taken for the owner's"
+}
+owner_back() { # the owner's TAKX was running before; the session restarted it through launch_takx owner
+  sleep 2
+  grep -q "TAKX started (pid [0-9]*, owner)" "$ROOT/$1/session.log" && owner_takx_running &&
+    ok "$1: owner's TAKX restarted on the baseline after the hand-over" || bad "$1: owner's TAKX not restarted ($(jq -r .ownerRestart "$ROOT/$1/summary.json"))"
+}
+
+scenario_handover() {
+  note "handover: the command installs the probe, writes its auto-start entry into the throw-away ProjectData, starts and stops TAKX; the session passes and puts everything back"
+  ensure_owner_takx
+  local cli d=$ROOT/handover; cli=$(fake_cli)
+  $S --hand-over "$cli ok '$JAR' '$OWNER_PD'" --expect takx-probe --out "$d"
+  expect_rc handover $? 0
+  grep -q 'the hand-over command started TAKX (pid [0-9]*) on the throw-away ProjectData' "$d/session.log" &&
+    jq -e '.handover.takxStarts == 1 and .handover.takxLeftRunning == false and .handover.commandExit == 0 and .handover.ownerProjectData == "identical" and .handover.violations == []' "$d/summary.json" >/dev/null &&
+    ok "handover: one TAKX on the throw-away ProjectData, owner's ProjectData identical, no violations" || bad "handover: summary $(jq -c .handover "$d/summary.json")"
+  grep -q "TAKX_PROJECTDATA_DIR=$d/takx-data " "$d/handover.out" && ok "handover: the command got TAKX_PROJECTDATA_DIR" || bad "handover: TAKX_PROJECTDATA_DIR not passed"
+  jq -e '.checks[] | select(.id == "map-starts-clean" and .status == "pass")' "$d/results/takx-probe.json" >/dev/null &&
+    ok "handover: the probe auto-started from the command's entry and passed on a clean map" || bad "handover: no passing probe results"
+  [ -s "$d/handover/state/takx-reactive/replaced/selftest/README" ] && ok "handover: the command's own backups went to XDG_STATE_HOME in the session dir" || bad "handover: XDG_STATE_HOME not used"
+  jq -e '[.handover.removed[] | select(test("'"$HANDOVER_MARK"'-backup$|\\.'"$HANDOVER_MARK"'-replaced$|plugin\\.takxprobe"))] | length == 3' "$d/summary.json" >/dev/null &&
+    [ -d "$d/handover/install-added/$HANDOVER_MARK-backup" ] && ok "handover: jar and backup folders the command added were moved out (kept as evidence)" ||
+    bad "handover: removed $(jq -c .handover.removed "$d/summary.json")"
+  grep -q 'owner.s ProjectData .* is byte-identical to before' "$d/session.log" && ok "handover: owner's ProjectData checked byte-identical" || bad "handover: no owner ProjectData check"
+  handover_common handover; owner_back handover
+}
+
+scenario_handover_crash() {
+  note "handover-crash: the command SIGKILLs itself halfway through copying the jar; FAIL, and plugins/, the install and the owner's TAKX are put back"
+  ensure_owner_takx
+  local cli d=$ROOT/handover-crash; cli=$(fake_cli)
+  $S --hand-over "$cli crash '$JAR' '$OWNER_PD'" --out "$d"
+  expect_rc handover-crash $? 1
+  jq -e '.verdict == "FAIL" and .handover.commandExit == 137 and .handover.takxStarts == 0 and .handover.ownerProjectData == "identical"' "$d/summary.json" >/dev/null &&
+    ok "handover-crash: FAIL with the command's exit 137, no TAKX started" || bad "handover-crash: summary $(jq -c '{verdict, handover}' "$d/summary.json")"
+  [ -s "$d/handover/plugins-added/plugin.takxprobe-0.1.0.jar" ] && [ "$(stat -c %s "$d/handover/plugins-added/plugin.takxprobe-0.1.0.jar")" = 4096 ] &&
+    ok "handover-crash: the half-copied jar was moved out of plugins/" || bad "handover-crash: half-copied jar not found in the evidence"
+  handover_common handover-crash; owner_back handover-crash
+}
+
+scenario_handover_left_running() {
+  note "handover-left-running: the command exits with TAKX still up (like dev); the session waits for the results, then stops that TAKX itself"
+  ensure_owner_takx
+  local cli d=$ROOT/handover-left-running; cli=$(fake_cli)
+  $S --hand-over "$cli leave-running '$JAR' '$OWNER_PD'" --expect takx-probe --out "$d"
+  expect_rc handover-left-running $? 0
+  grep -q 'left TAKX running' "$d/session.log" && grep -q 'stopping the TAKX the hand-over command left running' "$d/session.log" &&
+    ok "handover-left-running: the session stopped the TAKX the command left running" || bad "handover-left-running: no stop of the left-running TAKX"
+  ! grep -q 'sending SIGKILL' "$d/session.log" && ok "handover-left-running: stopped with SIGTERM" || bad "handover-left-running: needed SIGKILL"
+  jq -e '.verdict == "PASS" and .handover.takxLeftRunning and .handover.ownerProjectData == "identical" and .checks.pass > 0' "$d/summary.json" >/dev/null &&
+    ok "handover-left-running: PASS with the probe's results" || bad "handover-left-running: summary $(jq -c '{verdict, checks, handover}' "$d/summary.json")"
+  handover_common handover-left-running; owner_back handover-left-running
+}
+
+scenario_handover_owner_data() {
+  note "handover-owner-data: the command writes into the owner's ProjectData and starts TAKX on it; the session SIGKILLs that TAKX, fails, and puts the owner's ProjectData back"
+  ensure_owner_takx
+  local cli d=$ROOT/handover-owner-data; cli=$(fake_cli)
+  $S --hand-over "$cli owner-data '$JAR' '$OWNER_PD'" --out "$d"
+  expect_rc handover-owner-data $? 1
+  grep -q "HAND-OVER VIOLATION: a TAKX (pid [0-9]*) ran on ProjectData '/usr/local/TAKX', not the throw-away .*SIGKILLed at once" "$d/session.log" &&
+    grep -q 'killing the hand-over command: it ran TAKX on another ProjectData' "$d/session.log" &&
+    ok "handover-owner-data: the TAKX on the owner's ProjectData was SIGKILLed and the command killed" || bad "handover-owner-data: TAKX on the owner's ProjectData not caught"
+  grep -q "HAND-OVER VIOLATION: the owner's ProjectData .* changed during the hand-over" "$d/session.log" &&
+    grep -q "$HANDOVER_MARK.txt" "$d/handover/owner-projectdata-diff.txt" && ok "handover-owner-data: the change to the owner's ProjectData was found by its hash" ||
+    bad "handover-owner-data: change to the owner's ProjectData not reported"
+  jq -e '.verdict == "FAIL" and .handover.ownerProjectData == "restored" and (.handover.violations | length) >= 2' "$d/summary.json" >/dev/null &&
+    grep -q 'put back from the snapshot and is byte-identical to before again' "$d/session.log" &&
+    ok "handover-owner-data: FAIL, owner's ProjectData put back byte-identical" || bad "handover-owner-data: summary $(jq -c '{verdict, handover}' "$d/summary.json")"
+  handover_common handover-owner-data; owner_back handover-owner-data
+}
+
+scenario_handover_session_killed() {
+  note "handover-session-killed: the session is SIGKILLed mid-hand-over; the next session undoes the hand-over from its snapshot before anything else"
+  ensure_owner_takx
+  local cli a=$ROOT/handover-session-killed-a b=$ROOT/handover-session-killed-b; cli=$(fake_cli)
+  $S --hand-over "$cli hang '$JAR' '$OWNER_PD'" --out "$a" >"$a.out" 2>&1 & local p=$!
+  wait_for "$a/session.log" 'the hand-over command started TAKX' 120 || bad "handover-session-killed: the command never started TAKX"
+  kill -KILL $p; wait $p 2>/dev/null
+  pkill -f "$cli hang" ; pkill -f 'sleep 300'
+  [ -e "${TAKX_STATE_DIR:-/tmp/takx-reactive.state}/handover" ] && ok "handover-session-killed: marker left by the killed session" || bad "handover-session-killed: no marker after SIGKILL"
+  $S "${PROBE[@]}" --lock-wait 10 --out "$b"
+  expect_rc handover-session-killed-next $? 0
+  grep -q 'an earlier hand-over did not finish' "$b/session.log" && grep -q 'leftover TAKX from an earlier, crashed session' "$b/session.log" &&
+    ok "handover-session-killed: next session stopped the leftover TAKX (as a session one) and undid the hand-over" || bad "handover-session-killed: no recovery in the next session"
+  grep -q "the owner's ProjectData was put back from the snapshot" "$b/session.log" && ok "handover-session-killed: the owner's ProjectData was put back" || bad "handover-session-killed: owner's ProjectData not put back"
+  handover_common handover-session-killed-b; owner_back handover-session-killed-b
+}
+
+scenario_handover_usage() {
+  note "handover-usage: --hand-over with --cmd, --runs, --hold, an empty command, or --app without --expect is refused"
+  $S --hand-over true --cmd true --out "$ROOT/hu-1"; expect_rc handover-usage-cmd $? 64
+  $S --hand-over true --runs 2 --out "$ROOT/hu-2"; expect_rc handover-usage-runs $? 64
+  $S --hold --hand-over true; expect_rc handover-usage-hold $? 64
+  $S --hand-over '' --out "$ROOT/hu-3"; expect_rc handover-usage-empty $? 64
+  $S --hand-over true --app "$APP" --out "$ROOT/hu-4"; expect_rc handover-usage-app $? 64
+}
+
 scenario_runs_usage() {
   note "runs-usage: --runs outside 1-5, or with --hold, is refused"
   $S "${PROBE[@]}" --runs 0 --out "$ROOT/runs-usage-0"; expect_rc runs-usage-0 $? 64
@@ -694,7 +853,7 @@ SCENARIOS=("$@")
 [ ${#SCENARIOS[@]} -gt 0 ] || SCENARIOS=(pass fail cap concurrent lock-timeout crash interrupt stale-out no-expect skip-only two-docs crash-owner cmd-skip waiter-dirty hold
   runs runs-fail runs-cap runs-interrupt runs-usage runs-sigkill-first runs-takx-dies dump dump-sigquit external-term log-rotation
   display-retry display-twice display-not-back display-absent start-fail-display-ok display-stall display-owner-restart display-owner-pending
-  display-frozen display-frozen-cap)
+  display-frozen display-frozen-cap handover handover-crash handover-left-running handover-owner-data handover-session-killed handover-usage)
 for s in "${SCENARIOS[@]}"; do "scenario_${s//-/_}"; done
 # The display scenarios run with --restore never; put the owner's TAKX back on the real display.
 case " ${SCENARIOS[*]} " in *" display-"*|*" start-fail-display-ok "*) owner_back_to_desktop; x_kill; ensure_owner_takx ;; esac

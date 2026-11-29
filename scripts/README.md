@@ -16,6 +16,9 @@ scripts/takx-session.sh \
   --expect my-plugin \
   [--checks all] [--cmd 'extra test command'] [--cap 600] [--runs 2]
 
+# Hand TAKX to a command (the CLI under test), on a throw-away ProjectData (#78):
+scripts/takx-session.sh --hand-over 'takx-reactive build --install --yes --start' [--expect my-plugin]
+
 # Use TAKX by hand without agents interfering (owner):
 scripts/takx-session.sh --hold
 ```
@@ -82,6 +85,55 @@ scripts/takx-session.sh --jar runtime.jar --jar example.jar \
 
 A plugin with nothing to check after a restart should still write a results file with at least one passing check in every run.
 
+### Handing TAKX to a command (`--hand-over`, #78)
+
+The CLI's `takx-reactive build --install` and `dev` (#74, #76) install jars, stop and start TAKX themselves. To verify that against the real install without breaking the lock's guarantees, a session can hand TAKX to a command instead of starting it:
+
+```sh
+scripts/takx-session.sh --hand-over 'cd my-plugin && npx takx-reactive build --install --yes --start' \
+  [--jar runtime.jar] [--app 'family/type' --expect my-plugin] [--checks all] [--cap 600]
+```
+
+1. Steps 1–3 as for any session: the lock, the owner's TAKX stopped (and `owner-pending` set), `plugins/` reset to the baseline, the `--jar`s installed, a fresh throw-away ProjectData seeded (with the `--app` auto-start entries, if any).
+2. **Snapshot**, to `~/.local/state/takx-reactive/handover/` (`TAKX_HANDOVER_DIR`; on disk, mode 700, since it holds a copy of the owner's data): a copy of the owner's ProjectData (`/usr/local/TAKX/ProjectData`, ~240 MB, about 1 s) and a manifest of it (every entry's path, type and mode, every file's sha256); a copy of `plugins/`; a manifest of the rest of the install (same form, without `plugins/` and the logs TAKX writes at its top level). Then `/tmp/takx-reactive.state/handover` marks the hand-over as in progress.
+3. **The command** runs (`bash -c`, own process group, stdin `/dev/null`, output in `<out>/handover.out`, the lock fd closed) with the contract's environment (below). Every 0.5 s the session checks every TAKX JVM: one on the throw-away ProjectData is the command's (logged, recorded as a session TAKX); one on **any other ProjectData** is SIGKILLed at once (a SIGTERM would let it save into that ProjectData), the command is killed, and the session fails. The cap covers the command and the results wait; at the cap the command is killed (exit 2).
+4. **Results.** With `--expect`, the session then waits for every results file while a TAKX runs (a command like `dev` exits with TAKX still up), until the cap, or until no TAKX has been running for 2 s (missing, exit 2).
+5. **Afterwards** (cleanup, also on Ctrl-C, errors and the cap): the command's process group is killed; any TAKX it left running is stopped (SIGTERM, then SIGKILL after 30 s; logged as "the TAKX the hand-over command left running", never taken for the owner's); then, with no TAKX running:
+   - `plugins/` is made exactly what it was before the command: entries it added (jars, backup folders, half-copied files) are moved to `<out>/handover/plugins-added/`, entries it changed or removed are put back from the copy (its versions kept in `plugins-changed/`). The normal reset then removes the `--jar`s.
+   - Anything it added elsewhere in the install (a backup folder in `/opt/TAKX`, stray files) is moved to `<out>/handover/install-added/`. A changed or removed existing install file can't be put back (no copy of the 500 MB install is kept): it is a violation, listed in `install-diff.txt`. Contents are compared, not mtimes: TAKX rewrites some files under `resources/` on every start with the same bytes.
+   - **The owner's ProjectData is compared with its manifest.** Byte-identical is the only pass. Any difference is a violation (`owner-projectdata-diff.txt`), and the ProjectData is put back from the copy (`rsync --delete --checksum`) and checked again. If it still differs, the snapshot and marker are kept, and the owner's TAKX is not started (below).
+   - Then as any session: the throw-away ProjectData deleted, the owner's TAKX restarted through `launch_takx owner` (baseline-guarded).
+
+**Verdict.** As for `--cmd`: the command's exit code plus any results JSON, by the same rules (a failing check: 1; expected results missing or invalid, no passing check, or the cap: 2; the command's non-zero exit: 1; with no `--expect` and no results files, the command's exit code alone). On top of that, **every violation fails the session (exit 1)** whatever the command and results said: a TAKX on another ProjectData, a change to the owner's ProjectData (even one that was put back), a change to an existing install file. A command that fails while the display goes away is exit 6, without a retry (the command may not be safe to run twice). `--expect` is optional unless `--app` is given; `--cmd`, `--runs` and `--hold` can't be combined with `--hand-over`.
+
+**A session killed mid-hand-over** (SIGKILL) leaves the marker. The next session (after stopping the leftover TAKX, which it recognises as a session one), `--hold`, and a waiter that restarts the owner's TAKX all undo the hand-over from the snapshot first, the same way (evidence in `~/.local/state/takx-reactive/quarantine/<time>-handover/`), and the owner's TAKX is never started while the owner's ProjectData differs from the snapshot. The recovering session's own verdict isn't affected; it logs what the earlier command did.
+
+**Not covered:** processes the command detaches other than TAKX (a daemon in its own session) aren't stopped; files it writes outside the install, the owner's ProjectData and `XDG_STATE_HOME` (for example in `$HOME`) aren't checked. During a hand-over, a TAKX started by hand on the owner's ProjectData (for example from the desktop menu) is SIGKILLed like the command's: use `--hold` for manual use.
+
+#### The contract the CLI follows (#74, #76)
+
+The command gets these in its environment. `build --install`, `dev` and anything else in the CLI that touches TAKX must honour them, so the same code path that runs on an author's machine runs against the real install here:
+
+| Variable | The CLI must |
+|---|---|
+| `TAKX_HOME` | Use it as the install (already the order in #70's `takxHome.ts`: `--takx`, then `TAKX_HOME`, then `/opt/TAKX`; the session's command doesn't pass `--takx`). Jars go into `$TAKX_HOME/plugins`. |
+| `TAKX_PROJECTDATA_DIR` | When set, use it as the `-Dprojectdata.dir` instead of the one in `common.vmoptions`/`TAKX.vmoptions`: read and write ProjectData only under `$TAKX_PROJECTDATA_DIR/ProjectData` (#76's auto-start entry goes in its `ProgramProperties.xml`), and pass `-J-Dprojectdata.dir=$TAKX_PROJECTDATA_DIR` as the **last** `-J` argument of every TAKX start (the launcher puts the installed vmoptions first; the last one wins). Never touch the vmoptions' ProjectData while it is set. Not set: the author's own ProjectData, as #74/#76 decide. |
+| `XDG_STATE_HOME` | Keep the CLI's own state under `${XDG_STATE_HOME:-$HOME/.local/state}/takx-reactive/`, including #74's backups of replaced jars (`…/replaced/<UTC time>/`). The session points it at `<out>/handover/state`, so backups land in the session's output and never in the author's real state dir. |
+| `TAKX_REACTIVE_NO_UPDATE_CHECK=1` | Skip the npm update check (#70). |
+| `TAKX_REACTIVE_HANDOVER=1` | Informational: the command runs inside a hand-over session. It must not change behaviour (the point is to test the real path). |
+| `TAKX_REACTIVE_RESULTS_DIR`, `TAKX_REACTIVE_CHECKS`, `TAKX_SESSION_DIR`, `TAKX_SESSION_DEADLINE`, `TAKX_REACTIVE_RUN`/`_RUNS`/`_ATTEMPT` | The results channel (below). Start TAKX **with the CLI's environment passed through**, so the plugins in it see these and write their results. |
+
+And:
+
+- **No prompts.** stdin is `/dev/null`: a prompt must read end-of-file as "no". The command passes `--yes` (and `--start`, `--force` as it needs) explicitly.
+- **Stop TAKX with SIGTERM**, as #74 says (SIGKILL only with `--force`). A TAKX the command leaves running is fine (the session stops it), as long as it runs on `$TAKX_PROJECTDATA_DIR`.
+- **Exit code** 0 for success, non-zero for failure. Write what you did to stdout/stderr; it's kept in `handover.out`.
+- **Only `plugins/` changes in the install.** Backups go under `XDG_STATE_HOME`, never inside `$TAKX_HOME` (the session moves such folders out and lists them under `removed`, but doesn't fail on them; it does fail on a changed or removed existing install file).
+
+For #76's `dev`, the session also passes through any `TAKX_REACTIVE_DEV_URL_<ID>` the caller exports (the whole environment is inherited).
+
+`summary.json` gains `handover` (`null` for other sessions): `{commandExit, projectDataDir, takxStarts, takxLeftRunning, ownerProjectData: "identical" | "restored" | "NOT-restored" | "not-checked", violations: [...], removed: [...], putBack: [...]}`. The summary line adds `owner-data=<…> takx-starts=<n>`, `takx-left-running` and `VIOLATIONS=<n>`.
+
 ### Output directory
 
 Default `/tmp/takx-reactive-sessions/<UTC time>-<pid>/` (or `--out`). The path and a one-line summary are printed as the last line on stdout:
@@ -92,7 +144,7 @@ takx-session: PASS (exit 0) checks pass=3 fail=0 skip=0 missing=0 baseline=resto
 
 | File | What |
 |---|---|
-| `summary.json` | `{verdict, exit, out, seconds, checks: {pass, fail, skip}, results: {missing, invalid, partial}, capHit, cmdExit, baselineRestored, runs, runsCompleted, threadDumps, externalStop, displayLost, attempts, displayEvidence, ownerRestart, displayAtCap}` |
+| `summary.json` | `{verdict, exit, out, seconds, checks: {pass, fail, skip}, results: {missing, invalid, partial}, capHit, cmdExit, baselineRestored, runs, runsCompleted, threadDumps, externalStop, displayLost, attempts, displayEvidence, ownerRestart, displayAtCap, handover}` |
 | `results/<id>.json` | What the plugins wrote (see below). With `--runs N`: `results/run<k>/<id>.json`. |
 | `takx.log` | The part of `/opt/TAKX/takx.log` written during the session (follows log4j's 5 MB rotation by inode). |
 | `project-takx.log` | The session project's own `takx.log`. |
@@ -104,6 +156,7 @@ takx-session: PASS (exit 0) checks pass=3 fail=0 skip=0 missing=0 baseline=resto
 | `plugins-after.txt` | `sha256sum` of `plugins/` after the reset. |
 | `display-lost-<n>.txt` | Evidence for each lost display (see "A lost display"). |
 | `attempt1/` | Attempt 1's results and logs, when a lost display was retried. |
+| `handover.out`, `handover/` | `--hand-over`: the command's output; what it added (`plugins-added/`, `install-added/`) or changed (`plugins-changed/`), `owner-projectdata-diff.txt`/`install-diff.txt` on a violation, and its `XDG_STATE_HOME` (`handover/state/`). |
 | `owner-prefs-backup/` | The owner's `ProgramProperties.xml` and `LocalProgramProperties.xml` as they were before the session. |
 
 ### Exit codes
@@ -111,7 +164,7 @@ takx-session: PASS (exit 0) checks pass=3 fail=0 skip=0 missing=0 baseline=resto
 | Code | Meaning |
 |---|---|
 | 0 | Every expected results file is valid, at least one check passed, none failed (and `--cmd`, if given, exited 0). |
-| 1 | A check reported `fail`, or `--cmd` exited non-zero. |
+| 1 | A check reported `fail`, `--cmd` or the `--hand-over` command exited non-zero, or a hand-over violation (see "Handing TAKX to a command"). |
 | 2 | Results missing or invalid, no check passed (for example all `skip`), or the session cap was hit. |
 | 3 | TAKX failed to start (no JVM, it exited, no `--ready-pattern` within 180 s, or no `$DISPLAY`) while the display stayed up, or, with `--runs`, needed SIGKILL to stop between runs. |
 | 4 | Timed out waiting for the lock. TAKX was not touched. |
@@ -204,4 +257,4 @@ The example's checks (`HeadlessChecks`) always end in a results file, so a hang 
 
 Every set reports `session-run` (run number and ProjectData). In run 2 and later, `map-starts-clean` is replaced by `map-kept-across-restart`: the marker run 1 dropped must still be on the map, which shows the run reused the ProjectData and TAKX saved it on the clean stop.
 
-`probe/selftest.sh` runs the scenarios against the real TAKX through `takx-session.sh`: pass, fail, cap, two concurrent sessions, lock timeout, SIGKILL mid-session, Ctrl-C mid-session, a reused `--out`, a missing `--expect`, skip-only results, two JSON documents in one file, SIGKILL of a session that stopped the owner's TAKX, `--hold`, and for `--runs 2`: a pass (two TAKX processes on the session's ProjectData, lock held in run 2, nothing under the owner's ProjectData written since run 1 started), a failure only in run 2, the cap hit in run 2, Ctrl-C in run 2, out-of-range `--runs`, a first stop that needs SIGKILL (still passes), and TAKX dying after run 1's results (exit 3); and for #41: a plugin blocking the EDT and asking for a dump (dumps on the request and at the cap, the EDT's frame named in `session.log`, the partial results counted), the same with the SIGQUIT fallback, an external SIGTERM reported as such, and (no TAKX needed) the session's `takx.log` slice across log4j rotations: exactly the session's lines, never an older file's dump marker; and for #59, on a throw-away X server (`Xvfb`, else `Xephyr`; `SELFTEST_XSERVER` picks one) that the selftest kills, never the desktop: the server dying during TAKX's startup and coming back (lost display reported, retried, passes on a fresh ProjectData), dying in both attempts (exit 6; the display is back seconds later and the owner's TAKX is restarted on it), dying for good (waits `TAKX_DISPLAY_WAIT`, exit 6; the owner's TAKX isn't started on the dead display and `owner-pending` is kept), gone before the session (exit 6, TAKX untouched), TAKX killed during startup with the display up (still exit 3, no retry), the server stalled (SIGSTOP for 7 s) during startup and during `--cmd` (a normal PASS, the command not killed), the server frozen for good during startup (exit 6, a lost display), and frozen until the cap (exit 2 with `displayAtCap: unresponsive`). The owner's TAKX is never left on the throw-away display: the selftest moves it back to the real one with `--hold` before killing that server.
+`probe/selftest.sh` runs the scenarios against the real TAKX through `takx-session.sh`: pass, fail, cap, two concurrent sessions, lock timeout, SIGKILL mid-session, Ctrl-C mid-session, a reused `--out`, a missing `--expect`, skip-only results, two JSON documents in one file, SIGKILL of a session that stopped the owner's TAKX, `--hold`, and for `--runs 2`: a pass (two TAKX processes on the session's ProjectData, lock held in run 2, nothing under the owner's ProjectData written since run 1 started), a failure only in run 2, the cap hit in run 2, Ctrl-C in run 2, out-of-range `--runs`, a first stop that needs SIGKILL (still passes), and TAKX dying after run 1's results (exit 3); and for #41: a plugin blocking the EDT and asking for a dump (dumps on the request and at the cap, the EDT's frame named in `session.log`, the partial results counted), the same with the SIGQUIT fallback, an external SIGTERM reported as such, and (no TAKX needed) the session's `takx.log` slice across log4j rotations: exactly the session's lines, never an older file's dump marker; and for #59, on a throw-away X server (`Xvfb`, else `Xephyr`; `SELFTEST_XSERVER` picks one) that the selftest kills, never the desktop: the server dying during TAKX's startup and coming back (lost display reported, retried, passes on a fresh ProjectData), dying in both attempts (exit 6; the display is back seconds later and the owner's TAKX is restarted on it), dying for good (waits `TAKX_DISPLAY_WAIT`, exit 6; the owner's TAKX isn't started on the dead display and `owner-pending` is kept), gone before the session (exit 6, TAKX untouched), TAKX killed during startup with the display up (still exit 3, no retry), the server stalled (SIGSTOP for 7 s) during startup and during `--cmd` (a normal PASS, the command not killed), the server frozen for good during startup (exit 6, a lost display), and frozen until the cap (exit 2 with `displayAtCap: unresponsive`). The owner's TAKX is never left on the throw-away display: the selftest moves it back to the real one with `--hold` before killing that server. For #78's `--hand-over`, with a stand-in for the CLI that follows the contract (installs the probe, backs up into `XDG_STATE_HOME` and, carelessly, into folders inside the install, writes the probe's auto-start entry into the throw-away ProjectData, starts and stops TAKX): a normal hand-over (PASS, one TAKX on the throw-away ProjectData, backup folders moved out, owner's ProjectData identical, owner's TAKX restarted), the command SIGKILLing itself halfway through copying the jar (exit 1, half jar moved out, baseline back), the command leaving TAKX running like `dev` (PASS once the results arrive; the session stops that TAKX with SIGTERM), the command writing into the owner's ProjectData and starting TAKX on it (that TAKX SIGKILLed, exit 1 with two violations, owner's ProjectData put back byte-identical), the session SIGKILLed mid-hand-over (the next session undoes it from the snapshot, including the owner's ProjectData, and passes), and the usage rules.

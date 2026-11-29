@@ -7,6 +7,9 @@
 # (no clicking), run an optional test command, wait for the plugins' headless results JSON, collect logs,
 # then stop TAKX, restore the baseline and restart the owner's TAKX if it was running. With --runs N, TAKX is
 # stopped cleanly and started again N-1 times on the same throw-away ProjectData, inside the same lock and cap.
+# With --hand-over 'COMMAND' (#78) the session doesn't start TAKX itself: COMMAND (the CLI under test) gets the
+# install and a throw-away ProjectData, and the session puts plugins/, the install and the owner's ProjectData back
+# afterwards and checks the owner's ProjectData is byte-identical.
 #
 # Usage, options, exit codes and the results channel: scripts/README.md (or --help).
 set -uo pipefail
@@ -42,6 +45,11 @@ HOLD=0
 KEEP_DATA=0
 RESTORE=auto
 RUNS=1
+HANDOVER_CMD=""
+HANDOVER_GIVEN=0
+# Hand-over (#78): where the owner's ProjectData, plugins/ and the install's file list are snapshotted while a
+# hand-over command runs (one at a time: the lock). On disk, not /tmp: it holds a copy of the owner's data.
+HANDOVER_DIR=${TAKX_HANDOVER_DIR:-$HOME/.local/state/takx-reactive/handover}
 readonly MAX_RUNS=5
 # Lost display (#59): how long to wait for $DISPLAY to come back, how long to watch it after a failed start
 # before calling it a TAKX failure, and the least time the cap must leave for the one retry.
@@ -80,6 +88,17 @@ Session options:
                       started again. Plugins see TAKX_REACTIVE_RUN=1..N; results go to <out>/results/run<k>/,
                       and every --expect must arrive in every run.
   --restore WHEN      Restart the owner's TAKX afterwards: auto (if one was running), always, never.
+
+Hand-over (#78):
+  --hand-over 'CMD'   Hand TAKX to CMD (bash -c) instead of starting it: after stopping TAKX, resetting plugins/,
+                      installing the --jars and seeding a throw-away ProjectData (with the --app entries), the
+                      session runs CMD with TAKX_HOME (the install) and TAKX_PROJECTDATA_DIR (the throw-away
+                      -Dprojectdata.dir) set. CMD may install jars, start and stop TAKX on that ProjectData and edit
+                      it; output in <out>/handover.out. Afterwards the session stops any TAKX CMD left running,
+                      puts plugins/ and the install back, checks the owner's ProjectData is byte-identical (a
+                      change is a failure, and is undone) and restarts the owner's TAKX. A TAKX started on any
+                      other ProjectData is SIGKILLed at once and fails the session. Takes --jar, --app, --expect,
+                      --checks, --cap; not --cmd or --runs. --expect is optional unless --app is given.
 
 Hold:
   --hold              Take the lock, reset plugins to the baseline and start TAKX (the owner's ProjectData)
@@ -123,6 +142,7 @@ while [ $# -gt 0 ]; do
     --keep-data) KEEP_DATA=1; shift ;;
     --runs) [ $# -ge 2 ] || usage_error "--runs needs a number"; RUNS=$2; shift 2 ;;
     --restore) [ $# -ge 2 ] || usage_error "--restore needs auto|always|never"; RESTORE=$2; shift 2 ;;
+    --hand-over) [ $# -ge 2 ] || usage_error "--hand-over needs a command"; HANDOVER_CMD=$2; HANDOVER_GIVEN=1; shift 2 ;;
     --hold) HOLD=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage_error "unknown option: $1" ;;
@@ -141,11 +161,16 @@ for j in "${JARS[@]+"${JARS[@]}"}"; do
   [ -f "$j" ] || usage_error "--jar '$j' does not exist"
   [[ $(basename "$j") == *.jar ]] || usage_error "--jar '$j' is not a .jar"
 done
-if [ "$HOLD" = 1 ] && { [ ${#JARS[@]} -gt 0 ] || [ ${#APPS[@]} -gt 0 ] || [ -n "$CMD" ] || [ ${#EXPECTS[@]} -gt 0 ] || [ "$RUNS" != 1 ]; }; then
-  usage_error "--hold runs the baseline only; it takes no --jar/--app/--cmd/--expect/--runs"
+if [ "$HOLD" = 1 ] && { [ ${#JARS[@]} -gt 0 ] || [ ${#APPS[@]} -gt 0 ] || [ -n "$CMD" ] || [ ${#EXPECTS[@]} -gt 0 ] || [ "$RUNS" != 1 ] || [ "$HANDOVER_GIVEN" = 1 ]; }; then
+  usage_error "--hold runs the baseline only; it takes no --jar/--app/--cmd/--expect/--runs/--hand-over"
 fi
-if [ "$HOLD" = 0 ] && [ ${#EXPECTS[@]} -eq 0 ] && { [ -z "$CMD" ] || [ ${#APPS[@]} -gt 0 ]; }; then
-  usage_error "a session needs --expect (a session with only --cmd and no --app may omit it)"
+if [ "$HANDOVER_GIVEN" = 1 ]; then
+  [ -n "$HANDOVER_CMD" ] || usage_error "--hand-over needs a command"
+  [ -z "$CMD" ] || usage_error "--hand-over takes no --cmd (the hand-over command is the test command)"
+  [ "$RUNS" = 1 ] || usage_error "--hand-over takes no --runs (the command starts and stops TAKX itself)"
+fi
+if [ "$HOLD" = 0 ] && [ ${#EXPECTS[@]} -eq 0 ] && { [ -z "$CMD$HANDOVER_CMD" ] || [ ${#APPS[@]} -gt 0 ]; }; then
+  usage_error "a session needs --expect (a session with only --cmd or --hand-over and no --app may omit it)"
 fi
 if [ -n "$OUT" ] && [ -e "$OUT" ] && [ -n "$(ls -A "$OUT" 2>/dev/null)" ]; then
   usage_error "--out '$OUT' is not empty; old results there would count. Use a new directory."
@@ -155,6 +180,7 @@ fi
 
 # --------------------------------------------------------------------------------------------- TAKX
 
+MODE=session          # session, handover or hold (set once the lock is held)
 TAKX_PID=""           # the TAKX this script started (session or owner)
 OWNER_WAS_RUNNING=0   # a TAKX that was not a leftover session one was running when we started
 CMD_PID=""
@@ -194,7 +220,10 @@ stop_takx() {
     if [ -f "$STATE_DIR/takx" ] && [ "$(cut -d' ' -f1 "$STATE_DIR/takx")" = "$pid" ]; then
       kind=$(cut -d' ' -f2 "$STATE_DIR/takx")
     fi
-    if [ "$pid" = "$TAKX_PID" ]; then
+    if [ "$MODE" = handover ] && [[ " $HANDOVER_SEEN " == *" $pid "* ]]; then
+      HANDOVER_LEFT=1
+      log "stopping the TAKX the hand-over command left running (pid $pid)"
+    elif [ "$pid" = "$TAKX_PID" ]; then
       log "stopping the session's TAKX (pid $pid)"
     elif [ "$kind" = session ]; then
       log "stopping a leftover TAKX from an earlier, crashed session (pid $pid)"
@@ -233,6 +262,8 @@ launch_takx() {
   if [ "$(display_state)" = no ]; then log "refusing to start TAKX ($kind): the X display $DISPLAY does not accept connections"; return 1; fi
   if [ -n "$(takx_pids)" ]; then log "refusing to start TAKX ($kind): a TAKX is already running"; return 1; fi
   if [ "$kind" = owner ]; then
+    # An unfinished hand-over (#78) is undone first: the owner's ProjectData must match its snapshot.
+    if ! handover_recover; then log "refusing to start the owner's TAKX: an unfinished hand-over could not be undone"; return 1; fi
     if ! reset_plugins || ! plugins_match_baseline; then
       log "refusing to start the owner's TAKX: plugins/ does not match the baseline"; return 1
     fi
@@ -726,6 +757,260 @@ restore_owner_prefs() {
   done
 }
 
+# -------------------------------------------------------------------------------------- hand-over (#78)
+
+# A hand-over session gives TAKX to a command (the CLI's `build --install`/`dev` under test) instead of starting it.
+# Contract with the command (scripts/README.md, "Handing TAKX to a command"): TAKX_HOME is the install,
+# TAKX_PROJECTDATA_DIR the -Dprojectdata.dir it must start TAKX with and edit instead of the owner's, XDG_STATE_HOME
+# where it keeps its own state and backups. Before the command runs, the session snapshots the owner's ProjectData
+# (a copy plus a manifest: every entry's type and mode, every file's sha256), plugins/ (a copy) and the install's
+# file list. While it runs, every TAKX JVM is checked: one on any other ProjectData is SIGKILLed at once (a clean
+# stop would save into that ProjectData) and fails the session. Afterwards (cleanup, with no TAKX running):
+# plugins/ is put back exactly (what the command added is moved to <out>/handover/), anything it added elsewhere
+# in the install is moved out too, a change to an existing install file fails the session (it can't be put back),
+# and the owner's ProjectData is compared with its manifest: a difference fails the session and is undone from the
+# copy. $STATE_DIR/handover marks a hand-over in progress, so a session that dies mid-hand-over (SIGKILL) is undone
+# by the next session, --hold or a waiter before the owner's TAKX can start (handover_recover).
+HANDOVER_SEEN=""        # TAKX pids the command started on the throw-away ProjectData
+HANDOVER_STARTS=0
+HANDOVER_LEFT=0         # the command left a TAKX running
+HANDOVER_SNAPPED=0      # the snapshot is complete and the marker written
+HANDOVER_OWNER_DATA=not-checked # identical, restored, NOT-restored, not-checked
+HANDOVER_VIOLATIONS=()  # what the command did that it must not (each fails the session)
+HANDOVER_REMOVED=()     # what the command added to the install (moved out)
+HANDOVER_PUT_BACK=()    # plugins/ entries it changed or removed (put back)
+
+handover_violation() { HANDOVER_VIOLATIONS+=("$1"); warn "HAND-OVER VIOLATION: $1"; }
+
+# tree_manifest DIR [PRUNE...]: one line per entry, sorted by path: "<path>\t<type> <mode> <link target>", plus
+# "<path>\tsha256 <hash>" for every regular file; PRUNE is a find expression for entries to leave out. Equal
+# manifests = byte-identical trees (names, types, modes, contents). Hashing the whole install takes well under 1 s.
+tree_manifest() {
+  local d=$1; shift
+  [ -d "$d" ] || { echo "(no directory)"; return 0; }
+  local prune=(-false); [ $# -gt 0 ] && prune=("$@")
+  (cd "$d" && {
+    find . -mindepth 1 -regextype posix-extended \( "${prune[@]}" \) -prune -o -printf '%p\t%y %m %l\n'
+    find . -mindepth 1 -regextype posix-extended \( "${prune[@]}" \) -prune -o -type f -print0 | xargs -0 -r -P4 -n200 sha256sum |
+      sed 's/^\\\{0,1\}\([0-9a-f]\{64\}\)  \(.*\)$/\2\tsha256 \1/'
+  } | LC_ALL=C sort)
+}
+# install_manifest: the install outside plugins/, without the logs TAKX writes at its top level (takx.log*,
+# error.log, output.log, hs_err_pid*.log, ...). TAKX rewrites some files under resources/ on every start (same
+# bytes, new mtime), so contents are compared, not mtimes.
+install_manifest() { tree_manifest "$TAKX_HOME" -path ./plugins -o -regex '\./[^/]+\.log(\.[0-9]+)?'; }
+manifest_paths() { cut -f1 | LC_ALL=C sort -u; }
+
+# takx_projectdata PID: the -Dprojectdata.dir a TAKX JVM runs on (the last one on its command line wins: the
+# launcher puts the installed vmoptions first and -J arguments after them).
+takx_projectdata() { tr '\0' '\n' <"/proc/$1/cmdline" 2>/dev/null | sed -n 's/^-Dprojectdata\.dir=//p' | tail -n1; }
+
+# handover_watch: check every TAKX JVM not seen yet. One on the throw-away ProjectData is the command's (recorded
+# as a session TAKX, so a crashed session's leftover is never taken for the owner's); any other is SIGKILLed.
+handover_watch() {
+  local pid pd want rc=0
+  want=$(realpath -m "$DATA_DIR")
+  for pid in $(takx_pids); do
+    [[ " $HANDOVER_SEEN " == *" $pid "* ]] && continue
+    pd=$(takx_projectdata "$pid")
+    kill -0 "$pid" 2>/dev/null || continue
+    if [ -n "$pd" ] && [ "$(realpath -m "$pd")" = "$want" ]; then
+      HANDOVER_SEEN="$HANDOVER_SEEN $pid"; HANDOVER_STARTS=$((HANDOVER_STARTS + 1)); TAKX_PID=$pid
+      record_takx "$pid" session
+      log "the hand-over command started TAKX (pid $pid) on the throw-away ProjectData"
+    else
+      kill -KILL "$pid" 2>/dev/null
+      handover_violation "a TAKX (pid $pid) ran on ProjectData '${pd:-<none>}', not the throw-away $DATA_DIR; SIGKILLed at once (a clean stop would save into that ProjectData)"
+      rc=1
+    fi
+  done
+  return $rc
+}
+
+# handover_snapshot: before the command runs. The marker is written last, once the snapshot is complete.
+handover_snapshot() {
+  local h=$HANDOVER_DIR
+  [ -n "$OWNER_DATA" ] || OWNER_DATA=$(owner_data_dir)
+  rm -rf "$h" && mkdir -p "$h" && chmod 700 "$h" || { log "cannot create the hand-over snapshot dir $h"; return 1; }
+  log "hand-over: snapshotting the owner's ProjectData ($OWNER_DATA, $(du -sh "$OWNER_DATA" 2>/dev/null | cut -f1)), plugins/ and the install's file list to $h"
+  printf '%s\n' "$OWNER_DATA" >"$h/owner-data-path"
+  tree_manifest "$OWNER_DATA" >"$h/owner-data.manifest" || return 1
+  if [ -d "$OWNER_DATA" ]; then rsync -rlpt "$OWNER_DATA/" "$h/owner-data/" || { log "could not copy the owner's ProjectData"; return 1; }; fi
+  rsync -rlpt "$PLUGINS_DIR/" "$h/plugins/" || { log "could not copy plugins/"; return 1; }
+  tree_manifest "$PLUGINS_DIR" >"$h/plugins.manifest"
+  install_manifest >"$h/install.manifest"
+  printf 'pid=%s\nout=%s\ndir=%s\nsince=%s\n' "$$" "$OUT" "$h" "$(date -u +%FT%TZ)" >"$STATE_DIR/handover.tmp" &&
+    mv "$STATE_DIR/handover.tmp" "$STATE_DIR/handover" || return 1
+  HANDOVER_SNAPPED=1
+  log "hand-over: snapshot taken ($(wc -l <"$h/owner-data.manifest") owner ProjectData entries)"
+}
+
+# handover_restore EVIDENCE_DIR: put plugins/ and the install back, check (and if needed restore) the owner's
+# ProjectData. Needs no TAKX running. Returns 1, keeping the marker and snapshot, if the owner's ProjectData
+# couldn't be made identical again: the owner's TAKX then refuses to start (launch_takx owner).
+handover_restore() {
+  local evid=$1 h e name p last="" od diffs
+  [ -f "$STATE_DIR/handover" ] || return 0
+  h=$(sed -n 's/^dir=//p' "$STATE_DIR/handover")
+  if [ -z "$h" ] || [ ! -f "$h/owner-data.manifest" ] || [ ! -f "$h/install.manifest" ] || [ ! -d "$h/plugins" ]; then
+    warn "hand-over snapshot ${h:-<none>} is incomplete; the owner's ProjectData can't be checked"; return 1
+  fi
+  if [ -n "$(takx_pids)" ]; then warn "a TAKX is still running; not restoring the hand-over snapshot yet"; return 1; fi
+  mkdir -p "$evid"
+  # plugins/: exactly as before the command ran (the baseline plus the --jars, which reset_plugins removes next).
+  while IFS= read -r -d '' e; do
+    name=${e##*/}
+    if [ ! -e "$h/plugins/$name" ] && [ ! -L "$h/plugins/$name" ]; then
+      mkdir -p "$evid/plugins-added" && mv "$e" "$evid/plugins-added/" &&
+        log "hand-over: moved plugins/$name, which the command added, to $evid/plugins-added/"
+      HANDOVER_REMOVED+=("$e")
+    elif ! diff -rq --no-dereference "$e" "$h/plugins/$name" >/dev/null 2>&1; then
+      mkdir -p "$evid/plugins-changed" && mv "$e" "$evid/plugins-changed/" && rsync -rlpt "$h/plugins/$name" "$PLUGINS_DIR/" &&
+        log "hand-over: plugins/$name was changed by the command; put back (its version is in $evid/plugins-changed/)"
+      HANDOVER_PUT_BACK+=("$e")
+    fi
+  done < <(find "$PLUGINS_DIR" -mindepth 1 -maxdepth 1 -print0)
+  while IFS= read -r -d '' e; do
+    name=${e##*/}
+    if [ ! -e "$PLUGINS_DIR/$name" ] && [ ! -L "$PLUGINS_DIR/$name" ]; then
+      rsync -rlpt "$e" "$PLUGINS_DIR/" && log "hand-over: put back plugins/$name, which the command moved or removed"
+      HANDOVER_PUT_BACK+=("$PLUGINS_DIR/$name")
+    fi
+  done < <(find "$h/plugins" -mindepth 1 -maxdepth 1 -print0)
+  if [ "$(tree_manifest "$PLUGINS_DIR")" != "$(cat "$h/plugins.manifest")" ]; then warn "plugins/ still differs from before the hand-over"; fi
+  # The rest of the install: what the command added (backup folders, stray files) is moved out; a change to an
+  # existing entry can't be put back (no copy of the 500 MB install is kept), so it fails the session.
+  while IFS= read -r p; do
+    [ -n "$last" ] && [[ $p == "$last"/* ]] && continue
+    last=$p
+    mkdir -p "$evid/install-added/$(dirname "${p#./}")" && mv "$TAKX_HOME/${p#./}" "$evid/install-added/${p#./}" &&
+      log "hand-over: moved ${TAKX_HOME}/${p#./}, which the command added to the install, to $evid/install-added/"
+    HANDOVER_REMOVED+=("$TAKX_HOME/${p#./}")
+  done < <(LC_ALL=C comm -13 <(manifest_paths <"$h/install.manifest") <(install_manifest | manifest_paths))
+  diffs=$(diff <(cat "$h/install.manifest") <(install_manifest))
+  if [ -n "$diffs" ]; then
+    printf '%s\n' "$diffs" >"$evid/install-diff.txt"
+    handover_violation "the command changed or removed files of the install $TAKX_HOME outside plugins/, which the session can't put back: $(grep '^<' <<<"$diffs" | cut -f1 | cut -c3- | sort -u | head -n 5 | tr '\n' ' ')(all in $evid/install-diff.txt)"
+  fi
+  # The owner's ProjectData: byte-identical, or the command (or a TAKX it started) wrote it.
+  od=$(cat "$h/owner-data-path")
+  if [ "$(tree_manifest "$od")" = "$(cat "$h/owner-data.manifest")" ]; then
+    [ "$HANDOVER_OWNER_DATA" = NOT-restored ] || HANDOVER_OWNER_DATA=identical
+    log "hand-over: the owner's ProjectData $od is byte-identical to before (sha256 of every file, every entry's type and mode)"
+  else
+    diff <(cat "$h/owner-data.manifest") <(tree_manifest "$od") >"$evid/owner-projectdata-diff.txt"
+    handover_violation "the owner's ProjectData $od changed during the hand-over: $(grep -c '^[<>]' "$evid/owner-projectdata-diff.txt") manifest lines differ, e.g. $(grep '^[<>]' "$evid/owner-projectdata-diff.txt" | cut -f1 | cut -c3- | sort -u | head -n 3 | tr '\n' ' ')(all in $evid/owner-projectdata-diff.txt)"
+    if [ -d "$h/owner-data" ]; then
+      rsync -rlptc --omit-dir-times --delete "$h/owner-data/" "$od/" 2>>"$evid/owner-projectdata-restore.log"
+    else
+      mkdir -p "$evid/owner-data-added" && mv "$od" "$evid/owner-data-added/" 2>>"$evid/owner-projectdata-restore.log"
+    fi
+    if [ "$(tree_manifest "$od")" = "$(cat "$h/owner-data.manifest")" ]; then
+      HANDOVER_OWNER_DATA=restored
+      log "hand-over: the owner's ProjectData was put back from the snapshot and is byte-identical to before again"
+    else
+      HANDOVER_OWNER_DATA=NOT-restored
+      warn "the owner's ProjectData $od could NOT be put back; the snapshot stays in $h and the owner's TAKX will not be started until it is"
+      return 1
+    fi
+  fi
+  rm -rf "$h"
+  rm -f "$STATE_DIR/handover"
+  return 0
+}
+
+# handover_recover: a hand-over that didn't finish (its session was SIGKILLed) is undone before anything else starts
+# TAKX. Called with the lock held and no TAKX running; evidence goes to the quarantine dir.
+handover_recover() {
+  [ -f "$STATE_DIR/handover" ] || return 0
+  local evid
+  evid=$QUARANTINE_DIR/$(date -u +%Y%m%dT%H%M%SZ)-handover
+  warn "an earlier hand-over did not finish ($(tr '\n' ' ' <"$STATE_DIR/handover")); undoing it from its snapshot (evidence in $evid)"
+  local rc=0
+  handover_restore "$evid" || rc=1
+  # What that hand-over's command did is logged (above, as HAND-OVER VIOLATION) and kept in $evid, but it is not this
+  # session's result: this session's own verdict and hand-over (if any) start clean.
+  [ ${#HANDOVER_VIOLATIONS[@]} -gt 0 ] && warn "the unfinished hand-over had ${#HANDOVER_VIOLATIONS[@]} violation(s); see above and $evid"
+  HANDOVER_VIOLATIONS=(); HANDOVER_REMOVED=(); HANDOVER_PUT_BACK=(); HANDOVER_OWNER_DATA=not-checked
+  return $rc
+}
+
+# run_handover: run the command (cap, watch), then wait for --expect results while a TAKX it started runs.
+run_handover() {
+  local rc
+  STAGE="hand-over snapshot"
+  handover_snapshot || exit "$EXIT_ENV"
+  RUN=1; RUN_START_TS=$(now)
+  mark_log_position
+  DISPLAY_FP=$(display_fingerprint)
+  log "display ${DISPLAY:-<unset>}: $DISPLAY_FP"
+  mkdir -p "$OUT/handover/state"
+  STAGE="hand-over"
+  log "handing TAKX over to: $HANDOVER_CMD"
+  log "  TAKX_HOME=$TAKX_HOME TAKX_PROJECTDATA_DIR=$DATA_DIR XDG_STATE_HOME=$OUT/handover/state; output in $OUT/handover.out"
+  (exec env --default-signal=INT,TERM,HUP TAKX_HOME="$TAKX_HOME" TAKX_PROJECTDATA_DIR="$DATA_DIR" XDG_STATE_HOME="$OUT/handover/state" \
+    TAKX_REACTIVE_HANDOVER=1 TAKX_REACTIVE_NO_UPDATE_CHECK=1 TAKX_SESSION_DIR="$OUT" TAKX_REACTIVE_RESULTS_DIR="$RESULTS_DIR" \
+    TAKX_REACTIVE_CHECKS="$CHECKS" TAKX_REACTIVE_RUN=1 TAKX_REACTIVE_RUNS=1 TAKX_REACTIVE_ATTEMPT=1 TAKX_SESSION_DEADLINE="$DEADLINE" \
+    setsid bash -c "$HANDOVER_CMD" </dev/null >"$OUT/handover.out" 2>&1 9>&-) &
+  CMD_PID=$!
+  while kill -0 "$CMD_PID" 2>/dev/null; do
+    if ! handover_watch; then log "killing the hand-over command: it ran TAKX on another ProjectData"; kill_cmd; break; fi
+    if [ "$(time_left)" -le 0 ]; then
+      CAP_HIT=1; log "session cap (${CAP}s) hit while the hand-over command was running; killing it"
+      thread_dump "cap hit while the hand-over command was running"
+      kill_cmd; break
+    fi
+    answer_dump_requests
+    if ! display_check_server && [ -z "$(takx_pids)" ]; then
+      log "killing the hand-over command: the X server is gone and no TAKX is running"; kill_cmd; break
+    fi
+    sleep 0.5
+  done
+  wait "$CMD_PID" 2>/dev/null
+  rc=$?
+  CMD_PID=""
+  [ "$CAP_HIT" = 1 ] && rc=124
+  CMD_RC=$rc
+  log "hand-over command exited with $rc"
+  handover_watch
+  if [ -n "$(takx_pids)" ]; then
+    HANDOVER_LEFT=1
+    log "the hand-over command left TAKX running (pid $(takx_pids | tr '\n' ' ')); the session stops it after the results"
+  fi
+  STAGE="hand-over results"
+  if [ "$CAP_HIT" = 0 ] && [ ${#HANDOVER_VIOLATIONS[@]} -eq 0 ]; then handover_wait_results || results_ok=0; fi
+  if [ "$CAP_HIT" = 0 ] && { [ "$rc" != 0 ] || [ "$results_ok" = 0 ]; } && display_lost_check "hand-over command failed"; then
+    # No retry: the command may not be safe to run twice.
+    ABORT_RC=$EXIT_DISPLAY
+  fi
+}
+
+# handover_wait_results: every --expect, while a TAKX runs (a command like `dev` leaves it running). Missing once
+# no TAKX has run for 2 s, or at the cap.
+handover_wait_results() {
+  local e missing idle=0
+  [ ${#EXPECTS[@]} -gt 0 ] || return 0
+  log "waiting for results: ${EXPECTS[*]}"
+  while :; do
+    missing=""
+    for e in "${EXPECTS[@]}"; do [ -f "$RESULTS_DIR/$e.json" ] || missing="$missing $e"; done
+    [ -z "$missing" ] && { log "all expected results present"; answer_dump_requests; return 0; }
+    if [ "$(time_left)" -le 0 ]; then
+      CAP_HIT=1; log "session cap (${CAP}s) hit; results missing:$missing"
+      thread_dump "cap hit, results missing:$missing"
+      return 1
+    fi
+    handover_watch || return 1
+    if [ -z "$(takx_pids)" ]; then
+      idle=$((idle + 1))
+      [ "$idle" -ge 4 ] && { log "no TAKX is running and results are missing:$missing"; return 1; }
+    else idle=0; fi
+    answer_dump_requests
+    display_check_server || return 1
+    sleep 0.5
+  done
+}
+
 # ---------------------------------------------------------------------------------- results & logs
 
 run_cmd() {
@@ -857,6 +1142,16 @@ summary() {
     5) verdict=ENVIRONMENT-ERROR ;; 6) verdict="DISPLAY-LOST" ;; 130) verdict=INTERRUPTED ;; *) verdict=ERROR ;;
   esac
   [ "$MODE" = hold ] && verdict="HOLD-ENDED"
+  local handover=null
+  if [ "$MODE" = handover ]; then
+    handover=$(jq -n --arg cmdRc "${CMD_RC:-}" --argjson starts "$HANDOVER_STARTS" --argjson left "$HANDOVER_LEFT" \
+      --arg ownerData "$HANDOVER_OWNER_DATA" --arg pd "$DATA_DIR" \
+      --argjson violations "$(printf '%s\n' "${HANDOVER_VIOLATIONS[@]+"${HANDOVER_VIOLATIONS[@]}"}" | jq -R . | jq -s 'map(select(. != ""))')" \
+      --argjson removed "$(printf '%s\n' "${HANDOVER_REMOVED[@]+"${HANDOVER_REMOVED[@]}"}" | jq -R . | jq -s 'map(select(. != ""))')" \
+      --argjson putBack "$(printf '%s\n' "${HANDOVER_PUT_BACK[@]+"${HANDOVER_PUT_BACK[@]}"}" | jq -R . | jq -s 'map(select(. != ""))')" \
+      '{commandExit: (if $cmdRc == "" then null else ($cmdRc | tonumber) end), projectDataDir: $pd, takxStarts: $starts,
+        takxLeftRunning: ($left == 1), ownerProjectData: $ownerData, violations: $violations, removed: $removed, putBack: $putBack}')
+  fi
   jq -n --arg verdict "$verdict" --argjson exit "$FINAL_RC" --arg out "$OUT" --argjson secs "$(($(now) - START_TS))" \
     --argjson pass "$CHECK_PASS" --argjson fail "$CHECK_FAIL" --argjson skip "$CHECK_SKIP" \
     --argjson missing "$RES_MISSING" --argjson invalid "$RES_INVALID" --argjson capHit "$CAP_HIT" \
@@ -864,12 +1159,13 @@ summary() {
     --argjson partial "$PARTIAL_FILES" --argjson dumps "$DUMPS" --argjson externalStop "$EXTERNAL_STOP" \
     --argjson displayLost "$DISPLAY_LOST" --argjson attempts "$ATTEMPT" --arg ownerRestart "$OWNER_RESTART" --arg displayAtCap "$DISPLAY_AT_CAP" \
     --argjson displayEvidence "$(printf '%s\n' "${DISPLAY_EVIDENCE[@]+"${DISPLAY_EVIDENCE[@]}"}" | jq -R . | jq -s 'map(select(. != ""))')" \
+    --argjson handover "$handover" \
     '{verdict: $verdict, exit: $exit, out: $out, seconds: $secs, checks: {pass: $pass, fail: $fail, skip: $skip},
       results: {missing: $missing, invalid: $invalid, partial: $partial}, capHit: ($capHit == 1),
       cmdExit: (if $cmdRc == "" then null else ($cmdRc | tonumber) end), baselineRestored: ($baselineRestored == 1),
       runs: $runs, runsCompleted: $runsDone, threadDumps: $dumps, externalStop: ($externalStop == 1),
       displayLost: $displayLost, attempts: $attempts, displayEvidence: $displayEvidence, ownerRestart: $ownerRestart,
-      displayAtCap: (if $displayAtCap == "" then null else $displayAtCap end)}' \
+      displayAtCap: (if $displayAtCap == "" then null else $displayAtCap end), handover: $handover}' \
     >"$OUT/summary.json" 2>/dev/null
   local line="takx-session: $verdict (exit $FINAL_RC) checks pass=$CHECK_PASS fail=$CHECK_FAIL skip=$CHECK_SKIP missing=$RES_MISSING"
   [ -n "${CMD_RC:-}" ] && line="$line cmd=$CMD_RC"
@@ -880,6 +1176,11 @@ summary() {
   [ "$DUMPS" -gt 0 ] && line="$line thread-dumps=$DUMPS"
   [ "$EXTERNAL_STOP" = 1 ] && line="$line takx-stopped-externally"
   [ "$DISPLAY_LOST" -gt 0 ] && line="$line display-lost=$DISPLAY_LOST attempts=$ATTEMPT"
+  if [ "$MODE" = handover ]; then
+    line="$line owner-data=$HANDOVER_OWNER_DATA takx-starts=$HANDOVER_STARTS"
+    [ "$HANDOVER_LEFT" = 1 ] && line="$line takx-left-running"
+    [ ${#HANDOVER_VIOLATIONS[@]} -gt 0 ] && line="$line VIOLATIONS=${#HANDOVER_VIOLATIONS[@]}"
+  fi
   [ "$OWNER_RESTART" = pending ] && line="$line owner-takx=PENDING"
   line="$line baseline=$([ "$BASELINE_OK" = 1 ] && echo restored || echo NOT-RESTORED) $(($(now) - START_TS))s out=$OUT"
   echo "$line" >>"$SESSION_LOG"
@@ -913,7 +1214,17 @@ cleanup() {
     log "display $DISPLAY at the cap: $DISPLAY_AT_CAP"
   fi
   if [ "$TOUCHED" = 0 ]; then rm -f "$STATE_DIR/holder"; summary; exit "$FINAL_RC"; fi
+  # Hand-over: a TAKX on another ProjectData is SIGKILLed, not stopped cleanly (it would save into that data).
+  if [ "$MODE" = handover ] && [ "$HANDOVER_SNAPPED" = 1 ]; then handover_watch; fi
   if [ -n "$TAKX_PID" ] || [ -n "$(takx_pids)" ]; then stop_takx; fi
+  if [ "$MODE" = handover ] && [ "$HANDOVER_SNAPPED" = 1 ]; then
+    STAGE="hand-over restore"
+    handover_restore "$OUT/handover"
+    # Everything the command must not do fails the session, whatever its exit code and results said.
+    if [ ${#HANDOVER_VIOLATIONS[@]} -gt 0 ] && [ "$FINAL_RC" != "$EXIT_INTERRUPTED" ]; then FINAL_RC=$EXIT_FAIL; fi
+  elif [ "$MODE" = handover ] && [ ! -f "$STATE_DIR/handover" ]; then
+    rm -rf "$HANDOVER_DIR" # a snapshot cut short before the command ran
+  fi
   collect_logs
   if reset_plugins && plugins_match_baseline; then
     BASELINE_OK=1; log "plugins/ matches the baseline (${#BASE_SHA[@]} stock jars)"
@@ -997,7 +1308,7 @@ RESULTS_ROOT=$OUT/results
 RESULTS_DIR=$RESULTS_ROOT
 RUN_TAG=""
 DATA_DIR=$OUT/takx-data
-MODE=session; [ "$HOLD" = 1 ] && MODE=hold
+MODE=session; [ "$HOLD" = 1 ] && MODE=hold; [ "$HANDOVER_GIVEN" = 1 ] && MODE=handover
 printf 'pid=%s mode=%s since=%s out=%s\n' "$$" "$MODE" "$(date -u +%FT%TZ)" "$OUT" >"$STATE_DIR/holder"
 # Set (by stop_takx) before a session stops a TAKX it didn't start, removed only once the owner's TAKX is
 # restarted, so a session that crashes or a waiter that dies can't leave the owner without TAKX.
@@ -1014,6 +1325,7 @@ trap 'on_signal HUP' HUP
 
 if [ "$MODE" = hold ]; then
   STAGE=stop; stop_takx || exit "$EXIT_ENV"
+  handover_recover || exit "$EXIT_ENV"
   STAGE=reset; reset_plugins || exit "$EXIT_ENV"
   STAGE=start; launch_takx owner || exit "$EXIT_START"
   rm -f "$STATE_DIR/owner-pending"
@@ -1052,6 +1364,8 @@ fi
 STAGE=stop
 TOUCHED=1
 stop_takx || exit "$EXIT_ENV"
+# An earlier hand-over whose session died is undone before this session changes anything (#78).
+handover_recover || exit "$EXIT_ENV"
 backup_owner_prefs
 STAGE=reset
 reset_plugins || exit "$EXIT_ENV"
@@ -1165,7 +1479,7 @@ prepare_retry() {
 # session waits (bounded) for the display, then starts over once. It doesn't retry if attempt 1 already reported
 # a failing check (a failing check wins), or if the cap leaves less than RETRY_MIN seconds. A lost display that is
 # not retried, or a second one, ends the session with exit 6.
-while :; do
+while [ "$MODE" = session ]; do
   run_attempt
   [ "$LOST" = 1 ] || break
   if [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
@@ -1182,8 +1496,12 @@ while :; do
   fi
   prepare_retry
 done
+[ "$MODE" = handover ] && run_handover
 STAGE=evaluate
 evaluate_results
+# A hand-over violation (a TAKX on another ProjectData; the rest is found in cleanup) fails the session whatever
+# the results say.
+if [ ${#HANDOVER_VIOLATIONS[@]} -gt 0 ]; then exit "$EXIT_FAIL"; fi
 if [ "$CHECK_FAIL" -gt 0 ]; then exit "$EXIT_FAIL"; fi
 if [ -n "$ABORT_RC" ]; then exit "$ABORT_RC"; fi
 if [ "$CAP_HIT" = 1 ] || [ "$results_ok" = 0 ] || [ "$RES_MISSING" -gt 0 ] || [ "$RES_INVALID" -gt 0 ] ||
