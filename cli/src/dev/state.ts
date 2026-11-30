@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { stateDir } from '../takx/backup';
 
@@ -39,6 +39,8 @@ export interface DevState {
   runtimeBackup: string | null;
   /** The TAKX JVM `dev` started, with the dev URL it was given. */
   takx: { pid: number; devUrl: string } | null;
+  /** The dev URL the installed dev jar needs (its page comes from there), kept across every TAKX restart. */
+  devUrl: string | null;
   updatedAt: string;
 }
 
@@ -75,6 +77,22 @@ export function readDevState(projectRoot: string, takxHome: string, env: NodeJS.
   if (!s || s.version !== DEV_STATE_VERSION) return null;
   if (resolve(s.projectRoot) !== resolve(projectRoot) || resolve(s.takxHome) !== resolve(takxHome)) return null;
   return s;
+}
+
+/** Every recorded state for this TAKX install (all projects), for the dev URLs other plugins in `dev` need. */
+export function listDevStates(takxHome: string, env: NodeJS.ProcessEnv = process.env): DevState[] {
+  let names: string[];
+  try {
+    names = readdirSync(devStateDir(env));
+  } catch {
+    return [];
+  }
+  const out: DevState[] = [];
+  for (const n of names.filter((x) => x.endsWith('.json')).sort()) {
+    const s = readJson(join(devStateDir(env), n)) as DevState | null;
+    if (s && s.version === DEV_STATE_VERSION && typeof s.takxHome === 'string' && resolve(s.takxHome) === resolve(takxHome)) out.push(s);
+  }
+  return out;
 }
 
 export function writeDevState(s: Omit<DevState, 'version' | 'updatedAt'>, env: NodeJS.ProcessEnv = process.env): DevState {

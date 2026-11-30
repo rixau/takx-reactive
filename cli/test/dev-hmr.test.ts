@@ -26,14 +26,14 @@ afterEach(async () => {
 });
 
 /** A stand-in for Vite's dev server (connect-style `middlewares.use(path, fn)`, `ws.send`) behind a real HTTP server. */
-async function harness(opts: HmrPollOptions = {}): Promise<Harness> {
+async function harness(opts: HmrPollOptions = {}, viteServer: { allowedHosts?: string[] | true } = {}): Promise<Harness> {
   const routes: Array<[string, Handler]> = [];
   const wsSent: unknown[][] = [];
   const logged: string[] = [];
   const vite = {
     ws: { send: (...a: unknown[]) => void wsSent.push(a) },
     middlewares: { use: (path: string, fn: Handler) => void routes.push([path, fn]) },
-    config: { logger: { info: (m: string) => void logged.push(m) } },
+    config: { logger: { info: (m: string) => void logged.push(m) }, server: viteServer },
   };
   const state = installHmrPoll(vite, { boot: () => 'boot1', ...opts });
   const http = createServer((req, res) => {
@@ -158,12 +158,65 @@ describe('hmrPoll: server side', () => {
     await vi.waitFor(() => expect(h.state.waiters()).toBe(0));
   });
 
-  it('refuses requests from another origin, and a bad since', async () => {
-    const h = await harness();
-    expect((await get(h.port, POLL_PATH, { Origin: 'http://evil.example' })).status).toBe(403);
-    expect((await get(h.port, POLL_PATH, { 'Sec-Fetch-Site': 'cross-site' })).status).toBe(403);
-    expect((await get(h.port, POLL_PATH, { Origin: `http://127.0.0.1:${h.port}` })).status).toBe(200);
-    expect((await get(h.port, `${POLL_PATH}?since=abc&boot=boot1`)).status).toBe(400);
+  describe('refuses anything but the dev server\'s own page (DNS rebinding, other origins)', () => {
+    /** Every route the channel serves: a first poll, a held poll, a ping, a send. */
+    const routes = (boot: string): Array<[string, string, string?]> => [
+      ['GET', POLL_PATH],
+      ['GET', `${POLL_PATH}?since=-1`],
+      ['GET', `${POLL_PATH}?since=0&boot=${boot}`],
+      ['GET', `${POLL_PATH}?ping=1`],
+      ['POST', SEND_PATH, '{"type":"custom","event":"x"}'],
+    ];
+
+    it.each([
+      ['a foreign Host (DNS rebinding)', (p: number) => ({ Host: `evil.example:${p}` })],
+      ['a foreign Host without a port', () => ({ Host: 'evil.example' })],
+      ['a foreign Host whose name starts like a loopback one', (p: number) => ({ Host: `127.0.0.1.evil.example:${p}` })],
+      ['a foreign Origin', () => ({ Origin: 'http://evil.example' })],
+      ['a foreign Origin on a loopback name', () => ({ Origin: 'http://localhost:1' })],
+      ['Origin: null', () => ({ Origin: 'null' })],
+      ['a rebound page: foreign Host and its own Origin', (p: number) => ({ Host: `evil.example:${p}`, Origin: `http://evil.example:${p}`, 'Sec-Fetch-Site': 'same-origin' })],
+      ['Sec-Fetch-Site: cross-site', () => ({ 'Sec-Fetch-Site': 'cross-site' })],
+      ['Sec-Fetch-Site: same-site', () => ({ 'Sec-Fetch-Site': 'same-site' })],
+    ])('%s: 403 on every poll and send route, and nothing logged or delivered', async (_, headers) => {
+      const h = await harness();
+      h.send({ type: 'error', err: { message: 'x', stack: 'SECRET-SOURCE-LINE' } });
+      for (const [method, path, body] of routes('boot1')) {
+        const r = await get(h.port, path, headers(h.port), method, body);
+        expect(r.status, `${method} ${path}`).toBe(403);
+        expect(r.body).not.toContain('SECRET');
+      }
+      expect(h.logged).toEqual([]);
+    });
+
+    it.each([
+      ['127.0.0.1', (p: number) => ({ Host: `127.0.0.1:${p}` })],
+      ['localhost, with its Origin', (p: number) => ({ Host: `localhost:${p}`, Origin: `http://localhost:${p}` })],
+      ['[::1]', (p: number) => ({ Host: `[::1]:${p}` })],
+      ['127.0.0.1 with its own Origin (a POST)', (p: number) => ({ Host: `127.0.0.1:${p}`, Origin: `http://127.0.0.1:${p}`, 'Sec-Fetch-Site': 'same-origin' })],
+    ])('loopback %s: served', async (_, headers) => {
+      const h = await harness();
+      h.send({ type: 'update' });
+      expect((await get(h.port, `${POLL_PATH}?since=0&boot=boot1`, headers(h.port))).status).toBe(200);
+      expect((await get(h.port, `${POLL_PATH}?ping=1`, headers(h.port))).status).toBe(204);
+      expect((await get(h.port, SEND_PATH, headers(h.port), 'POST', '{"type":"x"}')).status).toBe(204);
+    });
+
+    it("Vite's server.allowedHosts extends the loopback set (a leading dot allows subdomains; true allows any)", async () => {
+      const h = await harness({}, { allowedHosts: ['dev.example', '.lan.example'] });
+      expect((await get(h.port, POLL_PATH, { Host: 'dev.example:1' })).status).toBe(200);
+      expect((await get(h.port, POLL_PATH, { Host: 'box.lan.example' })).status).toBe(200);
+      expect((await get(h.port, POLL_PATH, { Host: 'lan.example' })).status).toBe(200);
+      expect((await get(h.port, POLL_PATH, { Host: 'evil.example' })).status).toBe(403);
+      expect((await get(h.port, POLL_PATH, { Host: 'notlan.example' })).status).toBe(403);
+      const any = await harness({}, { allowedHosts: true });
+      expect((await get(any.port, POLL_PATH, { Host: 'evil.example' })).status).toBe(200);
+    });
+
+    it('a bad since is 400', async () => {
+      const h = await harness();
+      expect((await get(h.port, `${POLL_PATH}?since=abc&boot=boot1`)).status).toBe(400);
+    });
   });
 
   it('send: logs what the page posts (pings quietly), 204', async () => {

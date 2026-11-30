@@ -116,19 +116,62 @@ export interface HmrPollOptions {
 export interface HmrPollServer {
   ws: { send: (...args: any[]) => void };
   middlewares: { use(path: string, fn: (req: IncomingMessage, res: ServerResponse, next: () => void) => void): unknown };
-  config: { logger: { info(msg: string, opts?: { timestamp?: boolean }): void } };
+  config: {
+    logger: { info(msg: string, opts?: { timestamp?: boolean }): void };
+    /** Vite's `server.allowedHosts` (resolved config): extra hosts allowed besides loopback; `true` allows any. */
+    server?: { allowedHosts?: string[] | true };
+  };
 }
 
-/** Refuse what a page from another origin sends (a browser on this machine can reach 127.0.0.1 too). */
-function crossSite(req: IncomingMessage): boolean {
+/** Hosts the channel always answers: loopback, as the runtime's dev URL rule (`DevMode.isLoopbackHttp`). */
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+
+/** The host name of a `Host` header or URL authority (`a.b:5180` -> `a.b`, `[::1]:5180` -> `[::1]`), lower case. */
+export function hostName(authority: string): string {
+  const a = authority.trim().toLowerCase();
+  if (a.startsWith('[')) {
+    const end = a.indexOf(']');
+    return end < 0 ? a : a.slice(0, end + 1);
+  }
+  const colon = a.indexOf(':');
+  return colon < 0 ? a : a.slice(0, colon);
+}
+
+/**
+ * Whether a host name may use the channel: loopback, or one of Vite's `server.allowedHosts`
+ * (an entry starting with `.` also allows its subdomains, as in Vite). This is the same guard
+ * Vite's own `hostCheckMiddleware` applies to everything else, which runs only after plugin
+ * middlewares, so the channel applies it itself (DNS rebinding: a hostile page rebound to
+ * 127.0.0.1 sends its own name as `Host` and is same-origin to itself).
+ */
+export function hostAllowed(name: string, allowed: string[] | true | undefined): boolean {
+  if (!name) return false;
+  if (LOOPBACK_HOSTS.has(name)) return true;
+  if (allowed === true) return true;
+  for (const h of allowed ?? []) {
+    const e = h.toLowerCase();
+    if (e.startsWith('.') ? name === e.slice(1) || name.endsWith(e) : name === e) return true;
+  }
+  return false;
+}
+
+/**
+ * Refuse what doesn't come from the dev server's own page: a `Host` that isn't loopback or an
+ * allowed host (DNS rebinding), an `Origin` that isn't that same host (another page), and a
+ * browser's `Sec-Fetch-Site: cross-site|same-site`.
+ */
+export function refuseRequest(req: IncomingMessage, allowed: string[] | true | undefined): boolean {
+  const host = req.headers.host;
+  if (!host || !hostAllowed(hostName(host), allowed)) return true;
   const site = req.headers['sec-fetch-site'];
   if (site === 'cross-site' || site === 'same-site') return true;
   const origin = req.headers.origin;
-  if (!origin || origin === 'null') return false;
+  if (origin === undefined) return false;
   try {
-    return new URL(origin).host !== req.headers.host;
+    const u = new URL(origin);
+    return u.host.toLowerCase() !== host.trim().toLowerCase() || !hostAllowed(hostName(u.host), allowed);
   } catch {
-    return true;
+    return true; // "null" and anything else that isn't an origin
   }
 }
 
@@ -141,6 +184,8 @@ export function installHmrPoll(server: HmrPollServer, opts: HmrPollOptions = {})
   const log: Message[] = [];
   const waiters = new Set<Waiter>();
   let seq = 0;
+  // Read per request: Vite resolves its config before configureServer, and tests may change it.
+  const allowedHosts = () => server.config.server?.allowedHosts;
 
   const reply = (res: ServerResponse, messages: Message[]) => {
     if (res.writableEnded || res.destroyed) return;
@@ -163,7 +208,7 @@ export function installHmrPoll(server: HmrPollServer, opts: HmrPollOptions = {})
   };
 
   server.middlewares.use(POLL_PATH, (req, res) => {
-    if (crossSite(req)) return void res.writeHead(403).end();
+    if (refuseRequest(req, allowedHosts())) return void res.writeHead(403).end();
     const q = new URL(req.url ?? '', 'http://x').searchParams;
     if (q.has('ping')) return void res.writeHead(204, { 'Cache-Control': 'no-store' }).end();
     const raw = q.get('since');
@@ -192,7 +237,8 @@ export function installHmrPoll(server: HmrPollServer, opts: HmrPollOptions = {})
   });
 
   server.middlewares.use(SEND_PATH, (req, res) => {
-    if (crossSite(req) || req.method !== 'POST') return void res.writeHead(req.method !== 'POST' ? 405 : 403).end();
+    if (refuseRequest(req, allowedHosts())) return void res.writeHead(403).end();
+    if (req.method !== 'POST') return void res.writeHead(405).end();
     let body = '';
     req.setEncoding('utf-8');
     req.on('data', (c: string) => {

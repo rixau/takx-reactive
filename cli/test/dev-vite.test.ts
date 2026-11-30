@@ -4,7 +4,8 @@ import { createServer, type Server } from 'node:net';
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { POLL_PATH } from '../src/dev/hmrPoll';
+import { request as httpRequest } from 'node:http';
+import { POLL_PATH, SEND_PATH } from '../src/dev/hmrPoll';
 import { holdPort, releasePort } from '../src/dev/port';
 import { resolveProjectVite, startVite, type RunningVite } from '../src/dev/vite';
 import { createLogger } from '../src/lib/log';
@@ -63,6 +64,35 @@ describe('dev: the project\'s Vite with the HMR plugin', () => {
     expect(page.body).toContain('/@vite/client');
     const first = JSON.parse((await get(`${vite.url}${POLL_PATH.slice(1)}?since=-1`)).body);
     expect(first.messages).toEqual([{ id: 0, payload: { type: 'connected' } }]);
+  });
+
+  it('DNS rebinding: a foreign Host gets 403 from the HMR channel as from Vite itself; the error overlay payload stays unread', async () => {
+    const web = webApp();
+    const port = await ephemeralPort();
+    const vite = await startVite({ webDir: web, port, held: await holdPort(port), log: quiet });
+    running.push(vite);
+    const raw = (path: string, host: string, method = 'GET') =>
+      new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const req = httpRequest({ host: '127.0.0.1', port, path, method, headers: { Host: host } }, (res) => {
+          let b = '';
+          res.setEncoding('utf-8').on('data', (d: string) => (b += d));
+          res.on('end', () => resolve({ status: res.statusCode!, body: b }));
+        });
+        req.on('error', reject);
+        req.end(method === 'POST' ? '{"type":"x"}' : undefined);
+      });
+    const { boot } = JSON.parse((await raw(`${POLL_PATH}?since=-1`, `127.0.0.1:${port}`)).body);
+    vite.server.ws.send({ type: 'error', err: { message: 'x', stack: 'SECRET-SOURCE-LINE', plugin: '', id: '', frame: '', loc: undefined } } as never);
+    const evil = `evil.example:${port}`;
+    expect((await raw('/', evil)).status).toBe(403); // Vite's own host check
+    for (const [path, method] of [[`${POLL_PATH}?since=-1`], [`${POLL_PATH}?since=0&boot=${boot}`], [`${POLL_PATH}?ping=1`], [SEND_PATH, 'POST']] as const) {
+      const r = await raw(path, evil, method);
+      expect(r.status, path).toBe(403);
+      expect(r.body).not.toContain('SECRET');
+    }
+    const ok = await raw(`${POLL_PATH}?since=0&boot=${boot}`, `localhost:${port}`);
+    expect(ok.status).toBe(200);
+    expect(ok.body).toContain('SECRET-SOURCE-LINE'); // the page itself still gets it
   });
 
   it('an edit reaches a held poll as an update', async () => {

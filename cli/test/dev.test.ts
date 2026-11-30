@@ -2,7 +2,7 @@
 // ./gradlew is a stub (makeBuildableProject) that also "resolves" the dev runtime. The real TAKX: the PR's sessions.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer, type Server } from 'node:net';
-import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { freshPrefsFile } from '../src/dev/autostart';
@@ -51,10 +51,13 @@ interface Setup {
 }
 
 /** A project in dev with a release runtime in a fake TAKX; `withVite` links the CLI's Vite into web/ as its own. */
-function setup(o: { running?: boolean; withVite?: boolean; prefs?: string | null } = {}): Promise<Setup> | Setup {
-  const p = makeBuildableProject({ pluginId: ID });
+function setup(
+  o: { running?: boolean; withVite?: boolean; prefs?: string | null; id?: string; takx?: FakeTakx; home?: string } = {},
+): Promise<Setup> | Setup {
+  const id = o.id ?? ID;
+  const p = makeBuildableProject({ pluginId: id });
   const port = freePort();
-  writeFileSync(join(p.root, 'takx-reactive.json'), JSON.stringify({ schemaVersion: 1, pluginId: ID, devPort: port }));
+  writeFileSync(join(p.root, 'takx-reactive.json'), JSON.stringify({ schemaVersion: 1, pluginId: id, devPort: port }));
   writeTree(p.root, {
     'src/main/java/com/acme/map/MapPlugin.java': 'class MapPlugin {}',
     'web/package.json': '{"name":"w","private":true,"type":"module"}',
@@ -66,13 +69,13 @@ function setup(o: { running?: boolean; withVite?: boolean; prefs?: string | null
     symlinkSync(join(CLI_DIR, 'node_modules', 'vite'), join(p.root, 'web', 'node_modules', 'vite'));
   }
   writeRuntimeJar(join(p.root, '.fake'), { version: REPO_VERSION, build: 'dev', name: 'dev-runtime.jar' });
-  const takx = makeFakeTakx();
-  takx.addRuntime(REPO_VERSION, { build: 'release' });
-  if (o.prefs !== null) {
+  const takx = o.takx ?? makeFakeTakx();
+  if (!o.takx) takx.addRuntime(REPO_VERSION, { build: 'release' });
+  if (o.prefs !== null && !o.takx) {
     writeFileSync(join(takx.projectDataDir, 'LocalProgramProperties.xml'), '<preferences/>');
     if (o.prefs !== undefined) writeFileSync(join(takx.projectDataDir, 'ProgramProperties.xml'), o.prefs);
   }
-  const home = tempDir('takx-cli-devhome-');
+  const home = o.home ?? tempDir('takx-cli-devhome-');
   const env = { HOME: home, XDG_STATE_HOME: join(home, '.local', 'state'), JAVA_HOME: makeFakeJdk() };
   const s: Setup = {
     p,
@@ -82,7 +85,7 @@ function setup(o: { running?: boolean; withVite?: boolean; prefs?: string | null
     env,
     run: (args, extra = {}) => runCli(['dev', ...args], { cwd: p.root, takx, env: { ...env, ...extra }, timeoutMs: 60_000 }),
   };
-  if (o.running === false) return s;
+  if (o.running === false || o.takx) return s;
   return takx.start().then(() => s);
 }
 
@@ -128,6 +131,24 @@ describe('dev install (against the fake TAKX)', () => {
     expect(web.status, web.stderr).toBe(0);
     expect(s.p.gradleCalls()).toHaveLength(calls);
     expect(s.takx.events()).toHaveLength(events); // no stop, no start
+  });
+
+  it('the installed plugin jar is no longer the one dev recorded (fingerprint unchanged): rebuilds and restarts', async () => {
+    const s = await setup();
+    expect(s.run(['install', '--yes', '--no-autostart']).status).toBe(0);
+    // Something else put a jar of the same name there (build --install, a copy by hand).
+    writeFileSync(join(s.takx.pluginsDir, JAR), 'another jar');
+    const r = s.run(['install', '--yes']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).toContain("The installed plugin jar isn't the dev jar dev built last");
+    expect(devGradle(s)).toEqual(['gradlew jar takxReactiveDevRuntime -PtakxReactiveDevJar=true', 'gradlew jar -PtakxReactiveDevJar=true']);
+    expect(sigterms(s.takx)).toHaveLength(2);
+    expect(readFileSync(join(s.takx.pluginsDir, JAR), 'utf-8')).not.toBe('another jar');
+    // And removed altogether: the same.
+    rmSync(join(s.takx.pluginsDir, JAR));
+    expect(s.run(['install', '--yes']).status).toBe(0);
+    expect(devGradle(s)).toHaveLength(3);
+    expect(s.takx.plugins()).toContain(JAR);
   });
 
   it('a Java edit rebuilds only the jar (-PtakxReactiveDevJar=true) and restarts TAKX; --rebuild forces it', async () => {
@@ -214,6 +235,42 @@ describe('dev install (against the fake TAKX)', () => {
     expect(s.takx.events().filter((l) => l.startsWith('launch ')).at(-1)).toBe(`launch -J${devUrlArg(s.port)} -J-Dprojectdata.dir=${throwAway}`);
     expect(readFileSync(join(throwAway, 'ProjectData', 'ProgramProperties.xml'), 'utf-8')).toBe(freshPrefsFile(APP));
     expect(readFileSync(join(s.takx.projectDataDir, 'ProgramProperties.xml'), 'utf-8')).toBe(owner); // the author's untouched
+  });
+});
+
+describe('dev: two plugins in dev on one TAKX', () => {
+  const urlArg = (id: string, port: number) => `-Dtakx.reactive.devUrl.${id}=http://127.0.0.1:${port}/`;
+  const urlsOf = (line: string) => [...line.matchAll(/-Dtakx\.reactive\.devUrl\.([^=]+)=(\S+)/g)].map((m) => `${m[1]}=${m[2]}`);
+
+  it('every restart keeps the dev URLs of the other plugins whose dev jar is installed; a replaced jar drops out', async () => {
+    const a = await setup({ id: 'com.acme.a', prefs: null });
+    const b = await setup({ id: 'com.acme.b', takx: a.takx, home: a.home });
+    const both = [`com.acme.a=http://127.0.0.1:${a.port}/`, `com.acme.b=http://127.0.0.1:${b.port}/`];
+    expect(a.run(['install', '--yes', '--no-autostart']).status).toBe(0);
+    const rb = b.run(['install', '--yes', '--no-autostart']);
+    expect(rb.status, rb.stderr).toBe(0);
+    expect(rb.stderr).toContain('Keeping the dev URLs of the other plugins in dev: com.acme.a');
+    expect(urlsOf(starts(a.takx).at(-1)!).sort()).toEqual(both);
+
+    // A restarts TAKX for a Java edit: B's URL stays.
+    writeFileSync(join(a.p.root, 'src/main/java/com/acme/map/MapPlugin.java'), 'class MapPlugin { int a; }');
+    expect(a.run(['install', '--yes']).status).toBe(0);
+    expect(urlsOf(starts(a.takx).at(-1)!).sort()).toEqual(both);
+    // A's own URL comes last (it is the one this run is about).
+    expect(starts(a.takx).at(-1)!.indexOf(urlArg('com.acme.b', b.port))).toBeLessThan(starts(a.takx).at(-1)!.indexOf(urlArg('com.acme.a', a.port)));
+
+    // B's dev jar is replaced (as build --install does): B's URL is pruned, though the running TAKX still has it.
+    writeFileSync(join(a.takx.pluginsDir, 'plugin.com.acme.b-0.1.0.jar'), 'a release jar');
+    writeFileSync(join(a.p.root, 'src/main/java/com/acme/map/MapPlugin.java'), 'class MapPlugin { int a2; }');
+    expect(a.run(['install', '--yes']).status).toBe(0);
+    expect(urlsOf(starts(a.takx).at(-1)!)).toEqual([`com.acme.a=http://127.0.0.1:${a.port}/`]);
+  });
+
+  it('a dev URL set by hand on the running TAKX (no dev state for it) is kept too', async () => {
+    const s = await setup({ running: false });
+    await s.takx.start(['-J-Dtakx.reactive.devUrl.hand.made=http://127.0.0.1:5999/']);
+    expect(s.run(['install', '--yes', '--no-autostart']).status).toBe(0);
+    expect(urlsOf(starts(s.takx).at(-1)!)).toEqual(['hand.made=http://127.0.0.1:5999/', `${ID}=http://127.0.0.1:${s.port}/`]);
   });
 });
 
@@ -308,9 +365,43 @@ describe('dev --restore-runtime', () => {
     expect(readRuntimeJar(join(s.takx.pluginsDir, RUNTIME)).build).toBe('release');
     expect(s.takx.plugins().filter((n) => n.startsWith('plugin.takx-reactive-runtime-'))).toEqual([RUNTIME]);
     expect(r.stderr).toMatch(/The dev runtime moved to \S+replaced/);
+    // The dev jar (no bundle) is still installed: say how to put the release jar in.
+    expect(r.stderr).toContain(`${JAR} is still the dev jar dev built without the web build`);
+    expect(r.stderr).toContain(`cd ${s.p.root} && takx-reactive build --install --yes`);
     const last = starts(s.takx).at(-1)!;
     expect(last).not.toContain('devUrl');
     expect(s.takx.jvmPids()).toHaveLength(1);
+  });
+
+  it('never puts a dev runtime back: a replaced dev runtime is no restore target; fails clearly, changes nothing', async () => {
+    const s = await setup({ running: false });
+    rmSync(join(s.takx.pluginsDir, RUNTIME));
+    s.takx.addRuntime('0.0.9', { build: 'dev' }); // an old dev runtime, no dev state
+    const inst = s.run(['install', '--yes', '--no-autostart']);
+    expect(inst.status, inst.stderr).toBe(0);
+    // The dev runtime it replaced is kept in a backup, but not recorded as the one to restore.
+    expect(inst.stderr).toContain('plugin.takx-reactive-runtime-0.0.9.jar ->');
+    expect(inst.stderr).not.toContain('The runtime it replaced is in');
+    const before = s.takx.plugins();
+    const r = s.run(['--restore-runtime', '--yes']);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('No backup of a release runtime');
+    expect(r.stderr).toContain('Nothing was changed.');
+    expect(s.takx.plugins()).toEqual(before);
+    expect(readRuntimeJar(join(s.takx.pluginsDir, RUNTIME))).toMatchObject({ build: 'dev', version: REPO_VERSION });
+  });
+
+  it('a recorded backup that holds a dev runtime is skipped for an older release one', async () => {
+    const s = await setup({ running: false });
+    expect(s.run(['install', '--yes', '--no-autostart']).status).toBe(0); // backs up the release runtime
+    // Tamper: the recorded backup now holds a dev build.
+    const replaced = join(s.env.XDG_STATE_HOME, 'takx-reactive', 'replaced');
+    const rec = readdirSync(replaced).map((d) => join(replaced, d)).find((d) => existsSync(join(d, RUNTIME)))!;
+    rmSync(join(rec, RUNTIME));
+    writeRuntimeJar(rec, { version: REPO_VERSION, build: 'dev' });
+    const r = s.run(['--restore-runtime', '--yes']);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(`${rec} holds no release runtime`);
   });
 
   it('with no backup: says how to do it by hand, changes nothing', async () => {

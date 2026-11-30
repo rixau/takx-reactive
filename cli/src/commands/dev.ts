@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { type Server } from 'node:net';
 import { basename, join, relative } from 'node:path';
 import { pick } from '../lib/args';
@@ -18,7 +18,7 @@ import { askYesNo, checkSessionLock, findRunning, start, stop } from '../takx/pr
 import { autostartStatus, ensureAutostart } from '../dev/autostart';
 import { devJarFingerprint } from '../dev/fingerprint';
 import { devUrl, holdPort, releasePort } from '../dev/port';
-import { readConsent, readDevState, writeConsent, writeDevState, type DevState, type JarRecord } from '../dev/state';
+import { listDevStates, readConsent, readDevState, writeConsent, writeDevState, type DevState, type JarRecord } from '../dev/state';
 import { resolveProjectVite, startVite, type RunningVite } from '../dev/vite';
 import { gradleBuild } from './build';
 
@@ -164,6 +164,40 @@ export function runningDevUrl(pid: number, pluginId: string): string | null {
   let v: string | null = null;
   for (const a of cmdline(pid)) if (a.startsWith(prefix)) v = a.slice(prefix.length);
   return v;
+}
+
+/** Every dev URL a running TAKX JVM was given, by plugin id (the last `-D` of each wins). */
+export function runningDevUrls(pid: number): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const a of cmdline(pid)) {
+    if (!a.startsWith(`-D${DEV_URL_PROPERTY_PREFIX}`)) continue;
+    const eq = a.indexOf('=');
+    if (eq < 0) continue;
+    out.set(a.slice(2 + DEV_URL_PROPERTY_PREFIX.length, eq), a.slice(eq + 1));
+  }
+  return out;
+}
+
+/**
+ * The dev URLs of the other plugins in `dev` on this TAKX, which every restart must keep
+ * (two plugins can be in `dev` at once; a dev jar has no bundle, so without its URL its
+ * panel is blank):
+ * - each plugin with a `dev` state for this install whose recorded dev jar is still the one
+ *   in `plugins/` (by name and sha256): its recorded URL. One whose jar is gone or was
+ *   replaced (`build --install`) is pruned, even if the running TAKX still has its URL;
+ * - any other `-Dtakx.reactive.devUrl.<id>` the running TAKX has, for ids `dev` has no state
+ *   for (set by hand): kept as they are.
+ */
+export function otherDevUrls(id: string, home: string, pluginsDir: string, runningUrls: Map<string, string>[], env: NodeJS.ProcessEnv): Map<string, string> {
+  const out = new Map<string, string>();
+  const known = new Set<string>([id]);
+  for (const s of listDevStates(home, env)) {
+    known.add(s.pluginId);
+    if (s.pluginId === id || !s.devUrl || !installedMatches(pluginsDir, s.pluginId, s.pluginJar)) continue;
+    out.set(s.pluginId, s.devUrl);
+  }
+  for (const urls of runningUrls) for (const [k, v] of urls) if (!known.has(k) && !out.has(k)) out.set(k, v);
+  return new Map([...out].sort(([a], [b]) => a.localeCompare(b)));
 }
 
 /** The one installed jar of `id` if it is exactly what the state recorded. */
@@ -326,6 +360,7 @@ async function prepareTakx(
     runtimeJar: prev?.runtimeJar ?? null,
     runtimeBackup: prev?.runtimeBackup ?? null,
     takx: prev?.takx ?? null,
+    devUrl: url,
     updatedAt: '',
   };
 
@@ -338,6 +373,8 @@ async function prepareTakx(
 
   // ---- Stop, install, auto-start ----
   checkSessionLock(env, 'Nothing was installed.');
+  // Read before the stop: the other plugins' dev URLs the running TAKX was given.
+  const runningUrls = running.map((p) => runningDevUrls(p));
   const stopped = running.length
     ? await stop({ takx, log, yes: flags.yes, force: flags.force, purpose: `to restart it for dev (${plan.restart.join(', ')})`, env })
     : { stopped: [], killed: false };
@@ -350,15 +387,10 @@ async function prepareTakx(
       log.done(`Installed ${r.installed}`);
       if (r.moved.length) {
         log.info(`Moved the runtime it replaces out of plugins/ (kept, not deleted): ${r.moved.map((m) => m.name).join(', ')} -> ${r.backupDir}`);
-        // Only a release runtime is worth restoring; a dev runtime replaced by another keeps the older backup.
-        const replacedRelease = r.moved.some((m) => {
-          try {
-            return readRuntimeJar(m.to).build !== 'dev';
-          } catch {
-            return true;
-          }
-        });
-        if (replacedRelease || !state.runtimeBackup) state.runtimeBackup = r.backupDir;
+        // Only a release runtime is worth restoring (--restore-runtime): a dev runtime it replaces is kept in
+        // the backup folder, but never recorded as the one to restore.
+        const replacedRelease = r.moved.length === 1 && isReleaseRuntime(r.moved[0]!.to);
+        if (replacedRelease) state.runtimeBackup = r.backupDir;
       }
       state.runtimeJar = { name, sha256: sha256(r.installed) };
     } else if (!state.runtimeJar && rt) {
@@ -393,8 +425,11 @@ async function prepareTakx(
     }
   }
   let pid: number | undefined;
+  // The plugin jars as they are now (after this run's installs), the running JVM's URLs as they were before the stop.
+  const others = otherDevUrls(id, takx.home, inst.pluginsDir, runningUrls, env);
+  if (others.size) log.info(`Keeping the dev URLs of the other plugins in dev: ${[...others.keys()].join(', ')}`);
   try {
-    pid = await start({ takx, log, env, jvmArgs: [devUrlJvmArg(id, url)] });
+    pid = await start({ takx, log, env, jvmArgs: [...[...others].map(([k, v]) => devUrlJvmArg(k, v)), devUrlJvmArg(id, url)] });
   } catch (e) {
     if (vite) await vite.close();
     if (failure) log.error(`Couldn't restart TAKX either: ${(e as Error).message}`);
@@ -486,17 +521,22 @@ function printRuntimeHint(state: DevState | null, takx: ResolvedTakxHome, log: L
 // ---------------------------------------------------------------------------------------------------------------
 // --restore-runtime
 
-/** The newest backup of this install holding exactly one runtime jar that isn't a dev build. */
-function findReleaseRuntimeBackup(home: string, env: NodeJS.ProcessEnv): BackupRecord | null {
-  for (const b of listBackups(env)) {
-    if (b.takxHome !== home || b.jars.length !== 1 || !RUNTIME_JAR.test(b.jars[0]!)) continue;
-    try {
-      if (readRuntimeJar(join(b.dir, b.jars[0]!)).build !== 'dev') return b;
-    } catch {
-      /* not a readable jar */
-    }
+function isReleaseRuntime(jar: string): boolean {
+  try {
+    return readRuntimeJar(jar).build === 'release';
+  } catch {
+    return false;
   }
-  return null;
+}
+
+/** A backup `--restore-runtime` may put back: of this install, exactly one runtime jar, stamped as a release build. */
+function isReleaseRuntimeBackup(b: BackupRecord, home: string): boolean {
+  return b.takxHome === home && b.jars.length === 1 && RUNTIME_JAR.test(b.jars[0]!) && isReleaseRuntime(join(b.dir, b.jars[0]!));
+}
+
+/** The newest backup of this install holding exactly one release runtime. */
+function findReleaseRuntimeBackup(home: string, env: NodeJS.ProcessEnv): BackupRecord | null {
+  return listBackups(env).find((b) => isReleaseRuntimeBackup(b, home)) ?? null;
 }
 
 async function restoreRuntime(cwd: string, flags: { takx?: string; yes: boolean; force: boolean }, env: NodeJS.ProcessEnv, log: Logger): Promise<number> {
@@ -508,14 +548,13 @@ async function restoreRuntime(cwd: string, flags: { takx?: string; yes: boolean;
   } catch {
     /* outside a project: search the backups */
   }
-  let record: BackupRecord | null = null;
-  if (state?.runtimeBackup && existsSync(state.runtimeBackup)) {
-    record = listBackups(env).find((b) => b.dir === state!.runtimeBackup) ?? null;
-  }
-  record ??= findReleaseRuntimeBackup(takx.home, env);
+  // Only ever a release runtime: the recorded backup if it is one, else the newest of this install's backups that is.
+  const recorded = state?.runtimeBackup ? (listBackups(env).find((b) => b.dir === state!.runtimeBackup) ?? null) : null;
+  const record = recorded && isReleaseRuntimeBackup(recorded, takx.home) ? recorded : findReleaseRuntimeBackup(takx.home, env);
   if (!record) {
     throw new CliError(
-      `No backup of a release runtime for ${takx.home} under ${join(env.XDG_STATE_HOME || '~/.local/state', 'takx-reactive', 'replaced')}.`,
+      `No backup of a release runtime for ${takx.home} under ${join(env.XDG_STATE_HOME || '~/.local/state', 'takx-reactive', 'replaced')}` +
+        `${recorded ? ` (${recorded.dir} holds no release runtime)` : ''}. Nothing was changed.`,
       1,
       `Install the release runtime (dev.atakreactive:takx-runtime) into ${inst.pluginsDir} by hand, as plugin.takx-reactive-runtime-<version>.jar, after moving the dev runtime out.`,
     );
@@ -527,7 +566,9 @@ async function restoreRuntime(cwd: string, flags: { takx?: string; yes: boolean;
     const r = restoreBackup(record, { takx, ids: [RUNTIME_ID], env });
     log.done(`Restored ${r.restored.join(', ')} into ${r.pluginsDir}`);
     if (r.moved.length) log.detail(`The dev runtime moved to ${r.backupDir}`);
+    if (!isReleaseRuntime(join(r.pluginsDir, r.restored[0]!))) throw new CliError(`${r.restored[0]} in ${r.pluginsDir} is not a release build after the restore.`);
     if (state) writeDevState({ ...state, runtimeJar: null, runtimeBackup: null }, env);
+    warnDevJars(takx.home, inst.pluginsDir, env, log);
   } catch (e) {
     failure = e;
   }
@@ -538,3 +579,15 @@ async function restoreRuntime(cwd: string, flags: { takx?: string; yes: boolean;
   if (failure) throw failure;
   return 0;
 }
+
+/** After a restore: dev jars `dev` installed are still in plugins/, and have no bundle the release runtime can serve. */
+function warnDevJars(home: string, pluginsDir: string, env: NodeJS.ProcessEnv, log: Logger): void {
+  for (const s of listDevStates(home, env)) {
+    if (!installedMatches(pluginsDir, s.pluginId, s.pluginJar)) continue;
+    log.warn(
+      `${s.pluginJar!.name} is still the dev jar dev built without the web build (no bundle, or a stale web/dist: its page came from Vite), and the release runtime ignores the dev server.`,
+    );
+    log.detail(`Build and install the release jar: cd ${s.projectRoot} && takx-reactive build --install --yes`);
+  }
+}
+
