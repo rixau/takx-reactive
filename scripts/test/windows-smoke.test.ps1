@@ -178,7 +178,7 @@ function E2E([string]$scenario, [int]$want, [string]$verdict, [scriptblock]$more
     Check ((Tree (Join-Path $t.home 'plugins')) -eq $plugins0) "$scenario`: plugins\ is byte-identical to before"
     if ($ownerChanges) { Check ((Tree $t.owner) -ne $owner0) "$scenario`: the owner's ProjectData change is left for the owner to see (the run reports it)" }
     else { Check ((Tree $t.owner) -eq $owner0) "$scenario`: the owner's ProjectData is unchanged" }
-    Check ((Fake-Procs $t.home).Count -eq 0) "$scenario`: no fake TAKX process is left"
+    Check (@(Fake-Procs $t.home).Count -eq 0) "$scenario`: no fake TAKX process is left"
     Check (-not (Test-Path -LiteralPath (Join-Path $t.state 'pending.json'))) "$scenario`: no restore marker is left"
     Check (-not (Test-Path -LiteralPath (Join-Path $r.out 'takx-data'))) "$scenario`: the throw-away ProjectData is deleted"
     if ($more) { & $more $t $r }
@@ -241,12 +241,12 @@ Start-Sleep -Seconds 1
 Stop-Process -Id $bg.Id -Force
 Start-Sleep -Seconds 1
 Check ((Tree (Join-Path $t.home 'plugins')) -ne $plugins0) 'killed: plugins\ is left changed by the killed run'
-Check ((Fake-Procs $t.home).Count -gt 0) "killed: the killed run's TAKX is still running"
+Check (@(Fake-Procs $t.home).Count -gt 0) "killed: the killed run's TAKX is still running"
 Check (Test-Path -LiteralPath (Join-Path $t.state 'pending.json')) 'killed: the restore marker is there'
 $r = & $ps -NoProfile -ExecutionPolicy Bypass -File $script -TakxHome $t.home -StateDir $t.state -Restore 2>&1 | Out-String
 Check ($LASTEXITCODE -eq 0) "restore: exit 0 ($LASTEXITCODE)"
 Check ((Tree (Join-Path $t.home 'plugins')) -eq $plugins0) 'restore: plugins\ is byte-identical to before'
-Check ((Fake-Procs $t.home).Count -eq 0) "restore: the killed run's TAKX is stopped"
+Check (@(Fake-Procs $t.home).Count -eq 0) "restore: the killed run's TAKX is stopped"
 Check (-not (Test-Path -LiteralPath (Join-Path $t.state 'pending.json'))) 'restore: the marker is gone'
 
 Write-Host '-- the lock'
@@ -265,7 +265,7 @@ $plugins0 = Tree (Join-Path $t.home 'plugins')
 $r = Run-Smoke $t 'pass' @('-DryRun')
 Check ($r.rc -eq 0 -and $r.text -match 'dry run: would back up') "dry run: exit 0 and says what it would do ($($r.rc))"
 Check ($r.text -match [regex]::Escape("your ProjectData: $($t.owner) (from TAKX.vmoptions)")) 'dry run: the owner ProjectData comes from the .vmoptions files (last -Dprojectdata.dir, through -include-options)'
-Check ((Tree (Join-Path $t.home 'plugins')) -eq $plugins0 -and (Fake-Procs $t.home).Count -eq 0) 'dry run: nothing changed, nothing started'
+Check ((Tree (Join-Path $t.home 'plugins')) -eq $plugins0 -and @(Fake-Procs $t.home).Count -eq 0) 'dry run: nothing changed, nothing started'
 
 Write-Host '-- bad input'
 $t = New-FakeTakx 'badinput'

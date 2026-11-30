@@ -12,6 +12,10 @@ import { classWithStrings, writePluginJar, writeRuntimeJar, zipBytes } from './f
 import { emptyBin, makeFakeJdk, makeFakeNodeBin, makeJavaLinkBin, makeMixedLinkBin } from './fixtures/toolchain';
 import { cleanupAll, makeFakeTakx, makeProject, freePort, runCli, TEMP_ROOT, tempDir, type FakeTakx } from './testkit';
 
+// The fake JDKs and Nodes (fixtures/toolchain.ts) are POSIX shell scripts and symlinks, so the tests that run them are
+// Linux-only. On Windows (cli-windows, #107) preflight runs against the real JDK and Node instead (windows-smoke-kit).
+const POSIX_STUBS = process.platform === 'win32';
+
 afterAll(cleanupAll);
 
 const SCAFFOLD_VITE = `import { defineConfig } from 'vite';
@@ -68,7 +72,7 @@ function check(r: PreflightResult, id: string): CheckResult {
 const has = (r: PreflightResult, id: string) => r.checks.some((c) => c.id === id);
 
 describe('a healthy machine', () => {
-  it('outside a project: machine checks only, all ok', async () => {
+  it.skipIf(POSIX_STUBS)('outside a project: machine checks only, all ok', async () => {
     const r = await pf(machine());
     expect(r.project).toBeNull();
     expect(r.checks.filter((c) => c.status !== 'ok')).toEqual([]);
@@ -88,7 +92,7 @@ describe('a healthy machine', () => {
     expect(check(r, 'runtime.compatible').message).toContain('not in a project');
   });
 
-  it('in a project (from a nested dir): project checks too, all ok', async () => {
+  it.skipIf(POSIX_STUBS)('in a project (from a nested dir): project checks too, all ok', async () => {
     const m = machine();
     const root = project();
     mkdirSync(join(root, 'web', 'src'), { recursive: true });
@@ -145,7 +149,8 @@ describe('TAKX install', () => {
     expect(check(await pf(m), 'takx.version').status).toBe('fail');
   });
 
-  it.skipIf(process.getuid?.() === 0)('a read-only plugins/ fails', async () => {
+  // No chmod read-only folders on Windows.
+  it.skipIf(process.getuid?.() === 0 || process.platform === 'win32')('a read-only plugins/ fails', async () => {
     const m = machine();
     chmodSync(m.takx.pluginsDir, 0o555);
     try {
@@ -165,7 +170,7 @@ describe('TAKX install', () => {
 });
 
 describe('Java', () => {
-  it('JDK 17 and 21 are ok; a JRE (no javac) fails with a message', async () => {
+  it.skipIf(POSIX_STUBS)('JDK 17 and 21 are ok; a JRE (no javac) fails with a message', async () => {
     expect(check(await pf(machine()), 'java')).toMatchObject({ status: 'ok', message: expect.stringContaining('JDK 17') });
     expect(check(await pf(machine({ jdk: makeFakeJdk({ version: '21.0.13.1' }) })), 'java').status).toBe('ok');
     const jre = check(await pf(machine({ jdk: makeFakeJdk({ javac: false }) })), 'java');
@@ -174,7 +179,7 @@ describe('Java', () => {
     expect(jre.fix).toContain('JDK');
   });
 
-  it('Java older than 17 fails, including 1.8-style versions', async () => {
+  it.skipIf(POSIX_STUBS)('Java older than 17 fails, including 1.8-style versions', async () => {
     for (const v of ['11.0.2', '1.8.0_292']) {
       const c = check(await pf(machine({ jdk: makeFakeJdk({ version: v }) })), 'java');
       expect(c.status, v).toBe('fail');
@@ -182,7 +187,7 @@ describe('Java', () => {
     }
   });
 
-  it("a JRE on PATH fails even when PATH's javac links into another JDK (Debian alternatives)", async () => {
+  it.skipIf(POSIX_STUBS)("a JRE on PATH fails even when PATH's javac links into another JDK (Debian alternatives)", async () => {
     const jre21 = makeFakeJdk({ version: '21.0.5', javac: false });
     const jdk17 = makeFakeJdk({ version: '17.0.2' });
     const m = machine({ env: { JAVA_HOME: undefined } });
@@ -193,11 +198,11 @@ describe('Java', () => {
     expect(c.message).toContain('is a JRE');
   });
 
-  it('a JDK newer than Gradle 8.14 supports warns', async () => {
+  it.skipIf(POSIX_STUBS)('a JDK newer than Gradle 8.14 supports warns', async () => {
     expect(check(await pf(machine({ jdk: makeFakeJdk({ version: '25' }) })), 'java').status).toBe('warn');
   });
 
-  it('JAVA_HOME without bin/java fails; with no JAVA_HOME, java on PATH is used (through a symlink, javac next to the target)', async () => {
+  it.skipIf(POSIX_STUBS)('JAVA_HOME without bin/java fails; with no JAVA_HOME, java on PATH is used (through a symlink, javac next to the target)', async () => {
     const bad = check(await pf(machine({ env: { JAVA_HOME: tempDir() } })), 'java');
     expect(bad.status).toBe('fail');
     expect(bad.message).toContain('JAVA_HOME');
@@ -220,7 +225,7 @@ describe('Java', () => {
 });
 
 describe('Node', () => {
-  it('22+ ok, older or missing fails', async () => {
+  it.skipIf(POSIX_STUBS)('22+ ok, older or missing fails', async () => {
     expect(check(await pf(machine()), 'node').status).toBe('ok');
     expect(check(await pf(machine({ nodeBin: makeFakeNodeBin('24.1.0') })), 'node').status).toBe('ok');
     const old = check(await pf(machine({ nodeBin: makeFakeNodeBin('20.18.0') })), 'node');
@@ -236,7 +241,7 @@ describe('Node', () => {
     expect(check(await pf(m, { cwd: root, dev: true }), 'node').status).toBe('fail');
   });
 
-  it('missing web/node_modules warns', async () => {
+  it.skipIf(POSIX_STUBS)('missing web/node_modules warns', async () => {
     const root = project();
     rmSync(join(root, 'web', 'node_modules'), { recursive: true });
     const r = await pf(machine(), { cwd: root });
@@ -479,7 +484,7 @@ describe('takx-reactive preflight (the built CLI)', () => {
     return { PATH: [m.nodeBin, process.env.PATH].join(delimiter), JAVA_HOME: m.jdk };
   }
 
-  it('exit 0 when nothing fails; --json prints the results on stdout only', () => {
+  it.skipIf(POSIX_STUBS)('exit 0 when nothing fails; --json prints the results on stdout only', () => {
     const m = machine();
     const r = runCli(['preflight', '--json'], { takx: m.takx, env: cliEnv(m) });
     expect(r.stderr).toMatch(/^takx-reactive v/);
@@ -492,7 +497,7 @@ describe('takx-reactive preflight (the built CLI)', () => {
     expect(r.stderr).toContain('Preflight passed (0 failed, 0 warnings).');
   });
 
-  it('exit 1 on a failure, with the fix printed; warnings alone exit 0', () => {
+  it.skipIf(POSIX_STUBS)('exit 1 on a failure, with the fix printed; warnings alone exit 0', () => {
     const m = machine({ runtime: false });
     const r = runCli(['preflight'], { takx: m.takx, env: cliEnv(m) });
     expect(r.status).toBe(1);
@@ -519,7 +524,7 @@ describe('takx-reactive preflight (the built CLI)', () => {
     expect(r.stderr).toContain('Test guard');
   });
 
-  it('runs project checks from inside a project', () => {
+  it.skipIf(POSIX_STUBS)('runs project checks from inside a project', () => {
     const m = machine();
     const root = project();
     const r = runCli(['preflight', '--json'], { takx: m.takx, cwd: join(root, 'web'), env: cliEnv(m) });

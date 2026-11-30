@@ -313,7 +313,7 @@ describe('init re-run: missing files', () => {
     const r = rerun(dir);
     expect(r.status, r.stderr).toBe(0);
     expect(reportLines(r.stderr)).toEqual(['  create   gradlew (missing)']);
-    expect(statSync(join(dir, 'gradlew')).mode & 0o111).not.toBe(0);
+    if (process.platform !== 'win32') expect(statSync(join(dir, 'gradlew')).mode & 0o111).not.toBe(0); // no executable bit on Windows
     expect(existsSync(join(dir, 'web/src/pages/Home.tsx'))).toBe(false);
   });
 

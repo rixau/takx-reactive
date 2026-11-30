@@ -457,7 +457,7 @@ function Restore-Plugins([string]$plugins, [string]$backup, [hashtable]$manifest
             if (-not ($manifest.Keys | Where-Object { $_.StartsWith($rel, [StringComparison]::OrdinalIgnoreCase) }) -and
                 @(Get-ChildItem -LiteralPath $d.FullName -Force).Count -eq 0) { try { Remove-Item -LiteralPath $d.FullName -Force } catch { } }
         }
-        if ($problems.Count -eq 0 -and (Compare-Maps $manifest (Get-Manifest $plugins)).Count -eq 0) { return $true }
+        if ($problems.Count -eq 0 -and @(Compare-Maps $manifest (Get-Manifest $plugins)).Count -eq 0) { return $true }
         if ((Now) - $t0 -ge 30) { foreach ($p in $problems) { Warn $p }; return $false }
         Start-Sleep -Seconds 1
     }
@@ -640,7 +640,7 @@ function Invoke-Smoke {
         New-Item -ItemType Directory -Path (Split-Path -Parent $dst) -Force | Out-Null
         Copy-Item -LiteralPath (Join-Path $plugins $rel) -Destination $dst
     }
-    if ((Compare-Maps $manifest (Get-Manifest $backup)).Count -ne 0) { Stop-Smoke $EXIT_ENV "the backup of $plugins in $backup does not match it; nothing was changed" }
+    if (@(Compare-Maps $manifest (Get-Manifest $backup)).Count -ne 0) { Stop-Smoke $EXIT_ENV "the backup of $plugins in $backup does not match it; nothing was changed" }
     $manifestFile = Join-Path $script:Out 'plugins-before.txt'
     Save-Map $manifest $manifestFile
     $script:OwnerStampsBefore = $null

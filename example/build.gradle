@@ -129,7 +129,8 @@ jar {
     // A jar without the page would install fine and show a blank panel.
     doLast { task ->
         def jarFile = task.destinationDirectory.get().file(task.archiveFileName.get()).asFile
-        def names = project.zipTree(jarFile).collect { it.path }
+        // Entry names, not zipTree's extracted file paths (backslashes on Windows, #107).
+        def names = new java.util.zip.ZipFile(jarFile).withCloseable { z -> z.entries().collect { it.name } }
         ['web/index.html', 'dev/atakreactive/takx/example/ExamplePlugin.class',
          'dev/atakreactive/takx/bridge/TakxBridge.class', 'dev/atakreactive/takx/bridge/BridgeBuildInfo.class'].each { req ->
             if (!names.any { it.endsWith(req) }) {
