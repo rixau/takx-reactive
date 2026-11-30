@@ -44,6 +44,8 @@ TAKX_REACTIVE_PERF_ITEMS=250 example/scripts/perf-session.sh --checks perf-compa
 | `LEAK_RSS_MB` | 128 | RSS growth in the last run that fails the leak check if it doesn't level off |
 | `ROUND_TRIPS` | 50 | iterations of each bridge round trip |
 
+The published 0.1.0 numbers are in `docs/perf.md`, with their raw JSON and `regen.sh` in `perf-results/`. A session needs `TAKX_REACTIVE_STEP_LIMIT_MS` above the comparison's length when `COMPARE_REPS` is over 4 (each repetition takes about 65 s; the default step limit is 300 s). One headline table across loads: `npm run perf-table -- --by-load 'quiet=<file>' '100 @ 1 Hz=<file>,<file>'`.
+
 Split larger loads into several sessions. To pool repeated sessions of one cell into one table (mean, median, p95, sd
 over all of them): `cd example/web && npm run perf-table -- <out1>/perf/perf-run1.json <out2>/perf/perf-run1.json`.
 

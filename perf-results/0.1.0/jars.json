@@ -1,0 +1,11 @@
+{
+  "commit": "c7a0d3ba90451b5973c2b23ef2993329b71377e6",
+  "note": "Bytes on disk; 'contents' is the sum of the entries' uncompressed sizes (unzip -l). The runtime bundles OpenJFX 21.0.5 for Linux and a Windows overlay (#102).",
+  "jars": [
+    { "name": "plugin.takx-reactive-runtime-0.1.0.jar", "build": "release (TAKX-Reactive-Build: release)", "bytes": 86056939, "contentsBytes": 88348452, "sha256": "b8240c503017730434a3cce841ff22fe245305c4516fbcb6d6f8cbeed1628b6d" },
+    { "name": "  of which lib/*-linux.jar (OpenJFX for Linux)", "contentsBytes": 52678669 },
+    { "name": "  of which lib/*-win-overlay.jar (OpenJFX for Windows)", "contentsBytes": 34815102 },
+    { "name": "plugin.takx-reactive-example-0.1.0.jar (plain, as published)", "build": "./gradlew :example:jar", "bytes": 511400, "contentsBytes": 1168415 },
+    { "name": "plugin.takx-reactive-example-0.1.0.jar (perf build, measured)", "build": "./gradlew :example:jar -PexamplePerf=true", "bytes": 516349, "sha256": "3b4facf6053291fca767b7b105e42c3a1c15fdc292a13bb1ba9941a0457cd7d2" }
+  ]
+}

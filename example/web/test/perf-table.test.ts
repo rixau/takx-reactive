@@ -7,7 +7,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { tables, type PerfDoc } from '../scripts/perf-table.ts';
+import { footprints, loadSummary, tables, type PerfDoc } from '../scripts/perf-table.ts';
 
 const doc: PerfDoc = {
   schema: 'takx-reactive-perf/2',
@@ -82,6 +82,45 @@ test('several files are pooled', () => {
   assert.match(md, /## 2 file\(s\): a, b/);
   assert.match(md, /\| syncRead \| 8 \| 2\.5 \|/);
   assert.match(md, /\| react \| 4\/6 \|/);
+});
+
+test('a scenario phase with fewer than two full samples is left blank and named', () => {
+  const md = tables(doc, ['t']);
+  // churn has one full sample (50 %): no statistics, listed under the table
+  assert.match(md, /\| churn \| 1 \| 1 \|  \|  \|  \|  \|  \|/);
+  assert.match(md, /Left out: churn \(n=1: 50 %\)/);
+});
+
+test("each panel's footprint is its settled start less the no-panel phase's, per repetition", () => {
+  const d: PerfDoc = {
+    ...doc,
+    compare: {
+      phases: [
+        { rep: 1, phase: 'compare-none', before: { heapAfterGcMb: 300, rssMb: 2000, nonHeapRssMb: 1000 } },
+        { rep: 1, phase: 'compare-react', before: { heapAfterGcMb: 303, rssMb: 2060, nonHeapRssMb: 1020 } },
+        { rep: 1, phase: 'compare-native', before: { heapAfterGcMb: 301, rssMb: 2100, nonHeapRssMb: 1050 } },
+        { rep: 2, phase: 'compare-native', before: { heapAfterGcMb: 301, rssMb: 2140, nonHeapRssMb: 1070 } },
+        { rep: 2, phase: 'compare-react', before: { heapAfterGcMb: 303, rssMb: 2080, nonHeapRssMb: 1030 } },
+        { rep: 2, phase: 'compare-none', before: { heapAfterGcMb: 300, rssMb: 2020, nonHeapRssMb: 1010 } },
+        { rep: 3, phase: 'compare-react', before: { heapAfterGcMb: 1, rssMb: 1 } }, // no none phase in rep 3: skipped
+      ],
+    },
+  };
+  const fp = footprints([d]);
+  assert.deepEqual(fp.map((f) => [f.panel, f.rep, f.heap, f.nonHeap, f.rss]), [
+    ['react', 1, 3, 20, 60], ['native', 1, 1, 50, 100], ['react', 2, 3, 20, 60], ['native', 2, 1, 60, 120],
+  ]);
+  const md = tables(d, ['t']);
+  assert.match(md, /\| react \| 2 \| 3 ± 0 \(n=2\) \| 20 ± 0 \(n=2\) \| 60 ± 0 \(n=2\) \|/);
+  assert.match(md, /\| native \| 2 \| 1 ± 0 \(n=2\) \| 55 ± 7\.1 \(n=2\) \| 110 ± 14\.1 \(n=2\) \|/);
+});
+
+test('the by-load summary pools each load\'s files', () => {
+  const md = loadSummary([{ label: '100 @ 1 Hz', docs: [doc, doc] }, { label: 'quiet', docs: [doc] }]);
+  assert.match(md, /\| 100 @ 1 Hz \| react \| 4\/6 \| 4 \| 200 \| 150 \| 250 \| 57\.7 \| 250 \|/);
+  assert.match(md, /\| quiet \| native \| 1\/1 \| 1 \| 130 \|/);
+  assert.match(md, /\| quiet \| react \| 2 \| 50 \| 40 \| 60 \| 14\.1 \|/);
+  assert.throws(() => loadSummary([{ label: 'x', docs: [{ ...doc, schema: 'nope' }] }]), /x: schema nope/);
 });
 
 test('refuses another schema', () => {

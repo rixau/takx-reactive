@@ -4,6 +4,7 @@
 // regenerated and checked. Several files (repeated sessions of one cell) are pooled into one set of tables.
 //
 //   node --experimental-strip-types example/web/scripts/perf-table.ts <perf-run1.json> [...more]
+//   node --experimental-strip-types example/web/scripts/perf-table.ts --by-load '<label>=<file>[,<file>]' ...   # one table across loads (#106)
 //
 // Rules (review round 1 on PR #127):
 // - Phases named "~..." are transitions (open/close, GC and settle, a panel's setup) and are left out.
@@ -109,6 +110,70 @@ function pool(docs: PerfDoc[], names: string[]): Pooled {
   return { name: names.join(', '), samples, full, latencies, pings };
 }
 
+/** Phases with fewer full CPU samples than this are not reported in the scenario table. */
+export const MIN_PHASE_SAMPLES = 2;
+
+export interface Footprint {
+  panel: 'react' | 'native';
+  rep: number;
+  heap: number | null;
+  nonHeap: number | null;
+  rss: number | null;
+}
+
+/** Each panel's settled start-of-phase reading less the no-panel phase's, per file and repetition. */
+export function footprints(docs: PerfDoc[]): Footprint[] {
+  const out: Footprint[] = [];
+  for (const d of docs) {
+    const ph = d.compare?.phases ?? [];
+    const reps = [...new Set(ph.map((r) => r.rep))];
+    for (const rep of reps) {
+      const none = ph.find((r) => r.rep === rep && r.phase === 'compare-none')?.before;
+      if (!none) continue;
+      for (const panel of ['react', 'native'] as const) {
+        const b = ph.find((r) => r.rep === rep && r.phase === `compare-${panel}`)?.before;
+        if (!b) continue;
+        const diff = (k: keyof Settled) => (num(b[k]) !== null && num(none[k]) !== null ? b[k]! - none[k]! : null);
+        out.push({ panel, rep, heap: diff('heapAfterGcMb'), nonHeap: diff('nonHeapRssMb'), rss: diff('rssMb') });
+      }
+    }
+  }
+  return out;
+}
+
+/** Send → painted per panel, and compare CPU per phase, pooled over a set of files. */
+function paintedStats(docs: PerfDoc[], panel: 'react' | 'native'): { painted: number; sent: number; s: Summary } {
+  const p = pool(docs, []);
+  const ph = `compare-${panel}`;
+  const ls = p.latencies.filter((l) => l.phase === ph && l.panel === panel && (num(l.paintMs) ?? -1) >= 0);
+  return { painted: ls.length, sent: p.pings.filter((x) => x.phase === ph).length, s: summarize(ls.map((l) => num(l.paintMs))) };
+}
+
+/**
+ * One headline table across loads (#106): each cell is a label and the files measured at that load. Send → painted
+ * for both panels, and TAKX CPU in each compare phase.
+ */
+export function loadSummary(cells: { label: string; docs: PerfDoc[] }[]): string {
+  for (const c of cells) for (const d of c.docs) if (d.schema !== SCHEMA) throw new Error(`${c.label}: schema ${String(d.schema)}, expected ${SCHEMA}`);
+  const out: string[] = ['### Send → painted by load (ms; pooled over repetitions and sessions)', ''];
+  const rows: string[][] = [];
+  for (const c of cells) {
+    for (const panel of ['react', 'native'] as const) {
+      const { painted, sent, s } = paintedStats(c.docs, panel);
+      rows.push([c.label, panel, `${painted}/${sent}`, ...stat(s), fmt(s.max)]);
+    }
+  }
+  out.push(table(['load', 'panel', 'painted/sent', ...STAT_HEAD, 'max'], rows));
+  out.push('', '### TAKX CPU by load (% of one core; full samples in each compare phase)', '');
+  const crow: string[][] = [];
+  for (const c of cells) {
+    const p = pool(c.docs, []);
+    for (const ph of COMPARE_ORDER) crow.push([c.label, ph.replace('compare-', ''), ...stat(summarize(p.full.filter((s) => s.phase === ph).map((s) => num(s.cpuPct))))]);
+  }
+  out.push(table(['load', 'panel shown', ...STAT_HEAD], crow));
+  return out.join('\n');
+}
+
 export function tables(input: PerfDoc | PerfDoc[], names: string[] = ['perf']): string {
   const docs = Array.isArray(input) ? input : [input];
   docs.forEach((d, i) => {
@@ -146,12 +211,21 @@ export function tables(input: PerfDoc | PerfDoc[], names: string[] = ['perf']): 
   const scen = p.full.filter((s) => SCENARIO_ORDER.includes(String(s.phase)) && (num(s.run) ?? 0) > 0);
   if (scen.length > 0) {
     out.push('', '### Scenario: TAKX CPU per phase (% of one core; samples pooled over runs and files)', '');
+    const thin: string[] = [];
     const rows = SCENARIO_ORDER.map((ph) => {
       const xs = scen.filter((s) => s.phase === ph);
       const runs = new Set(xs.map((s) => `${String(s.run)}`)).size;
+      // A phase with fewer than MIN_PHASE_SAMPLES full samples (load and cleanup are shorter than one interval) is
+      // not reported: one sample that happens to straddle the item burst reads as a phase figure (#106, PR #127 round 2).
+      if (xs.length < MIN_PHASE_SAMPLES) {
+        if (xs.length > 0) thin.push(`${ph} (n=${xs.length}: ${xs.map((s) => fmt(num(s.cpuPct))).join(', ')} %)`);
+        return [ph, String(runs), String(xs.length), '', '', '', '', ''];
+      }
       return [ph, String(runs), ...stat(summarize(xs.map((s) => num(s.cpuPct)))), fmt(summarize(xs.map((s) => num(s.edtLagMs))).max, 0)];
     });
     out.push(table(['phase', 'runs', ...STAT_HEAD, 'EDT lag max ms'], rows));
+    out.push('', `Phases with fewer than ${MIN_PHASE_SAMPLES} full samples are left blank: they are shorter than the sampling interval, so a lone sample is the burst that starts or ends them, not the phase.` +
+      (thin.length > 0 ? ` Left out: ${thin.join('; ')}.` : ''));
   }
   const scenRecs = docs.flatMap((d) => d.scenario ?? []);
   if (scenRecs.length > 0) {
@@ -181,7 +255,16 @@ export function tables(input: PerfDoc | PerfDoc[], names: string[] = ['perf']): 
       return [ph, String(reps.length), fmt(cpu.mean), fmt(cpu.p50), fmt(cpu.p95), fmt(cpu.sd), pm(delta('heapAfterGcMb')), pm(delta('nonHeapRssMb')), pm(delta('rssMb'))];
     });
     out.push(table(['phase', 'reps', 'CPU mean', 'CPU median', 'CPU p95', 'CPU sd', 'Δ heap after GC MB', 'Δ RSS outside the heap MB', 'Δ RSS MB'], rows));
-    out.push('', "Δ: the panel's change across its measured phase, each end read after full GCs and a settle. RSS outside the heap = RSS less the Java heap's resident pages (/proc/self/smaps): WebKit, JavaFX, native.");
+    out.push('', "Δ: the panel's change across its measured phase, each end read after full GCs and a settle. RSS outside the heap = RSS less the Java heap's resident pages (/proc/self/smaps): WebKit, JavaFX, native. Δ is drift while the panel is in steady state, not what the panel costs: see the footprint table.");
+    const fp = footprints(docs);
+    if (fp.length > 0) {
+      out.push('', "### Each panel's own footprint (its phase's settled start, less the no-panel phase's, same repetition)", '');
+      out.push(table(['panel', 'reps', 'heap after GC MB', 'RSS outside the heap MB', 'RSS MB'], (['react', 'native'] as const).map((panel) => {
+        const xs = fp.filter((f) => f.panel === panel);
+        return [panel, String(xs.length), pm(xs.map((f) => f.heap)), pm(xs.map((f) => f.nonHeap)), pm(xs.map((f) => f.rss))];
+      })));
+      out.push('', "Read after the panel's setup (shown, subscribed, every item listed), full GCs and a settle, against the same reading in the no-panel phase of the same repetition. The panel order alternates, so steady growth of TAKX's own memory cancels over an even number of repetitions. The React panel's WebView stays loaded (collapsed and paused) in the other phases, so its figure is what showing and subscribing the page costs, not what loading JavaFX and WebKit into TAKX costs; native's is creating, docking and filling the JTable.");
+    }
     out.push('', '### Send → painted (ms after the send)', '');
     const lrows = (['react', 'native'] as const).map((panel) => {
       const ph = `compare-${panel}`;
@@ -206,12 +289,24 @@ export function tables(input: PerfDoc | PerfDoc[], names: string[] = ['perf']): 
   return out.join('\n');
 }
 
+const read = (f: string) => JSON.parse(readFileSync(f, 'utf-8')) as PerfDoc;
+
 function main(files: string[]): number {
+  if (files[0] === '--by-load') {
+    // --by-load '<label>=<file>[,<file>...]' ...
+    const cells = files.slice(1).map((a) => {
+      const i = a.indexOf('=');
+      if (i <= 0) throw new Error(`--by-load wants <label>=<file>[,<file>...], got ${a}`);
+      return { label: a.slice(0, i), docs: a.slice(i + 1).split(',').filter(Boolean).map(read) };
+    });
+    console.log(loadSummary(cells));
+    return 0;
+  }
   if (files.length === 0) {
-    console.error('usage: node --experimental-strip-types perf-table.ts <perf-run1.json> [...]');
+    console.error("usage: node --experimental-strip-types perf-table.ts <perf-run1.json> [...] | --by-load '<label>=<file>[,<file>]' ...");
     return 64;
   }
-  console.log(tables(files.map((f) => JSON.parse(readFileSync(f, 'utf-8')) as PerfDoc), files));
+  console.log(tables(files.map(read), files));
   return 0;
 }
 
