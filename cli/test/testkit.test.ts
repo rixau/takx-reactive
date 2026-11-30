@@ -36,7 +36,7 @@ describe('fake TAKX install', () => {
         new RegExp(`^start pid=${pid} -Dtakx\\.reactive\\.fake=1 -Dtakx\\.reactive\\.devUrl\\.test=http://127\\.0\\.0\\.1:5180/ .*Main_TAKX project\\.takx$`),
       );
 
-      process.kill(pid, 'SIGTERM');
+      fake.signal(pid, 'SIGTERM');
       await fake.waitForEvent(new RegExp(`^stop pid=${pid}$`));
       expect(fake.events()).toContain(`sigterm pid=${pid}`);
       await waitGone(fake);
@@ -46,7 +46,7 @@ describe('fake TAKX install', () => {
       const fake = makeFakeTakx();
       fake.setIgnoreSigterm(true);
       const pid = await fake.start();
-      process.kill(pid, 'SIGTERM');
+      fake.signal(pid, 'SIGTERM');
       await fake.waitForEvent(/^sigterm-ignored /);
       expect(fake.jvmPids()).toEqual([pid]);
       fake.killAll();
