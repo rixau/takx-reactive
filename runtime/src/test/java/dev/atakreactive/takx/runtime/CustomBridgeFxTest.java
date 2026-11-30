@@ -196,9 +196,9 @@ class CustomBridgeFxTest
     {
         final int before = core.events.size();
         p.emit("call-bridge", "{\"name\":\"shared\"}");
-        await("the page's call-bridge reply", () -> core.events.subList(before, core.events.size()).stream()
+        await("the page's call-bridge reply", () -> core.eventsSince(before).stream()
                 .anyMatch(e -> e.startsWith("bridge ")));
-        return core.events.subList(before, core.events.size()).stream().filter(e -> e.startsWith("bridge "))
+        return core.eventsSince(before).stream().filter(e -> e.startsWith("bridge "))
                 .findFirst().orElseThrow().substring("bridge ".length());
     }
 

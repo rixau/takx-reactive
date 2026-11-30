@@ -493,16 +493,16 @@ class HardeningFxTest
         final String prefix = "attempt {\"how\":\"" + how + "\",\"result\":\"";
         final int before = bridge.events.size();
         panel.emit("attempt", "{\"how\":" + Js.string(how) + ",\"url\":" + (url == null ? "null" : Js.string(url)) + "}");
-        await(how + " report", () -> bridge.events.subList(before, bridge.events.size()).stream()
+        await(how + " report", () -> bridge.eventsSince(before).stream()
                 .anyMatch(e -> e.startsWith(prefix)));
-        final String e = bridge.events.subList(before, bridge.events.size()).stream().filter(x -> x.startsWith(prefix))
+        final String e = bridge.eventsSince(before).stream().filter(x -> x.startsWith(prefix))
                 .findFirst().orElseThrow();
         return e.substring(prefix.length(), e.length() - 2);
     }
 
     private static boolean refusedSince(int index)
     {
-        return console.subList(index, console.size()).stream().anyMatch(l -> l.contains("Refused"));
+        return console.stream().skip(index).anyMatch(l -> l.contains("Refused"));
     }
 
     /** The panel shows its own page, which still holds the bridge and answers events. */
