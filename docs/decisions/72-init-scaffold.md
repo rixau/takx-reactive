@@ -16,11 +16,14 @@
      - generates `TakxReactiveBuildInfo` (`VERSION`, `PLUGIN_ID`, `TAKX_REACTIVE_VERSION`) in `takxReactive.javaPackage`, so `@PluginSpecification(version=…)` and the panel's id come from one place.
      - names the jar `plugin.<id>-<version>.jar` and merges the whole `runtimeClasspath` into it (the bridge and any `implementation` dependency of the author's).
      - fails the jar, and deletes it, if it lacks the bridge or bundles any of these:
-       - JavaFX (`javafx/**`, `com/sun/javafx/**`, `javafx-*.jar`);
-       - the runtime (`dev/atakreactive/takx/runtime/**`);
-       - TAKX, either as whole jars (`platform|client|bootstrap|takkernel-*-<v>.jar`) or as classes unpacked from an `implementation` dependency (`gov/tak/**`, `gov/takx/**`, `com/atakmap/**`: the packages of TAKX's platform and kernel jars).
+       - JavaFX, explicitly (`javafx/**`, `com/sun/javafx/**`, `com/sun/{glass,prism,webkit,scenario,marlin,pisces,openpisces,media}/**`, `javafx-*.jar`). The runtime owns the one copy;
+       - the runtime, explicitly (`dev/atakreactive/takx/runtime/**`);
+       - **anything TAKX ships, derived from the install rather than listed.** At build time the CLI file collects every jar under `load/` and `modules/` of each TAKX install found (`$TAKX_HOME`, `/opt/TAKX`), plus the TAKX jars it compiled against. With that set:
+         - before packing, a runtime-classpath file that is one of those jars (by path or by name) fails, naming it;
+         - after packing, a nested jar with one of their names fails, wherever it came from;
+         - so does any entry that also appears in one of those jars (not `META-INF/**` or `module-info.class`), unless it is the plugin's own output, its `web/` bundle or the bridge's classes. This catches a TAKX jar merged in under another name, and the kernel module's third-party jars: `android-port` (`android/**`), `gdal`, `gdaldata`, `jassimp`, and the native `*-rt-*`, `libLAS` and `gles-jogl` jars.
 
-       The class check was added after review round 1 on PR #87. Until then, only whole jars were caught, so a TAKX jar added with `implementation` was merged in unnoticed.
+       History: the first version matched only whole TAKX jar names. Review round 1 on PR #87 added the `gov/tak*` and `com/atakmap` packages. Review round 2 found the kernel module's other jars still got through, so the set is now derived from the install.
 
 3. **The committed web-build switch is `takxReactive.buildWeb`** in `gradle.properties` (default `true`; rixau/atak-reactive PR #95's `atakReactive.buildWeb`, renamed). `false` turns off `webInstall` and `webBuild` with `onlyIf`, so `./gradlew jar` runs no Node at all. `webInstall` runs `npm ci` only when `web/node_modules` is missing, and `npm install` when there is no lockfile. The scaffold ships none: a lockfile written against one registry state, or against a local SDK tarball's integrity, would be wrong for the author. `webBuild` declares `web/**` minus `node_modules`/`dist` as inputs and `web/dist` as output.
 
@@ -80,9 +83,16 @@
 - Without `--local`, a scaffold resolves `dev.atakreactive:*` from Maven Central and `@takx-reactive/sdk` from npm, so it doesn't build until Phase 5 publishes them. The loop uses `--local`. Remove `takxReactive.mavenLocal` and switch the SDK to the published version once it is out.
 - `-PtakxReactiveDevJar=true` and the setting names `takxReactive.version`/`javaPackage`/`buildWeb`/`mavenLocal` are now an interface between the CLI-owned file, #76 and authors' `gradle.properties`. Renaming one is a migration for #73.
 - The `.gitignore` ignores `web/dist/`. With `buildWeb=false` the author must remove that line (`gradle.properties` says so), and the missing-bundle message tells them to commit `web/dist`.
-- An author's `implementation` dependencies are merged into the jar. A dependency that brings in JavaFX, the runtime or TAKX classes fails the jar task, whether they arrive as a nested jar or as unpacked classes. A third-party library that puts its own classes under `gov/tak` or `com/atakmap` would be refused too, which is acceptable: such a library is TAKX's.
+- An author's `implementation` dependencies are merged into the jar. A dependency that brings in JavaFX, the runtime or anything TAKX ships fails the jar task, whether it arrives as a nested jar or as unpacked entries. An author who needs a kernel API's `android.*` types adds `android-port` with `compileOnly`.
+- The TAKX-derived check is only as complete as the TAKX found at build time. Without an install (CI, where only the three compile jars are present), it covers those jars plus the explicit JavaFX and runtime patterns. Reading the central directories of the install's ~170 jars adds about a second to a jar build that isn't up to date.
+- A library that shares a resource name with a TAKX jar (for example a common `log4j2.xml` or a license file outside `META-INF/`) is refused too. That is rare: the error names the entries, and the author can exclude them in `build.gradle`.
 - The dev-port default can collide (1 in 800). `strictPort` (#76) turns that into an immediate, named failure rather than a silently moved server.
-- CI (`runtime-compile`, skipped on fork PRs with the other jar jobs) runs `cli/test/scaffold-build.sh` twice (plain and with the overlay): real Gradle on the scaffold against `~/.m2` and the packed SDK, with the switch, the bundle checks and the bundling guard. The guard is tested for the runtime as a dependency, a TAKX jar unpacked from an `implementation` dependency, and a whole TAKX jar under resources. `jar-jobs-deferred` now also warns about fork PRs that change the templates.
+- CI (`runtime-compile`, skipped on fork PRs with the other jar jobs) runs `cli/test/scaffold-build.sh` twice (plain and with the overlay): real Gradle on the scaffold against `~/.m2` and the packed SDK, with the switch, the bundle checks and the bundling guard. The guard is tested for:
+  - the runtime as a dependency;
+  - a TAKX jar as a dependency;
+  - the same jar renamed (only the entry check sees it);
+  - a whole TAKX jar under resources;
+  - `android-port`, renamed and not, when a TAKX install is present (locally; CI has none). `jar-jobs-deferred` now also warns about fork PRs that change the templates.
 
 **TAKX check (TAKX 5.8.0, Linux, 2026-11-30):** `scripts/takx-session.sh --jar runtime/build/libs/plugin.takx-reactive-runtime-0.1.0.jar --jar <scaffold>/build/libs/plugin.dev.scaffoldcheck.app-0.1.0.jar --app 'dev.scaffoldcheck.app/Scaffold Check' --expect dev.scaffoldcheck.app` (release runtime; the scaffold from `init --local <repo> --self-check`, built by `cli/test/scaffold-build.sh`): **PASS**, 4 checks, 0 failed. `panel-docked` (pinned, 454x1236), `takxready-received` (x1), `page-origin` (asset origin, token form), `versions-compatible` (0.1.0 throughout, `COMPATIBLE`). TAKX loaded the scaffold's module, and Jandex indexed it, with no errors.
 

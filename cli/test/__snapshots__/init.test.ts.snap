@@ -518,7 +518,7 @@ public class AcmeMapPlugin extends AAppPlugin
 // - Fails the jar without web/dist/index.html, or when index.html loads root-absolute URLs ("/assets/..."), which
 //   the runtime's asset server refuses behind its session token. Only a dev jar (-PtakxReactiveDevJar=true, used by
 //   \`takx-reactive dev\`, whose page comes from Vite) skips that check and the web build.
-// - Fails the jar if it bundles JavaFX, the runtime or TAKX (whole jars, or their classes: gov/tak*, com/atakmap).
+// - Fails the jar if it bundles JavaFX, the runtime, or any jar TAKX ships (load/, modules/), whole or unpacked.
 import groovy.json.JsonSlurper
 
 apply plugin: 'java'
@@ -717,6 +717,31 @@ base {
     archivesName = "plugin.\${pluginId}"
 }
 
+// Every jar TAKX itself ships: everything under load/ and modules/ of each TAKX install found ($TAKX_HOME, /opt/TAKX),
+// plus the jars compiled against (which may sit elsewhere, e.g. in CI). The jar task refuses any of them, and any of
+// their entries, inside the plugin jar: TAKX already loads them, and a second copy in the plugin's module clashes
+// (LinkageError, ClassCastException, natives loaded twice). Derived from the install, not a list of package names.
+def takxShippedJars = {
+    def out = new LinkedHashSet<File>()
+    [System.getenv('TAKX_HOME'), '/opt/TAKX'].findAll { it }.unique().each { home ->
+        ['load', 'modules'].each { sub ->
+            def d = new File(home, sub)
+            if (d.isDirectory()) d.eachFileRecurse(groovy.io.FileType.FILES) { if (it.name.endsWith('.jar')) out << it.canonicalFile }
+        }
+    }
+    takxJars.files.each { out << it.canonicalFile }
+    out
+}
+// Entries that may legitimately share a name with something in a TAKX jar: the plugin's own classes and resources, its
+// web/ bundle, and the bridge's classes.
+def ownOutput = sourceSets.main.output
+def bridgeJars = configurations.runtimeClasspath.incoming.artifactView {
+    componentFilter { it instanceof ModuleComponentIdentifier && it.group == 'dev.atakreactive' && it.module == 'takx-bridge' }
+}.files
+def zipEntries = { File f ->
+    new java.util.zip.ZipFile(f).withCloseable { z -> z.entries().toList().findAll { !it.directory }*.name }
+}
+
 tasks.named('jar', Jar) {
     dependsOn checkWebBundle
     // The bridge (and any \`implementation\` dependency of yours), merged in: TAKX loads them from this plugin's module.
@@ -729,20 +754,46 @@ tasks.named('jar', Jar) {
                    'Implementation-Version': project.version,
                    'TAKX-Reactive-Version': takxReactiveVersion)
     }
+    def runtimeClasspath = configurations.runtimeClasspath
+    // Before packing: a TAKX jar as a dependency is named directly.
+    doFirst {
+        def shipped = takxShippedJars()
+        def shippedNames = shipped*.name as Set
+        def bad = runtimeClasspath.files.findAll { it.isFile() && (it.canonicalFile in shipped || it.name in shippedNames) }
+        if (bad) {
+            throw new GradleException("TAKX's own jars are on the runtime classpath, so they would be merged into the " +
+                "plugin jar: \${bad*.name}. TAKX provides them; depend on them with compileOnly.")
+        }
+    }
     doLast { task ->
         def jarFile = task.archiveFile.get().asFile
-        def names = new java.util.zip.ZipFile(jarFile).withCloseable { z ->
-            z.entries().toList().findAll { !it.directory }*.name
-        }
+        def names = zipEntries(jarFile)
         def problems = []
         if (!names.contains('dev/atakreactive/takx/bridge/TakxBridge.class')) problems << 'the bridge is not merged in'
-        // App plugins share the runtime's JavaFX; a second copy would clash in one JVM. TAKX supplies its own classes
-        // (gov/tak*, com/atakmap in its platform and kernel jars): copies here, whole jars or unpacked from an
-        // \`implementation\` dependency, would shadow or clash with them.
+        // Explicit: JavaFX (the runtime owns the one copy) and the runtime itself, whole or unpacked.
         def bundled = names.findAll {
-            it ==~ /(javafx|com\\/sun\\/javafx|dev\\/atakreactive\\/takx\\/runtime|gov\\/tak|gov\\/takx|com\\/atakmap)\\/.*/ ||
-                it ==~ /(.*\\/)?javafx-[^\\/]*\\.jar/ ||
-                it ==~ /(.*\\/)?(platform|client|bootstrap|takkernel-[^\\/]*)-[0-9.]+\\.jar/
+            it ==~ /(javafx|com\\/sun\\/javafx|com\\/sun\\/(glass|prism|webkit|scenario|marlin|pisces|openpisces|media)|dev\\/atakreactive\\/takx\\/runtime)\\/.*/ ||
+                it ==~ /(.*\\/)?javafx-[^\\/]*\\.jar/
+        }
+        // Derived from the TAKX install: its jars, nested whole, and their entries, unpacked.
+        def shipped = takxShippedJars()
+        def shippedNames = shipped*.name as Set
+        def own = new HashSet<String>()
+        ownOutput.files.findAll { it.isDirectory() }.each { dir ->
+            dir.eachFileRecurse(groovy.io.FileType.FILES) { own << dir.toPath().relativize(it.toPath()).toString().replace('\\\\', '/') }
+        }
+        bridgeJars.files.each { own.addAll(zipEntries(it)) }
+        def candidates = names.findAll { !(it in own) && !it.startsWith('web/') }
+        // A nested TAKX jar counts wherever it came from, the plugin's own resources included.
+        bundled += names.findAll { it.endsWith('.jar') && it.tokenize('/').last() in shippedNames }
+        def pending = candidates as Set
+        for (File j : shipped) {
+            if (pending.isEmpty()) break
+            def hit = zipEntries(j).findAll { !it.startsWith('META-INF/') && it != 'module-info.class' && it in pending }
+            if (hit) {
+                bundled += hit
+                pending.removeAll(hit)
+            }
         }
         if (bundled) problems << "it bundles JavaFX, the runtime or TAKX jars or classes (\${bundled.size()} entries): \${bundled.take(5)}"
         if (problems) {

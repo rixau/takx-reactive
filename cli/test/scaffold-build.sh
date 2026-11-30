@@ -8,8 +8,9 @@
 #   5. buildWeb=true and a web build that produces no bundle: fails with the "produced no bundle" message.
 #   6. index.html with a root-absolute asset URL: fails; a dev jar (-PtakxReactiveDevJar=true) skips the check.
 #   7. The runtime as an `implementation` dependency: the jar task fails (it would bundle the runtime).
-#   8. A TAKX jar as an `implementation` dependency (unpacked into the jar), and one as a whole jar under resources:
-#      the jar task fails both times.
+#   8. TAKX's own jars (derived from the install's load/ and modules/, plus the jars compiled against): as an
+#      `implementation` dependency, renamed (so only the entry check sees it), whole under resources, and the kernel
+#      module's android-port when a TAKX install is present: the jar task fails every time.
 #
 # Usage: cli/test/scaffold-build.sh [--self-check] [--out DIR]
 #   --self-check  scaffold with the headless self-check overlay (as the TAKX session does).
@@ -130,22 +131,41 @@ grep -q 'it bundles JavaFX, the runtime or TAKX jars' "$OUT/build7.log" || { tai
 cp "$OUT/build.gradle.saved" "$P/build.gradle"
 ok "a jar bundling the runtime fails and is removed"
 
-# 8. TAKX classes: unpacked from an `implementation` dependency, and a whole TAKX jar.
+# 8. TAKX's own jars, from the TAKX install (load/, modules/) and the jars compiled against.
 SHARED=${TAKX_KERNEL_SHARED_JAR:-${TAKX_HOME:-/opt/TAKX}/modules/gov/tak/kernel/main/takkernel-shared-9.11.5.jar}
 [ -f "$SHARED" ] || fail "no TAKX kernel jar at $SHARED for step 8"
-printf '\ndependencies { implementation files("%s") }\n' "$SHARED" >> "$P/build.gradle"
-if gradle jar > "$OUT/build8a.log" 2>&1; then fail "a jar with TAKX classes unpacked into it built"; fi
-grep -q 'bundles JavaFX, the runtime or TAKX jars or classes' "$OUT/build8a.log" \
-  || { tail -30 "$OUT/build8a.log"; fail "no bundling message for unpacked TAKX classes"; }
-grep -qE '\[(gov/tak|com/atakmap)' "$OUT/build8a.log" || { tail -30 "$OUT/build8a.log"; fail "the message doesn't name the TAKX entries"; }
+add_impl() { cp "$OUT/build.gradle.saved" "$P/build.gradle"; printf '\ndependencies { implementation files("%s") }\n' "$1" >> "$P/build.gradle"; }
+expect_refused() { # log name, what, pattern the message must contain
+  if gradle jar > "$OUT/$1.log" 2>&1; then fail "$2 built a jar"; fi
+  grep -qE "$3" "$OUT/$1.log" || { tail -30 "$OUT/$1.log"; fail "$2: no message matching $3"; }
+  [ ! -f "$JAR" ] || fail "$2: the bad jar was left in build/libs"
+}
+# 8a. A TAKX jar as an `implementation` dependency: named before anything is packed.
+add_impl "$SHARED"
+expect_refused build8a "takkernel-shared as implementation" "TAKX's own jars are on the runtime classpath.*takkernel-shared-9.11.5.jar"
+# 8b. The same jar under another name: its entries, unpacked into the plugin jar, are matched against TAKX's.
+cp "$SHARED" "$OUT/renamed-library.jar"
+add_impl "$OUT/renamed-library.jar"
+expect_refused build8b "a renamed TAKX jar" 'bundles JavaFX, the runtime or TAKX jars or classes \([0-9]+ entries\): \[(gov/tak|com/atakmap)'
 cp "$OUT/build.gradle.saved" "$P/build.gradle"
+# 8c. A whole TAKX jar among the resources.
 mkdir -p "$P/src/main/resources/lib"
 cp "$SHARED" "$P/src/main/resources/lib/"
-if gradle jar > "$OUT/build8b.log" 2>&1; then fail "a jar with a whole TAKX jar inside built"; fi
-grep -q 'lib/takkernel-shared-9.11.5.jar' "$OUT/build8b.log" || { tail -30 "$OUT/build8b.log"; fail "whole TAKX jar not named"; }
+expect_refused build8c "a whole TAKX jar in resources" 'lib/takkernel-shared-9.11.5.jar'
 rm -rf "$P/src/main/resources/lib"
-[ ! -f "$JAR" ] || fail "the bad jar was left in build/libs"
-ok "TAKX classes (unpacked from a dependency) and a whole TAKX jar both fail the jar"
+# 8d. A third-party jar TAKX ships in its kernel module (android.*), renamed so only the entry check can see it.
+ANDROID=$(ls "${TAKX_HOME:-/opt/TAKX}"/modules/gov/tak/kernel/main/android-port-*.jar 2>/dev/null | head -1 || true)
+if [ -n "$ANDROID" ]; then
+  cp "$ANDROID" "$OUT/my-android.jar"
+  add_impl "$OUT/my-android.jar"
+  expect_refused build8d "android-port (renamed) as implementation" 'TAKX jars or classes \([0-9]+ entries\): \[android/'
+  add_impl "$ANDROID"
+  expect_refused build8e "android-port as implementation" "TAKX's own jars are on the runtime classpath.*android-port"
+  ok "TAKX's own jars fail the jar: as a dependency, renamed (entries), whole in resources, and android-port"
+else
+  ok "TAKX's own jars fail the jar: as a dependency, renamed (entries), whole in resources (android-port: no TAKX install here, skipped)"
+fi
+cp "$OUT/build.gradle.saved" "$P/build.gradle"
 
 # Back to the scaffold as generated, rebuilt, for the caller (e.g. a TAKX session).
 sed -i 's/^takxReactive.buildWeb=false$/takxReactive.buildWeb=true/' "$P/gradle.properties"
