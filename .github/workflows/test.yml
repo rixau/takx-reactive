@@ -106,6 +106,37 @@ jobs:
           npm run build
           test -f dist/index.html
 
+  # The release-readiness check (#101, docs/decisions/101-release-check.md) for everything that needs no TAKX jar:
+  # versions, the built SDK's and CLI's stamps, a non-local init scaffold's coordinates, and the npm tarballs'
+  # contents. Runs on fork PRs too. The jar stamps are checked in lib-compile, runtime-compile and example-build
+  # (`scripts/check-release.sh bridge-jar|runtime-jars|example-jar`); publish.yml runs the registry checks first (scripts/README.md).
+  release-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: |
+            sdk/package-lock.json
+            cli/package-lock.json
+      - name: Build the SDK and the CLI
+        run: |
+          (cd sdk && npm ci && npm run build)
+          (cd cli && npm ci && npm run build)
+      - name: Release-readiness check (no TAKX jars)
+        id: check
+        run: scripts/check-release.sh source
+      # Every check made to fail on a fixture with one wrong value (stand-in jars from javac), so it can't pass vacuously.
+      - name: Release-readiness check fails on wrong values
+        if: ${{ !cancelled() }}
+        run: scripts/test/check-release.test.sh
+
   lib-compile:
     runs-on: ubuntu-latest
     if: >-
@@ -127,17 +158,9 @@ jobs:
       # Runs BridgeInfo from the built jar: what getBridgeVersion() returns to the SDK. No JS test can catch a
       # wrong stamp (the SDK tests use a mock bridge), and the JUnit test runs against classes, not the jar.
       # atak-reactive's bridge reported a hard-coded "0.0.0" until this kind of check (rixau/atak-reactive#9, #10).
+      # Part of the release-readiness check (#101).
       - name: Bridge reports the version in version.txt
-        run: |
-          EXPECTED=$(tr -d '[:space:]' < version.txt)
-          TAKX=$(sed -n "s/^def takxVersion = '\(.*\)'.*/\1/p" build.gradle)
-          JAR=lib/build/libs/takx-bridge-$(tr -d '[:space:]' < version.txt).jar  # not -sources/-javadoc (#71)
-          OUT=$(java -cp "$JAR" dev.atakreactive.takx.bridge.BridgeInfo)
-          echo "$JAR: $OUT"
-          echo "$OUT" | grep -qx "bridge=${EXPECTED}" \
-            || { echo "::error::$JAR reports the wrong version, expected ${EXPECTED}"; exit 1; }
-          echo "$OUT" | grep -qx "takx=${TAKX}" \
-            || { echo "::error::$JAR reports the wrong TAKX version, expected ${TAKX}"; exit 1; }
+        run: scripts/check-release.sh bridge-jar
 
   runtime-compile:
     runs-on: ubuntu-latest
@@ -207,15 +230,9 @@ jobs:
             echo "$JAR: $(( $(stat -c %s "$JAR") / 1048576 )) MB, OpenJFX for linux and win, with notices"
           done
       # The runtime's version is the other half of the bridge/runtime compatibility check
-      # (docs/decisions/9-runtime-compatibility-rule.md).
-      - name: Runtime reports the version in version.txt
-        run: |
-          EXPECTED=$(tr -d '[:space:]' < version.txt)
-          JAR=runtime/build/libs/plugin.takx-reactive-runtime-$(tr -d '[:space:]' < version.txt).jar  # release; not -dev/-sources/-javadoc (#71)
-          OUT=$(javap -cp "$JAR" -constants dev.atakreactive.takx.runtime.RuntimeBuildInfo | grep 'VERSION')
-          echo "$JAR: $OUT"
-          echo "$OUT" | grep -q "VERSION = \"${EXPECTED}\";" \
-            || { echo "::error::$JAR reports the wrong version, expected ${EXPECTED}"; exit 1; }
+      # (docs/decisions/9-runtime-compatibility-rule.md), for the release and the dev jar. Part of the release check (#101).
+      - name: Runtime jars report the version in version.txt
+        run: scripts/check-release.sh runtime-jars
       - name: Runtime jar declares jdk.jsobject
         run: |
           JAR=runtime/build/libs/plugin.takx-reactive-runtime-$(tr -d '[:space:]' < version.txt).jar  # release; not -dev/-sources/-javadoc (#71)
@@ -386,15 +403,9 @@ jobs:
         run: ./gradlew :example:build
       - name: List the example jar
         run: unzip -l example/build/libs/plugin.takx-reactive-example-*.jar
-      # The bridge a plugin actually ships is the copy inside its jar.
+      # The bridge a plugin actually ships is the copy inside its jar. Part of the release check (#101).
       - name: Example jar's bridge reports the version in version.txt
-        run: |
-          EXPECTED=$(tr -d '[:space:]' < version.txt)
-          JAR=$(ls example/build/libs/plugin.takx-reactive-example-*.jar)
-          OUT=$(java -cp "$JAR" dev.atakreactive.takx.bridge.BridgeInfo)
-          echo "$JAR: $OUT"
-          echo "$OUT" | grep -qx "bridge=${EXPECTED}" \
-            || { echo "::error::the bridge in $JAR reports the wrong version, expected ${EXPECTED}"; exit 1; }
+        run: scripts/check-release.sh example-jar
       # example/version.txt is the example plugin's own version: the jar's name, its manifest and the
       # @AppPlugin spec version (ExampleBuildInfo.VERSION) all carry it.
       - name: Example jar carries example/version.txt
@@ -426,7 +437,7 @@ jobs:
         run: |
           FILES=$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" \
             --paginate --jq '.[].filename')
-          if echo "$FILES" | grep -qE '^(lib|runtime|example|cli/src/templates)/|^cli/test/scaffold-build\.sh$|^(build|settings)\.gradle$|^gradle/|^version\.txt$'; then
+          if echo "$FILES" | grep -qE '^(lib|runtime|example|cli/src/templates)/|^cli/test/scaffold-build\.sh$|^scripts/check-release\.sh$|^(build|settings)\.gradle$|^gradle/|^version\.txt$'; then
             echo "::warning title=TAKX jar jobs deferred::This fork PR changes lib/, runtime/, example/, init's templates or the Gradle build, but lib-compile, runtime-compile, runtime-windows and example-build did not run (they need the private TAKX jars). Re-push the branch to this repo to verify before merge."
           else
             echo "::notice title=TAKX jar jobs skipped::Fork PR does not touch the Java builds; lib-compile, runtime-compile, runtime-windows and example-build run on the branch after merge."
