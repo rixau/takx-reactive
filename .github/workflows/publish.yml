@@ -1,0 +1,470 @@
+name: Publish
+
+# Publishes a release: the jars to Maven Central, then the SDK and CLI to npm, then the v<version> tag and GitHub
+# release (#104, docs/decisions/104-publish-workflow.md; the owner's steps are in docs/releasing.md).
+#
+# Only a workflow_dispatch with dry-run unticked, fired by the repository owner from main or a release/* branch, can
+# publish, and every job that holds a publishing secret runs in the `release` environment, which needs the owner's
+# approval. Everything else (pull requests, pushes, dispatches left on dry-run) is a dry run: the same jobs and scripts
+# up to the upload, with the jars signed by a throwaway key made in the job, `npm publish --dry-run`, and no
+# credentials. A dry run warns where a real run would stop (license PENDING, version already used) and carries on.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: 'Dry run: build, sign and check everything, publish nothing. Untick to publish for real.'
+        type: boolean
+        default: true
+      mode:
+        description: 'fresh: Maven Central, then npm. resume-npm: the jars are already on Central; publish npm only, built from the commit the jars were.'
+        type: choice
+        options: [fresh, resume-npm]
+        default: fresh
+      central-release:
+        description: 'automatic: Central publishes the bundle once it validates, then npm follows. manual: stop at VALIDATED; you press Publish in the Central Portal, then run resume-npm.'
+        type: choice
+        options: [automatic, manual]
+        default: automatic
+      release-key:
+        description: 'Dry run only: sign with the release environment''s real key (needs your approval). Still uploads nothing.'
+        type: boolean
+        default: false
+      version:
+        description: 'resume-npm only: the version to finish, if version.txt on this branch has moved on. Default: version.txt.'
+        type: string
+        default: ''
+  # A dry run on every PR and push that touches publishing. pull_request (never pull_request_target): a PR runs its
+  # own copy of this file without secrets beyond what the gated jobs below get.
+  pull_request:
+    paths:
+      - .github/workflows/publish.yml
+      - scripts/publish-*.sh
+      - scripts/test/publish.test.sh
+      - scripts/test/fake-registry.mjs
+      - scripts/check-release.sh
+      - scripts/check-license.sh
+      - scripts/license-pack.mjs
+      - scripts/license-ids.json
+      - build.gradle
+      - settings.gradle
+      - lib/build.gradle
+      - runtime/build.gradle
+      - gradle/**
+      - version.txt
+      - license.txt
+      - sdk/package.json
+      - sdk/package-lock.json
+      - cli/package.json
+      - cli/package-lock.json
+  push:
+    branches: [main, 'release/**']
+    paths:
+      - .github/workflows/publish.yml
+      - scripts/publish-*.sh
+      - scripts/check-release.sh
+      - scripts/check-license.sh
+      - build.gradle
+      - lib/build.gradle
+      - runtime/build.gradle
+      - version.txt
+      - license.txt
+      - sdk/package.json
+      - cli/package.json
+
+# Nothing by default; each job asks for what it needs.
+permissions: {}
+
+# One publish at a time; never cancel one half-way (a cancelled upload is a half-done release).
+concurrency:
+  group: publish-${{ github.event_name == 'workflow_dispatch' && 'dispatch' || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # What this run is: dry or real, fresh or resume, and the commit everything is built from. A real run must be a
+  # dispatch by the owner from main or release/*; anything else is refused here, before any job with a secret.
+  plan:
+    runs-on: ubuntu-latest
+    # Fork PRs get nothing: the build needs the private TAKX jars (same gate as test.yml).
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+    outputs:
+      dry-run: ${{ steps.plan.outputs.dry-run }}
+      mode: ${{ steps.plan.outputs.mode }}
+      commit: ${{ steps.plan.outputs.commit }}
+      version: ${{ steps.plan.outputs.version }}
+      release-key: ${{ steps.plan.outputs.release-key }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Plan the run
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          IN_DRY_RUN: ${{ inputs.dry-run }}
+          IN_MODE: ${{ inputs.mode }}
+          IN_RELEASE_KEY: ${{ inputs.release-key }}
+          IN_VERSION: ${{ inputs.version }}
+          ACTOR: ${{ github.actor }}
+          OWNER: ${{ github.repository_owner }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          DRY=true MODE=fresh RELEASE_KEY=false
+          if [ "$EVENT" = workflow_dispatch ]; then
+            [ "$IN_DRY_RUN" = false ] && DRY=false
+            MODE=${IN_MODE:-fresh}
+            [ "$IN_RELEASE_KEY" = true ] && [ $DRY = true ] && RELEASE_KEY=true
+          fi
+          if [ $DRY = false ]; then
+            [ "$ACTOR" = "$OWNER" ] || { echo "::error::Only $OWNER can fire a real publish (this run is $ACTOR's)."; exit 1; }
+            [[ "$REF" == refs/heads/main || "$REF" == refs/heads/release/* ]] \
+              || { echo "::error::A real publish runs from main or a release/* branch, not $REF."; exit 1; }
+          fi
+          VERSION=$(tr -d '[:space:]' < version.txt)
+          COMMIT=$SHA
+          if [ "$MODE" = resume-npm ]; then
+            # npm is built from the commit the jars on Central were built from (their POMs' <scm><tag>), never from
+            # this branch's newer HEAD.
+            VERSION=${IN_VERSION:-$VERSION}
+            if FOUND=$(scripts/publish-maven.sh published-commit --version "$VERSION"); then
+              COMMIT=$FOUND
+              echo "Resuming $VERSION: the jars on Central were built from $COMMIT; npm is built from it too."
+            elif [ $DRY = true ]; then
+              echo "::warning::Dry run of resume-npm: $VERSION isn't on Central, so a real resume would stop here. Using $SHA."
+            else
+              exit 1
+            fi
+          fi
+          {
+            echo "dry-run=$DRY"; echo "mode=$MODE"; echo "commit=$COMMIT"; echo "version=$VERSION"; echo "release-key=$RELEASE_KEY"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Publish $VERSION: $([ $DRY = true ] && echo 'DRY RUN, nothing is published' || echo 'REAL PUBLISH')"
+            echo "mode \`$MODE\`, commit \`$COMMIT\`, event \`$EVENT\`$([ $RELEASE_KEY = true ] && echo ', signed with the release key')"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Gates first, before anything is built for publishing: the license (#100), the tag, and whether the version is free
+  # on Central and npm (#101, rixau/atak-reactive#7). A real run stops at the first problem; a dry run warns.
+  gates:
+    needs: plan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      DRY: ${{ needs.plan.outputs.dry-run }}
+      MODE: ${{ needs.plan.outputs.mode }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - name: version.txt is the version being published
+        run: |
+          GOT=$(tr -d '[:space:]' < version.txt)
+          [ "$GOT" = "$VERSION" ] || { echo "::error::This commit's version.txt is $GOT, the run publishes $VERSION."; exit 1; }
+      - name: License gate (strict on a real run)
+        run: |
+          if [ "$DRY" = true ]; then scripts/check-license.sh --warn; else scripts/check-license.sh; fi
+      - name: The tag v<version> doesn't exist yet
+        env:
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          if git ls-remote --exit-code --tags "$REPO_URL" "refs/tags/v$VERSION" > /dev/null; then
+            MSG="Tag v$VERSION already exists: this version was released (bump version.txt)."
+            if [ "$DRY" = true ]; then echo "::warning::$MSG A real run would stop here."; else echo "::error::$MSG"; exit 1; fi
+          fi
+      # fresh: nothing of this version is on Central or npm. resume-npm: every jar is on Central, npm is free
+      # (scripts/README.md, "How publish.yml calls it"). Both include `publishable` (license not PENDING, no "private").
+      - name: Version not used yet on Maven Central and npm (registry checks)
+        run: |
+          if [ "$MODE" = resume-npm ]; then CHECKS=(versions example-version published-maven unpublished-npm)
+          else CHECKS=(versions example-version unpublished); fi
+          if [ "$DRY" = false ]; then scripts/check-release.sh "${CHECKS[@]}"; exit; fi
+          # Dry run: report as warnings (no ::error:: annotations on a run that is meant to pass).
+          if ! env -u GITHUB_ACTIONS scripts/check-release.sh "${CHECKS[@]}"; then
+            echo "::warning::check-release.sh ${CHECKS[*]} failed (see the log): a real run would stop here."
+          fi
+
+  # Builds and stages everything that will be published, from the planned commit, with no publishing secret: the
+  # signing key and the registry tokens never meet Gradle, npm install or the build's dependencies.
+  build:
+    needs: [plan, gates]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      COMMIT: ${{ needs.plan.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: |
+            sdk/package-lock.json
+            cli/package-lock.json
+            example/web/package-lock.json
+      # Into the gitignored takx/ folder; never uploaded (the artifact below lists its paths explicitly).
+      - name: Download the TAKX jars
+        run: ./scripts/download-takx-jar.sh
+        env:
+          GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
+      # assemble builds every jar (example included, for check-release's example-jar); checkBuildStamps checks the
+      # release/dev runtime stamps and the bundled OpenJFX. test.yml ran the tests on this commit's branch.
+      - name: Build the jars
+        run: ./gradlew assemble :runtime:checkBuildStamps
+      - name: Build the SDK and the CLI
+        run: |
+          (cd sdk && npm ci && npm run build)
+          (cd cli && npm ci && npm run build)
+      - name: Release-readiness check (versions, stamps, scaffold, npm contents)
+        run: scripts/check-release.sh all
+      - name: Stage the Maven bundle (unsigned) and check it
+        run: |
+          scripts/publish-maven.sh stage --commit "$COMMIT"
+          scripts/publish-maven.sh verify --unsigned --commit "$COMMIT"
+      - name: Pack the npm tarballs
+        run: scripts/publish-npm.sh pack
+      # The exact bytes the publishing jobs sign and upload. No TAKX jar: verify refused any nested in the bundle.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ needs.plan.outputs.version }}-${{ github.run_id }}
+          path: |
+            build/staging-deploy/
+            build/npm/*.tgz
+          if-no-files-found: error
+          retention-days: ${{ needs.plan.outputs.dry-run == 'true' && 3 || 30 }}
+
+  # The publishing scripts' own tests: every guard made to fail on a fixture, and the real upload/publish paths run
+  # against a local fake Central Portal and npm registry. No TAKX jar, no secret.
+  publish-scripts:
+    needs: plan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - name: Publishing scripts fail on every wrong input
+        run: scripts/test/publish.test.sh
+
+  # ------------------------------------------------------------------------------------------------- Maven Central
+  # Maven goes first and npm only after the jars are actually on Central: neither registry lets a version be reused,
+  # and npm advertising a CLI whose scaffold points at jars that never published is the unrecoverable direction
+  # (rixau/atak-reactive PR #42, #7). Jars without npm is recoverable: resume-npm.
+
+  maven-dry-run:
+    needs: [plan, build]
+    if: needs.plan.outputs.dry-run == 'true' && needs.plan.outputs.release-key != 'true' && needs.plan.outputs.mode == 'fresh'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      COMMIT: ${{ needs.plan.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: release-${{ needs.plan.outputs.version }}-${{ github.run_id }}
+          path: build
+      - name: Sign with a throwaway key generated here
+        run: scripts/publish-maven.sh sign --throwaway
+      - name: Check the signed bundle and stop before the upload
+        env:
+          MANUAL: ${{ inputs.central-release == 'manual' && 'true' || '' }}
+        run: scripts/publish-maven.sh upload --commit "$COMMIT" --dry-run ${MANUAL:+--manual}
+
+  maven-publish:
+    needs: [plan, build]
+    # Real fresh runs, and dry runs asked to sign with the real key (which then stop before the upload too).
+    if: >-
+      github.event_name == 'workflow_dispatch' && needs.plan.outputs.mode == 'fresh' &&
+      (needs.plan.outputs.dry-run == 'false' || needs.plan.outputs.release-key == 'true')
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+    env:
+      COMMIT: ${{ needs.plan.outputs.commit }}
+      DRY: ${{ needs.plan.outputs.dry-run }}
+      MANUAL: ${{ inputs.central-release == 'manual' && 'true' || '' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: release-${{ needs.plan.outputs.version }}-${{ github.run_id }}
+          path: build
+      - name: Sign with the release key
+        env:
+          SIGNING_KEY: ${{ secrets.GPG_SIGNING_KEY }}
+          SIGNING_PASSWORD: ${{ secrets.GPG_PASSPHRASE }}
+        run: scripts/publish-maven.sh sign
+      # --strict: a PENDING license or a POM from another commit stops the upload (backs up the license gate).
+      - name: Upload to the Central Portal and wait until it is published
+        env:
+          SONATYPE_USERNAME: ${{ secrets.SONATYPE_USERNAME }}
+          SONATYPE_PASSWORD: ${{ secrets.SONATYPE_PASSWORD }}
+        run: |
+          if [ "$DRY" = true ]; then scripts/publish-maven.sh upload --commit "$COMMIT" --dry-run ${MANUAL:+--manual}
+          else scripts/publish-maven.sh upload --commit "$COMMIT" --publish ${MANUAL:+--manual}; fi
+      # npm must not start before the jars resolve from repo1.maven.org. With central-release: manual the bundle waits
+      # in the Portal for the owner and npm-publish doesn't run: finish with resume-npm after pressing Publish.
+      - name: Wait until the jars are on Maven Central
+        if: needs.plan.outputs.dry-run == 'false' && inputs.central-release != 'manual'
+        run: scripts/publish-maven.sh wait-central --timeout 60
+
+  # ------------------------------------------------------------------------------------------------------------ npm
+
+  npm-dry-run:
+    needs: [plan, build, maven-dry-run, maven-publish]
+    if: >-
+      !cancelled() && needs.plan.outputs.dry-run == 'true' && needs.build.result == 'success' &&
+      !contains(needs.*.result, 'failure')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: release-${{ needs.plan.outputs.version }}-${{ github.run_id }}
+          path: build
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          registry-url: https://registry.npmjs.org
+      - name: npm 11 (as the real publish, which trusted publishing needs)
+        run: npm install -g npm@11.6.2 && npm --version
+      - name: The jars are on Central (a real run checks this before npm)
+        run: |
+          if ! env -u GITHUB_ACTIONS scripts/check-release.sh published-maven; then
+            echo "::warning::The jars aren't on Maven Central at this version: a real npm publish would stop here."
+          fi
+      - name: npm publish --dry-run of both tarballs
+        run: scripts/publish-npm.sh publish --dry-run
+
+  npm-publish:
+    needs: [plan, build, maven-publish]
+    # After the jars are on Central (fresh, automatic release), or straight away when resuming npm (maven-publish
+    # skipped). Never after a manual Central release: the jars aren't released until the owner presses Publish.
+    if: >-
+      !cancelled() && github.event_name == 'workflow_dispatch' && needs.plan.outputs.dry-run == 'false' &&
+      needs.build.result == 'success' &&
+      ((needs.maven-publish.result == 'success' && inputs.central-release != 'manual') ||
+       (needs.maven-publish.result == 'skipped' && needs.plan.outputs.mode == 'resume-npm'))
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write  # npm provenance, or trusted publishing instead of NPM_TOKEN
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: release-${{ needs.plan.outputs.version }}-${{ github.run_id }}
+          path: build
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          registry-url: https://registry.npmjs.org
+      - name: npm 11 (trusted publishing needs >= 11.5.1)
+        run: npm install -g npm@11.6.2 && npm --version
+      # Every jar on Central at this version, and the license publishable, right before npm.
+      - name: The jars are on Maven Central
+        run: scripts/check-release.sh published-maven
+      - name: Publish the SDK, then the CLI
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: scripts/publish-npm.sh publish --publish
+
+  # ------------------------------------------------------------------------------------------------ tag and release
+
+  release:
+    needs: [plan, build, npm-publish]
+    if: >-
+      !cancelled() && github.event_name == 'workflow_dispatch' && needs.plan.outputs.dry-run == 'false' &&
+      needs.npm-publish.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      COMMIT: ${{ needs.plan.outputs.commit }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      MODE: ${{ needs.plan.outputs.mode }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: release-${{ needs.plan.outputs.version }}-${{ github.run_id }}
+          path: build
+      - name: Tag v<version> at the published commit and create the GitHub release
+        run: |
+          TAG="v$VERSION"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            AT=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
+            [ "$AT" = "$COMMIT" ] || { echo "::error::Release $TAG exists at $AT, not $COMMIT."; exit 1; }
+            echo "Release $TAG already exists at $COMMIT (a re-run)."; exit 0
+          fi
+          FILES=(build/npm/*.tgz)
+          # The jars as uploaded to Central. A resume rebuilt them (not byte-identical), so it attaches npm's only.
+          if [ "$MODE" = fresh ]; then
+            M=build/staging-deploy/dev/atakreactive
+            for a in takx-bridge takx-runtime takx-runtime-dev; do FILES+=("$M/$a/$VERSION/$a-$VERSION.jar"); done
+          fi
+          sha256sum "${FILES[@]}" | sed 's|  .*/|  |' > SHA256SUMS
+          PRE=(); [[ "$VERSION" == *-* ]] && PRE=(--prerelease --latest=false)
+          gh release create "$TAG" --target "$COMMIT" --title "$TAG" --generate-notes "${PRE[@]}" "${FILES[@]}" SHA256SUMS
+
+  # Fork PRs: say why nothing ran, so a skipped publish dry run doesn't read as passed.
+  fork-skipped:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - run: echo "::notice title=Publish dry run skipped::Fork PRs don't get the TAKX jars; the dry run runs once the branch is in this repo."

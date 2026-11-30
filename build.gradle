@@ -91,7 +91,7 @@ ext.takxLicense = takxLicense
 ext.takxLicensePending = takxLicense == takxLicensePending
 
 // Maven publishing shared by lib/ and runtime/ (docs/decisions/71-local-publishing.md). Coordinates are final;
-// nothing is published to a remote repository yet (Phase 5 adds Central, with signing). Locally:
+// nothing is published to a remote repository from Gradle (publish.yml uploads a staged copy, see below). Locally:
 // `./gradlew publishToMavenLocal` installs dev.atakreactive:takx-bridge, :takx-runtime and :takx-runtime-dev.
 // Each project calls configureTakxPublishing(project) after applying maven-publish.
 ext.takxPom = { pom, String title, String desc ->
@@ -123,6 +123,11 @@ ext.takxPom = { pom, String title, String desc ->
         url = 'https://github.com/rixau/takx-reactive'
         connection = 'scm:git:https://github.com/rixau/takx-reactive.git'
         developerConnection = 'scm:git:ssh://git@github.com/rixau/takx-reactive.git'
+        // The commit the artifacts were built from (scripts/publish-maven.sh stage passes it). Resuming a half-done
+        // release reads it back from Central, so npm is built from the same commit as the jars
+        // (docs/decisions/104-publish-workflow.md). Unset for local builds.
+        def commit = findProperty('takxReactiveCommit')
+        if (commit) tag = commit
     }
 }
 ext.configureTakxPublishing = { Project p ->
@@ -135,7 +140,9 @@ ext.configureTakxPublishing = { Project p ->
         options.addStringOption('Xdoclint:none', '-quiet')
         options.encoding = 'UTF-8'
     }
-    // No remote repository on purpose: publishing to Central is an owner step (Phase 5).
+    // No remote repository and no signing on purpose: publish.yml stages with publishToMavenLocal into a directory,
+    // then signs and uploads that directory to the Central Portal outside Gradle (scripts/publish-maven.sh,
+    // docs/decisions/104-publish-workflow.md), so the signing key and Central credentials never meet the build.
 
     // Every jar carries the LICENSE text once there is a real license (none while license.txt is PENDING).
     if (takxLicense != takxLicensePending) {

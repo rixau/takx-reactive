@@ -1,0 +1,254 @@
+#!/usr/bin/env bash
+# Tests for scripts/publish-maven.sh and scripts/publish-npm.sh (#104). Nothing here reaches a real registry: the
+# Maven bundle is a stand-in built with `jar`, signed with a throwaway key; Maven Central is a file:// directory; the
+# Central Portal and the npm registry are a local fake (scripts/test/fake-registry.mjs) on 127.0.0.1. Every check that
+# guards a publish is shown failing on a fixture with one thing wrong, and the real (--publish) paths are run against
+# the fakes, so the upload, the status polling and the "same tarball" re-run logic are exercised too.
+#
+# Needs: a JDK (jar), gpg, python3, zip/unzip, curl, node/npm. No TAKX jar, no Gradle build, no network.
+#
+#   scripts/test/publish.test.sh
+
+set -uo pipefail
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+export CENTRAL_POLL_SECONDS=1
+unset GITHUB_ACTIONS ACTIONS_ID_TOKEN_REQUEST_URL SIGNING_KEY SIGNING_PASSWORD SONATYPE_USERNAME SONATYPE_PASSWORD NODE_AUTH_TOKEN
+# Anything that tries the internet fails fast instead of reaching a registry.
+export https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 no_proxy=127.0.0.1,localhost NO_PROXY=127.0.0.1,localhost
+
+V=$(tr -d '[:space:]' < "$REPO/version.txt")
+ARTIFACTS=$(grep -hoE "^\s*artifactId\s*=\s*'[^']+'" "$REPO"/*/build.gradle | sed -E "s/.*'([^']+)'/\1/" | sort -u)
+COMMIT=0123456789abcdef0123456789abcdef01234567
+WORK=$(mktemp -d)
+FAKE_PID=''
+trap '[ -n "$FAKE_PID" ] && kill "$FAKE_PID" 2>/dev/null; rm -rf "$WORK"' EXIT
+
+PASS=0 FAILS=0
+ok() { PASS=$((PASS + 1)); echo "ok   $1"; }
+bad() { FAILS=$((FAILS + 1)); echo "FAIL $1"; [ -n "${2:-}" ] && sed 's/^/     | /' "$2" | tail -15; }
+# expect <pass|fail> <name> <pattern or ''> <command...>: the command's exit and (when given) a line of its output.
+expect() {
+  local want=$1 name=$2 pattern=$3; shift 3
+  local log="$WORK/last.log" code=0
+  "$@" > "$log" 2>&1 || code=$?
+  if { [ "$want" = pass ] && [ $code -eq 0 ]; } || { [ "$want" = fail ] && [ $code -ne 0 ]; }; then
+    if [ -n "$pattern" ] && ! grep -qE -- "$pattern" "$log"; then bad "$name: no line matching /$pattern/" "$log"; return; fi
+    ok "$name"
+  else
+    bad "$name: expected $want, exit $code" "$log"
+  fi
+}
+
+# --------------------------------------------------------------------------------------------- Maven: the fixture
+
+MVN="$REPO/scripts/publish-maven.sh"
+STAGE="$WORK/staging"
+
+# make_bundle <dir> <license name> <scm tag>: what `stage` leaves, with stand-in jars.
+make_bundle() {
+  local dir=$1 license=$2 tag=$3 a d stamp
+  rm -rf "$dir" "$dir.pubkey.asc"
+  for a in $ARTIFACTS; do
+    d="$dir/dev/atakreactive/$a/$V"; mkdir -p "$d" "$WORK/m"
+    stamp=release; [ "$a" = takx-runtime-dev ] && stamp=dev
+    printf 'Manifest-Version: 1.0\nTAKX-Reactive-Build: %s\n' "$stamp" > "$WORK/m/MANIFEST.MF"
+    mkdir -p "$WORK/c/dev"; echo "class $a" > "$WORK/c/dev/A.class"
+    jar cfm "$d/$a-$V.jar" "$WORK/m/MANIFEST.MF" -C "$WORK/c" .
+    jar cf "$d/$a-$V-sources.jar" -C "$WORK/c" .
+    jar cf "$d/$a-$V-javadoc.jar" -C "$WORK/c" .
+    cat > "$d/$a-$V.pom" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>dev.atakreactive</groupId>
+  <artifactId>$a</artifactId>
+  <version>$V</version>
+  <name>$a</name>
+  <description>fixture</description>
+  <url>https://github.com/rixau/takx-reactive</url>
+  <licenses><license><name>$license</name><url>https://example.invalid/license</url></license></licenses>
+  <developers><developer><id>rixau</id></developer></developers>
+  <scm>
+    <connection>scm:git:https://github.com/rixau/takx-reactive.git</connection>
+    <url>https://github.com/rixau/takx-reactive</url>
+    <tag>$tag</tag>
+  </scm>
+</project>
+EOF
+  done
+}
+signed_bundle() { make_bundle "$STAGE" "${1:-MIT}" "${2:-$COMMIT}" && "$MVN" sign --dir "$STAGE" --throwaway > /dev/null 2>&1; }
+bridge_dir() { echo "$STAGE/dev/atakreactive/takx-bridge/$V"; }
+
+echo "# publish-maven.sh verify"
+signed_bundle
+expect pass "a complete signed bundle verifies (strict)" 'is ok \(strict\)' "$MVN" verify --dir "$STAGE" --strict --commit "$COMMIT"
+expect pass "sign names the key it used" 'signing with key [0-9A-F]{16}' "$MVN" sign --dir "$STAGE" --throwaway
+
+signed_bundle PENDING
+expect pass "a PENDING license only warns without --strict" 'license is "PENDING' "$MVN" verify --dir "$STAGE" --commit "$COMMIT"
+expect fail "a PENDING license fails --strict" 'license is "PENDING' "$MVN" verify --dir "$STAGE" --strict --commit "$COMMIT"
+
+signed_bundle MIT ffffffffffffffffffffffffffffffffffffffff
+expect fail "another commit in <scm><tag> fails --strict" 'expected the commit' "$MVN" verify --dir "$STAGE" --strict --commit "$COMMIT"
+
+signed_bundle; rm "$(bridge_dir)/takx-bridge-$V.jar.asc"
+expect fail "a missing .asc fails" 'has no \.asc' "$MVN" verify --dir "$STAGE" --commit "$COMMIT"
+
+signed_bundle; echo tampered >> "$(bridge_dir)/takx-bridge-$V.pom"
+expect fail "a file changed after signing fails its signature" 'not a valid signature' "$MVN" verify --dir "$STAGE" --commit "$COMMIT"
+
+signed_bundle; echo 0000 > "$(bridge_dir)/takx-bridge-$V.jar.sha1"
+expect fail "a wrong checksum fails" 'sha1 doesn.t match' "$MVN" verify --dir "$STAGE" --commit "$COMMIT"
+
+signed_bundle; rm "$(bridge_dir)/takx-bridge-$V-javadoc.jar"*
+expect fail "a missing javadoc jar fails" 'javadoc\.jar is missing' "$MVN" verify --dir "$STAGE" --commit "$COMMIT"
+
+signed_bundle; rm -r "$STAGE/dev/atakreactive/takx-runtime-dev"
+expect fail "a missing artifact fails" 'staged artifacts are' "$MVN" verify --dir "$STAGE" --commit "$COMMIT"
+
+signed_bundle; touch "$STAGE/dev/atakreactive/takx-bridge/maven-metadata-local.xml"
+expect fail "a stray file in the bundle fails" 'unexpected file' "$MVN" verify --dir "$STAGE" --commit "$COMMIT"
+
+make_bundle "$STAGE" MIT "$COMMIT"
+sed -i 's|</scm>|</scm><dependencies><dependency><groupId>org.openjfx</groupId><artifactId>javafx-web</artifactId></dependency></dependencies>|' "$(bridge_dir)/takx-bridge-$V.pom"
+expect fail "a POM with a dependency fails" 'declares dependencies \(org.openjfx:javafx-web\)' "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
+
+make_bundle "$STAGE" MIT "$COMMIT"; sed -i 's|<description>fixture</description>||' "$(bridge_dir)/takx-bridge-$V.pom"
+expect fail "a POM without a description fails" 'no <description>' "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
+
+make_bundle "$STAGE" MIT "$COMMIT"; sed -i 's|<developers>.*</developers>||' "$(bridge_dir)/takx-bridge-$V.pom"
+expect fail "a POM without a developer fails" 'no <developers>' "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
+
+make_bundle "$STAGE" MIT "$COMMIT"; d="$STAGE/dev/atakreactive/takx-runtime/$V"
+printf 'Manifest-Version: 1.0\nTAKX-Reactive-Build: dev\n' > "$WORK/m/MANIFEST.MF"; jar cfm "$d/takx-runtime-$V.jar" "$WORK/m/MANIFEST.MF" -C "$WORK/c" .
+expect fail "a dev build staged as takx-runtime fails" 'must be a release build' "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
+
+make_bundle "$STAGE" MIT "$COMMIT"; mkdir -p "$WORK/t/lib"; echo x > "$WORK/t/lib/platform-5.8.0.jar"
+jar cf "$(bridge_dir)/takx-bridge-$V.jar" -C "$WORK/t" .
+expect fail "a nested TAKX jar fails" 'bundles a TAKX jar' "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
+
+echo "# publish-maven.sh sign"
+make_bundle "$STAGE" MIT "$COMMIT"
+expect fail "sign without a key or --throwaway refuses" 'no signing key' "$MVN" sign --dir "$STAGE"
+# A key exported the way the owner stores it (armoured, with a passphrase) is imported and used.
+export GNUPGHOME="$WORK/gnupg"; mkdir -m 700 "$GNUPGHOME"
+gpg --batch --quiet --pinentry-mode loopback --passphrase pw --quick-gen-key 'fixture <f@invalid>' rsa3072 sign 1d 2>/dev/null
+KEY=$(gpg --batch --pinentry-mode loopback --passphrase pw --armor --export-secret-keys 2>/dev/null)
+KEYID=$(gpg --batch --with-colons --list-secret-keys 2>/dev/null | awk -F: '$1 == "sec" { print $5; exit }')
+unset GNUPGHOME
+expect pass "sign imports \$SIGNING_KEY and names it" "signing with key $KEYID" env SIGNING_KEY="$KEY" SIGNING_PASSWORD=pw "$MVN" sign --dir "$STAGE"
+expect pass "... and its signatures verify" 'is ok' "$MVN" verify --dir "$STAGE" --strict --commit "$COMMIT"
+expect fail "a wrong \$SIGNING_PASSWORD fails" 'failed|couldn.t be imported' env SIGNING_KEY="$KEY" SIGNING_PASSWORD=nope "$MVN" sign --dir "$STAGE"
+expect fail "--throwaway with \$SIGNING_KEY set refuses" 'refusing to guess' env SIGNING_KEY="$KEY" "$MVN" sign --dir "$STAGE" --throwaway
+
+# ------------------------------------------------------------------------------------------- Maven: upload (fake)
+
+FAKE="$REPO/scripts/test/fake-registry.mjs"
+start_fake() { # <config json> -> sets FAKE_URL; the fake logs requests to $WORK/fake.log
+  [ -n "$FAKE_PID" ] && kill "$FAKE_PID" 2>/dev/null && wait "$FAKE_PID" 2>/dev/null
+  echo "$1" > "$WORK/fake.json"; rm -f "$WORK/fake.port" "$WORK/fake.log"
+  node "$FAKE" "$WORK/fake.json" "$WORK/fake.port" "$WORK/fake.log" & FAKE_PID=$!
+  for _ in $(seq 50); do [ -s "$WORK/fake.port" ] && break; sleep 0.1; done
+  FAKE_URL="http://127.0.0.1:$(cat "$WORK/fake.port")"
+  # npm talks to the fake only, with a fake token (publish needs one before it sends anything).
+  printf 'registry=%s/\n//127.0.0.1:%s/:_authToken=fake-token\n' "$FAKE_URL" "$(cat "$WORK/fake.port")" > "$WORK/npmrc"
+  export NPM_CONFIG_USERCONFIG="$WORK/npmrc"
+}
+
+echo "# publish-maven.sh upload"
+signed_bundle PENDING
+expect pass "upload --dry-run with a PENDING license warns and uploads nothing" 'DRY RUN: would POST' \
+  "$MVN" upload --dir "$STAGE" --commit "$COMMIT" --dry-run
+expect fail "upload --publish with a PENDING license stops before any request" 'license is "PENDING' \
+  env SONATYPE_USERNAME=u SONATYPE_PASSWORD=p CENTRAL_PORTAL_URL=http://127.0.0.1:9 "$MVN" upload --dir "$STAGE" --commit "$COMMIT" --publish
+expect fail "upload without --dry-run or --publish refuses" 'needs --dry-run or --publish' "$MVN" upload --dir "$STAGE" --commit "$COMMIT"
+signed_bundle
+expect fail "upload --publish without a Central token refuses" 'no Central Portal token' "$MVN" upload --dir "$STAGE" --commit "$COMMIT" --publish
+
+start_fake '{"portal":{"user":"u","password":"p","states":["VALIDATING","PUBLISHED"]}}'
+expect pass "upload --publish posts the bundle and waits for PUBLISHED" 'deployment dep-1: PUBLISHED' \
+  env SONATYPE_USERNAME=u SONATYPE_PASSWORD=p CENTRAL_PORTAL_URL="$FAKE_URL" "$MVN" upload --dir "$STAGE" --commit "$COMMIT" --publish
+if grep -q "upload publishingType=AUTOMATIC name=takx-reactive-$V" "$WORK/fake.log" \
+   && [ "$(unzip -Z1 "$WORK/fake.log.bundle.zip" | grep -v '/$' | sort)" = "$(cd "$STAGE" && find dev -type f | sort)" ]; then
+  ok "... as one AUTOMATIC bundle holding exactly the staged, signed files"
+else bad "... the fake portal didn't get the staged bundle" "$WORK/fake.log"; fi
+start_fake '{"portal":{"user":"u","password":"p","states":["VALIDATED"]}}'
+expect pass "upload --publish --manual stops at VALIDATED and says what to do" 'press Publish' \
+  env SONATYPE_USERNAME=u SONATYPE_PASSWORD=p CENTRAL_PORTAL_URL="$FAKE_URL" "$MVN" upload --dir "$STAGE" --commit "$COMMIT" --publish --manual
+grep -q 'publishingType=USER_MANAGED' "$WORK/fake.log" && ok "... as USER_MANAGED" || bad "... not USER_MANAGED" "$WORK/fake.log"
+start_fake '{"portal":{"user":"u","password":"p","states":["FAILED"]}}'
+expect fail "a deployment Central refuses fails the job" 'Central refused deployment dep-1' \
+  env SONATYPE_USERNAME=u SONATYPE_PASSWORD=p CENTRAL_PORTAL_URL="$FAKE_URL" "$MVN" upload --dir "$STAGE" --commit "$COMMIT" --publish
+expect fail "a wrong token is refused" 'upload refused \(HTTP 401\)' \
+  env SONATYPE_USERNAME=u SONATYPE_PASSWORD=wrong CENTRAL_PORTAL_URL="$FAKE_URL" "$MVN" upload --dir "$STAGE" --commit "$COMMIT" --publish
+
+echo "# publish-maven.sh published-commit / wait-central (Central as a file:// directory)"
+CENTRAL="$WORK/central"; mkdir -p "$CENTRAL"
+expect fail "nothing on Central: nothing to resume" 'nothing to resume' env CENTRAL_REPO_URL="file://$CENTRAL" "$MVN" published-commit
+make_bundle "$CENTRAL" MIT "$COMMIT"
+expect pass "every artifact on Central from one commit: prints it" "^$COMMIT\$" env CENTRAL_REPO_URL="file://$CENTRAL" "$MVN" published-commit
+sed -i "s|<tag>$COMMIT</tag>|<tag>ffffffffffffffffffffffffffffffffffffffff</tag>|" "$CENTRAL/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.pom"
+expect fail "artifacts from different commits can't be resumed" 'different commits' env CENTRAL_REPO_URL="file://$CENTRAL" "$MVN" published-commit
+start_fake '{"central":{"present":["takx-bridge","takx-runtime","takx-runtime-dev"]}}'
+expect pass "wait-central returns once every POM is served" 'every artifact is on' env CENTRAL_REPO_URL="$FAKE_URL/maven2" "$MVN" wait-central --timeout 1
+start_fake '{"central":{"present":["takx-bridge"]}}'
+expect fail "wait-central times out naming what's missing" 'takx-runtime \(404\)' env CENTRAL_REPO_URL="$FAKE_URL/maven2" "$MVN" wait-central --timeout 0
+
+# ------------------------------------------------------------------------------------------------------------ npm
+
+echo "# publish-npm.sh"
+# A fixture root (version.txt, license.txt, both package.json) with hand-made tarballs, so the published-licence
+# paths can be tested while the checkout is PENDING.
+FR="$WORK/root"; mkdir -p "$FR/scripts" "$FR/sdk" "$FR/cli" "$FR/build/npm"
+cp "$REPO/scripts/publish-npm.sh" "$FR/scripts/"
+echo "$V" > "$FR/version.txt"
+make_tarball() { # <pkg> <license> [private]
+  local name="@takx-reactive/$1" p="$WORK/pkg-$1/package"
+  rm -rf "$WORK/pkg-$1"; mkdir -p "$p"
+  node -e 'const [n, v, l, priv] = process.argv.slice(1); const j = { name: n, version: v, license: l };
+    if (priv) j.private = true; console.log(JSON.stringify(j, null, 2));' "$name" "$V" "$2" "${3:-}" > "$p/package.json"
+  cp "$p/package.json" "$FR/$1/package.json"
+  echo "license text" > "$p/LICENSE"; echo "module.exports = 1" > "$p/index.js"
+  tar -czf "$FR/build/npm/takx-reactive-$1-$V.tgz" -C "$WORK/pkg-$1" package
+}
+integrity() { echo "sha512-$(openssl dgst -sha512 -binary "$FR/build/npm/takx-reactive-$1-$V.tgz" | base64 -w0)"; }
+NPM_PUB="$FR/scripts/publish-npm.sh"
+
+echo PENDING > "$FR/license.txt"; make_tarball sdk PENDING private; make_tarball cli PENDING private
+start_fake '{"npm":{}}'
+expect pass "npm --dry-run while PENDING and private warns and continues" 'DRY RUN: nothing was published' \
+  env NPM_CONFIG_REGISTRY="$FAKE_URL/" "$NPM_PUB" publish --dry-run
+expect fail "npm --publish while PENDING refuses before npm publish" 'license.txt is PENDING' \
+  env NPM_CONFIG_REGISTRY="$FAKE_URL/" "$NPM_PUB" publish --publish
+if grep -q '^PUT' "$WORK/fake.log" 2>/dev/null; then bad "... but something was PUT to the registry" "$WORK/fake.log"; else ok "... and nothing was PUT"; fi
+
+echo MIT > "$FR/license.txt"; make_tarball sdk MIT private; make_tarball cli MIT
+expect fail "npm --publish of a \"private\" tarball refuses" '"private": true' env NPM_CONFIG_REGISTRY="$FAKE_URL/" "$NPM_PUB" publish --publish
+make_tarball sdk MIT
+expect fail "npm without --dry-run or --publish refuses" 'needs --dry-run or --publish' "$NPM_PUB" publish
+
+start_fake "{\"npm\":{\"@takx-reactive/sdk\":{\"$V\":\"$(integrity sdk)\"},\"@takx-reactive/cli\":{\"$V\":\"$(integrity cli)\"}}}"
+expect pass "npm re-run: both already published from these tarballs are skipped" 'cli@[^ ]* is already on npm from this same tarball' \
+  env NPM_CONFIG_REGISTRY="$FAKE_URL/" "$NPM_PUB" publish --publish
+if grep -q '^PUT' "$WORK/fake.log"; then bad "... but something was PUT" "$WORK/fake.log"; else ok "... and nothing was PUT"; fi
+
+start_fake "{\"npm\":{\"@takx-reactive/sdk\":{\"$V\":\"sha512-other\"}}}"
+expect fail "npm: the version is on npm from another tarball" 'sdk@[^ ]* is already on npm, from another tarball' \
+  env NPM_CONFIG_REGISTRY="$FAKE_URL/" "$NPM_PUB" publish --publish
+start_fake "{\"npm\":{\"@takx-reactive/cli\":{\"0.0.1\":\"sha512-old\",\"$V\":null}}}"
+expect fail "npm: a version that was unpublished can't be reused" 'published and unpublished' \
+  env NPM_CONFIG_REGISTRY="$FAKE_URL/" "$NPM_PUB" publish --publish
+grep -q '^PUT /@takx-reactive%2fsdk' "$WORK/fake.log" && ok "... after the SDK, which was free, went out (sdk first, then cli)" \
+  || bad "... the SDK wasn't published first" "$WORK/fake.log"
+
+start_fake '{"npm":{}}'
+expect pass "npm --publish of a pre-release uses dist-tag next" 'with dist-tag next' bash -c "
+  echo '$V-rc.1' > '$FR/version.txt'
+  for p in sdk cli; do node -e 'const f=process.argv[1]; const j=require(f); j.version=process.argv[2]; require(\"fs\").writeFileSync(f, JSON.stringify(j))' '$FR/'\$p/package.json '$V-rc.1'; done
+  cd '$WORK' && for p in sdk cli; do cp '$FR/'\$p/package.json pkg-\$p/package/package.json; tar -czf '$FR/build/npm/takx-reactive-'\$p-'$V-rc.1.tgz' -C pkg-\$p package; done
+  NPM_CONFIG_REGISTRY='$FAKE_URL/' '$NPM_PUB' publish --dry-run"
+
+echo
+echo "publish.test: $PASS passed, $FAILS failed"
+[ $FAILS -eq 0 ]
