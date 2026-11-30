@@ -320,10 +320,25 @@ Check ($r.rc -eq 0) "changed: -Restore exit 0 ($($r.rc))"
 Check ((Get-Content -LiteralPath (Join-Path $pl 'plugin.owner-added-1.0.jar') -Raw) -eq 'added by the owner since') 'changed: a jar added since the run is kept'
 Check ((Get-Content -LiteralPath (Join-Path $pl 'plugin.takx-reactive-example-0.1.0.jar') -Raw) -eq 'an example jar the owner put there since') 'changed: an installed jar replaced since is kept'
 Check ($r.text -match 'plugin\.takx-reactive-example-0\.1\.0\.jar is not the jar this run installed') 'changed: ... and reported'
+Check ($r.text -match 'plugins\\ added: plugin\.owner-added-1\.0\.jar since the interrupted run \(not by it\); left as it is') 'changed: the jar added since is reported'
 Check (-not (Test-Path -LiteralPath (Join-Path $pl 'plugin.takx-reactive-runtime-0.1.0.jar'))) "changed: the run's own unchanged runtime jar is removed"
 Check ((Get-Content -LiteralPath (Join-Path $pl 'plugin.takx-reactive-runtime-0.0.9.jar') -Raw) -eq 'an older runtime the owner had') 'changed: the jar the run set aside is back'
 Check ((Get-Content -LiteralPath (Join-Path $t.owner 'ProgramProperties.xml') -Raw) -eq '<owner-prefs changed="since"/>') 'changed: the newer ProgramProperties.xml is not overwritten'
 Check ($r.text -match 'your ProgramProperties\.xml differs from its copy .* left as it is') 'changed: ... and reported'
+
+Write-Host '-- TAKX hands over to a process the script cannot identify'
+$t = New-FakeTakx 'handoff'
+$plugins0 = Tree (Join-Path $t.home 'plugins')
+$r = Run-Smoke $t 'handoff' @()
+Check ($r.rc -eq 3 -and $r.text -match "can't identify as its own; it is left running") "handoff: exit 3, and says a TAKX it can't identify is left running ($($r.rc))"
+Check (@(Fake-Procs $t.home).Count -gt 0) 'handoff: that TAKX is not killed'
+Check (Test-Path -LiteralPath (Join-Path $t.state 'pending.json')) 'handoff: the marker is kept for -Restore'
+$r2 = Restore-Run $t
+Check ($r2.rc -eq 5) "handoff: -Restore refuses while it runs ($($r2.rc))"
+foreach ($p in @(Fake-Procs $t.home)) { Stop-Process -Id $p.ProcessId -Force }
+Start-Sleep -Seconds 1
+$r2 = Restore-Run $t
+Check ($r2.rc -eq 0 -and (Tree (Join-Path $t.home 'plugins')) -eq $plugins0) "handoff: once it is closed, -Restore puts plugins\ back ($($r2.rc))"
 
 Write-Host '-- -Restore when the pid is reused by the owner''s own TAKX'
 $t = New-FakeTakx 'reused-pid'

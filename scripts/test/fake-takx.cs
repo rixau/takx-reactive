@@ -9,6 +9,7 @@
 //   invalid       writes two JSON documents into <id>.json
 //   ignore-j      ignores -J-Dprojectdata.dir (as a launcher without -J support would): logs the owner's ProjectData
 //                 from the .vmoptions files and writes into it
+//   handoff       starts another TAKX.exe through cmd.exe (not its child) and exits, as a launcher handing over
 //   touch-owner   runs on the throw-away ProjectData, passes, and also writes a file into the owner's ProjectData
 // Each check it reports is something it saw: the jars in plugins\, the session environment, the throw-away ProjectData
 // and its auto-start entry.
@@ -87,6 +88,13 @@ static class FakeTakx
         foreach (var a in args) if (a.StartsWith("-J-Dprojectdata.dir=")) pdParent = a.Substring("-J-Dprojectdata.dir=".Length);
         if (scenario == "ignore-j") pdParent = OwnerParent();
         if (scenario == "exit-early") { Thread.Sleep(500); return 1; }
+        if (scenario == "handoff")
+        {
+            // Hands over to a TAKX.exe whose parent (cmd.exe) is gone at once, then exits: the script can't identify it.
+            Process.Start(new ProcessStartInfo("cmd.exe", "/c start \"\" /b \"" + Path.Combine(home, "TAKX.exe") + "\" --idle") { UseShellExecute = false, CreateNoWindow = true });
+            Thread.Sleep(1500);
+            return 0;
+        }
         Thread.Sleep(1000);
         var pd = Path.Combine(pdParent, "ProjectData");
         Log("ProjectData directory: " + pd);

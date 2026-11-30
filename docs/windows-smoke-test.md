@@ -240,7 +240,7 @@ The `windows-smoke-kit` job (`.github/workflows/test.yml`) runs on `windows-late
   - Ctrl-C (exit 130, `INTERRUPTED`);
   - the lock, a dry run, bad jars, a `SHA256SUMS` mismatch, and the artifact zip as downloaded.
 
-  After every outcome, `plugins\` is byte-identical to before, your ProjectData is unchanged or reported, and no TAKX
+  After every outcome of a run, `plugins\` is byte-identical to before (after `-Restore`, except for what you changed since), your ProjectData is unchanged or reported, and no TAKX
   process is left. The jars the job just built pass the script's checks.
 - **The CLI on Windows** (`docs/decisions/107-windows-cli-scope.md`): `init --local`, `build` (real Gradle through
   `gradlew.bat`), and `preflight` against a stand-in install with the runtime just built. `dev` and `build --install`

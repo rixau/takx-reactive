@@ -502,8 +502,14 @@ function Undo-Pending {
         return $false
     }
     if ($own.Count) { if (-not (Stop-Own $run 'left over from the interrupted run' $true)) { return $false } }
-    $u = Undo-RunChanges $p.plugins $p.backup (To-Map $p.installed) (To-Map $p.setAside)
+    $installed = To-Map $p.installed; $aside = To-Map $p.setAside
+    $u = Undo-RunChanges $p.plugins $p.backup $installed $aside
     foreach ($l in $u.left) { Warn $l }
+    # Everything else that differs from before that run was changed since by someone else: left, and reported.
+    foreach ($d in @(Compare-Maps (Load-Map $p.manifest) (Get-Manifest $p.plugins))) {
+        $name = $d.Substring($d.IndexOf(': ') + 2)
+        if (-not $installed.ContainsKey($name) -and -not $aside.ContainsKey($name)) { Warn "plugins\ $d since the interrupted run (not by it); left as it is" }
+    }
     if (-not $u.ok) { Warn "the interrupted run's changes to plugins\ could not all be undone; the marker is kept: $pf"; return $false }
     if ($p.ownerPrefs) {
         foreach ($f in $OWNER_PREFS) {
@@ -727,6 +733,7 @@ function Invoke-Smoke {
         foreach ($n in $SESSION_ENV) { [Environment]::SetEnvironmentVariable($n, $saved[$n], 'Process') }
     }
     $script:TakxPid = $p.Id
+    $script:LauncherProc = $p  # its handle keeps the pid from being reused: $p.Kill() is safe while we hold it
     # Its identity: pid, creation time and command line, read while $p's handle keeps the pid from being reused.
     $script:Run = @{ dir = $script:TakxDir; known = @() }
     $t0 = Now
@@ -772,7 +779,13 @@ function Invoke-Smoke {
         }
         # Results count only from a TAKX confirmed on the throw-away ProjectData; until then the loop goes round again.
         if ($confirmed -and (Test-Path -LiteralPath (Join-Path $results "$RESULTS_ID.json") -PathType Leaf)) { Log 'results arrived'; break }
-        $alive = @(Get-OwnProcesses $script:Run).Count -gt 0
+        $alive = @(Get-OwnProcesses $script:Run).Count -gt 0 -or -not $p.HasExited
+        if (-not $alive -and @(Get-TakxProcesses $script:TakxDir $script:LauncherPath).Count) {
+            # The launcher is gone and a TAKX of the install runs that this script can't identify as its own (review
+            # round 2 on PR #132): it isn't stopped, and Finish-Smoke leaves plugins\ and the marker for -Restore.
+            Warn 'TAKX handed over to a process this script could not identify as its own; it is left running'
+            $script:AbortRc = $EXIT_START; return
+        }
         if (-not $alive) {
             if ($confirmed) { Log 'TAKX exited before its results' } else { Log 'TAKX exited during startup'; $script:AbortRc = $EXIT_START }
             return
@@ -792,6 +805,18 @@ function Finish-Smoke {
     $restoredOk = $null
     if ($script:Run) {
         if (-not (Stop-Own $script:Run 'the run is over' $false)) { $script:StopFailed = $true }
+        # The launcher itself, if its identity couldn't be read: killed through the handle this script holds.
+        if ($script:LauncherProc -and -not $script:LauncherProc.HasExited) {
+            Log "killing the launcher (pid $($script:LauncherProc.Id)) through its handle"
+            try { $script:LauncherProc.Kill(); [void]$script:LauncherProc.WaitForExit(30000) } catch { }
+        }
+        # Any TAKX of the install still running now is one this script can't identify: it isn't stopped, and plugins\
+        # is left for -Restore, which refuses until it is closed.
+        $left = @(Get-TakxProcesses $script:TakxDir $script:LauncherPath)
+        if ($left.Count) {
+            Warn "a TAKX of this install is still running (pids $(($left | ForEach-Object { $_.ProcessId }) -join ', ')) that this script can't identify as its own; it is left running. Close it, then run with -Restore."
+            $script:StopFailed = $true
+        }
     }
     if ($script:Out -and (Test-Path -LiteralPath $script:Out)) {
         if ($script:TakxLogPath) {
@@ -848,7 +873,7 @@ function Main {
     $script:Violations = @(); $script:AbortRc = 0; $script:CapHit = $false; $script:TakxPid = 0; $script:Restorable = $null
     $script:Out = $null; $script:TakxDir = $null; $script:DataDir = $null; $script:TakxLogPath = $null; $script:StopFailed = $false
     $script:OwnerData = $null; $script:OwnerStampsBefore = $null; $script:Rc = $null; $script:Lock = $null; $script:Run = $null
-    $script:LogOffset = 0; $script:StopCode = $EXIT_ENV
+    $script:LogOffset = 0; $script:StopCode = $EXIT_ENV; $script:LauncherProc = $null
     $script:RestoreOnly = $false; $script:DryRunDone = $false
     $script:StartTs = Now
     $setupRc = $null; $interrupted = $true; $restoredOk = $null
