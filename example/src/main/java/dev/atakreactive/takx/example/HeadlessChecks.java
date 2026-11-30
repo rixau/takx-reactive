@@ -17,7 +17,6 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -1499,10 +1498,7 @@ final class HeadlessChecks
     {
         try
         {
-            Files.createDirectories(dir);
-            final Path tmp = Files.createTempFile(dir, "." + RESULTS_ID, ".tmp");
-            Files.writeString(tmp, content, StandardCharsets.UTF_8);
-            Files.move(tmp, dir.resolve(name), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            ResultsFile.write(dir, "." + RESULTS_ID, name, content);
             return true;
         } catch (IOException e)
         {

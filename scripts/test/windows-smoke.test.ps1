@@ -1,0 +1,297 @@
+<#
+.SYNOPSIS
+  Tests scripts/windows-smoke.ps1 (#107) against a fake TAKX folder: no real TAKX anywhere.
+
+.DESCRIPTION
+  Part 1 (any OS, pwsh or Windows PowerShell): the verdict rules on made-up results folders, the same rules as
+  scripts/takx-session.sh (scripts/README.md, "Verdict" and "Exit codes").
+
+  Part 2 (Windows only): builds a fake TAKX.exe (scripts/test/fake-takx.cs) into a fake install with stock plugins,
+  an older takx-reactive runtime, .vmoptions pointing at a fake owner ProjectData, and runs the script end to end for
+  each outcome: PASS, a failing check, the cap, a start failure, TAKX exiting before its results, partial results,
+  invalid results, a launcher that ignores -J-Dprojectdata.dir, a TAKX that writes into the owner's ProjectData, TAKX
+  already running, a run killed halfway and then -Restore, the lock, a dry run, and bad input. After every run:
+  plugins\ is byte-identical to before, the owner's ProjectData is unchanged (or put back, where the run must say
+  so), and no fake TAKX process is left.
+
+  -JarDir runs the PASS case with real jars (the CI job passes the ones it just built).
+#>
+param(
+    [string]$JarDir,
+    [switch]$VerdictOnly
+)
+Set-StrictMode -Version 2.0
+$ErrorActionPreference = 'Stop'
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$script = Join-Path (Split-Path -Parent $here) 'windows-smoke.ps1'
+$failures = New-Object System.Collections.Generic.List[string]
+$Utf8 = New-Object System.Text.UTF8Encoding $false
+
+function Check([bool]$ok, [string]$what) {
+    if ($ok) { Write-Host "  ok   $what" } else { Write-Host "  FAIL $what"; $failures.Add($what) }
+}
+function NewTemp([string]$name) {
+    $d = Join-Path ([IO.Path]::GetTempPath()) ("wsmoke-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    $d = Join-Path $d $name
+    New-Item -ItemType Directory -Path $d -Force | Out-Null
+    return (Resolve-Path -LiteralPath $d).ProviderPath
+}
+
+# ------------------------------------------------------------------------------------------------ part 1: verdict
+
+Write-Host '== verdict rules'
+$realJarDir = $JarDir  # the dot-sourced script binds its own (empty) parameters in this scope
+. $script  # functions only
+
+$check = '{ "id": "%ID%", "status": "%S%", "detail": "d", "ms": 1 }'
+function Doc([string[]]$statuses) {
+    $i = 0
+    '{ "plugin": "takx-reactive-example", "checks": [' + (($statuses | ForEach-Object { $i++; $check.Replace('%ID%', "c$i").Replace('%S%', $_) }) -join ', ') + '] }'
+}
+function Case([string]$name, [hashtable]$files, [int]$want, [hashtable]$counts) {
+    $d = NewTemp "verdict-$name"
+    foreach ($k in $files.Keys) { [IO.File]::WriteAllText((Join-Path $d $k), $files[$k], $Utf8) }
+    $v = Get-Verdict $d @('takx-reactive-example')
+    $rc = Get-ExitCode $v 1 $false 0 0
+    $got = "pass=$($v.pass) fail=$($v.fail) skip=$($v.skip) missing=$($v.missing) invalid=$($v.invalid) partial=$($v.partial)"
+    $ok = $rc -eq $want
+    foreach ($k in $counts.Keys) { if ($v[$k] -ne $counts[$k]) { $ok = $false } }
+    Check $ok "$name -> exit $want ($got; exit $rc)"
+}
+$R = 'takx-reactive-example.json'
+Case 'pass' @{ $R = (Doc @('pass', 'pass', 'skip')) } 0 @{ pass = 2; skip = 1 }
+Case 'one-fail' @{ $R = (Doc @('pass', 'fail')) } 1 @{ fail = 1 }
+Case 'unknown-status-is-a-fail' @{ $R = (Doc @('pass', 'PASS')) } 1 @{ fail = 1 }
+Case 'skips-only' @{ $R = (Doc @('skip', 'skip')) } 2 @{ skip = 2 }
+Case 'missing' @{ } 2 @{ missing = 1 }
+Case 'missing-with-failing-partial' @{ "$R.partial" = (Doc @('pass', 'fail')) } 1 @{ missing = 1; partial = 1; fail = 1 }
+Case 'missing-with-passing-partial' @{ "$R.partial" = (Doc @('pass')) } 2 @{ missing = 1; partial = 1; pass = 1 }
+Case 'two-documents' @{ $R = ((Doc @('pass')) + (Doc @('pass'))) } 2 @{ invalid = 1 }
+Case 'array' @{ $R = ('[' + (Doc @('pass')) + ']') } 2 @{ invalid = 1 }
+Case 'no-checks' @{ $R = '{ "checks": [] }' } 2 @{ invalid = 1 }
+Case 'checks-not-an-array' @{ $R = '{ "checks": { "id": "x", "status": "pass" } }' } 2 @{ invalid = 1 }
+Case 'not-json' @{ $R = 'hello' } 2 @{ invalid = 1 }
+Case 'one-check' @{ $R = (Doc @('pass')) } 0 @{ pass = 1 }
+Case 'other-plugin-fails' @{ $R = (Doc @('pass')); 'other.json' = (Doc @('fail')) } 1 @{ fail = 1 }
+$d = NewTemp 'verdict-order'
+$v = Get-Verdict $d @('takx-reactive-example')
+Check ((Get-ExitCode $v 1 $true 0 0) -eq 2) 'cap hit -> exit 2'
+Check ((Get-ExitCode $v 1 $false 3 0) -eq 3) 'start failure -> exit 3'
+Check ((Get-ExitCode $v 1 $false 3 1) -eq 1) 'a violation wins -> exit 1'
+
+if ($VerdictOnly -or -not ($env:OS -eq 'Windows_NT')) {
+    if (-not ($env:OS -eq 'Windows_NT')) { Write-Host '(not Windows: the end-to-end part needs Windows)' }
+    if ($failures.Count) { Write-Host "$($failures.Count) FAILED:"; $failures | ForEach-Object { Write-Host "  $_" }; exit 1 }
+    Write-Host 'verdict rules: all passed'; exit 0
+}
+
+# ---------------------------------------------------------------------------------------- part 2: end to end
+
+Write-Host '== end to end against a fake TAKX'
+$root = NewTemp 'e2e'
+$fakeExe = Join-Path $root 'TAKX.exe'
+$csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+& $csc /nologo /target:exe "/out:$fakeExe" (Join-Path $here 'fake-takx.cs') | Write-Host
+if ($LASTEXITCODE -ne 0) { throw 'could not compile fake-takx.cs' }
+
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+function New-Zip([string]$path, [hashtable]$entries) {
+    if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
+    $z = [IO.Compression.ZipFile]::Open($path, 'Create')
+    try {
+        foreach ($k in $entries.Keys) {
+            $w = New-Object IO.StreamWriter($z.CreateEntry($k).Open())
+            try { $w.Write($entries[$k]) } finally { $w.Dispose() }
+        }
+    } finally { $z.Dispose() }
+}
+
+$fakeJars = Join-Path $root 'jars'
+New-Item -ItemType Directory -Path $fakeJars | Out-Null
+$rtEntries = @{ 'META-INF/MANIFEST.MF' = "Manifest-Version: 1.0`r`nTAKX-Reactive-Build: release`r`n" }
+foreach ($m in 'base', 'graphics', 'controls', 'media', 'web', 'swing') { $rtEntries["lib/javafx-$m-21.0.5-linux.jar"] = 'x' }
+foreach ($m in 'graphics', 'media', 'web') { $rtEntries["lib/javafx-$m-21.0.5-win-overlay.jar"] = 'x' }
+New-Zip (Join-Path $fakeJars 'plugin.takx-reactive-runtime-0.1.0.jar') $rtEntries
+New-Zip (Join-Path $fakeJars 'plugin.takx-reactive-example-0.1.0.jar') @{ 'META-INF/MANIFEST.MF' = "Manifest-Version: 1.0`r`n"; 'web/index.html' = '<html/>' }
+function Write-Sums([string]$dir) {
+    $lines = Get-ChildItem -LiteralPath $dir -Filter 'plugin.takx-reactive-*.jar' | ForEach-Object { "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)" }
+    [IO.File]::WriteAllText((Join-Path $dir 'SHA256SUMS'), (($lines -join "`n") + "`n"), $Utf8)
+}
+Write-Sums $fakeJars
+
+# A fresh fake install per case. The folder name has a space, as Program Files does.
+function New-FakeTakx([string]$name) {
+    $base = NewTemp $name
+    $h = Join-Path $base 'TAKX install'
+    $owner = Join-Path $base 'owner'
+    foreach ($d in 'plugins', 'load', 'conf', 'jre\bin') { New-Item -ItemType Directory -Path (Join-Path $h $d) -Force | Out-Null }
+    Copy-Item -LiteralPath $fakeExe -Destination (Join-Path $h 'TAKX.exe')
+    [IO.File]::WriteAllText((Join-Path $h 'load\platform-5.8.0.jar'), 'stub')
+    [IO.File]::WriteAllText((Join-Path $h 'conf\DefaultProgramProperties.xml'), '<preferences/>')
+    [IO.File]::WriteAllText((Join-Path $h 'TAKX.vmoptions'), "-Xmx4g`r`n-include-options common.vmoptions`r`n")
+    [IO.File]::WriteAllText((Join-Path $h 'common.vmoptions'), "-ea`r`n-Dprojectdata.dir=C:\not\this\one`r`n-Dprojectdata.dir=$owner`r`n")
+    $bytes = New-Object byte[] 4096; (New-Object Random 7).NextBytes($bytes)
+    [IO.File]::WriteAllBytes((Join-Path $h 'plugins\plugin.stock-1.0.jar'), $bytes)
+    [IO.File]::WriteAllText((Join-Path $h 'plugins\plugin.takx-reactive-runtime-0.0.9.jar'), 'an older runtime the owner had')
+    New-Item -ItemType Directory -Path (Join-Path $h 'plugins\sub') | Out-Null
+    [IO.File]::WriteAllText((Join-Path $h 'plugins\sub\readme.txt'), 'nested')
+    New-Item -ItemType Directory -Path (Join-Path $owner 'ProjectData\Projects\mine') -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $owner 'ProjectData\ProgramProperties.xml'), '<owner-prefs/>')
+    [IO.File]::WriteAllText((Join-Path $owner 'ProjectData\LocalProgramProperties.xml'), '<owner-local-prefs/>')
+    [IO.File]::WriteAllText((Join-Path $owner 'ProjectData\Projects\mine\project.xml'), '<project/>')
+    return @{ home = $h; owner = (Join-Path $owner 'ProjectData'); base = $base; state = (Join-Path $base 'state') }
+}
+function Tree([string]$dir) {
+    $root = (Resolve-Path -LiteralPath $dir).ProviderPath.TrimEnd('\') + '\'
+    (@(Get-ChildItem -LiteralPath $dir -Recurse -Force -File | Sort-Object FullName | ForEach-Object {
+                "$($_.FullName.Substring($root.Length)) $((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)" }) -join "`n")
+}
+function Fake-Procs([string]$h) {
+    @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($h, [StringComparison]::OrdinalIgnoreCase) })
+}
+$ps = (Get-Process -Id $PID).Path  # the same PowerShell this test runs in (5.1 or 7)
+
+function Run-Smoke($t, [string]$scenario, [string[]]$extra) {
+    $env:FAKE_TAKX_SCENARIO = $scenario
+    try {
+        $out = Join-Path $t.base 'out'
+        $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script, '-TakxHome', $t.home, '-OutDir', $out, '-StateDir', $t.state,
+            '-CapSeconds', '25', '-StartSeconds', '15', '-StopSeconds', '2') + $extra
+        if (-not ($extra -contains '-JarDir') -and -not ($extra -contains '-RuntimeJar')) { $a += @('-JarDir', $fakeJars) }
+        $o = & $ps @a 2>&1 | Out-String
+        $rc = $LASTEXITCODE
+    } finally { Remove-Item Env:\FAKE_TAKX_SCENARIO -ErrorAction SilentlyContinue }
+    $sum = $null
+    if (Test-Path -LiteralPath (Join-Path $out 'summary.json')) { $sum = Get-Content -LiteralPath (Join-Path $out 'summary.json') -Raw | ConvertFrom-Json }
+    return @{ rc = $rc; text = $o; out = $out; summary = $sum }
+}
+
+function E2E([string]$scenario, [int]$want, [string]$verdict, [scriptblock]$more, [string[]]$extra = @(), [bool]$ownerChanges = $false) {
+    Write-Host "-- $scenario"
+    $t = New-FakeTakx $scenario
+    $plugins0 = Tree (Join-Path $t.home 'plugins'); $owner0 = Tree $t.owner
+    $r = Run-Smoke $t $scenario $extra
+    $last = ($r.text.Trim() -split "`r?`n")[-1]
+    Check ($r.rc -eq $want) "$scenario`: exit $want (got $($r.rc)): $last"
+    if ($r.rc -ne $want) { Write-Host $r.text }
+    if ($verdict) { Check ($null -ne $r.summary -and $r.summary.verdict -eq $verdict -and $r.summary.exit -eq $want) "$scenario`: summary.json says $verdict" }
+    Check ((Tree (Join-Path $t.home 'plugins')) -eq $plugins0) "$scenario`: plugins\ is byte-identical to before"
+    if ($ownerChanges) { Check ((Tree $t.owner) -ne $owner0) "$scenario`: the owner's ProjectData change is left for the owner to see (the run reports it)" }
+    else { Check ((Tree $t.owner) -eq $owner0) "$scenario`: the owner's ProjectData is unchanged" }
+    Check ((Fake-Procs $t.home).Count -eq 0) "$scenario`: no fake TAKX process is left"
+    Check (-not (Test-Path -LiteralPath (Join-Path $t.state 'pending.json'))) "$scenario`: no restore marker is left"
+    Check (-not (Test-Path -LiteralPath (Join-Path $r.out 'takx-data'))) "$scenario`: the throw-away ProjectData is deleted"
+    if ($more) { & $more $t $r }
+}
+
+E2E 'pass' 0 'PASS' {
+    param($t, $r)
+    Check ($r.summary.checks.pass -eq 3 -and $r.summary.checks.skip -eq 1 -and $r.summary.baselineRestored -eq $true) 'pass: 3 pass, 1 skip, plugins restored'
+    Check ((Get-Content -LiteralPath (Join-Path $r.out 'results\takx-reactive-example.json') -Raw) -match 'jars-installed') 'pass: the results file is kept in <out>\results'
+    Check ((Get-Content -LiteralPath (Join-Path $r.out 'session.log') -Raw) -match 'set aside \(in the backup\): plugin\.takx-reactive-runtime-0\.0\.9\.jar') 'pass: the older runtime was set aside and put back'
+    Check ((Get-Content -LiteralPath (Join-Path $r.out 'takx.log') -Raw) -match 'ProjectData directory: .*takx-data\\ProjectData') "pass: the session's part of takx.log is kept"
+    Check (Test-Path -LiteralPath (Join-Path $r.out 'project-takx.log')) "pass: the project's takx.log is kept"
+    Check ($null -eq [Environment]::GetEnvironmentVariable('TAKX_REACTIVE_RESULTS_DIR')) 'pass: no session variable leaked into the caller'
+}
+E2E 'fail' 1 'FAIL' { param($t, $r); Check ($r.text -match 'Failing checks \(1\):\s+takx-reactive-example: test-page:markers - made to fail') 'fail: the failing check is printed' }
+E2E 'hang' 2 'NO-RESULTS' { param($t, $r); Check ($r.summary.capHit -eq $true) 'hang: capHit' }
+E2E 'exit-early' 3 'TAKX-START-FAILED' $null
+E2E 'exit-late' 2 'NO-RESULTS' $null
+E2E 'partial-fail' 1 'FAIL' { param($t, $r); Check ($r.summary.results.partial -eq 1 -and $r.summary.results.missing -eq 1) 'partial-fail: partial counted, results missing' }
+E2E 'invalid' 2 'NO-RESULTS' { param($t, $r); Check ($r.summary.results.invalid -eq 1) 'invalid: counted as invalid' }
+E2E 'ignore-j' 1 'FAIL' {
+    param($t, $r)
+    Check ($r.text -match 'VIOLATION: TAKX started on ProjectData') 'ignore-j: TAKX on the owner ProjectData is a violation'
+    Check ($r.text -match 'VIOLATION: your ProgramProperties\.xml changed during the run \(put back\)') 'ignore-j: the owner preference file was put back'
+    Check ((Get-Content -LiteralPath (Join-Path $t.owner 'ProgramProperties.xml') -Raw) -eq '<owner-prefs/>') 'ignore-j: the owner ProgramProperties.xml is the original again'
+    Check ((Get-Content -LiteralPath (Join-Path $r.out 'owner-projectdata-diff.txt') -Raw) -match 'added: Projects\\2026_11_30_12_00_00') 'ignore-j: the other change is listed for the owner'
+} -ownerChanges $true
+E2E 'touch-owner' 1 'FAIL' { param($t, $r); Check ($r.text -match 'VIOLATION: your ProjectData changed during the run: 1 entries') 'touch-owner: the change fails the run' } -ownerChanges $true
+
+if ($realJarDir) {
+    Write-Host '-- the real jars'
+    $real = NewTemp 'realjars'
+    Copy-Item -Path (Join-Path $realJarDir 'plugin.takx-reactive-*.jar') -Destination $real
+    Write-Sums $real
+    E2E 'pass' 0 'PASS' { param($t, $r); Check ($r.text -match 'sha256 ok: plugin\.takx-reactive-runtime-') 'real jars: checked against SHA256SUMS' } @('-JarDir', $real)
+}
+
+Write-Host '-- TAKX already running'
+$t = New-FakeTakx 'running'
+$plugins0 = Tree (Join-Path $t.home 'plugins')
+$idle = Start-Process -FilePath (Join-Path $t.home 'TAKX.exe') -ArgumentList '--idle' -PassThru -WindowStyle Hidden
+try {
+    $r = Run-Smoke $t 'pass' @()
+    Check ($r.rc -eq 5 -and $r.text -match 'TAKX is running .*Close it') 'running: exit 5, asks to close TAKX'
+    Check ((Tree (Join-Path $t.home 'plugins')) -eq $plugins0) 'running: plugins\ untouched'
+    Check (-not $idle.HasExited) "running: the owner's TAKX is left alone"
+} finally { Stop-Process -Id $idle.Id -Force -ErrorAction SilentlyContinue }
+
+Write-Host '-- a run killed halfway, then -Restore'
+$t = New-FakeTakx 'killed'
+$plugins0 = Tree (Join-Path $t.home 'plugins')
+$env:FAKE_TAKX_SCENARIO = 'hang'
+$out = Join-Path $t.base 'out'
+$bg = Start-Process -FilePath $ps -PassThru -WindowStyle Hidden -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$script`"",
+    '-TakxHome', "`"$($t.home)`"", '-OutDir', $out, '-StateDir', "`"$($t.state)`"", '-JarDir', "`"$fakeJars`"", '-CapSeconds', '120')
+Remove-Item Env:\FAKE_TAKX_SCENARIO
+$t0 = Get-Date
+while (-not (Test-Path -LiteralPath (Join-Path $out 'takx-data\ProjectData\Projects')) -and ((Get-Date) - $t0).TotalSeconds -lt 60) { Start-Sleep -Milliseconds 300 }
+Start-Sleep -Seconds 1
+Stop-Process -Id $bg.Id -Force
+Start-Sleep -Seconds 1
+Check ((Tree (Join-Path $t.home 'plugins')) -ne $plugins0) 'killed: plugins\ is left changed by the killed run'
+Check ((Fake-Procs $t.home).Count -gt 0) "killed: the killed run's TAKX is still running"
+Check (Test-Path -LiteralPath (Join-Path $t.state 'pending.json')) 'killed: the restore marker is there'
+$r = & $ps -NoProfile -ExecutionPolicy Bypass -File $script -TakxHome $t.home -StateDir $t.state -Restore 2>&1 | Out-String
+Check ($LASTEXITCODE -eq 0) "restore: exit 0 ($LASTEXITCODE)"
+Check ((Tree (Join-Path $t.home 'plugins')) -eq $plugins0) 'restore: plugins\ is byte-identical to before'
+Check ((Fake-Procs $t.home).Count -eq 0) "restore: the killed run's TAKX is stopped"
+Check (-not (Test-Path -LiteralPath (Join-Path $t.state 'pending.json'))) 'restore: the marker is gone'
+
+Write-Host '-- the lock'
+$t = New-FakeTakx 'lock'
+New-Item -ItemType Directory -Path $t.state -Force | Out-Null
+$held = [IO.File]::Open((Join-Path $t.state 'lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+try {
+    $r = Run-Smoke $t 'pass' @('-LockSeconds', '2')
+    Check ($r.rc -eq 4) "lock: exit 4 while another run holds it ($($r.rc))"
+    Check (-not (Test-Path -LiteralPath (Join-Path $t.base 'out'))) 'lock: nothing was written'
+} finally { $held.Dispose() }
+
+Write-Host '-- dry run'
+$t = New-FakeTakx 'dryrun'
+$plugins0 = Tree (Join-Path $t.home 'plugins')
+$r = Run-Smoke $t 'pass' @('-DryRun')
+Check ($r.rc -eq 0 -and $r.text -match 'dry run: would back up') "dry run: exit 0 and says what it would do ($($r.rc))"
+Check ($r.text -match [regex]::Escape("your ProjectData: $($t.owner) (from TAKX.vmoptions)")) 'dry run: the owner ProjectData comes from the .vmoptions files (last -Dprojectdata.dir, through -include-options)'
+Check ((Tree (Join-Path $t.home 'plugins')) -eq $plugins0 -and (Fake-Procs $t.home).Count -eq 0) 'dry run: nothing changed, nothing started'
+
+Write-Host '-- bad input'
+$t = New-FakeTakx 'badinput'
+$plugins0 = Tree (Join-Path $t.home 'plugins')
+$bad = NewTemp 'badjars'
+$noWin = @{}; foreach ($k in $rtEntries.Keys) { if ($k -notmatch 'win-overlay') { $noWin[$k] = $rtEntries[$k] } }
+New-Zip (Join-Path $bad 'plugin.takx-reactive-runtime-0.1.0.jar') $noWin
+Copy-Item (Join-Path $fakeJars 'plugin.takx-reactive-example-0.1.0.jar') $bad
+$r = Run-Smoke $t 'pass' @('-JarDir', $bad)
+Check ($r.rc -eq 64 -and $r.text -match 'not a runtime that runs on Windows') "bad input: a runtime without the Windows overlays is refused ($($r.rc))"
+Remove-Item -LiteralPath (Join-Path $t.base 'out') -Recurse -Force
+Write-Sums $bad
+[IO.File]::AppendAllText((Join-Path $bad 'plugin.takx-reactive-example-0.1.0.jar'), 'corrupt')
+$r = Run-Smoke $t 'pass' @('-JarDir', $bad)
+Check ($r.rc -eq 64 -and $r.text -match 'does not match SHA256SUMS') "bad input: a jar that doesn't match SHA256SUMS is refused ($($r.rc))"
+$r = Run-Smoke $t 'pass' @()
+Check ($r.rc -eq 64 -and $r.text -match 'is not empty') "bad input: a non-empty -OutDir is refused ($($r.rc))"
+Check ((Tree (Join-Path $t.home 'plugins')) -eq $plugins0) 'bad input: plugins\ untouched'
+
+Write-Host '-- a zip from a workflow run'
+$t = New-FakeTakx 'zip'
+$zip = Join-Path $t.base 'example-v0.1.0.zip'
+[IO.Compression.ZipFile]::CreateFromDirectory($fakeJars, $zip)
+$r = Run-Smoke $t 'pass' @('-JarDir', $zip)
+Check ($r.rc -eq 0) "zip: -JarDir takes the artifact's zip as downloaded ($($r.rc))"
+
+if ($failures.Count) { Write-Host "`n$($failures.Count) FAILED:"; $failures | ForEach-Object { Write-Host "  $_" }; exit 1 }
+Write-Host "`nwindows-smoke tests: all passed"
+exit 0

@@ -5,6 +5,7 @@ import { basename, join, relative } from 'node:path';
 import { pick } from '../lib/args';
 import { defineCommand } from '../lib/command';
 import { CliError, UsageError } from '../lib/errors';
+import { refuseOnWindows } from '../lib/platform';
 import { checkPluginJar, takxShippedJarNames } from '../lib/jarCheck';
 import { type Logger } from '../lib/log';
 import { requireProject, type Project } from '../lib/project';
@@ -67,6 +68,8 @@ export const dev = defineCommand({
     '',
     'The dev port is devPort in takx-reactive.json (--port for one run). It is held from the start and Vite runs with',
     'strictPort, so a taken port fails at once. Ctrl-C stops Vite; TAKX keeps running.',
+    '',
+    'Linux only in 0.1.0: on Windows, dev refuses before touching anything.',
   ],
   flags: {
     ...pick('port', 'takx', 'yes'),
@@ -79,6 +82,7 @@ export const dev = defineCommand({
   },
   maxPositionals: 1,
   async run({ flags, positionals, cwd, env, log }) {
+    refuseOnWindows('takx-reactive dev');
     const sub = (positionals[0] ?? 'run') as Sub;
     if (sub !== 'run' && !(SUBCOMMANDS as readonly string[]).includes(sub)) {
       throw new UsageError(`Unknown dev subcommand "${sub}" (expected install or serve).`);

@@ -40,6 +40,11 @@ export interface ExecOptions {
   timeoutMs?: number;
   /** Reject on a non-zero exit (default true). */
   check?: boolean;
+  /**
+   * Run through the system shell. Only for a `.cmd` on Windows (npm is `npm.cmd` there, which Node runs only through
+   * cmd.exe); `args` are then joined unquoted, so the caller quotes them.
+   */
+  shell?: boolean;
 }
 
 export interface ExecResult {
@@ -71,7 +76,7 @@ export function exec(cmd: string, args: readonly string[] = [], opts: ExecOption
   return new Promise((resolve, reject) => {
     let child: ChildProcess;
     try {
-      child = nodeSpawn(cmd, args, { cwd: opts.cwd, env: opts.env, stdio: ['pipe', 'pipe', 'pipe'] });
+      child = nodeSpawn(cmd, args, { cwd: opts.cwd, env: opts.env, stdio: ['pipe', 'pipe', 'pipe'], shell: opts.shell });
     } catch (e) {
       reject(startError(cmd, command, e as NodeJS.ErrnoException));
       return;

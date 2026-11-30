@@ -30,6 +30,8 @@ test {
 }
 
 def webDir = file('web')
+// npm is npm.cmd on Windows, which Exec can't run by its bare name (as in the scaffold's takx-reactive.gradle).
+def npm = System.getProperty('os.name').toLowerCase().contains('windows') ? 'npm.cmd' : 'npm'
 
 // The Perf harness (#103) is in the example only when built with -PexamplePerf=true (or TAKX_REACTIVE_EXAMPLE_PERF=true):
 // the Perf page (VITE_PERF in the web app) and its Java side (ExampleBuildInfo.PERF: window.examplePerf, the native
@@ -39,14 +41,14 @@ def perfBuild = (findProperty('examplePerf') ?: System.getenv('TAKX_REACTIVE_EXA
 // npm ci only when node_modules is missing, so local rebuilds stay fast.
 def webInstall = tasks.register('webInstall', Exec) {
     workingDir webDir
-    commandLine 'npm', 'ci', '--no-audit', '--no-fund'
+    commandLine npm, 'ci', '--no-audit', '--no-fund'
     onlyIf { !new File(webDir, 'node_modules').isDirectory() }
 }
 
 def webBuild = tasks.register('webBuild', Exec) {
     dependsOn webInstall
     workingDir webDir
-    commandLine 'npm', 'run', 'build'
+    commandLine npm, 'run', 'build'
     environment 'VITE_PERF', perfBuild ? 'true' : 'false'
     inputs.property('perfBuild', perfBuild)
     inputs.dir(new File(webDir, 'src'))
@@ -64,7 +66,7 @@ def webBuild = tasks.register('webBuild', Exec) {
 def webTest = tasks.register('webTest', Exec) {
     dependsOn webInstall
     workingDir webDir
-    commandLine 'npm', 'test'
+    commandLine npm, 'test'
     inputs.dir(new File(webDir, 'src'))
     inputs.dir(new File(webDir, 'scripts'))
     inputs.dir(new File(webDir, 'test'))
