@@ -9,7 +9,7 @@
 #            display-retry display-twice display-not-back display-absent start-fail-display-ok display-stall
 #            display-owner-restart display-owner-pending display-frozen display-frozen-cap
 #            handover handover-crash handover-left-running handover-owner-data handover-session-killed handover-usage fake-takx
-#            handover-marked handover-install-edit handover-install-stuck
+#            handover-marked handover-install-edit handover-install-stuck handover-install-dir
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 S=${TAKX_SESSION_SCRIPT:-scripts/takx-session.sh}
@@ -882,10 +882,14 @@ scenario_handover_install_stuck() {
   local d=$ROOT/handover-install-stuck sd=${TAKX_STATE_DIR:-/tmp/takx-reactive.state}
   $S --hand-over 'printf x >>"$TAKX_HOME/vc_redist-1.0.0.exe"' --out "$d"
   expect_rc handover-install-stuck $? 1
-  jq -e '.verdict == "FAIL" and .ownerRestart == "pending"' "$d/summary.json" >/dev/null && grep -q 'could NOT be put back' "$d/session.log" &&
+  jq -e '.verdict == "FAIL" and .ownerRestart == "pending" and .handover.installRestored == false and .handover.installDiffers == ["/opt/TAKX/vc_redist-1.0.0.exe"]' "$d/summary.json" >/dev/null &&
+    grep -q 'could NOT be put back: vc_redist-1.0.0.exe (no copy: over 1 MiB)' "$d/session.log" && grep -q 'install=NOT-RESTORED' "$d/session.log" &&
     grep -q "refusing to start the owner's TAKX: an unfinished hand-over could not be undone" "$d/session.log" && ! owner_takx_running &&
     [ -e "$sd/handover" ] && ok "handover-install-stuck: owner's TAKX not started on the changed install; hand-over kept pending" ||
-    bad "handover-install-stuck: summary $(jq -c '{verdict, ownerRestart}' "$d/summary.json"), marker $([ -e "$sd/handover" ] && echo kept || echo gone)"
+    bad "handover-install-stuck: summary $(jq -c '{verdict, ownerRestart, handover}' "$d/summary.json"), marker $([ -e "$sd/handover" ] && echo kept || echo gone)"
+  ! grep -q 'an earlier hand-over did not finish' "$d/session.log" && grep -q "this session's hand-over could not be undone" "$d/session.log" &&
+    [ "$(grep -c 'HAND-OVER VIOLATION' "$d/session.log")" = 1 ] && ok "handover-install-stuck: reported once, as this session's own hand-over" ||
+    bad "handover-install-stuck: the session reported its own hand-over as an earlier one, or twice"
   $S "${PROBE[@]}" --out "$d-blocked"; expect_rc handover-install-stuck-blocked $? 5
   # The owner fixes the install by hand (here: from the selftest's copy).
   cmp -s /opt/TAKX/vc_redist-1.0.0.exe "$ROOT/install-backup/vc_redist-1.0.0.exe" && bad "handover-install-stuck: the large file was put back (scenario didn't set up)" ||
@@ -895,6 +899,28 @@ scenario_handover_install_stuck() {
   [ ! -e "$sd/handover" ] && owner_takx_running && ok "handover-install-stuck: once the install matched, --hold finished the hand-over and started the owner's TAKX" ||
     bad "handover-install-stuck: still pending after the fix"
   baseline_ok handover-install-stuck
+}
+
+scenario_handover_install_dir() {
+  note "handover-install-dir: the command deletes conf/ (files and folders); FAIL, every file and the folders' modes put back, so the owner's TAKX restarts"
+  ensure_owner_takx
+  local d=$ROOT/handover-install-dir modes
+  rm -rf "$ROOT/conf-backup"; cp -a /opt/TAKX/conf "$ROOT/conf-backup"
+  modes=$(cd /opt/TAKX && find conf -printf '%p %m\n' | sort)
+  $S --hand-over 'rm -rf "$TAKX_HOME/conf"' --out "$d"
+  expect_rc handover-install-dir $? 1
+  jq -e '.verdict == "FAIL" and .handover.installRestored and .handover.installDiffers == [] and .ownerRestart == "restarted"' "$d/summary.json" >/dev/null &&
+    grep -q 'the install outside plugins/ is identical to before again' "$d/session.log" && ok "handover-install-dir: conf/ put back, owner's TAKX restarted" ||
+    bad "handover-install-dir: summary $(jq -c '{verdict, ownerRestart, handover}' "$d/summary.json")"
+  if diff -r /opt/TAKX/conf "$ROOT/conf-backup" >/dev/null && [ "$(cd /opt/TAKX && find conf -printf '%p %m\n' | sort)" = "$modes" ]; then
+    ok "handover-install-dir: conf/ contents and modes identical to before"
+  else
+    bad "handover-install-dir: conf/ differs (put back by the selftest)"
+    rm -rf /opt/TAKX/conf; cp -a "$ROOT/conf-backup" /opt/TAKX/conf
+    while read -r f m; do chmod "$m" "/opt/TAKX/$f"; done <<<"$modes"
+  fi
+  owner_back handover-install-dir
+  handover_common handover-install-dir
 }
 
 scenario_handover_usage() {
@@ -935,7 +961,7 @@ SCENARIOS=("$@")
 [ ${#SCENARIOS[@]} -gt 0 ] || SCENARIOS=(pass fail cap concurrent lock-timeout crash interrupt stale-out no-expect skip-only two-docs crash-owner cmd-skip waiter-dirty hold
   runs runs-fail runs-cap runs-interrupt runs-usage runs-sigkill-first runs-takx-dies dump dump-sigquit external-term log-rotation
   display-retry display-twice display-not-back display-absent start-fail-display-ok display-stall display-owner-restart display-owner-pending
-  display-frozen display-frozen-cap handover handover-crash handover-left-running handover-owner-data handover-session-killed handover-usage fake-takx handover-marked handover-install-edit handover-install-stuck)
+  display-frozen display-frozen-cap handover handover-crash handover-left-running handover-owner-data handover-session-killed handover-usage fake-takx handover-marked handover-install-edit handover-install-stuck handover-install-dir)
 for s in "${SCENARIOS[@]}"; do "scenario_${s//-/_}"; done
 # The display scenarios run with --restore never; put the owner's TAKX back on the real display.
 case " ${SCENARIOS[*]} " in *" display-"*|*" start-fail-display-ok "*) owner_back_to_desktop; x_kill; ensure_owner_takx ;; esac

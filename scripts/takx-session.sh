@@ -797,6 +797,8 @@ HANDOVER_STARTS=0
 HANDOVER_LEFT=0         # the command left a TAKX running
 HANDOVER_SNAPPED=0      # the snapshot is complete and the marker written
 HANDOVER_OWNER_DATA=not-checked # identical, restored, NOT-restored, not-checked
+HANDOVER_INSTALL_RESTORED=true  # false: the install outside plugins/ still differs from the snapshot
+HANDOVER_INSTALL_DIFFERS=()     # the install paths that still differ
 HANDOVER_VIOLATIONS=()  # what the command did that it must not (each fails the session)
 HANDOVER_REMOVED=()     # what the command added to the install (moved out)
 HANDOVER_PUT_BACK=()    # plugins/ entries it changed or removed (put back)
@@ -940,11 +942,27 @@ handover_restore() {
         fi
       fi
     done <<<"$changed"
+    # Directory modes as before: mkdir (above, or cp's parents) creates them with the umask (review round 2 on PR #85).
+    # Ownership can't be put back without root; it isn't part of the manifest.
+    local mode
+    while IFS=$'\t' read -r p mode; do
+      [ -d "$TAKX_HOME/${p#./}" ] && [ ! -L "$TAKX_HOME/${p#./}" ] && chmod "${mode#d }" "$TAKX_HOME/${p#./}" 2>>"$evid/install-restore.log"
+    done < <(diff <(cat "$h/install.manifest") <(install_manifest) | sed -n 's/^< \(.*\t\)d \([0-7]*\) *$/\1d \2/p')
     diffs=$(diff <(cat "$h/install.manifest") <(install_manifest))
     if [ -n "$diffs" ]; then
       install_ok=0
+      HANDOVER_INSTALL_RESTORED=false
       printf '%s\n' "$diffs" >"$evid/install-diff-after-restore.txt"
-      warn "the install $TAKX_HOME could NOT be put back: $(grep '^[<>]' <<<"$diffs" | cut -f1 | cut -c3- | sort -u | head -n 5 | tr '\n' ' ')(no copy kept of large files; all in $evid/install-diff-after-restore.txt). The snapshot stays in $h and the owner's TAKX will not be started until the install matches it."
+      local why="" q
+      while IFS= read -r q; do
+        HANDOVER_INSTALL_DIFFERS+=("$TAKX_HOME/${q#./}")
+        if [ ! -e "$h/install/${q#./}" ] && [ ! -L "$h/install/${q#./}" ] && awk -F'\t' -v q="$q" '$1 == q && $2 ~ /^f / { f = 1 } END { exit !f }' "$h/install.manifest"; then
+          why="$why ${q#./} (no copy: over 1 MiB);"
+        else
+          why="$why ${q#./} ($(grep -F -- "$q"$'\t' <<<"$diffs" | grep -v sha256 | cut -f2 | tr '\n' '>' | sed 's/>$//; s/>/ now /'));"
+        fi
+      done < <(grep '^[<>]' <<<"$diffs" | cut -f1 | cut -c3- | LC_ALL=C sort -u)
+      warn "the install $TAKX_HOME could NOT be put back:${why%;} (details in $evid/install-diff-after-restore.txt). The snapshot stays in $h and the owner's TAKX will not be started until the install matches it; see \"Clearing a blocked hand-over\" in scripts/README.md."
     else
       log "hand-over: the install outside plugins/ is identical to before again"
     fi
@@ -981,6 +999,12 @@ handover_restore() {
 # TAKX. Called with the lock held and no TAKX running; evidence goes to the quarantine dir.
 handover_recover() {
   [ -f "$STATE_DIR/handover" ] || return 0
+  # This session's own hand-over, already checked in its cleanup: it couldn't be undone, and checking again here would
+  # only report it a second time, as if it were another one (review round 2 on PR #85).
+  if [ "$(sed -n 's/^pid=//p' "$STATE_DIR/handover")" = "$$" ]; then
+    log "this session's hand-over could not be undone (see above); the snapshot and marker stay"
+    return 1
+  fi
   local evid
   evid=$QUARANTINE_DIR/$(date -u +%Y%m%dT%H%M%SZ)-handover
   warn "an earlier hand-over did not finish ($(tr '\n' ' ' <"$STATE_DIR/handover")); undoing it from its snapshot (evidence in $evid)"
@@ -1205,12 +1229,14 @@ summary() {
   local handover=null
   if [ "$MODE" = handover ]; then
     handover=$(jq -n --arg cmdRc "${CMD_RC:-}" --argjson starts "$HANDOVER_STARTS" --argjson left "$HANDOVER_LEFT" \
-      --arg ownerData "$HANDOVER_OWNER_DATA" --arg pd "$DATA_DIR" \
+      --arg ownerData "$HANDOVER_OWNER_DATA" --arg pd "$DATA_DIR" --argjson installRestored "$HANDOVER_INSTALL_RESTORED" \
+      --argjson installDiffers "$(printf '%s\n' "${HANDOVER_INSTALL_DIFFERS[@]+"${HANDOVER_INSTALL_DIFFERS[@]}"}" | jq -R . | jq -s 'map(select(. != ""))')" \
       --argjson violations "$(printf '%s\n' "${HANDOVER_VIOLATIONS[@]+"${HANDOVER_VIOLATIONS[@]}"}" | jq -R . | jq -s 'map(select(. != ""))')" \
       --argjson removed "$(printf '%s\n' "${HANDOVER_REMOVED[@]+"${HANDOVER_REMOVED[@]}"}" | jq -R . | jq -s 'map(select(. != ""))')" \
       --argjson putBack "$(printf '%s\n' "${HANDOVER_PUT_BACK[@]+"${HANDOVER_PUT_BACK[@]}"}" | jq -R . | jq -s 'map(select(. != ""))')" \
       '{commandExit: (if $cmdRc == "" then null else ($cmdRc | tonumber) end), projectDataDir: $pd, takxStarts: $starts,
-        takxLeftRunning: ($left == 1), ownerProjectData: $ownerData, violations: $violations, removed: $removed, putBack: $putBack}')
+        takxLeftRunning: ($left == 1), ownerProjectData: $ownerData, installRestored: $installRestored, installDiffers: $installDiffers,
+        violations: $violations, removed: $removed, putBack: $putBack}')
   fi
   jq -n --arg verdict "$verdict" --argjson exit "$FINAL_RC" --arg out "$OUT" --argjson secs "$(($(now) - START_TS))" \
     --argjson pass "$CHECK_PASS" --argjson fail "$CHECK_FAIL" --argjson skip "$CHECK_SKIP" \
@@ -1240,6 +1266,7 @@ summary() {
     line="$line owner-data=$HANDOVER_OWNER_DATA takx-starts=$HANDOVER_STARTS"
     [ "$HANDOVER_LEFT" = 1 ] && line="$line takx-left-running"
     [ ${#HANDOVER_VIOLATIONS[@]} -gt 0 ] && line="$line VIOLATIONS=${#HANDOVER_VIOLATIONS[@]}"
+    [ "$HANDOVER_INSTALL_RESTORED" = true ] || line="$line install=NOT-RESTORED"
   fi
   [ "$OWNER_RESTART" = pending ] && line="$line owner-takx=PENDING"
   line="$line baseline=$([ "$BASELINE_OK" = 1 ] && echo restored || echo NOT-RESTORED) $(($(now) - START_TS))s out=$OUT"
