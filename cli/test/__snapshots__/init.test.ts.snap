@@ -19,6 +19,135 @@ web/dist/
 .vscode/
 .DS_Store
 ",
+  ".takx-reactive/manifest.json": "{
+  "schemaVersion": 1,
+  "cliVersion": "<version>",
+  "options": {
+    "name": "Acme Map",
+    "package": "com.acme.map",
+    "id": "com.acme.map",
+    "local": false,
+    "selfCheck": false
+  },
+  "files": {
+    ".gitignore": {
+      "template": "plugin/_gitignore",
+      "owner": "author",
+      "sha256": "<sha256>"
+    },
+    "build.gradle": {
+      "template": "plugin/build.gradle.tmpl",
+      "owner": "author",
+      "sha256": "<sha256>"
+    },
+    "gradle.properties": {
+      "template": "plugin/gradle.properties.tmpl",
+      "owner": "author",
+      "sha256": "<sha256>"
+    },
+    "gradle/wrapper/gradle-wrapper.jar": {
+      "template": "wrapper/gradle/wrapper/gradle-wrapper.jar",
+      "owner": "cli",
+      "sha256": "<sha256>"
+    },
+    "gradle/wrapper/gradle-wrapper.properties": {
+      "template": "wrapper/gradle/wrapper/gradle-wrapper.properties",
+      "owner": "cli",
+      "sha256": "<sha256>"
+    },
+    "gradlew": {
+      "template": "wrapper/gradlew",
+      "owner": "cli",
+      "sha256": "<sha256>"
+    },
+    "gradlew.bat": {
+      "template": "wrapper/gradlew.bat",
+      "owner": "cli",
+      "sha256": "<sha256>"
+    },
+    "settings.gradle": {
+      "template": "plugin/settings.gradle.tmpl",
+      "owner": "author",
+      "sha256": "<sha256>"
+    },
+    "src/main/java/com/acme/map/AcmeMapPlugin.java": {
+      "template": "plugin/src/main/java/__packagePath__/__className__.java.tmpl",
+      "owner": "author",
+      "sha256": "<sha256>"
+    },
+    "src/main/resources/icons/plugin.png": {
+      "template": "plugin/src/main/resources/icons/plugin.png",
+      "owner": "author",
+      "sha256": "<sha256>"
+    },
+    "takx-reactive.gradle": {
+      "template": "plugin/takx-reactive.gradle",
+      "owner": "cli",
+      "sha256": "<sha256>"
+    },
+    "takx-reactive.json": {
+      "template": "plugin/takx-reactive.json.tmpl",
+      "owner": "author",
+      "sha256": "<sha256>"
+    },
+    "web/index.html": {
+      "template": "plugin/web/index.html.tmpl",
+      "owner": "author",
+      "sha256": "<sha256>"
+    },
+    "web/package.json": {
+      "template": "plugin/web/package.json.tmpl",
+      "owner": "author",
+      "sha256": "<sha256>"
+    },
+    "web/public/takxready-counter.js": {
+      "template": "plugin/web/public/takxready-counter.js",
+      "owner": "author",
+      "sha256": "<sha256>"
+    },
+    "web/src/App.tsx": {
+      "template": "plugin/web/src/App.tsx.tmpl",
+      "owner": "author",
+      "sha256": "<sha256>"
+    },
+    "web/src/connection.ts": {
+      "template": "plugin/web/src/connection.ts",
+      "owner": "author",
+      "sha256": "<sha256>"
+    },
+    "web/src/globals.d.ts": {
+      "template": "plugin/web/src/globals.d.ts",
+      "owner": "author",
+      "sha256": "<sha256>"
+    },
+    "web/src/index.css": {
+      "template": "plugin/web/src/index.css",
+      "owner": "author",
+      "sha256": "<sha256>"
+    },
+    "web/src/main.tsx": {
+      "template": "plugin/web/src/main.tsx.tmpl",
+      "owner": "author",
+      "sha256": "<sha256>"
+    },
+    "web/src/pages/Home.tsx": {
+      "template": "plugin/web/src/pages/Home.tsx",
+      "owner": "author",
+      "sha256": "<sha256>"
+    },
+    "web/tsconfig.json": {
+      "template": "plugin/web/tsconfig.json",
+      "owner": "author",
+      "sha256": "<sha256>"
+    },
+    "web/vite.config.ts": {
+      "template": "plugin/web/vite.config.ts",
+      "owner": "author",
+      "sha256": "<sha256>"
+    }
+  }
+}
+",
   "build.gradle": "// Acme Map: a TAKX app plugin with a React UI, made with takx-reactive.
 //
 // This file is yours. The takx-reactive build logic (TAKX jars, the bridge and runtime dependencies, the web build

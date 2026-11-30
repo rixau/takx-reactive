@@ -1,10 +1,11 @@
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { basename, relative, resolve } from 'node:path';
 import { pick } from '../lib/args';
 import { defineCommand } from '../lib/command';
 import { CliError, UsageError } from '../lib/errors';
-import { PROJECT_MARKER } from '../lib/project';
+import { type Logger } from '../lib/log';
+import { parseProjectConfig, PROJECT_MARKER } from '../lib/project';
 import { CLI_VERSION } from '../lib/version';
 import { LOCAL_CHECKOUT_ENV, mavenLocalProblems, packSdk, readLocalCheckout, sdkTarballName, VENDOR_DIR } from '../init/local';
 import {
@@ -18,7 +19,9 @@ import {
   validateName,
   validatePackage,
 } from '../init/names';
-import { planScaffold, writeScaffold } from '../init/scaffold';
+import { entryFor, MANIFEST_PATH, MANIFEST_SCHEMA_VERSION, type ManifestOptions, namesOf, serializeManifest } from '../init/manifest';
+import { type PlannedFile, planScaffold, writeScaffold } from '../init/scaffold';
+import { applyUpgrade, migrateMarker, NEW_SUFFIX, planUpgrade, readManifest } from '../init/upgrade';
 
 /** Entries that don't make a directory "non-empty" for init. */
 const IGNORED_ENTRIES = new Set(['.git']);
@@ -26,7 +29,10 @@ const IGNORED_ENTRIES = new Set(['.git']);
 export const init = defineCommand({
   name: 'init',
   summary: 'Scaffold a TAKX plugin with a React UI',
-  usage: ['init [dir] [--name <name>] [--package <pkg>] [--id <id>] [--port <n>] [--local <checkout>] [--force] [--dry-run] [--yes]'],
+  usage: [
+    'init [dir] [--name <name>] [--package <pkg>] [--id <id>] [--port <n>] [--local <checkout>] [--force] [--dry-run] [--yes]',
+    'init [dir] [--replace <files>] [--dry-run]   (in an existing project: upgrade it in place)',
+  ],
   flags: {
     name: { type: 'string', value: '<name>', description: "Display name: the panel title and TAKX's app type (default: from dir)" },
     package: { type: 'string', value: '<pkg>', description: "Java package: TAKX's app family (e.g. com.acme.map)" },
@@ -42,6 +48,11 @@ export const init = defineCommand({
       description: "Add the headless self-check (takx-reactive's own CI and TAKX sessions; don't ship it)",
     },
     force: { type: 'boolean', description: 'Scaffold into a non-empty directory (existing files are never replaced)' },
+    replace: {
+      type: 'string',
+      value: '<files>',
+      description: 'Re-run only: replace these CLI-owned files (comma-separated) even though you edited them',
+    },
     ...pick('dry-run', 'yes'),
   },
   details: [
@@ -51,18 +62,20 @@ export const init = defineCommand({
     '',
     "Without --name/--package/--id, init asks (on a terminal) or derives them from the directory's",
     'name (--yes, or no terminal). --port sets the dev port (default: derived from the id).',
+    '',
+    'In an existing project, init upgrades it in place: the CLI-owned files (takx-reactive.gradle and the',
+    'Gradle wrapper) are replaced with the current template if you have not edited them. An edited one is',
+    `kept, with the template written next to it as <file>${NEW_SUFFIX}. Your own files are never rewritten.`,
+    `What init wrote is recorded in ${MANIFEST_PATH}; commit it.`,
   ],
   maxPositionals: 1,
   async run({ flags, positionals, cwd, env, log }) {
     const dir = resolve(cwd, positionals[0] ?? '.');
     if (existsSync(dir) && !statSync(dir).isDirectory()) throw new CliError(`${dir} exists and is not a directory.`);
     if (existsSync(resolve(dir, PROJECT_MARKER))) {
-      throw new CliError(
-        `${dir} is already a takx-reactive project (it has ${PROJECT_MARKER}).`,
-        1,
-        'Re-running init to upgrade a project in place is not supported yet; nothing was changed.',
-      );
+      return upgradeProject(dir, flags, cwd, log);
     }
+    if (flags.replace !== undefined) throw new UsageError('--replace applies only when re-running init in an existing project.');
     const entries = existsSync(dir) ? readdirSync(dir).filter((e) => !IGNORED_ENTRIES.has(e)) : [];
     if (entries.length > 0 && !flags.force) {
       throw new CliError(
@@ -96,6 +109,15 @@ export const init = defineCommand({
       selfCheck: flags['self-check'],
     });
 
+    const options: ManifestOptions = {
+      name: names.name,
+      package: names.package,
+      id: names.id,
+      local: Boolean(checkout),
+      selfCheck: flags['self-check'],
+    };
+    files.push(manifestFile(files, options));
+
     const shown = relative(cwd, dir) || '.';
     if (flags['dry-run']) {
       log.step(`Would scaffold ${names.name} in ${shown} (nothing written):`);
@@ -108,7 +130,7 @@ export const init = defineCommand({
     if (checkout) {
       log.step(`Packing the SDK from ${checkout.root}/sdk`);
       const content = await packSdk(checkout, env);
-      files.push({ path: `web/${VENDOR_DIR}/${tarball}`, content, executable: false });
+      files.push({ path: `web/${VENDOR_DIR}/${tarball}`, content, executable: false, template: '', owner: 'author' });
     }
 
     log.step(`Scaffolding ${names.name} in ${shown}`);
@@ -134,6 +156,110 @@ export const init = defineCommand({
     log.info(`  -> build/libs/plugin.${names.id}-0.1.0.jar; install it in TAKX's plugins/ next to the takx-reactive runtime.`);
   },
 });
+
+/**
+ * The manifest of a fresh scaffold: every template file with the hash of its template content (also for a file
+ * `--force` kept, so an existing CLI-owned file counts as the author's until it matches the template).
+ */
+function manifestFile(files: readonly PlannedFile[], options: ManifestOptions): PlannedFile {
+  const text = serializeManifest({
+    schemaVersion: MANIFEST_SCHEMA_VERSION,
+    cliVersion: CLI_VERSION,
+    options,
+    files: Object.fromEntries(files.filter((f) => f.template !== '').map((f) => [f.path, entryFor(f)])),
+  });
+  return { path: MANIFEST_PATH, content: Buffer.from(text), executable: false, template: '', owner: 'author' };
+}
+
+const NEW_PROJECT_ONLY = ['name', 'package', 'id', 'port', 'local', 'self-check'] as const;
+
+/** Re-run in an existing project: docs/decisions/73-init-upgrade.md. */
+function upgradeProject(
+  dir: string,
+  flags: Partial<Record<(typeof NEW_PROJECT_ONLY)[number], unknown>> & { 'dry-run': boolean; force: boolean; replace?: string },
+  cwd: string,
+  log: Logger,
+): void {
+  const given = NEW_PROJECT_ONLY.filter((k) => flags[k] !== undefined && flags[k] !== false);
+  if (given.length) {
+    throw new UsageError(
+      `${given.map((k) => `--${k}`).join(', ')} only apply to a new project; ${dir} already is one (it has ${PROJECT_MARKER}). ` +
+        `Change the settings in ${PROJECT_MARKER}, gradle.properties or web/package.json instead.`,
+    );
+  }
+  const shown = relative(cwd, dir) || '.';
+  const markerText = readFileSync(resolve(dir, PROJECT_MARKER), 'utf-8');
+  const migratedMarker = migrateMarker(markerText) ?? undefined;
+  const marker = parseProjectConfig(migratedMarker?.text ?? markerText, PROJECT_MARKER);
+  const manifest = readManifest(dir, CLI_VERSION);
+  const options = manifest?.options ?? deriveOptions(dir, marker.pluginId);
+  if (!manifest) {
+    // The manifest checks its options with init's name rules (stricter than the marker's id pattern): refuse here,
+    // before writing anything, rather than write a manifest that every later run rejects.
+    const problem = validateId(options.id) ?? validateName(options.name) ?? validatePackage(options.package);
+    if (problem) {
+      throw new CliError(
+        `Can't upgrade ${shown}: ${problem} (read from ${PROJECT_MARKER} and the directory name); nothing was changed.`,
+        1,
+        `Fix it in ${PROJECT_MARKER} (pluginId) or rename the directory, then re-run init.`,
+      );
+    }
+  }
+
+  const files = planScaffold({
+    names: namesOf(options),
+    takxReactiveVersion: CLI_VERSION,
+    devPort: marker.devPort,
+    sdkDependency: options.local ? `file:${VENDOR_DIR}/${sdkTarballName(CLI_VERSION)}` : CLI_VERSION,
+    local: options.local,
+    selfCheck: options.selfCheck,
+  });
+  const replace = new Set((flags.replace ?? '').split(',').map((s) => s.trim()).filter(Boolean));
+  const plan = planUpgrade({ root: dir, files, options, manifest, cliVersion: CLI_VERSION, replace, migratedMarker });
+
+  const dry = flags['dry-run'];
+  log.step(dry ? `Would upgrade ${shown} to the ${CLI_VERSION} template (nothing written):` : `Upgrading ${shown} to the ${CLI_VERSION} template`);
+  if (flags.force) log.warn('--force has no effect on a re-run: edited CLI-owned files are kept unless named with --replace.');
+  if (plan.noManifest) {
+    log.warn(`No ${MANIFEST_PATH}: every existing file that differs from the template is treated as yours.`);
+  }
+  for (const l of plan.report) (l.level === 'warn' ? log.warn : log.detail)(l.text);
+  if (!dry) applyUpgrade(dir, plan);
+
+  if (plan.customised.length) {
+    log.warn(
+      `Kept ${plan.customised.length} CLI-owned file${plan.customised.length > 1 ? 's' : ''} you edited. ` +
+        `Merge your changes into the ${NEW_SUFFIX} file${plan.customised.length > 1 ? 's' : ''} and move ${plan.customised.length > 1 ? 'them' : 'it'} over the original ` +
+        `(then later upgrades apply again), or re-run with --replace <file> to take the template as is.`,
+    );
+  }
+  for (const a of plan.advice) log.warn(a);
+  if (plan.ops.length === 0) {
+    log.done(
+      plan.customised.length
+        ? `Nothing written: up to date with the ${CLI_VERSION} template apart from the edited files above.`
+        : `Already up to date with the ${CLI_VERSION} template.`,
+    );
+  } else if (dry) {
+    log.info(`Would make ${plan.ops.length} change${plan.ops.length > 1 ? 's' : ''}.`);
+  } else {
+    log.done(`Upgraded ${shown} to the ${CLI_VERSION} template (${plan.ops.length} change${plan.ops.length > 1 ? 's' : ''}).`);
+  }
+}
+
+/** A project without a manifest (hand-made, or older than #73): the scaffold options as far as they can be read. */
+function deriveOptions(dir: string, id: string): ManifestOptions {
+  const props = existsSync(resolve(dir, 'gradle.properties')) ? readFileSync(resolve(dir, 'gradle.properties'), 'utf-8') : '';
+  const name = defaultName(basename(dir));
+  const pkg = /^\s*takxReactive\.javaPackage\s*=\s*(\S+)\s*$/m.exec(props)?.[1];
+  return {
+    name,
+    package: pkg && validatePackage(pkg) === null ? pkg : defaultPackage(name),
+    id,
+    local: /^\s*takxReactive\.mavenLocal\s*=\s*true\s*$/m.test(props),
+    selfCheck: existsSync(resolve(dir, 'web/src/selfCheck.ts')),
+  };
+}
 
 function printNames(log: { detail(m: string): void; info(m: string): void }, n: PluginNames, devPort: number): void {
   log.info(`  App (family/type): ${n.package}/${n.name}`);

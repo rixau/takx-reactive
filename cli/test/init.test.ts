@@ -45,6 +45,8 @@ function snapshotOf(root: string): Record<string, string> {
     out[f] = BINARY.test(f)
       ? `<binary ${buf.length} bytes, sha256 ${createHash('sha256').update(buf).digest('hex').slice(0, 16)}>`
       : buf.toString('utf-8').replaceAll(REPO_VERSION, '<version>');
+    // The manifest's hashes cover files with the version in them; the hashes themselves are tested in init-upgrade.
+    if (f === '.takx-reactive/manifest.json') out[f] = out[f]!.replace(/"[0-9a-f]{64}"/g, '"<sha256>"');
   }
   return out;
 }
@@ -84,7 +86,10 @@ describe('init: the generated tree', () => {
     expect(pkg.dependencies['@takx-reactive/sdk']).toBe(REPO_VERSION);
     expect(read(dir, 'web/index.html')).toContain('<title>Acme Map</title>');
     for (const f of tree(dir)) {
-      if (!BINARY.test(f)) expect(read(dir, f), f).not.toMatch(/\{\{\w+\}\}|__packagePath__|__className__|@if:/);
+      // The manifest names each file's template (`plugin/src/main/java/__packagePath__/...`).
+      if (!BINARY.test(f) && f !== '.takx-reactive/manifest.json') {
+        expect(read(dir, f), f).not.toMatch(/\{\{\w+\}\}|__packagePath__|__className__|@if:/);
+      }
     }
   });
 
@@ -161,7 +166,9 @@ describe('init --self-check', () => {
   it('a normal scaffold has no self-check code at all', () => {
     const { dir } = scaffold();
     for (const f of tree(dir)) {
-      if (!BINARY.test(f)) expect(read(dir, f), f).not.toMatch(/SelfCheck|selfCheck|TAKX_REACTIVE_RESULTS_DIR/);
+      if (!BINARY.test(f) && f !== '.takx-reactive/manifest.json') {
+        expect(read(dir, f), f).not.toMatch(/SelfCheck|selfCheck|TAKX_REACTIVE_RESULTS_DIR/);
+      }
     }
   });
 
@@ -289,14 +296,12 @@ describe('init: never overwrites', () => {
     expect(existsSync(join(cwd, 'acme', 'takx-reactive.gradle'))).toBe(true);
   });
 
-  it('refuses an existing takx-reactive project, even with --force', () => {
+  it('in an existing project, refuses the new-project flags and changes nothing (re-runs: init-upgrade.test.ts)', () => {
     const { dir } = scaffold();
     const before = snapshotOf(dir);
-    for (const extra of [[], ['--force']]) {
-      const r = runCli(['init', '.', ...ACME, ...extra], { cwd: dir });
-      expect(r.status).toBe(1);
-      expect(r.stderr).toContain('already a takx-reactive project');
-    }
+    const r = runCli(['init', '.', ...ACME], { cwd: dir });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('--name, --package only apply to a new project');
     expect(snapshotOf(dir)).toEqual(before);
   });
 

@@ -26,11 +26,29 @@ export interface TemplateVars {
   selfCheck: boolean;
 }
 
+/**
+ * Who owns a generated file (docs/decisions/73-init-upgrade.md). `cli`: the CLI replaces it on a re-run of `init`
+ * while the author hasn't edited it. `author`: written once, never rewritten.
+ */
+export type FileOwner = 'cli' | 'author';
+
+/** The CLI-owned files: the build logic (identical in every project) and the Gradle wrapper. */
+export const CLI_OWNED_PATHS: ReadonlySet<string> = new Set([
+  'takx-reactive.gradle',
+  'gradlew',
+  'gradlew.bat',
+  'gradle/wrapper/gradle-wrapper.jar',
+  'gradle/wrapper/gradle-wrapper.properties',
+]);
+
 export interface PlannedFile {
   /** Relative path with `/` separators. */
   path: string;
   content: Buffer;
   executable: boolean;
+  /** The template it came from, `<layer>/<path in the layer>` (e.g. `plugin/takx-reactive.gradle`). */
+  template: string;
+  owner: FileOwner;
 }
 
 /** Where tsup put the templates: `dist/templates` next to the bundle (or `src/templates` when run from source). */
@@ -115,7 +133,13 @@ export function planScaffold(v: TemplateVars, root = templatesRoot()): PlannedFi
       const raw = readFileSync(src);
       const content = rel.endsWith('.tmpl') ? Buffer.from(renderText(raw.toString('utf-8'), values, flags, rel)) : raw;
       const path = targetPath(rel, v);
-      files.set(path, { path, content, executable: layer === 'wrapper' && (path === 'gradlew' || (statSync(src).mode & 0o111) !== 0) });
+      files.set(path, {
+        path,
+        content,
+        executable: layer === 'wrapper' && (path === 'gradlew' || (statSync(src).mode & 0o111) !== 0),
+        template: `${layer}/${rel}`,
+        owner: CLI_OWNED_PATHS.has(path) ? 'cli' : 'author',
+      });
     }
   }
   return [...files.values()].sort((a, b) => a.path.localeCompare(b.path));
