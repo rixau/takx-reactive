@@ -511,6 +511,7 @@ jobs:
             Write-Host "ok: $($a -join ' ') refuses on Windows"
           }
           Pop-Location
+          exit 0  # the refusals' exit code 1 is expected; don't let it become the step's
       - name: Keep JVM crash logs
         if: ${{ failure() }}
         uses: actions/upload-artifact@v7

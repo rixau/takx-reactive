@@ -700,7 +700,8 @@ function Invoke-Smoke {
     $t0 = Now
     $lastOwnerPoll = 0
     while ($true) {
-        if (Test-Path -LiteralPath (Join-Path $results "$RESULTS_ID.json") -PathType Leaf) { Log 'results arrived'; break }
+        # Which ProjectData TAKX is on is checked before its results are looked at, so a quick TAKX on the wrong one
+        # can't get past this by writing results first.
         $newLog = if ($confirmed) { '' } else { Read-LogFrom $script:TakxLogPath $script:LogOffset }
         foreach ($m in [regex]::Matches($newLog, 'ProjectData directory: ([^\r\n]+)')) {
             $dir = $m.Groups[1].Value.Trim()
@@ -721,6 +722,8 @@ function Invoke-Smoke {
                 $script:AbortRc = $EXIT_START; return
             }
         }
+        # Results count only from a TAKX confirmed on the throw-away ProjectData; until then the loop goes round again.
+        if ($confirmed -and (Test-Path -LiteralPath (Join-Path $results "$RESULTS_ID.json") -PathType Leaf)) { Log 'results arrived'; break }
         $alive = @(Get-OwnProcesses $script:Run).Count -gt 0
         if (-not $alive) {
             if ($confirmed) { Log 'TAKX exited before its results' } else { Log 'TAKX exited during startup'; $script:AbortRc = $EXIT_START }
