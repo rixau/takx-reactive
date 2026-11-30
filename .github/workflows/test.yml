@@ -149,12 +149,37 @@ jobs:
           JAR=runtime/build/libs/plugin.takx-reactive-runtime-$(tr -d '[:space:]' < version.txt).jar  # release; not -dev/-sources/-javadoc (#71)
           unzip -p "$JAR" META-INF/MANIFEST.MF | tr -d '\r' | grep -qx 'TAKX-Reactive-Build: release' \
             || { echo "::error::$JAR is not stamped as a release build"; exit 1; }
-      - name: Runtime jar bundles OpenJFX
+      # One runtime jar for Linux and Windows (docs/decisions/102-one-runtime-jar-for-linux-and-windows.md): lib/ is
+      # the six linux jars plus the Windows overlays of graphics, media and web, with each OS's natives, and nothing
+      # else (no TAKX jars). checkBuildStamps checks the same for both jars inside `build`; this checks the jars as
+      # shipped, release and dev.
+      - name: Runtime jars bundle OpenJFX for Linux and Windows
         run: |
-          JAR=runtime/build/libs/plugin.takx-reactive-runtime-$(tr -d '[:space:]' < version.txt).jar  # release; not -dev/-sources/-javadoc (#71)
-          for m in base graphics controls media web swing; do
-            unzip -l "$JAR" | grep -q "lib/javafx-$m-21.0.5-linux.jar" \
-              || { echo "::error::$JAR is missing javafx-$m"; exit 1; }
+          V=$(tr -d '[:space:]' < version.txt)
+          FX=21.0.5
+          for JAR in runtime/build/libs/plugin.takx-reactive-runtime-$V.jar runtime/build/libs/plugin.takx-reactive-runtime-$V-dev.jar; do
+            EXPECTED=$( (for m in base graphics controls media web swing; do echo "lib/javafx-$m-$FX-linux.jar"; done
+                         for m in graphics media web; do echo "lib/javafx-$m-$FX-win-overlay.jar"; done) | sort)
+            GOT=$(unzip -Z1 "$JAR" | grep '^lib/.' | sort)
+            [ "$GOT" = "$EXPECTED" ] || { echo "::error::$JAR lib/ is not the linux set plus the Windows overlays"; diff <(echo "$EXPECTED") <(echo "$GOT"); exit 1; }
+            has() { unzip -p "$JAR" "lib/$1" > /tmp/inner.jar && unzip -Z1 /tmp/inner.jar | grep -x "$2" > /dev/null \
+              || { echo "::error::$JAR: lib/$1 has no $2"; exit 1; }; }
+            for n in libglass.so libglassgtk3.so libprism_es2.so com/sun/glass/ui/gtk/GtkApplication.class; do has javafx-graphics-$FX-linux.jar $n; done
+            has javafx-media-$FX-linux.jar libjfxmedia.so
+            has javafx-web-$FX-linux.jar libjfxwebkit.so
+            for n in glass.dll prism_d3d.dll prism_sw.dll javafx_font.dll msvcp140.dll vcruntime140.dll com/sun/glass/ui/win/WinApplication.class com/sun/prism/d3d/D3DPipeline.class; do
+              has javafx-graphics-$FX-win-overlay.jar "$n"
+            done
+            has javafx-media-$FX-win-overlay.jar jfxmedia.dll
+            has javafx-web-$FX-win-overlay.jar jfxwebkit.dll
+            # The overlays hold only what the linux jars lack: no class or resource the linux jars already have.
+            for m in graphics media web; do
+              unzip -p "$JAR" lib/javafx-$m-$FX-linux.jar > /tmp/l.jar; unzip -p "$JAR" lib/javafx-$m-$FX-win-overlay.jar > /tmp/w.jar
+              DUP=$(comm -12 <(unzip -Z1 /tmp/l.jar | grep -v '/$' | sort) <(unzip -Z1 /tmp/w.jar | grep -v '/$' | grep -vx 'META-INF/MANIFEST.MF' | sort))
+              [ -z "$DUP" ] || { echo "::error::$JAR: the javafx-$m overlay repeats linux entries: $(echo "$DUP" | head -5)"; exit 1; }
+            done
+            if unzip -Z1 "$JAR" | grep -E '(platform|client|bootstrap|takkernel-.*)-[0-9.]+\.jar$'; then echo "::error::$JAR bundles TAKX jars"; exit 1; fi
+            echo "$JAR: $(( $(stat -c %s "$JAR") / 1048576 )) MB, OpenJFX for linux and win"
           done
       # The runtime's version is the other half of the bridge/runtime compatibility check
       # (docs/decisions/9-runtime-compatibility-rule.md).
@@ -197,8 +222,12 @@ jobs:
             || { echo "::error::takx-runtime is not a release build"; exit 1; }
           [ "$(stamp "$M2/takx-runtime-dev/$V/takx-runtime-dev-$V.jar")" = dev ] \
             || { echo "::error::takx-runtime-dev is not a dev build"; exit 1; }
-          unzip -Z1 "$M2/takx-runtime-dev/$V/takx-runtime-dev-$V.jar" | grep -qx 'lib/javafx-web-21.0.5-linux.jar' \
-            || { echo "::error::takx-runtime-dev does not bundle OpenJFX"; exit 1; }
+          for a in takx-runtime takx-runtime-dev; do
+            for f in lib/javafx-web-21.0.5-linux.jar lib/javafx-web-21.0.5-win-overlay.jar; do
+              unzip -Z1 "$M2/$a/$V/$a-$V.jar" | grep -x "$f" > /dev/null \
+                || { echo "::error::$a does not bundle $f (OpenJFX for Linux and Windows)"; exit 1; }
+            done
+          done
       # The scratch plugin's web app installs the SDK from its `npm pack` tarball.
       - uses: actions/setup-node@v7
         with:
@@ -227,6 +256,73 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: hs_err-runtime-${{ github.run_attempt }}
+          path: |
+            **/hs_err_pid*.log
+            **/replay_pid*.log
+          if-no-files-found: ignore
+          retention-days: 30
+
+  # The runtime's tests on Windows (#102, docs/decisions/102-one-runtime-jar-for-linux-and-windows.md). The test
+  # classpath is the jar's own lib/ set (the linux jars plus the Windows overlays), so this is the Windows half of
+  # "one runtime jar for both": JavaFX must pick Windows glass, a Windows pipeline and WebKit's DLL from the overlay
+  # (OpenJfxPlatformFxTest), and every FX test must pass on it. A test that can't run on Windows is skipped with a
+  # reason; the last step fails on a skip without one. TAKX itself on Windows is the owner's smoke test (#113).
+  runtime-windows:
+    runs-on: windows-latest
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Download the TAKX jars
+        run: ./scripts/download-takx-jar.sh
+        env:
+          GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
+      - name: Test the runtime's dev build on Windows
+        run: ./gradlew :runtime:test -PtakxReactiveDevBuild=true
+      - name: Keep the dev build's test reports
+        run: cp -r runtime/build/test-results/test runtime/build/test-results-dev
+      - name: Build and test the runtime plugin jar on Windows (release build)
+        run: ./gradlew :runtime:build
+      - name: Windows OpenJFX was used, and every skip has a reason
+        run: |
+          python - <<'PY'
+          import glob, sys, xml.etree.ElementTree as ET
+          bad, ran, skipped = [], 0, []
+          for d in ("runtime/build/test-results-dev", "runtime/build/test-results/test"):
+              files = glob.glob(d + "/*.xml")
+              if not files: bad.append(f"no test reports in {d}")
+              for f in files:
+                  for tc in ET.parse(f).getroot().iter("testcase"):
+                      ran += 1
+                      s = tc.find("skipped")
+                      name = f"{d.split('/')[-1]}: {tc.get('classname')}.{tc.get('name')}"
+                      if s is not None:
+                          why = (s.get("message") or s.text or "").strip()
+                          if not why: bad.append(f"{name} skipped without a reason")
+                          skipped.append(f"{name}: {why}")
+                      elif tc.get("classname", "").endswith("OpenJfxPlatformFxTest"):
+                          print(f"ran on Windows: {name}")
+          print(f"{ran} test cases, {len(skipped)} skipped:")
+          for s in skipped: print("  " + s)
+          plat = [s for s in skipped if "OpenJfxPlatformFxTest" in s]
+          if plat: bad.append(f"OpenJfxPlatformFxTest skipped on Windows: {plat}")
+          for b in bad: print(f"::error::{b}")
+          sys.exit(1 if bad else 0)
+          PY
+      - name: Keep JVM crash logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: hs_err-runtime-windows-${{ github.run_attempt }}
           path: |
             **/hs_err_pid*.log
             **/replay_pid*.log
@@ -303,7 +399,7 @@ jobs:
           FILES=$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" \
             --paginate --jq '.[].filename')
           if echo "$FILES" | grep -qE '^(lib|runtime|example|cli/src/templates)/|^cli/test/scaffold-build\.sh$|^(build|settings)\.gradle$|^gradle/|^version\.txt$'; then
-            echo "::warning title=TAKX jar jobs deferred::This fork PR changes lib/, runtime/, example/, init's templates or the Gradle build, but lib-compile, runtime-compile and example-build did not run (they need the private TAKX jars). Re-push the branch to this repo to verify before merge."
+            echo "::warning title=TAKX jar jobs deferred::This fork PR changes lib/, runtime/, example/, init's templates or the Gradle build, but lib-compile, runtime-compile, runtime-windows and example-build did not run (they need the private TAKX jars). Re-push the branch to this repo to verify before merge."
           else
-            echo "::notice title=TAKX jar jobs skipped::Fork PR does not touch the Java builds; lib-compile, runtime-compile and example-build run on the branch after merge."
+            echo "::notice title=TAKX jar jobs skipped::Fork PR does not touch the Java builds; lib-compile, runtime-compile, runtime-windows and example-build run on the branch after merge."
           fi
