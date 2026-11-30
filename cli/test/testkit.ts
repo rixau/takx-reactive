@@ -17,6 +17,13 @@
  *   directory an error. No test can reach the machine's real /opt/TAKX.
  *
  * Call `cleanupAll()` in `afterAll`/`afterEach`; it also kills fake TAKX processes.
+ *
+ * Kill safety: the kit never signals a PID just because `findTakxJvms` (code under test)
+ * returned it. A PID is signalled only if this fake's event log recorded it starting AND
+ * `/proc/<pid>/cmdline` independently shows it is this fake's JVM right now
+ * (`isOwnFakeJvm`). A bug or mutation in the matcher once turned cleanup into "SIGKILL
+ * every process I own" and logged the developer out; don't add a kill path that skips
+ * these checks.
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import {
@@ -142,8 +149,23 @@ export interface FakeTakx {
   waitForEvent(match: RegExp, timeoutMs?: number): Promise<string>;
   /** Names in `plugins/`, sorted. */
   plugins(): string[];
-  /** SIGKILL every fake JVM of this install. */
-  killAll(): void;
+  /**
+   * PIDs this install's JVMs logged at start (`start pid=<n>`), running or not. The only
+   * PIDs the kit will ever signal, and only after `isOwnFakeJvm` confirms them.
+   */
+  startedPids(): number[];
+  /**
+   * Send `signal` to a JVM of this install. Throws (and sends nothing) unless `pid` is in
+   * `startedPids()` and passes `isOwnFakeJvm`. Use this, not `process.kill`, in tests.
+   */
+  signal(pid: number, signal: NodeJS.Signals): void;
+  /**
+   * SIGKILL every fake JVM of this install. Candidates come from `jvmPids()` and
+   * `startedPids()`, but a PID is only killed if it is in `startedPids()` and passes
+   * `isOwnFakeJvm`, so a wrong `findTakxJvms` can't make it kill anything else.
+   * Returns the PIDs it signalled.
+   */
+  killAll(): number[];
 }
 
 const LAUNCHER = `#!/usr/bin/env bash
@@ -199,6 +221,45 @@ export function procCmdlines(): Array<{ pid: number; cmdline: string }> {
   return out;
 }
 
+function readArgv(pid: number): string[] | null {
+  try {
+    const raw = readFileSync(`/proc/${pid}/cmdline`, 'utf-8');
+    return raw ? raw.replace(/\0+$/, '').split('\0') : null;
+  } catch {
+    return null;
+  }
+}
+
+function realUid(pid: number): number | null {
+  try {
+    const m = /^Uid:\s+(\d+)/m.exec(readFileSync(`/proc/${pid}/status`, 'utf-8'));
+    return m ? Number(m[1]) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether `pid` is, right now, a fake JVM of the fake install at `home`. Deliberately
+ * independent of `takxJvmCmdlineMatcher`/`findTakxJvms` (the code under test): it reads
+ * `/proc/<pid>/cmdline` itself and requires
+ * - `home` to be inside TEMP_ROOT (a kit temp dir, never /opt/TAKX),
+ * - argv[0] to be exactly `<home>/jre/bin/java`,
+ * - argv[1] to be `<home>/.fake/jvm.sh` and argv[2] FAKE_TAKX_MARKER (where the fake
+ *   launcher's `exec -a <java> bash jvm.sh <marker> ...` puts them),
+ * - the process to belong to the current user,
+ * and never accepts pid <= 1, this process, or its parent.
+ */
+export function isOwnFakeJvm(pid: number, home: string): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid || pid === process.ppid) return false;
+  if (!home.startsWith(`${TEMP_ROOT}/`) || home.split('/').includes('..')) return false;
+  const argv = readArgv(pid);
+  if (!argv || argv[0] !== join(home, 'jre', 'bin', 'java')) return false;
+  if (argv[1] !== join(home, '.fake', 'jvm.sh') || argv[2] !== FAKE_TAKX_MARKER) return false;
+  if (typeof process.getuid === 'function' && realUid(pid) !== process.getuid()) return false;
+  return true;
+}
+
 export function makeFakeTakx(opts: FakeTakxOptions = {}): FakeTakx {
   const version = opts.version ?? '5.8.0';
   // The space is deliberate: see the header comment.
@@ -235,6 +296,24 @@ export function makeFakeTakx(opts: FakeTakxOptions = {}): FakeTakx {
   const javaPath = join(home, 'jre', 'bin', 'java');
   const events = () => readFileSync(eventLog, 'utf-8').split('\n').filter(Boolean);
   const jvmPids = () => findTakxJvms(home, { [TEST_ROOT_ENV]: TEMP_ROOT });
+  const startedPids = () => [
+    ...new Set(
+      (existsSync(eventLog) ? events() : [])
+        .map((l) => /^start pid=(\d+)(?: |$)/.exec(l)?.[1])
+        .filter((p): p is string => p !== undefined)
+        .map(Number),
+    ),
+  ];
+  /** The kit's only path to signalling a process. */
+  const safeSignal = (pid: number, sig: NodeJS.Signals): boolean => {
+    if (!startedPids().includes(pid) || !isOwnFakeJvm(pid, home)) return false;
+    try {
+      process.kill(pid, sig);
+      return true;
+    } catch {
+      return false; // gone
+    }
+  };
 
   const fake: FakeTakx = {
     home,
@@ -266,18 +345,20 @@ export function makeFakeTakx(opts: FakeTakxOptions = {}): FakeTakx {
       return Number(/pid=(\d+)/.exec(line)![1]);
     },
     jvmPids,
+    startedPids,
+    signal(pid, sig) {
+      if (!safeSignal(pid, sig)) {
+        throw new Error(`Refusing to send ${sig} to pid ${pid}: not a running fake JVM started by ${home}`);
+      }
+    },
     waitForEvent(match, timeoutMs = 5000) {
       return waitFor(() => events().find((l) => match.test(l)), timeoutMs, `an event matching ${match}`);
     },
     plugins: () => readdirSync(join(home, 'plugins')).sort(),
     killAll() {
-      for (const pid of jvmPids()) {
-        try {
-          process.kill(pid, 'SIGKILL');
-        } catch {
-          /* gone */
-        }
-      }
+      // Discovery (code under test) only proposes candidates; safeSignal decides.
+      const candidates = new Set([...jvmPids(), ...startedPids()]);
+      return [...candidates].filter((pid) => safeSignal(pid, 'SIGKILL'));
     },
   };
   fakes.push(fake);
