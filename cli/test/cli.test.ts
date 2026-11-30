@@ -8,8 +8,6 @@ afterAll(cleanupAll);
 
 const BANNER = `takx-reactive v${REPO_VERSION}`;
 const COMMANDS = ['init', 'dev', 'build', 'preflight'];
-/** Commands whose tickets haven't landed yet. */
-const STUBS = ['dev'];
 
 describe('takx-reactive CLI', () => {
   it('reports the version from version.txt', () => {
@@ -38,14 +36,6 @@ describe('version banner', () => {
       expect(r.stdout).toBe(`${REPO_VERSION}\n`);
       expect(r.stderr).toBe('');
     }
-  });
-
-  it.each(STUBS)('%s prints the banner first, then fails as not implemented', (cmd) => {
-    const r = runCli([cmd]);
-    expect(r.status).toBe(1);
-    expect(r.stderrLines[0]).toBe(BANNER);
-    expect(r.stderr).toContain(`takx-reactive ${cmd} is not implemented yet`);
-    expect(r.stdout).toBe('');
   });
 
   it.each([[[]], [['--help']], [['-h']], [['help']]])('top-level help %j: banner first, help on stdout, exit 0', (args) => {
@@ -103,10 +93,12 @@ describe('flags', () => {
     expect(runCli(['dev', '--port']).stderr).toContain('--port needs a value <n>.');
   });
 
-  it('accepts valid flags (the stub then reports not implemented)', () => {
+  it('accepts valid flags (dev then needs a project)', () => {
     const r = runCli(['dev', '--port=5180', '--takx', '/tmp/x', '-y']);
     expect(r.status).toBe(1);
-    expect(r.stderr).toContain('takx-reactive dev is not implemented yet');
+    expect(r.stderrLines[0]).toBe(BANNER);
+    expect(r.stderr).toContain('Not in a takx-reactive project');
+    expect(r.stdout).toBe('');
   });
 
   it('rejects extra positionals', () => {
@@ -118,6 +110,6 @@ describe('flags', () => {
   it('--help after -- is a positional, not help', () => {
     const r = runCli(['dev', '--', '--help']);
     expect(r.status).toBe(1);
-    expect(r.stderr).toContain('takx-reactive dev is not implemented yet');
+    expect(r.stderr).toContain('Unknown dev subcommand "--help"');
   });
 });

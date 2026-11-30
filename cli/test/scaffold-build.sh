@@ -5,6 +5,9 @@
 #   2. A second run with nothing changed: webBuild is up to date.
 #   2b. `takx-reactive build` (#74) runs the same Gradle build: the jar it reports has the same entries and CRCs as
 #      ./gradlew jar's, it passes the CLI's jar check, and stdout carries only the jar path.
+#   2c. `takx-reactive dev install` (#76) on a stand-in TAKX install whose launcher fails: real Gradle builds the dev jar
+#      (-PtakxReactiveDevJar=true, no web build) and resolves dev.atakreactive:takx-runtime-dev from ~/.m2; both are
+#      installed (the runtime under its plain name, a dev build); a second run rebuilds nothing.
 #   3. takxReactive.buildWeb=false with the bundle present and failing node/npm/npx stubs first on PATH: builds.
 #   4. takxReactive.buildWeb=false without web/dist: fails with the "commit web/dist" message.
 #   5. buildWeb=true and a web build that produces no bundle: fails with the "produced no bundle" message.
@@ -98,6 +101,33 @@ grep -q "^✓ Built build/libs/plugin.$ID-0.1.0.jar (" "$OUT/cli-build.log" || {
 [ "$(contents "$JAR")" = "$(contents "$OUT/gradlew-jar.jar")" ] \
   || { diff <(contents "$OUT/gradlew-jar.jar") <(contents "$JAR") | head; fail "takx-reactive build's jar differs from ./gradlew jar's"; }
 ok "takx-reactive build: same $(contents "$JAR" | wc -l) entries and CRCs as ./gradlew jar; jar check passed"
+
+# 2c. takx-reactive dev install: real Gradle for the dev jar and the dev runtime. The stand-in install has the real
+# platform jar (the jar guard reads it) and a launcher that fails, so the CLI installs and then reports that TAKX
+# didn't start. Nothing outside $OUT is touched: its own state dir, ProjectData and lock file.
+FAKE=$OUT/dev-takx
+mkdir -p "$FAKE/load" "$FAKE/plugins" "$OUT/dev-data/ProjectData"
+ln -sf "${TAKX_PLATFORM_JAR:-/opt/TAKX/load/platform-5.8.0.jar}" "$FAKE/load/platform-5.8.0.jar"
+printf '#!/bin/sh\nexit 3\n' > "$FAKE/TAKX" && chmod +x "$FAKE/TAKX"
+dev_install() {
+  (cd "$P" && TAKX_REACTIVE_NO_UPDATE_CHECK=1 TAKX_HOME="$FAKE" XDG_STATE_HOME="$OUT/dev-state" TAKX_LOCK_FILE="$OUT/no.lock" \
+    TAKX_PROJECTDATA_DIR="$OUT/dev-data" node "$CLI" dev install --no-autostart </dev/null)
+}
+if dev_install > "$OUT/dev1.log" 2>&1; then cat "$OUT/dev1.log"; fail "dev install succeeded with a launcher that fails"; fi
+grep -q "Building the dev jar: ./gradlew jar takxReactiveDevRuntime -PtakxReactiveDevJar=true" "$OUT/dev1.log" \
+  || { tail -40 "$OUT/dev1.log"; fail "dev install didn't build the dev jar and runtime"; }
+grep -q "Installed for dev, but TAKX didn't start" "$OUT/dev1.log" || { tail -20 "$OUT/dev1.log"; fail "no start failure message"; }
+[ "$(ls "$FAKE/plugins")" = "$(printf 'plugin.%s-0.1.0.jar\nplugin.takx-reactive-runtime-%s.jar' "$ID" "$V")" ] \
+  || { ls -la "$FAKE/plugins"; fail "dev install didn't install exactly the dev jar and the runtime"; }
+unzip -p "$FAKE/plugins/plugin.takx-reactive-runtime-$V.jar" META-INF/MANIFEST.MF | grep -q '^TAKX-Reactive-Build: dev' \
+  || fail "the installed runtime isn't the dev build"
+if unzip -Z1 "$FAKE/plugins/plugin.$ID-0.1.0.jar" | grep -q '^web/index.html$' && ! [ -f "$P/web/dist/index.html" ]; then
+  fail "the dev jar has a web bundle it didn't build"
+fi
+if dev_install > "$OUT/dev2.log" 2>&1; then fail "second dev install succeeded with a launcher that fails"; fi
+grep -q "Java side unchanged" "$OUT/dev2.log" || { tail -20 "$OUT/dev2.log"; fail "second dev install rebuilt"; }
+if grep -q "./gradlew" "$OUT/dev2.log"; then tail -20 "$OUT/dev2.log"; fail "second dev install ran Gradle"; fi
+ok "takx-reactive dev install: real Gradle built the dev jar and resolved the dev runtime; nothing rebuilt the second time"
 
 # 3. buildWeb=false, bundle present, no usable Node.
 STUBS=$OUT/failing-node

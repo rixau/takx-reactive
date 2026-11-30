@@ -285,3 +285,22 @@ export function inspectTakxInstall(
 export function findTakxInstall(opts: ResolveOptions = {}): TakxInstall {
   return inspectTakxInstall(resolveTakxHome(opts), process.platform, opts.env ?? process.env);
 }
+
+/** The hand-over contract's override (#78): a ProjectData parent the CLI must use instead of the vmoptions'. */
+export const PROJECTDATA_ENV = 'TAKX_PROJECTDATA_DIR';
+
+/**
+ * The ProjectData TAKX runs on when the CLI starts it: `$TAKX_PROJECTDATA_DIR/ProjectData`
+ * when that is set (a takx-session.sh hand-over, #78; `start` passes it as the last
+ * `-J-Dprojectdata.dir`), else the install's own (`-Dprojectdata.dir` in its vmoptions).
+ * Under the test guard the same rules as `inspectTakxInstall` apply.
+ */
+export function effectiveProjectDataDir(install: TakxInstall, env: NodeJS.ProcessEnv = process.env): { dir: string; from: string } {
+  const pd = env[PROJECTDATA_ENV];
+  if (pd) {
+    const dir = join(resolve(pd), 'ProjectData');
+    checkTestGuard(dir, `ProjectData (from ${PROJECTDATA_ENV})`, env);
+    return { dir, from: PROJECTDATA_ENV };
+  }
+  return { dir: install.projectDataDir, from: install.projectDataFrom };
+}

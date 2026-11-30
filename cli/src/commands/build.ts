@@ -87,9 +87,39 @@ function installedHome(flag: string | undefined, env: NodeJS.ProcessEnv): string
 
 /**
  * `./gradlew jar` in the project. Gradle's output goes to stderr, so stdout carries only
- * the jar path. Returns the newest `build/libs/plugin.<id>-<version>.jar`.
+ * the jar path. Returns the jar the `jar` task produced (reported by an init script).
  */
-async function gradleJar(project: Project, env: NodeJS.ProcessEnv, log: Logger, takxFlag: string | undefined): Promise<string> {
+export async function gradleJar(project: Project, env: NodeJS.ProcessEnv, log: Logger, takxFlag: string | undefined): Promise<string> {
+  return (await gradleBuild(project, { jar: true }, env, log, takxFlag)).jar!;
+}
+
+export interface GradleBuildOptions {
+  /** Run the `jar` task and report its jar. */
+  jar?: boolean;
+  /** A dev jar (`-PtakxReactiveDevJar=true`): no web build and no bundle check, since its page comes from Vite (#76). */
+  devJar?: boolean;
+  /** Resolve `dev.atakreactive:takx-runtime-dev` at `takxReactive.version` from the project's repositories (#76). */
+  devRuntime?: boolean;
+}
+
+export interface GradleBuildResult {
+  jar?: string;
+  devRuntime?: string;
+}
+
+/**
+ * One Gradle run in the project, for `build` and `dev`. Throw-away init scripts report the
+ * `jar` task's exact archive file and, for `dev`, resolve the dev runtime with the project's
+ * own repositories (`mavenLocal` in local mode, Maven Central otherwise); they change nothing
+ * in the build. `--takx` is passed to Gradle as TAKX_HOME.
+ */
+export async function gradleBuild(
+  project: Project,
+  what: GradleBuildOptions,
+  env: NodeJS.ProcessEnv,
+  log: Logger,
+  takxFlag: string | undefined,
+): Promise<GradleBuildResult> {
   const win = process.platform === 'win32';
   const wrapper = join(project.root, win ? 'gradlew.bat' : 'gradlew');
   if (!existsSync(wrapper)) {
@@ -98,13 +128,29 @@ async function gradleJar(project: Project, env: NodeJS.ProcessEnv, log: Logger, 
   // The init script reports the jar the `jar` task produces (its exact archive file), so any version build.gradle
   // sets is found, and a stale jar of another version in build/libs is never picked. It changes nothing in the build.
   const tmp = mkdtempSync(join(tmpdir(), 'takx-reactive-build-'));
-  const report = join(tmp, 'jar-path');
+  const jarReport = join(tmp, 'jar-path');
+  const runtimeReport = join(tmp, 'dev-runtime-path');
   const initScript = join(tmp, 'report-jar.gradle');
-  writeFileSync(initScript, REPORT_JAR_INIT_SCRIPT);
-  const args = ['jar', '--init-script', initScript];
+  writeFileSync(initScript, REPORT_JAR_INIT_SCRIPT + (what.devRuntime ? DEV_RUNTIME_INIT_SCRIPT : ''));
+  const tasks = [...(what.jar ? ['jar'] : []), ...(what.devRuntime ? [DEV_RUNTIME_TASK] : [])];
+  const props = what.devJar ? ['-PtakxReactiveDevJar=true'] : [];
+  const args = [...tasks, ...props, '--init-script', initScript];
   // takx-reactive.gradle finds TAKX's jars through TAKX_HOME: --takx counts for the build too.
-  const gradleEnv = { ...env, ...(takxFlag ? { TAKX_HOME: takxFlag } : {}), [JAR_REPORT_ENV]: report };
-  log.step(`Building the plugin jar: ${formatCommand(win ? 'gradlew.bat' : './gradlew', ['jar'])}`);
+  const gradleEnv = {
+    ...env,
+    ...(takxFlag ? { TAKX_HOME: takxFlag } : {}),
+    [JAR_REPORT_ENV]: jarReport,
+    ...(what.devRuntime ? { [DEV_RUNTIME_REPORT_ENV]: runtimeReport } : {}),
+  };
+  const label = what.jar ? (what.devJar ? 'the dev jar' : 'the plugin jar') : 'the dev runtime';
+  log.step(`Building ${label}: ${formatCommand(win ? 'gradlew.bat' : './gradlew', [...tasks, ...props])}`);
+  const readReport = (f: string) => {
+    try {
+      return readFileSync(f, 'utf-8').trim();
+    } catch {
+      return '';
+    }
+  };
   try {
     await new Promise<void>((resolve, reject) => {
       const child = spawn(wrapper, args, { cwd: project.root, env: gradleEnv, stdio: ['ignore', 2, 2], shell: win });
@@ -114,19 +160,23 @@ async function gradleJar(project: Project, env: NodeJS.ProcessEnv, log: Logger, 
         else reject(new CliError(`The Gradle build failed (${signal ?? `exit ${code}`}); its output is above.`));
       });
     });
-    let jar = '';
-    try {
-      jar = readFileSync(report, 'utf-8').trim();
-    } catch {
-      /* not reported */
+    const out: GradleBuildResult = {};
+    if (what.jar) {
+      const jar = readReport(jarReport);
+      if (!jar) throw new CliError("Gradle finished, but didn't report the jar task's output.", 1, 'Is takx-reactive.gradle applied in build.gradle?');
+      if (!existsSync(jar)) throw new CliError(`Gradle finished, but its jar ${jar} doesn't exist.`);
+      const expected = `plugin.${project.config.pluginId}-`;
+      if (!basename(jar).startsWith(expected)) {
+        throw new CliError(`Gradle built ${basename(jar)}, not ${expected}<version>.jar.`, 1, 'Is takx-reactive.gradle applied in build.gradle, and does takx-reactive.json name this plugin?');
+      }
+      out.jar = jar;
     }
-    if (!jar) throw new CliError("Gradle finished, but didn't report the jar task's output.", 1, 'Is takx-reactive.gradle applied in build.gradle?');
-    if (!existsSync(jar)) throw new CliError(`Gradle finished, but its jar ${jar} doesn't exist.`);
-    const expected = `plugin.${project.config.pluginId}-`;
-    if (!basename(jar).startsWith(expected)) {
-      throw new CliError(`Gradle built ${basename(jar)}, not ${expected}<version>.jar.`, 1, 'Is takx-reactive.gradle applied in build.gradle, and does takx-reactive.json name this plugin?');
+    if (what.devRuntime) {
+      const rt = readReport(runtimeReport);
+      if (!rt || !existsSync(rt)) throw new CliError("Gradle finished, but didn't resolve the dev runtime (dev.atakreactive:takx-runtime-dev).");
+      out.devRuntime = rt;
     }
-    return jar;
+    return out;
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -134,12 +184,33 @@ async function gradleJar(project: Project, env: NodeJS.ProcessEnv, log: Logger, 
 
 /** Env var naming the file the init script writes the jar path to (the test kit's stub gradlew honours it too). */
 export const JAR_REPORT_ENV = 'TAKX_REACTIVE_JAR_REPORT';
+/** Env var naming the file the dev-runtime init script writes the resolved jar's path to (the stub gradlew too). */
+export const DEV_RUNTIME_REPORT_ENV = 'TAKX_REACTIVE_DEV_RUNTIME_REPORT';
+export const DEV_RUNTIME_TASK = 'takxReactiveDevRuntime';
 
 const REPORT_JAR_INIT_SCRIPT = `// Written by takx-reactive build: reports the :jar task's archive file.
 gradle.taskGraph.whenReady { graph ->
     def jar = graph.allTasks.find { it.path == ':jar' }
     def out = System.getenv('${JAR_REPORT_ENV}')
     if (jar != null && out) new File(out).text = jar.archiveFile.get().asFile.absolutePath
+}
+`;
+
+// The runtime jar for `dev`: the dev build of the runtime (71-local-publishing.md) at the project's takxReactive.version,
+// resolved with the project's own repositories. Nothing in the build changes.
+const DEV_RUNTIME_INIT_SCRIPT = `// Written by takx-reactive dev: resolves dev.atakreactive:takx-runtime-dev at takxReactive.version.
+gradle.rootProject { p ->
+    p.tasks.register('${DEV_RUNTIME_TASK}') {
+        doLast {
+            def v = p.findProperty('takxReactive.version')
+            if (!v) throw new GradleException('takxReactive.version is not set in gradle.properties.')
+            def dep = p.dependencies.create("dev.atakreactive:takx-runtime-dev:\${v.toString().trim()}@jar")
+            def conf = p.configurations.detachedConfiguration(dep)
+            conf.transitive = false
+            def out = System.getenv('${DEV_RUNTIME_REPORT_ENV}')
+            if (out) new File(out).text = conf.singleFile.absolutePath
+        }
+    }
 }
 `;
 

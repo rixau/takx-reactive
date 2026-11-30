@@ -8,12 +8,36 @@ package {{package}};
 public final class TakxReactiveSelfCheckBridge
 {
     private volatile String[] report;
+    private volatile String[] devStatus;
+    private volatile String[] firstDevStatus;
 
     /** JavaFX thread. The page's location, what {@code getVersionInfo()} says, and how many takxready it has seen. */
     public void pageReady(String href, String sdk, String bridge, String runtime, String nativeBridge, String mismatch,
             String readyEvents)
     {
         report = new String[] { s(href), s(sdk), s(bridge), s(runtime), s(nativeBridge), s(mismatch), s(readyEvents) };
+    }
+
+    /**
+     * JavaFX thread. For {@code takx-reactive dev}: the page load's id, the App's React state (an id kept in
+     * {@code useState}), the heading it shows, and the long-poll HMR channel's counts as JSON (empty outside dev).
+     */
+    public void devStatus(String loadId, String mountId, String heading, String hmr)
+    {
+        final String[] s = new String[] { s(loadId), s(mountId), s(heading), s(hmr) };
+        if (firstDevStatus == null) firstDevStatus = s;
+        devStatus = s;
+    }
+
+    /** The first and the latest dev status, or null before the first. */
+    String[] firstDevStatus()
+    {
+        return firstDevStatus;
+    }
+
+    String[] devStatus()
+    {
+        return devStatus;
     }
 
     /** The latest report, or null before the first. */

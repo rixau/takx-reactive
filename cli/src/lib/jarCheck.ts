@@ -8,7 +8,7 @@ import { rootAbsoluteUrls } from '../preflight/project';
  * first): a second line of defence that also catches a build.gradle that changed or
  * skipped those tasks. What it checks:
  * - `web/index.html` is there, and loads no root-absolute URL (`/assets/…` gets 403
- *   behind the runtime's session token);
+ *   behind the runtime's session token), except in a dev jar, whose page comes from Vite;
  * - an `@AppPlugin` class is there (outside the merged bridge);
  * - no JavaFX, no takx-reactive runtime, and no jar TAKX ships, nested or unpacked by name.
  */
@@ -60,14 +60,17 @@ export function takxShippedJarNames(takxHome: string | undefined): Set<string> {
   return out;
 }
 
-export function checkPluginJar(jar: string, opts: { takxJarNames?: Set<string> } = {}): JarReport {
+export function checkPluginJar(jar: string, opts: { takxJarNames?: Set<string>; devJar?: boolean } = {}): JarReport {
   const shipped = opts.takxJarNames ?? new Set<string>();
   return withJar(jar, (z) => {
     const names = z.entries.map((e) => e.name).filter((n) => !n.endsWith('/'));
     const problems: string[] = [];
 
-    const index = z.read('web/index.html');
-    if (!index) {
+    // A dev jar (-PtakxReactiveDevJar=true) has no bundle to check: its page comes from Vite.
+    const index = opts.devJar ? null : z.read('web/index.html');
+    if (opts.devJar) {
+      /* no web check */
+    } else if (!index) {
       problems.push('web/index.html is missing: the panel would be blank. Build web/ (takxReactive.buildWeb) or commit web/dist.');
     } else {
       const bad = rootAbsoluteUrls(index.toString('utf-8'));

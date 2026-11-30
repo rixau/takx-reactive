@@ -10,7 +10,7 @@ import { parseJavaVersion } from '../src/preflight/toolchain';
 import { TEST_ROOT_ENV } from '../src/lib/takxHome';
 import { classWithStrings, writePluginJar, writeRuntimeJar, zipBytes } from './fixtures/runtimeJar';
 import { emptyBin, makeFakeJdk, makeFakeNodeBin, makeJavaLinkBin, makeMixedLinkBin } from './fixtures/toolchain';
-import { cleanupAll, makeFakeTakx, makeProject, randomPort, runCli, TEMP_ROOT, tempDir, type FakeTakx } from './testkit';
+import { cleanupAll, makeFakeTakx, makeProject, freePort, runCli, TEMP_ROOT, tempDir, type FakeTakx } from './testkit';
 
 afterAll(cleanupAll);
 
@@ -44,7 +44,7 @@ function machine(o: { runtime?: boolean; jdk?: string; nodeBin?: string; env?: N
 /** A scaffold-like project: marker, gradle.properties, web/ with base './' and node_modules. */
 function project(o: { version?: string; files?: Record<string, string>; devPort?: number; config?: string } = {}): string {
   return makeProject({
-    config: o.config ?? { devPort: o.devPort ?? randomPort() },
+    config: o.config ?? { devPort: o.devPort ?? freePort() },
     files: {
       'gradle.properties': `takxReactive.version=${o.version ?? '0.1.0'}\ntakxReactive.buildWeb=true\n`,
       'web/package.json': '{"scripts":{"build":"vite build"}}',
@@ -339,7 +339,7 @@ describe('runtime build (release or dev)', () => {
   });
 
   it('dev: warns (never field it), ok with --dev', async () => {
-    expect((await build('dev', false)).status).toBe('warn');
+    expect(await build('dev', false)).toMatchObject({ status: 'warn', fix: expect.stringContaining('takx-reactive dev --restore-runtime') });
     expect((await build('dev', true)).status).toBe('ok');
   });
 
@@ -422,7 +422,7 @@ describe('project', () => {
       const c = check(await pf(m, { cwd: root }), 'project.dev-port');
       expect(c).toMatchObject({ status: 'warn', message: expect.stringContaining(`Port ${port} is in use`) });
       expect(check(await pf(m, { cwd: root, dev: true }), 'project.dev-port').status).toBe('fail');
-      const free = randomPort();
+      const free = freePort();
       expect(check(await pf(m, { cwd: root, dev: true, port: free }), 'project.dev-port')).toMatchObject({ status: 'ok', message: expect.stringContaining(String(free)) });
     } finally {
       await new Promise((r) => server.close(r));
