@@ -181,7 +181,7 @@ export function tables(input: PerfDoc | PerfDoc[], names: string[] = ['perf']): 
       return [ph, String(reps.length), fmt(cpu.mean), fmt(cpu.p50), fmt(cpu.p95), fmt(cpu.sd), pm(delta('heapAfterGcMb')), pm(delta('nonHeapRssMb')), pm(delta('rssMb'))];
     });
     out.push(table(['phase', 'reps', 'CPU mean', 'CPU median', 'CPU p95', 'CPU sd', 'Δ heap after GC MB', 'Δ RSS outside the heap MB', 'Δ RSS MB'], rows));
-    out.push('', 'Δ: the panel\'s change across its measured phase, each end read after full GCs and a settle. RSS outside the heap = RSS less the Java heap's resident pages (/proc/self/smaps): WebKit, JavaFX, native.');
+    out.push('', "Δ: the panel's change across its measured phase, each end read after full GCs and a settle. RSS outside the heap = RSS less the Java heap's resident pages (/proc/self/smaps): WebKit, JavaFX, native.");
     out.push('', '### Send → painted (ms after the send)', '');
     const lrows = (['react', 'native'] as const).map((panel) => {
       const ph = `compare-${panel}`;

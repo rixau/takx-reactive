@@ -187,17 +187,31 @@ public final class PerfSampler
     }
 
     /**
-     * Heap in use right after a full GC, in MB: the least of three GCs in a row, since a single {@code System.gc()}
-     * sometimes returned with garbage still counted (seen in TAKX: 1651 MB against 339 MB live). Runs the GCs on the
+     * Heap in use right after a full GC, in MB: the least of up to six GCs 100 ms apart (until two agree), since a single
+     * {@code System.gc()} sometimes returned with garbage still counted (seen in TAKX: 1651 MB against 339 MB live). Runs the GCs on the
      * calling thread: call it in a {@code ~} phase.
      */
     public double heapAfterGcMb()
     {
         double least = Double.MAX_VALUE;
-        for (int i = 0; i < 3; i++)
+        double last = Double.MAX_VALUE;
+        for (int i = 0; i < 6; i++)
         {
             System.gc();
-            least = Math.min(least, memory.getHeapMemoryUsage().getUsed() / MB);
+            final double used = memory.getHeapMemoryUsage().getUsed() / MB;
+            least = Math.min(least, used);
+            // Two full GCs in a row that agree: done. (A GC can be skipped while JavaFX/WebKit hold a JNI critical
+            // region, and the load keeps allocating meanwhile.)
+            if (i >= 2 && Math.abs(used - last) < 2) break;
+            last = used;
+            try
+            {
+                Thread.sleep(100);
+            } catch (InterruptedException e)
+            {
+                Thread.currentThread().interrupt();
+                break;
+            }
         }
         return least;
     }
