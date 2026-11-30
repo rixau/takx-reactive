@@ -2,6 +2,7 @@
   "name": "@takx-reactive/cli",
   "version": "0.1.0",
   "description": "CLI to scaffold, run and build React UIs inside TAKX plugins.",
+  "license": "PENDING",
   "type": "module",
   "bin": {
     "takx-reactive": "./dist/index.cjs"
@@ -14,6 +15,8 @@
   },
   "scripts": {
     "build": "tsup",
+    "prepack": "node ../scripts/license-pack.mjs prepack",
+    "prepublishOnly": "node ../scripts/license-pack.mjs publish",
     "dev": "tsup --watch",
     "test": "npm run build && vitest run",
     "test:watch": "npm run build && vitest",

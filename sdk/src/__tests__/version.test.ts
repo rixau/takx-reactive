@@ -24,6 +24,15 @@ describe('SDK version', () => {
     const pkg = JSON.parse(readFileSync(join(sdkDir, 'package.json'), 'utf-8'));
     expect(pkg.version, 'update sdk/package.json to match version.txt').toBe(repoVersion);
   });
+
+  // license.txt is the single license value (docs/decisions/100-license-source.md); npm needs it in package.json.
+  it('package.json license matches license.txt', () => {
+    const license = readFileSync(join(sdkDir, '..', 'license.txt'), 'utf-8').trim();
+    const pkg = JSON.parse(readFileSync(join(sdkDir, 'package.json'), 'utf-8'));
+    const lock = JSON.parse(readFileSync(join(sdkDir, 'package-lock.json'), 'utf-8'));
+    expect(pkg.license, 'run scripts/set-license.sh: sdk/package.json must match license.txt').toBe(license);
+    expect(lock.packages[''].license, 'run scripts/set-license.sh: sdk/package-lock.json must match').toBe(license);
+  });
 });
 
 /**

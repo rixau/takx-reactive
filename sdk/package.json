@@ -2,6 +2,7 @@
   "name": "@takx-reactive/sdk",
   "version": "0.1.0",
   "description": "TypeScript SDK and React hooks for building TAKX plugin UIs with a typed bridge to TAKX.",
+  "license": "PENDING",
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
@@ -18,7 +19,8 @@
   ],
   "scripts": {
     "build": "tsup",
-    "prepack": "npm run build",
+    "prepack": "npm run build && node ../scripts/license-pack.mjs prepack",
+    "prepublishOnly": "node ../scripts/license-pack.mjs publish",
     "dev": "tsup --watch",
     "test": "vitest run",
     "test:watch": "vitest",

@@ -67,6 +67,27 @@ jobs:
           npm run typecheck
           npm test
 
+  # The license publish gate (#100, docs/decisions/100-license-source.md). license.txt is PENDING until the owner picks
+  # a license (#109), so the gate runs in --warn mode here: it prints what would stop a publish and exits 0. A publish
+  # runs it without --warn. Generating the POMs needs no TAKX jar, so this also runs on fork PRs; the jars'
+  # META-INF/LICENSE is tested in runtime-compile, which has the jars.
+  license:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - name: License gate (warn mode until the owner picks a license)
+        run: scripts/check-license.sh --warn
+      - name: License wiring tests (PENDING here, and a copy switched to a real id)
+        run: scripts/test-check-license.sh
+
   # Needs no TAKX jar, so it also runs on fork PRs: a break in the example's web
   # app shows up even when example-build is skipped.
   example-web-build:
@@ -242,6 +263,9 @@ jobs:
       # and a web app with the SDK as a `file:` dependency on its `npm pack` tarball.
       - name: Scratch plugin builds against the installed artifacts and the packed SDK
         run: ./scripts/check-local-consumer.sh
+      # With the TAKX jars here, the copy switched to a real id also builds the jars and checks META-INF/LICENSE.
+      - name: License wiring tests, jars included
+        run: scripts/test-check-license.sh
       # `takx-reactive init --local` (#72): a scaffold built with its own Gradle wrapper against the installed artifacts
       # and the packed SDK. The script checks the jar, an up-to-date rebuild, takxReactive.buildWeb=false with failing
       # node/npm stubs, the missing-bundle and root-absolute-URL failures, and a jar that bundles the runtime. Once as
