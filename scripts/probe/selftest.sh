@@ -10,6 +10,7 @@
 #            display-owner-restart display-owner-pending display-frozen display-frozen-cap
 #            handover handover-crash handover-left-running handover-owner-data handover-session-killed handover-usage fake-takx
 #            handover-marked handover-install-edit handover-install-stuck handover-install-dir handover-after-blocked
+#            handover-leftovers handover-leftovers-takx cmd-leftovers
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 S=${TAKX_SESSION_SCRIPT:-scripts/takx-session.sh}
@@ -692,7 +693,8 @@ scenario_display_stall() {
 # Modes: marked (leave-running, with the CLI test kit's fake marker on the real TAKX), ok (waits for the probe's results, stops TAKX), crash (SIGKILLs itself halfway through copying the jar),
 # leave-running (exits once TAKX is up, like `dev`), owner-data (writes a file into the owner's ProjectData and
 # starts TAKX without the -J override, i.e. on the owner's ProjectData), hang (like leave-running, plus a file in the
-# owner's ProjectData, then sleeps: the selftest SIGKILLs the session).
+# owner's ProjectData, then sleeps: the selftest SIGKILLs the session), group (like leave-running, but TAKX stays in the
+# command's process group, and a background sleep is left there too, #121).
 HANDOVER_MARK=takx-reactive-handover-selftest
 fake_cli() {
   local f=$ROOT/fake-cli.sh
@@ -719,7 +721,8 @@ pdarg="-J-Dprojectdata.dir=\$TAKX_PROJECTDATA_DIR"
 case \$mode in owner-data|hang) echo touched >"\$owner_pd/$HANDOVER_MARK.txt" ;; esac
 [ "\$mode" = owner-data ] && pdarg="-J-Dtakx.reactive.selftest=no-projectdata-override"
 extra=""; [ "\$mode" = marked ] && extra=-J-Dtakx.reactive.fake=1
-(cd "\$TAKX_HOME" && setsid ./TAKX \$extra "\$pdarg" </dev/null >"\$XDG_STATE_HOME/takx.out" 2>&1 &)
+launch=setsid; [ "\$mode" = group ] && launch=""
+(cd "\$TAKX_HOME" && \$launch ./TAKX \$extra "\$pdarg" </dev/null >"\$XDG_STATE_HOME/takx.out" 2>&1 &)
 # Its own TAKX only: the one on \$TAKX_PROJECTDATA_DIR (a CLI test's fake TAKX may be running too, scenario fake-takx).
 own_takx() { local p; for p in \$(pgrep -u "\$(id -u)" -f -- '$PATTERN'); do tr '\\0' '\\n' </proc/\$p/cmdline | grep -qx -- "-Dprojectdata.dir=\$1" && echo \$p; done; }
 want_pd=\$TAKX_PROJECTDATA_DIR; [ "\$mode" = owner-data ] && want_pd=\$(dirname "\$owner_pd")
@@ -727,6 +730,7 @@ t=0; until pid=\$(own_takx "\$want_pd"); [ -n "\$pid" ]; do sleep 0.2; t=\$((t +
 echo "started TAKX \$pid"
 case \$mode in
   leave-running|marked) echo "leaving TAKX running"; exit 0 ;;
+  group) sleep 902 & echo "takx \$pid leftover \$! pgids \$(ps -o pgid= -p \$pid) \$(ps -o pgid= -p \$\$)"; echo "leaving TAKX and a sleep running in the command's process group"; exit 0 ;;
   owner-data|hang) exec sleep 300 ;;
 esac
 t=0; until [ -f "\$TAKX_REACTIVE_RESULTS_DIR/takx-probe.json" ]; do sleep 0.5; t=\$((t + 1)); [ \$t -ge 480 ] && { echo "no results"; exit 4; }; done
@@ -964,6 +968,77 @@ scenario_handover_install_dir() {
   handover_common handover-install-dir
 }
 
+# leftovers_gone NAME PID...: none of the pids still runs (a pid reused by another program doesn't count). Kills any that
+# do, so a failing run doesn't leak them.
+leftovers_gone() {
+  local n=$1 p left=""; shift
+  for p in "$@"; do
+    if tr '\0' ' ' <"/proc/$p/cmdline" 2>/dev/null | grep -q -E '^(sleep 90[0-9]|python3 -c)'; then left="$left $p"; kill -KILL "$p" 2>/dev/null; fi
+  done
+  [ -z "$left" ] && ok "$n: nothing the command left running in its process group is still running" || bad "$n: still running after the session:$left"
+}
+scenario_handover_leftovers() {
+  note "handover-leftovers: the command starts a sleep and a listener in the background and exits (0, then 1); the session kills both (#121)"
+  ensure_owner_takx
+  local d rc want verdict sl ls port
+  for rc in 0 1; do
+    d=$ROOT/handover-leftovers-$rc
+    want=$rc; verdict=PASS; [ "$rc" = 1 ] && verdict=FAIL
+    # shellcheck disable=SC2016 # expanded by the command's shell
+    $S --hand-over 'sleep 901 & echo "sleep $!"
+      python3 -c "import socket,sys,time; s=socket.socket(); s.bind((\"127.0.0.1\", 0)); s.listen(); print(\"port\", s.getsockname()[1], flush=True); time.sleep(900)" &
+      echo "listener $!"; sleep 1; exit '"$rc" --out "$d"
+    expect_rc "handover-leftovers-$rc" $? "$want"
+    sl=$(awk '/^sleep / {print $2}' "$d/handover.out"); ls=$(awk '/^listener / {print $2}' "$d/handover.out"); port=$(awk '/^port / {print $2}' "$d/handover.out")
+    [ -n "$sl" ] && [ -n "$ls" ] && [ -n "$port" ] && ok "handover-leftovers-$rc: sleep $sl and listener $ls (port $port) started" || bad "handover-leftovers-$rc: background processes not started ($(tr '\n' ' ' <"$d/handover.out"))"
+    if [ -n "$port" ] && ss -ltn "sport = :$port" | grep -q LISTEN; then bad "handover-leftovers-$rc: port $port still listening"; else ok "handover-leftovers-$rc: port ${port:-?} free"; fi
+    leftovers_gone "handover-leftovers-$rc" "$sl" "$ls"
+    grep -E "killing what the hand-over command left running in its process group [0-9]+: .*pid $sl \(sleep 901\)" "$d/session.log" | grep -q "pid $ls (python3" &&
+      ok "handover-leftovers-$rc: the session logged what it killed" || bad "handover-leftovers-$rc: no log of the killed leftovers"
+    jq -e --arg v "$verdict" --argjson rc "$rc" '.verdict == $v and .handover.commandExit == $rc and .handover.violations == [] and .handover.ownerProjectData == "identical"' "$d/summary.json" >/dev/null &&
+      ok "handover-leftovers-$rc: $verdict, command exit $rc, no violations" || bad "handover-leftovers-$rc: summary $(jq -c '{verdict, handover}' "$d/summary.json")"
+    handover_common "handover-leftovers-$rc"; owner_back "handover-leftovers-$rc"
+  done
+}
+
+scenario_handover_leftovers_takx() {
+  note "handover-leftovers-takx: the command leaves TAKX and a sleep in its own process group and exits 0; the sleep is killed, TAKX is left to stop_takx (SIGTERM, after the results)"
+  ensure_owner_takx
+  local cli d=$ROOT/handover-leftovers-takx tp sl; cli=$(fake_cli)
+  $S --hand-over "$cli group '$JAR' '$OWNER_PD'" --expect takx-probe --out "$d"
+  expect_rc handover-leftovers-takx $? 0
+  tp=$(awk '/^takx [0-9]+ leftover/ {print $2}' "$d/handover.out"); sl=$(awk '/^takx [0-9]+ leftover/ {print $4}' "$d/handover.out")
+  [ -n "$tp" ] && [ -n "$sl" ] && awk '/^takx [0-9]+ leftover/ {exit !($6 == $7)}' "$d/handover.out" &&
+    ok "handover-leftovers-takx: TAKX $tp and sleep $sl started in the command's process group" || bad "handover-leftovers-takx: $(tr '\n' ' ' <"$d/handover.out")"
+  leftovers_gone handover-leftovers-takx "$sl"
+  grep -q "killing what the hand-over command left running in its process group [0-9]*: pid $sl (sleep 902)\$" "$d/session.log" &&
+    ok "handover-leftovers-takx: only the sleep was killed from the group" || bad "handover-leftovers-takx: $(grep 'left running in its process group' "$d/session.log" || echo 'no kill logged')"
+  grep -q "stopping the TAKX the hand-over command left running (pid $tp)" "$d/session.log" && ! grep -q 'sending SIGKILL' "$d/session.log" &&
+    ok "handover-leftovers-takx: stop_takx stopped the command's TAKX with SIGTERM" || bad "handover-leftovers-takx: TAKX $tp not stopped by stop_takx"
+  jq -e '.verdict == "PASS" and .handover.takxLeftRunning and .checks.pass > 0 and .handover.violations == []' "$d/summary.json" >/dev/null &&
+    ok "handover-leftovers-takx: PASS with the probe's results" || bad "handover-leftovers-takx: summary $(jq -c '{verdict, checks, handover}' "$d/summary.json")"
+  handover_common handover-leftovers-takx; owner_back handover-leftovers-takx
+}
+
+scenario_cmd_leftovers() {
+  note "cmd-leftovers: over --runs 2, each run's --cmd leaves a sleep in its process group and exits 0; each is killed before the next run / in cleanup (#121)"
+  local d=$ROOT/cmd-leftovers s1 s2
+  # shellcheck disable=SC2016 # expanded by the command's shell
+  $S "${PROBE[@]}" --runs 2 --cmd 'sleep 903 & echo "leftover $!"' --out "$d"
+  expect_rc cmd-leftovers $? 0
+  s1=$(awk '/^leftover / {print $2}' "$d/cmd.run1.out"); s2=$(awk '/^leftover / {print $2}' "$d/cmd.run2.out")
+  [ -n "$s1" ] && [ -n "$s2" ] && ok "cmd-leftovers: sleeps $s1 and $s2 started" || bad "cmd-leftovers: no leftover pids"
+  leftovers_gone cmd-leftovers "$s1" "$s2"
+  local k1 r2
+  k1=$(grep -n "killing what the test command (run 1/2) left running in its process group [0-9]*: pid $s1 (sleep 903)" "$d/session.log" | cut -d: -f1)
+  r2=$(grep -n 'stopping TAKX cleanly for run 2/2' "$d/session.log" | cut -d: -f1)
+  [ -n "$k1" ] && [ -n "$r2" ] && [ "$k1" -lt "$r2" ] && ok "cmd-leftovers: run 1's sleep killed before run 2" || bad "cmd-leftovers: run 1's sleep not killed before run 2"
+  grep -q "killing what the test command (run 2/2) left running in its process group [0-9]*: pid $s2 (sleep 903)" "$d/session.log" &&
+    ok "cmd-leftovers: run 2's sleep killed in cleanup" || bad "cmd-leftovers: run 2's sleep kill not logged"
+  jq -e '.verdict == "PASS" and .runsCompleted == 2' "$d/summary.json" >/dev/null && ok "cmd-leftovers: PASS, 2/2 runs" || bad "cmd-leftovers: summary $(jq -c '{verdict, runsCompleted}' "$d/summary.json")"
+  baseline_ok cmd-leftovers; no_session_takx cmd-leftovers
+}
+
 scenario_handover_usage() {
   note "handover-usage: --hand-over with --cmd, --runs, --hold, an empty command, or --app without --expect is refused"
   $S --hand-over true --cmd true --out "$ROOT/hu-1"; expect_rc handover-usage-cmd $? 64
@@ -1002,7 +1077,8 @@ SCENARIOS=("$@")
 [ ${#SCENARIOS[@]} -gt 0 ] || SCENARIOS=(pass fail cap concurrent lock-timeout crash interrupt stale-out no-expect skip-only two-docs crash-owner cmd-skip waiter-dirty hold
   runs runs-fail runs-cap runs-interrupt runs-usage runs-sigkill-first runs-takx-dies dump dump-sigquit external-term log-rotation
   display-retry display-twice display-not-back display-absent start-fail-display-ok display-stall display-owner-restart display-owner-pending
-  display-frozen display-frozen-cap handover handover-crash handover-left-running handover-owner-data handover-session-killed handover-usage fake-takx handover-marked handover-install-edit handover-install-stuck handover-install-dir handover-after-blocked)
+  display-frozen display-frozen-cap handover handover-crash handover-left-running handover-owner-data handover-session-killed handover-usage fake-takx handover-marked handover-install-edit handover-install-stuck handover-install-dir handover-after-blocked
+  handover-leftovers handover-leftovers-takx cmd-leftovers)
 for s in "${SCENARIOS[@]}"; do "scenario_${s//-/_}"; done
 # The display scenarios run with --restore never; put the owner's TAKX back on the real display.
 case " ${SCENARIOS[*]} " in *" display-"*|*" start-fail-display-ok "*) owner_back_to_desktop; x_kill; ensure_owner_takx ;; esac
