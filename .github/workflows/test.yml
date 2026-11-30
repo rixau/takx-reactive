@@ -109,7 +109,7 @@ jobs:
   # The release-readiness check (#101, docs/decisions/101-release-check.md) for everything that needs no TAKX jar:
   # versions, the built SDK's and CLI's stamps, a non-local init scaffold's coordinates, and the npm tarballs'
   # contents. Runs on fork PRs too. The jar stamps are checked in lib-compile, runtime-compile and example-build
-  # (`scripts/check-release.sh bridge-jar|runtime-jars|example-jar`); publish.yml runs `all unpublished` first.
+  # (`scripts/check-release.sh bridge-jar|runtime-jars|example-jar`); publish.yml runs the registry checks first (scripts/README.md).
   release-check:
     runs-on: ubuntu-latest
     steps:

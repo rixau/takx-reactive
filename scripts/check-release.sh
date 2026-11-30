@@ -22,10 +22,15 @@
 #   bridge-jar       the built bridge jar's BridgeInfo reports version.txt and TAKX      needs: ./gradlew :lib:build
 #   runtime-jars     the runtime release and dev jars' RuntimeBuildInfo.VERSION          needs: ./gradlew :runtime:build
 #   example-jar      the bridge inside the example plugin jar reports version.txt        needs: ./gradlew :example:build
-#   unpublished      version.txt is not on npm or Maven Central yet (network; opt-in, for publish.yml: a version
-#                    can never be published twice, rixau/atak-reactive#42)
+# Registry checks (network; opt-in, for publish.yml: a version can never be published twice, not even after an
+# unpublish, rixau/atak-reactive#42). Per target, so a half-done publish can be finished (docs in scripts/README.md):
+#   unpublished-maven  no published artifactId exists on Maven Central at version.txt
+#   unpublished-npm    neither npm package has, or ever had (unpublished versions stay in `time`), version.txt
+#   published-maven    every published artifactId IS on Maven Central at version.txt (resuming npm after the jars
+#                      went out: npm must never advertise coordinates that aren't there, rixau/atak-reactive#7)
+#   unpublished      = unpublished-maven + unpublished-npm
 # Groups: source = versions example-version sdk-dist cli-dist scaffold pack (no TAKX jars needed);
-#         jars = bridge-jar runtime-jars example-jar; all = source + jars (the default). `unpublished` is never
+#         jars = bridge-jar runtime-jars example-jar; all = source + jars (the default). Registry checks are never
 #         in a group.
 #
 # --root DIR checks another tree (the tests use a fixture copy); the default is this checkout.
@@ -52,7 +57,8 @@ for c in "${CHECKS[@]}"; do
     source) EXPANDED+=("${SOURCE_CHECKS[@]}") ;;
     jars) EXPANDED+=("${JAR_CHECKS[@]}") ;;
     all) EXPANDED+=("${SOURCE_CHECKS[@]}" "${JAR_CHECKS[@]}") ;;
-    versions|example-version|sdk-dist|cli-dist|scaffold|pack|bridge-jar|runtime-jars|example-jar|unpublished)
+    unpublished) EXPANDED+=(unpublished-maven unpublished-npm) ;;
+    versions|example-version|sdk-dist|cli-dist|scaffold|pack|bridge-jar|runtime-jars|example-jar|unpublished-maven|unpublished-npm|published-maven)
       EXPANDED+=("$c") ;;
     *) echo "check-release: unknown check \"$c\" (see --help)" >&2; exit 2 ;;
   esac
@@ -72,11 +78,20 @@ note() { echo "check-release: [${CURRENT}] $*"; }
 
 # Semver as npm and Maven Central both accept it: major.minor.patch, no leading zeros, an optional dot-separated
 # pre-release (e.g. 0.2.0-rc.1). No build metadata (npm drops it, so two versions would collide) and no SNAPSHOT
-# (Central's release repository refuses it).
+# (Central's release repository refuses it). Canonical only: a numeric pre-release identifier has no leading zero
+# (npm would publish 0.2.0-rc.01 as 0.2.0-rc.1, while Maven, the stamps and the scaffold's pin keep rc.01).
 SEMVER='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
 semver_problem() { # <value> -> prints the problem, or nothing
-  if ! [[ "$1" =~ $SEMVER ]]; then echo "is \"$1\", not major.minor.patch[-pre.release]"
-  elif [[ "${1,,}" == *snapshot* ]]; then echo "is \"$1\": a SNAPSHOT can't be published to Maven Central"
+  if ! [[ "$1" =~ $SEMVER ]]; then echo "is \"$1\", not major.minor.patch[-pre.release]"; return; fi
+  if [[ "${1,,}" == *snapshot* ]]; then echo "is \"$1\": a SNAPSHOT can't be published to Maven Central"; return; fi
+  local id
+  if [[ "$1" == *-* ]]; then
+    IFS=. read -ra ids <<< "${1#*-}"
+    for id in "${ids[@]}"; do
+      if [[ "$id" =~ ^0[0-9]+$ ]]; then
+        echo "is \"$1\": pre-release identifier \"$id\" has a leading zero (npm would publish it as another version)"; return
+      fi
+    done
   fi
 }
 
@@ -187,6 +202,39 @@ check_scaffold() {
       *) fail "the scaffold or CLI references $coord, not version $V" ;;
     esac
   done
+  # Gradle map notation (group: 'dev.atakreactive', name: ..., version: ...) and any other quoted use of the group in
+  # the scaffold's Gradle files: parsed, or refused as unrecognised, so no coordinate gets past the string regex.
+  local gf line name mver
+  while IFS= read -r gf; do
+    while IFS= read -r line; do
+      line=${line%%//*}
+      [[ "$line" =~ [\'\"]dev\.atakreactive[\'\"] ]] || continue
+      if [[ "$line" =~ (include|exclude)Group[[:space:]]*\(?[[:space:]]*[\'\"]dev\.atakreactive[\'\"] || "$line" =~ \.group[[:space:]]*==[[:space:]]*[\'\"]dev\.atakreactive[\'\"] ]]; then
+        continue
+      elif [[ "$line" =~ group[[:space:]]*:[[:space:]]*[\'\"]dev\.atakreactive[\'\"] ]]; then
+        name=$(sed -nE "s/.*name[[:space:]]*:[[:space:]]*['\"]([^'\"]+)['\"].*/\1/p" <<< "$line")
+        mver=$(sed -nE "s/.*version[[:space:]]*:[[:space:]]*(['\"][^'\"]*['\"]|[A-Za-z_][A-Za-z0-9_.]*).*/\1/p" <<< "$line" | tr -d "'\"")
+        if [ -z "$name" ]; then fail "the scaffold's ${gf#"$p"/} has a dev.atakreactive dependency without a name: $(echo "$line" | sed -E 's/^[[:space:]]+//')"; continue; fi
+        echo "$published" | grep -qx "$name" \
+          || fail "the scaffold references dev.atakreactive:$name (map notation), which the build doesn't publish (publishes: $(echo "$published" | paste -sd' ' -))"
+        case "$mver" in
+          takxReactiveVersion|'${takxReactiveVersion}'|"$V") ;;
+          *) fail "the scaffold references dev.atakreactive:$name at version \"$mver\" (map notation), not version $V" ;;
+        esac
+      else
+        fail "the scaffold's ${gf#"$p"/} uses dev.atakreactive in a way this check can't read: $(echo "$line" | sed -E 's/^[[:space:]]+//')"
+      fi
+    done < "$gf"
+  done < <(find "$p" -path "$p/web/node_modules" -prune -o -type f \( -name '*.gradle' -o -name '*.gradle.kts' -o -name 'gradle.properties' \) -print)
+
+  # ${takxReactiveVersion} and the dev init script's `v` are takxReactive.version, which is checked above.
+  grep -qE "^def takxReactiveVersion = setting\('takxReactive\.version', null\)" "$p/takx-reactive.gradle" \
+    || fail "the scaffold's takx-reactive.gradle doesn't define takxReactiveVersion as setting('takxReactive.version', null)"
+  if grep -qF 'dev.atakreactive:takx-runtime-dev:\${v.toString().trim()}' "$(cli_bin)"; then
+    grep -qF "def v = p.findProperty('takxReactive.version')" "$(cli_bin)" \
+      || fail "the CLI's dev runtime init script doesn't read v from takxReactive.version"
+  fi
+
   local need
   for need in takx-bridge takx-runtime; do
     grep -rqE "dev\.atakreactive:$need:" "$p" --exclude-dir=node_modules \
@@ -251,15 +299,27 @@ check_pack() {
       esac
       if [[ "$f" =~ (^|/)(__tests__|__snapshots__|tests?|fixtures)/ || "$f" =~ \.(test|spec)\.[cm]?[jt]sx?(\.map)?$ ]]; then
         fail "$pkg's npm package ships a test file: $f"
-      elif [[ "$f" =~ (^|/)\.env($|\.) || "$f" =~ (^|/)\.npmrc$ ]]; then fail "$pkg's npm package ships $f"
+      elif is_secret "$f"; then fail "$pkg's npm package ships a key or credentials file: $f"
       elif [[ "$f" =~ (^|/)takx/ ]]; then fail "$pkg's npm package ships the TAKX folder: $f"
       elif [[ "$f" =~ (^|/)node_modules/ ]]; then fail "$pkg's npm package ships node_modules: $f"
       elif [[ "$f" =~ ^src/ ]]; then fail "$pkg's npm package ships sources: $f"
-      elif [[ "$f" =~ \.(tgz|jar|aar|war)$ ]]; then fail "$pkg's npm package ships an archive: $f"
+      elif [[ "${f,,}" =~ \.(tgz|tar|gz|bz2|xz|zip|7z|rar|jar|aar|war|ear)$ ]]; then fail "$pkg's npm package ships an archive: $f"
       fi
     done < "$list"
   done
   rm -rf "$tmp"
+}
+
+# Keys and credentials, wherever they are in the package (dist/ included: the CLI has no clean prepack).
+is_secret() { # <path>
+  local b; b=$(basename "${1,,}")
+  [[ "${1,,}" =~ (^|/)\.(ssh|aws|gnupg|docker|kube|azure|gcloud)/ ]] && return 0
+  case "$b" in
+    .env|.env.*|*.env|.npmrc|.yarnrc|.yarnrc.yml|.netrc|.pypirc|.git-credentials|.htpasswd|.pgpass) return 0 ;;
+    id_rsa*|id_dsa*|id_ecdsa*|id_ed25519*|*.pem|*.key|*.p12|*.pfx|*.jks|*.keystore|*.p8|*.der|*.crt|*.gpg|*.pgp|*.kdbx|*.ovpn) return 0 ;;
+    *credential*|*secret*|*.token|token.json|*passwd*|*password*|gradle.properties.local|*service-account*.json) return 0 ;;
+  esac
+  return 1
 }
 
 bridge_reports() { # <jar> <what> -> checks BridgeInfo's output
@@ -297,20 +357,61 @@ check_example_jar() {
   bridge_reports "$jars" "the bridge inside the example jar"
 }
 
-check_unpublished() {
-  local name out a code
+# npm: is <name>@<V> used? Prints "published", "unpublished" (gone from `versions`, still in `time`: npm never lets
+# it be reused), "free" (also when the package doesn't exist yet), or "error: ...".
+npm_state() { # <name>
+  local out code
+  out=$(npm view "$1" time --json 2>&1); code=$?
+  if [ $code -ne 0 ]; then
+    if echo "$out" | grep -q E404; then echo free; else echo "error: $(echo "$out" | grep -v '^\s*$' | head -2 | paste -sd' ' -)"; fi
+    return
+  fi
+  printf '%s' "$out" | V="$V" node -e '
+    let t; try { t = JSON.parse(require("fs").readFileSync(0, "utf8")); } catch (e) { console.log("error: npm view printed no JSON"); process.exit(); }
+    if (!t || typeof t !== "object" || Array.isArray(t)) { console.log("error: npm view printed no time map"); process.exit(); }
+    console.log(Object.prototype.hasOwnProperty.call(t, process.env.V) ? "used" : "free");'
+}
+
+check_unpublished_npm() {
+  local pkg name state vers
   for pkg in sdk cli; do
     name=$(json "$ROOT/$pkg/package.json" 'j.name')
-    out=$(npm view "$name@$V" version 2>&1); code=$?
-    if [ $code -eq 0 ] && [ -n "$out" ]; then fail "$name@$V is already on npm: a version can never be published twice (bump version.txt)"
-    elif [ $code -ne 0 ] && ! echo "$out" | grep -q E404; then fail "couldn't ask npm about $name@$V: $(echo "$out" | head -2 | paste -sd' ' -)"
-    fi
+    state=$(npm_state "$name")
+    case "$state" in
+      free) ;;
+      used)
+        vers=$(npm view "$name@$V" version 2>/dev/null)
+        if [ -n "$vers" ]; then fail "$name@$V is already on npm: a version can never be published twice (bump version.txt)"
+        else fail "$name@$V was published to npm and unpublished: npm never lets a version be reused (bump version.txt)"
+        fi ;;
+      *) fail "couldn't ask npm about $name@$V: ${state#error: }" ;;
+    esac
   done
+}
+
+central_code() { # <artifactId> -> HTTP status of its POM on Maven Central
+  curl -s -o /dev/null -w '%{http_code}' "https://repo1.maven.org/maven2/dev/atakreactive/$1/$V/$1-$V.pom"
+}
+
+check_unpublished_maven() {
+  local a code
   for a in $(published_artifacts); do
-    code=$(curl -s -o /dev/null -w '%{http_code}' "https://repo1.maven.org/maven2/dev/atakreactive/$a/$V/$a-$V.pom")
+    code=$(central_code "$a")
     case "$code" in
       404) ;;
-      200) fail "dev.atakreactive:$a:$V is already on Maven Central: a version can never be published twice (bump version.txt)" ;;
+      200) fail "dev.atakreactive:$a:$V is already on Maven Central: a version can never be published twice (bump version.txt, or resume the npm half only: scripts/README.md)" ;;
+      *) fail "couldn't ask Maven Central about dev.atakreactive:$a:$V (HTTP $code)" ;;
+    esac
+  done
+}
+
+check_published_maven() {
+  local a code
+  for a in $(published_artifacts); do
+    code=$(central_code "$a")
+    case "$code" in
+      200) ;;
+      404) fail "dev.atakreactive:$a:$V is not on Maven Central: publish the jars before npm, which would advertise them" ;;
       *) fail "couldn't ask Maven Central about dev.atakreactive:$a:$V (HTTP $code)" ;;
     esac
   done

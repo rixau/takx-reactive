@@ -118,6 +118,10 @@ fresh; echo "01.2.3" > "$FX/version.txt"
 expect_fail "version.txt with a leading zero" versions 'version.txt is "01.2.3"'
 fresh; echo "0.2.0+build.5" > "$FX/version.txt"
 expect_fail "version.txt with build metadata" versions 'not major.minor.patch'
+fresh; echo "0.2.0-rc.01" > "$FX/version.txt"
+expect_fail "a pre-release number with a leading zero" versions 'pre-release identifier "01" has a leading zero'
+fresh; echo "0.2.0-01" > "$FX/version.txt"
+expect_fail "a numeric pre-release with a leading zero" versions 'pre-release identifier "01" has a leading zero'
 fresh; echo "0.2.0-SNAPSHOT" > "$FX/version.txt"
 expect_fail "version.txt a SNAPSHOT" versions "a SNAPSHOT can't be published"
 fresh; setjson "$FX/sdk/package.json" 'j.version = "0.0.9"'
@@ -128,10 +132,10 @@ fresh; setjson "$FX/sdk/package-lock.json" 'j.version = "0.0.9"'
 expect_fail "sdk/package-lock.json version differs" versions 'sdk/package-lock.json version is "0.0.9"'
 fresh; setjson "$FX/cli/package-lock.json" 'j.packages[""].version = "0.0.9"'
 expect_fail "cli/package-lock.json packages[\"\"] differs" versions 'cli/package-lock.json packages[""].version is "0.0.9"'
-fresh; echo "0.2.0-rc.1" > "$FX/version.txt"
+fresh; echo "0.2.0-rc.10.0a" > "$FX/version.txt"
 for p in sdk cli; do
-  setjson "$FX/$p/package.json" 'j.version = "0.2.0-rc.1"'
-  setjson "$FX/$p/package-lock.json" 'j.version = "0.2.0-rc.1"; j.packages[""].version = "0.2.0-rc.1"'
+  setjson "$FX/$p/package.json" 'j.version = "0.2.0-rc.10.0a"'
+  setjson "$FX/$p/package-lock.json" 'j.version = "0.2.0-rc.10.0a"; j.packages[""].version = "0.2.0-rc.10.0a"'
 done
 expect_pass "a pre-release everywhere passes" versions
 
@@ -163,6 +167,21 @@ expect_fail "the scaffold depends on an unpublished artifact" scaffold "referenc
 expect_fail "the scaffold lacks the bridge" scaffold "the scaffold doesn't depend on dev.atakreactive:takx-bridge"
 fresh; G="$FX/cli/dist/templates/plugin/takx-reactive.gradle"; sed -i 's/dev\.atakreactive:takx-runtime:${takxReactiveVersion}/dev.atakreactive:takx-runtime:0.0.9/' "$G"
 expect_fail "the scaffold pins the runtime to another version" scaffold "references dev.atakreactive:takx-runtime:0.0.9, not version $V"
+addep() { sed -i "s|^    compileOnly \"dev.atakreactive:takx-runtime:\${takxReactiveVersion}\"|&\n    $1|" "$FX/cli/dist/templates/plugin/takx-reactive.gradle"; }
+fresh; addep "implementation group: 'dev.atakreactive', name: 'takx-extras', version: takxReactiveVersion"
+expect_fail "map notation: an unpublished artifact" scaffold "references dev.atakreactive:takx-extras (map notation), which the build doesn't publish"
+fresh; addep "implementation group: 'dev.atakreactive', name: 'takx-bridge', version: '0.0.9'"
+expect_fail "map notation: another version" scaffold 'dev.atakreactive:takx-bridge at version "0.0.9" (map notation)'
+fresh; addep "implementation group: 'dev.atakreactive', name: 'takx-bridge', version: takxReactiveVersion"
+expect_pass "map notation: a published artifact at takxReactiveVersion passes" scaffold
+fresh; addep "implementation([group: 'dev.atakreactive'] + extras)"
+expect_fail "map notation without a name" scaffold "has a dev.atakreactive dependency without a name"
+fresh; addep "def g = 'dev.atakreactive'"
+expect_fail "an unreadable use of the group" scaffold "uses dev.atakreactive in a way this check can't read: def g = 'dev.atakreactive'"
+fresh; sed -i "s/^def takxReactiveVersion = setting('takxReactive.version', null)/def takxReactiveVersion = '0.0.9'/" "$FX/cli/dist/templates/plugin/takx-reactive.gradle"
+expect_fail "takxReactiveVersion not from takxReactive.version" scaffold "doesn't define takxReactiveVersion as setting('takxReactive.version', null)"
+fresh; sed -i "s/def v = p.findProperty('takxReactive.version')/def v = p.findProperty('other.version')/" "$FX/cli/dist/index.cjs"
+expect_fail "dev's init script reads another property" scaffold "the CLI's dev runtime init script doesn't read v from takxReactive.version"
 fresh; sed -i "/artifactId = 'takx-runtime-dev'/d" "$FX/runtime/build.gradle"
 expect_fail "the CLI's dev runtime isn't published" scaffold "references dev.atakreactive:takx-runtime-dev, which the build doesn't publish"
 fresh; sed -i "s/group = 'dev.atakreactive'/group = 'dev.other'/" "$FX/build.gradle"
@@ -179,7 +198,13 @@ echo "pack"
 fresh; echo 'test("x")' > "$FX/sdk/dist/index.test.js"
 expect_fail "the SDK ships a test" pack "sdk's npm package ships a test file: dist/index.test.js"
 fresh; echo 'X=1' > "$FX/cli/dist/.env"
-expect_fail "the CLI ships a .env" pack "cli's npm package ships dist/.env"
+expect_fail "the CLI ships a .env" pack "cli's npm package ships a key or credentials file: dist/.env"
+for f in id_rsa server.pem tls.key key.p12 release.jks credentials.json secrets.json .git-credentials .aws/credentials .netrc .env.production; do  # (npm itself never packs .npmrc)
+  fresh; mkdir -p "$(dirname "$FX/cli/dist/$f")"; echo x > "$FX/cli/dist/$f"
+  expect_fail "the CLI ships dist/$f" pack "cli's npm package ships a key or credentials file: dist/$f"
+done
+fresh; echo x > "$FX/cli/dist/templates/bundle.zip"
+expect_fail "the CLI ships a zip" pack "cli's npm package ships an archive: dist/templates/bundle.zip"
 fresh; mkdir -p "$FX/cli/dist/templates/takx" && echo jar > "$FX/cli/dist/templates/takx/platform-$TAKX.jar"
 expect_fail "the CLI ships a TAKX jar" pack "cli's npm package ships the TAKX folder: dist/templates/takx/platform-$TAKX.jar"
 fresh; echo jar > "$FX/cli/dist/templates/plugin/client-$TAKX.jar"
@@ -222,18 +247,38 @@ expect_fail "the example's bridge reports another version" example-jar 'the brid
 fresh; rm "$FX"/example/build/libs/*.jar
 expect_fail "the example jar isn't built" example-jar 'no example/build/libs/plugin.takx-reactive-example-*.jar'
 
-echo "unpublished (npm and curl stubbed)"
+echo "registry checks (npm and curl stubbed)"
 STUB="$WORK/stub"; mkdir -p "$STUB"
-stub() { # <npm view output> <npm exit> <curl http code>
-  printf '#!/bin/sh\n[ "$1" = view ] || exec %q "$@"\necho %q\nexit %s\n' "$(command -v npm)" "$1" "$2" > "$STUB/npm"
-  printf '#!/bin/sh\necho %s\n' "$3" > "$STUB/curl"
+# stub <`npm view <pkg> time --json` output> <its exit code> <`npm view <pkg>@<v> version` output> <curl HTTP code>
+stub() {
+  printf '%s' "$1" > "$STUB/time.out"; printf '%s' "$3" > "$STUB/version.out"
+  cat > "$STUB/npm" <<EOF
+#!/bin/sh
+[ "\$1" = view ] || exec $(command -v npm) "\$@"
+case "\$3" in
+  time) cat "$STUB/time.out"; echo; exit $2 ;;
+  version) cat "$STUB/version.out"; echo; exit 0 ;;
+esac
+exit 1
+EOF
+  printf '#!/bin/sh\necho %s\n' "$4" > "$STUB/curl"
   chmod +x "$STUB/npm" "$STUB/curl"
 }
+TIME_FREE='{"created":"2026-01-01T00:00:00.000Z","0.0.1":"2026-01-01T00:00:00.000Z"}'
+TIME_USED="{\"created\":\"2026-01-01T00:00:00.000Z\",\"$V\":\"2026-01-02T00:00:00.000Z\"}"
 fresh
-stub "npm error code E404" 1 404; PATH="$STUB:$PATH" expect_pass "a version on neither registry passes" unpublished
-stub "$V" 0 404; PATH="$STUB:$PATH" expect_fail "a version already on npm" unpublished "@takx-reactive/sdk@$V is already on npm"
-stub "npm error code E404" 1 200; PATH="$STUB:$PATH" expect_fail "a version already on Maven Central" unpublished "dev.atakreactive:takx-bridge:$V is already on Maven Central"
-stub "npm error code ETIMEDOUT" 1 000; PATH="$STUB:$PATH" expect_fail "an unreachable registry fails, not passes" unpublished "couldn't ask npm"
+stub "npm error code E404" 1 "" 404; PATH="$STUB:$PATH" expect_pass "a version on neither registry passes" unpublished
+stub "$TIME_FREE" 0 "" 404; PATH="$STUB:$PATH" expect_pass "a package with other versions passes" unpublished-npm
+stub "$TIME_USED" 0 "$V" 404; PATH="$STUB:$PATH" expect_fail "a version already on npm" unpublished-npm "@takx-reactive/sdk@$V is already on npm"
+stub "$TIME_USED" 0 "" 404; PATH="$STUB:$PATH" expect_fail "a version unpublished from npm is still used" unpublished-npm "@takx-reactive/sdk@$V was published to npm and unpublished"
+stub "npm error code E404" 1 "" 200; PATH="$STUB:$PATH" expect_fail "a version already on Maven Central" unpublished "dev.atakreactive:takx-bridge:$V is already on Maven Central"
+stub "npm error code ETIMEDOUT" 1 "" 000; PATH="$STUB:$PATH" expect_fail "an unreachable npm fails, not passes" unpublished-npm "couldn't ask npm"
+PATH="$STUB:$PATH" expect_fail "an unreachable Central fails, not passes" unpublished-maven "couldn't ask Maven Central"
+# Finishing a half-done publish (#104): the jars are on Central, npm failed. Only the npm half is required unused.
+stub "npm error code E404" 1 "" 200
+PATH="$STUB:$PATH" expect_pass "resume: jars on Central, npm free passes published-maven + unpublished-npm" published-maven unpublished-npm
+stub "npm error code E404" 1 "" 404
+PATH="$STUB:$PATH" expect_fail "resume refuses npm while the jars aren't on Central" published-maven "dev.atakreactive:takx-bridge:$V is not on Maven Central"
 
 echo
 echo "check-release.test: $PASSED passed, $FAILED failed"
