@@ -154,7 +154,7 @@ final class LifecycleChecks
         final boolean showing = onEdt(p::isShowing);
         final String place = onEdt(() -> place(p));
         return new Step(p.pauseCount() - p0, p.resumeCount() - r0, w.hides - h0, w.shows - s0,
-                new ArrayList<>(w.timeline.subList(t0, w.timeline.size())), showing, p.isPaused(), place);
+                new ArrayList<>(w.timeline.stream().skip(t0).toList()), showing, p.isPaused(), place);
     }
 
     /** Pause/resume must match the panel's own hide/show transitions one to one, and follow its showing state. */
@@ -306,7 +306,7 @@ final class LifecycleChecks
         final boolean showing = onEdt(p::isShowing);
         final String place = onEdt(() -> place(p));
         return new Step(p.pauseCount() - p0, p.resumeCount() - r0, w.hides - h0, w.shows - s0,
-                new ArrayList<>(w.timeline.subList(t0, w.timeline.size())), showing, p.isPaused(), place);
+                new ArrayList<>(w.timeline.stream().skip(t0).toList()), showing, p.isPaused(), place);
     }
 
     /** {@code closeDropdown} the way WebKit calls it: on the JavaFX thread, {@code times} in a row. */
