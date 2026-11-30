@@ -188,25 +188,40 @@ class ReactivePanelFxTest
         assertEquals(List.of("JavaFX Application Thread"), gateThreads);
     }
 
-    /** runOnFxLater (#44) runs on the JavaFX thread, after returning, and survives a throwing task. */
+    /**
+     * runOnFxLater (#44) runs on the JavaFX thread, after returning, and survives a throwing task. The task holds the
+     * FX thread until the EDT says runOnFxLater has returned; if runOnFxLater waited for the task, the EDT would be
+     * stuck for longer than EDT_BUDGET_MS and onEdt would time out. Without that hand-off the FX thread may run the
+     * task before the EDT records "returned", which is allowed and made this test flaky (#117).
+     */
     @Test
     @Order(4)
     void runOnFxLaterRunsOnTheFxThreadWithoutWaiting() throws Exception
     {
         final List<String> ran = new CopyOnWriteArrayList<>();
+        final CountDownLatch returned = new CountDownLatch(1);
         final CountDownLatch done = new CountDownLatch(1);
         onEdt(() -> {
             panel.runOnFxLater(() -> {
                 throw new IllegalStateException("logged, not fatal");
             });
             panel.runOnFxLater(() -> {
+                try
+                {
+                    // Longer than EDT_BUDGET_MS, so a waiting runOnFxLater fails the onEdt call, not this await.
+                    if (!returned.await(2 * EDT_BUDGET_MS, TimeUnit.MILLISECONDS)) ran.add("runOnFxLater waited");
+                } catch (InterruptedException e)
+                {
+                    Thread.currentThread().interrupt();
+                }
                 ran.add(Thread.currentThread().getName());
                 done.countDown();
             });
             ran.add("returned");
+            returned.countDown();
             return null;
         }, EDT_BUDGET_MS);
-        assertTrue(done.await(10, TimeUnit.SECONDS));
+        assertTrue(done.await(30, TimeUnit.SECONDS));
         assertEquals(List.of("returned", "JavaFX Application Thread"), ran);
     }
 
