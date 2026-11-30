@@ -184,7 +184,13 @@ final class PerfChecks
         Thread.sleep(settleMs);
         final Map<String, Object> m = new LinkedHashMap<>();
         m.put("heapAfterGcMb", heap);
-        m.put("rssMb", PerfSampler.rssMb());
+        final Double rss = PerfSampler.rssMb();
+        final double committed = s.sampler().heapCommittedMb();
+        m.put("rssMb", rss);
+        m.put("heapCommittedMb", committed);
+        // RSS less the committed Java heap: WebKit, JavaFX, native and JVM memory outside the heap. After the full GCs
+        // the committed heap is (nearly) all resident, so this takes the heap's sawtooth out of the RSS comparison.
+        m.put("nonHeapRssMb", rss == null ? null : rss - committed);
         return m;
     }
 
@@ -253,15 +259,19 @@ final class PerfChecks
         expect(scenario.size() == cfg.runs(), "only " + scenario.size() + " of " + cfg.runs() + " scenario runs");
         final List<Double> heaps = new ArrayList<>();
         final List<Double> rss = new ArrayList<>();
+        final List<Double> totalRss = new ArrayList<>();
         for (Map<String, Object> r : scenario)
         {
             final Map<String, Object> m = (Map<String, Object>) r.get("closedAfterSettled");
             expect(m != null, "run " + r.get("run") + " never reached closed-after");
             heaps.add((Double) m.get("heapAfterGcMb"));
-            rss.add((Double) m.get("rssMb"));
+            // Judged on RSS outside the Java heap (WebKit, JavaFX, native): the committed heap moves with the GC.
+            rss.add((Double) m.get("nonHeapRssMb"));
+            totalRss.add((Double) m.get("rssMb"));
         }
         leak.put("closedAfterHeapAfterGcMb", heaps);
-        leak.put("closedAfterRssMb", rss);
+        leak.put("closedAfterNonHeapRssMb", rss);
+        leak.put("closedAfterRssMb", totalRss);
         leak.put("rssThresholdMb", cfg.leakRssMb());
         final boolean noRss = rss.stream().anyMatch(java.util.Objects::isNull);
         final String rssLeak = PerfStats.rssLeak(rss, cfg.leakRssMb());
@@ -270,8 +280,9 @@ final class PerfChecks
                 : rssLeak == null ? "levels off" : "leak: " + rssLeak);
         leak.put("heapVerdict", heaps.size() < 3 ? "inconclusive (fewer than 3 runs)" : heapLeak == null ? "levels off" : "leak: " + heapLeak);
         final String text = "after closed-after, GC and " + cfg.settleMs() + " ms settle, per run in one TAKX process: Java heap "
-                + fmt(new ArrayList<>(heaps)) + " MB (" + leak.get("heapVerdict") + "), RSS (Java + WebKit + native) "
-                + fmt(new ArrayList<>(rss)) + " MB (" + leak.get("rssVerdict") + "; deltas " + deltas(rss) + ")";
+                + fmt(new ArrayList<>(heaps)) + " MB (" + leak.get("heapVerdict") + "), RSS outside the Java heap (WebKit, JavaFX, native) "
+                + fmt(new ArrayList<>(rss)) + " MB (" + leak.get("rssVerdict") + "; deltas " + deltas(rss) + "), total RSS "
+                + fmt(new ArrayList<>(totalRss)) + " MB";
         expect(rssLeak == null && heapLeak == null, text);
         return text;
     }
@@ -323,7 +334,7 @@ final class PerfChecks
                     // The last ping's paint, still credited to this phase (by its send time).
                     s.phase(rep, "~drain-" + name);
                     Thread.sleep(1_000);
-                    rec.put("after", settledMemory(s, rep, "~gc-" + name, 0));
+                    rec.put("after", settledMemory(s, rep, "~gc-" + name, cfg.settleMs()));
                     phases.add(rec);
                     s.phase(rep, "~teardown-" + name);
                     teardown(s, panel);

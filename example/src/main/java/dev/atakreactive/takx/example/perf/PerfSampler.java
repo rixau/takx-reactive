@@ -186,11 +186,26 @@ public final class PerfSampler
         return firstFxInternal;
     }
 
-    /** Heap in use right after a full GC, in MB. Runs a GC on the calling thread: call it in a {@code ~} phase. */
+    /**
+     * Heap in use right after a full GC, in MB: the least of three GCs in a row, since a single {@code System.gc()}
+     * sometimes returned with garbage still counted (seen in TAKX: 1651 MB against 339 MB live). Runs the GCs on the
+     * calling thread: call it in a {@code ~} phase.
+     */
     public double heapAfterGcMb()
     {
-        System.gc();
-        return memory.getHeapMemoryUsage().getUsed() / MB;
+        double least = Double.MAX_VALUE;
+        for (int i = 0; i < 3; i++)
+        {
+            System.gc();
+            least = Math.min(least, memory.getHeapMemoryUsage().getUsed() / MB);
+        }
+        return least;
+    }
+
+    /** Heap committed (reserved from the OS) now, in MB. */
+    public double heapCommittedMb()
+    {
+        return memory.getHeapMemoryUsage().getCommitted() / MB;
     }
 
     private void loop()

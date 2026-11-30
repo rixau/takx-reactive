@@ -22,8 +22,8 @@ const doc: PerfDoc = {
   scenario: [{ run: 1, closedSettled: { heapAfterGcMb: 300, rssMb: 2000 }, closedAfterSettled: { heapAfterGcMb: 310, rssMb: 2100 }, page: { metrics: { 'load.driver': 'java-cot', 'churn.eventsReceived': 33, 'unsubscribed.eventsReceived': 0 } } }],
   compare: {
     phases: [
-      { rep: 1, phase: 'compare-react', before: { heapAfterGcMb: 300, rssMb: 2000 }, after: { heapAfterGcMb: 310, rssMb: 2050 } },
-      { rep: 2, phase: 'compare-react', before: { heapAfterGcMb: 300, rssMb: 2000 }, after: { heapAfterGcMb: 320, rssMb: 2030 } },
+      { rep: 1, phase: 'compare-react', before: { heapAfterGcMb: 300, rssMb: 2000, nonHeapRssMb: 1000 }, after: { heapAfterGcMb: 310, rssMb: 2050, nonHeapRssMb: 1020 } },
+      { rep: 2, phase: 'compare-react', before: { heapAfterGcMb: 300, rssMb: 2000, nonHeapRssMb: 1000 }, after: { heapAfterGcMb: 320, rssMb: 2030, nonHeapRssMb: 1040 } },
       { rep: 1, phase: 'compare-native', before: { heapAfterGcMb: 300, rssMb: 2000 }, after: { heapAfterGcMb: 302, rssMb: 2010 } },
     ],
   },
@@ -64,14 +64,14 @@ test('scenario CPU leaves out transitions and short tail samples', () => {
   // idle: (10+20)/2, median 10, p95 20, sd 7.1; EDT lag max 3 (not the tail's 99)
   assert.match(md, /\| idle \| 1 \| 2 \| 15 \| 10 \| 20 \| 7\.1 \| 3 \|/);
   assert.doesNotMatch(md, /~gc-closed/);
-  assert.match(md, /\| 1 \| java-cot \|  \| 33 \|  \| 0 \|  \| 300 \| 2000 \| 310 \| 2100 \|/);
-  assert.match(md, /Java heap levels off; RSS levels off/);
+  assert.match(md, /\| 1 \| java-cot \|  \| 33 \|  \| 0 \|  \| 300 \| 2000 \| 310 \| 2100 \|  \|/);
+  assert.match(md, /Java heap levels off; RSS outside the heap levels off/);
 });
 
 test('the comparison reports per-rep memory deltas and only the phase panel\'s paints', () => {
   const md = tables(doc, ['t']);
-  assert.match(md, /\| compare-react \| 2 \| 50 \| 40 \| 60 \| 14\.1 \| 15 ± 7\.1 \(n=2\) \| 40 ± 14\.1 \(n=2\) \|/);
-  assert.match(md, /\| compare-native \| 1 \| 30 \| 30 \| 30 \|  \| 2 \(n=1\) \| 10 \(n=1\) \|/);
+  assert.match(md, /\| compare-react \| 2 \| 50 \| 40 \| 60 \| 14\.1 \| 15 ± 7\.1 \(n=2\) \| 30 ± 14\.1 \(n=2\) \| 40 ± 14\.1 \(n=2\) \|/);
+  assert.match(md, /\| compare-native \| 1 \| 30 \| 30 \| 30 \|  \| 2 \(n=1\) \|  \| 10 \(n=1\) \|/);
   assert.match(md, /\| react \| 2\/3 \| 2 \| 200 \| 150 \| 250 \| 70\.7 \| 250 \| 150 \| 170 \| 190 \|/);
   assert.match(md, /\| native \| 1\/1 \| 1 \| 130 \| 130 \| 130 \|  \| 130 \| 5 \| 110 \|  \|/);
   assert.match(md, /"Painted": end of the EDT paint pass/);

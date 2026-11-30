@@ -26,6 +26,7 @@ type Row = Cell[];
 interface Settled {
   heapAfterGcMb?: number | null;
   rssMb?: number | null;
+  nonHeapRssMb?: number | null;
 }
 
 export interface PerfDoc {
@@ -159,11 +160,12 @@ export function tables(input: PerfDoc | PerfDoc[], names: string[] = ['perf']): 
     const rows = scenRecs.map((s) => {
       const m = s.page?.metrics ?? {};
       return [String(s.run), ...keys.map((k) => (typeof m[k] === 'number' ? fmt(m[k] as number) : String(m[k] ?? ''))),
-        fmt(num(s.closedSettled?.heapAfterGcMb)), fmt(num(s.closedSettled?.rssMb)), fmt(num(s.closedAfterSettled?.heapAfterGcMb)), fmt(num(s.closedAfterSettled?.rssMb))];
+        fmt(num(s.closedSettled?.heapAfterGcMb)), fmt(num(s.closedSettled?.rssMb)), fmt(num(s.closedAfterSettled?.heapAfterGcMb)), fmt(num(s.closedAfterSettled?.rssMb)),
+        fmt(num(s.closedAfterSettled?.nonHeapRssMb))];
     });
-    out.push(table(['run', ...keys, 'closed heap MB', 'closed RSS MB', 'closed-after heap MB', 'closed-after RSS MB'], rows));
+    out.push(table(['run', ...keys, 'closed heap MB', 'closed RSS MB', 'closed-after heap MB', 'closed-after RSS MB', 'closed-after RSS outside heap MB'], rows));
     for (const [i, d] of docs.entries()) {
-      if (d.leak) out.push('', `Leak check (${names[i] ?? 'file'}): Java heap ${String(d.leak.heapVerdict ?? '?')}; RSS ${String(d.leak.rssVerdict ?? '?')} (threshold ${String(d.leak.rssThresholdMb ?? '?')} MB).`);
+      if (d.leak) out.push('', `Leak check (${names[i] ?? 'file'}): Java heap ${String(d.leak.heapVerdict ?? '?')}; RSS outside the heap ${String(d.leak.rssVerdict ?? '?')} (threshold ${String(d.leak.rssThresholdMb ?? '?')} MB).`);
     }
   }
 
@@ -174,11 +176,12 @@ export function tables(input: PerfDoc | PerfDoc[], names: string[] = ['perf']): 
     const rows = COMPARE_ORDER.map((ph) => {
       const cpu = summarize(p.full.filter((s) => s.phase === ph).map((s) => num(s.cpuPct)));
       const reps = cmpRecs.filter((r) => r.phase === ph);
-      const dHeap = reps.map((r) => (num(r.after?.heapAfterGcMb) !== null && num(r.before?.heapAfterGcMb) !== null ? r.after!.heapAfterGcMb! - r.before!.heapAfterGcMb! : null));
-      const dRss = reps.map((r) => (num(r.after?.rssMb) !== null && num(r.before?.rssMb) !== null ? r.after!.rssMb! - r.before!.rssMb! : null));
-      return [ph, String(reps.length), fmt(cpu.mean), fmt(cpu.p50), fmt(cpu.p95), fmt(cpu.sd), pm(dHeap), pm(dRss)];
+      const delta = (k: keyof Settled) =>
+        reps.map((r) => (num(r.after?.[k]) !== null && num(r.before?.[k]) !== null ? r.after![k]! - r.before![k]! : null));
+      return [ph, String(reps.length), fmt(cpu.mean), fmt(cpu.p50), fmt(cpu.p95), fmt(cpu.sd), pm(delta('heapAfterGcMb')), pm(delta('nonHeapRssMb')), pm(delta('rssMb'))];
     });
-    out.push(table(['phase', 'reps', 'CPU mean', 'CPU median', 'CPU p95', 'CPU sd', 'Δ heap after GC MB', 'Δ RSS MB'], rows));
+    out.push(table(['phase', 'reps', 'CPU mean', 'CPU median', 'CPU p95', 'CPU sd', 'Δ heap after GC MB', 'Δ RSS outside the heap MB', 'Δ RSS MB'], rows));
+    out.push('', 'Δ: the panel\'s change across its measured phase, each end read after full GCs and a settle. RSS outside the heap = RSS less the committed Java heap (WebKit, JavaFX, native).');
     out.push('', '### Send → painted (ms after the send)', '');
     const lrows = (['react', 'native'] as const).map((panel) => {
       const ph = `compare-${panel}`;

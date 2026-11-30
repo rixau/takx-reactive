@@ -56,14 +56,17 @@ over all of them): `cd example/web && npm run perf-table -- <out1>/perf/perf-run
   mounted) -> `load` (items created; time until the list shows them all) -> `loaded` -> `churn` (items moving, list
   mounted) -> `unsubscribed` (same load, no hook: the page must receive 0 batches) -> `cleanup` -> `cleaned` ->
   `closed-after`, run `RUNS` times in one process. `churn` minus `unsubscribed` is what the library costs on a busy map.
-- **Leak check**: after `closed` and `closed-after` of each run, a GC and `SETTLE_MS` of quiet, then Java heap after the
-  GC and **RSS** (Java + WebKit + native memory). A leak keeps growing: it fails when the last run's growth is over the
+- **Leak check**: after `closed` and `closed-after` of each run, full GCs and `SETTLE_MS` of quiet, then Java heap after
+  the GC and **RSS outside the Java heap** (RSS less the committed heap: WebKit, JavaFX, native; total RSS is reported
+  too). A leak keeps growing: it fails when the last run's growth is over the
   threshold (RSS `LEAK_RSS_MB`, heap a quarter of it) and at least half the run before's. Warm-up and allocator
   retention level off. With fewer than three runs it is inconclusive.
 - **Comparison** (`perf-compare`): the same CoT load with no panel showing, only the React panel, only the native panel,
   `COMPARE_REPS` times with the order alternated. Before each measured phase: the panel's setup (not measured), a GC
   and `SETTLE_MS`; memory is reported as each panel's change in heap after a GC and in RSS across its phase, per
-  repetition, never as a mean of heap in use (that is GC noise and depends on order).
+  repetition (heap after full GCs, RSS outside the Java heap, and total RSS), each end read after full GCs and
+  `SETTLE_MS`, never as a mean of heap in use (that is GC noise and depends on order). The `none` row is the baseline:
+  what TAKX's own memory does under the load with no panel.
 - **Send -> painted**: the probe's title carries its send time (one clock). Both panels end at the same point, **the
   end of the Swing paint pass on the EDT that put the new title into TAKX's window** (`PaintClock`): for native, the pass
   in which the table's renderer drew it; for React, the first pass that paints the panel's `JFXPanel` after a repaint it
