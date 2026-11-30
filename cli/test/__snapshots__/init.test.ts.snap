@@ -187,7 +187,7 @@ takxReactive.javaPackage=com.acme.map
 # .gitignore. Either way the jar fails without web/dist/index.html.
 takxReactive.buildWeb=true
 ",
-  "gradle/takx-reactive/takx-jars-5.8.0.txt": "<generated 220421 bytes, sha256 53edff630974fb54>",
+  "gradle/takx-reactive/takx-jars-5.8.0.txt": "<generated 108227 bytes, sha256 4c1e3fcf65f46349>",
   "gradle/wrapper/gradle-wrapper.jar": "<binary 60756 bytes, sha256 91a239400bb638f3>",
   "gradle/wrapper/gradle-wrapper.properties": "distributionBase=GRADLE_USER_HOME
 distributionPath=wrapper/dists
@@ -654,8 +654,8 @@ public class AcmeMapPlugin extends AAppPlugin
 //   the runtime's asset server refuses behind its session token. Only a dev jar (-PtakxReactiveDevJar=true, used by
 //   \`takx-reactive dev\`, whose page comes from Vite) skips that check and the web build.
 // - Fails the jar if it bundles JavaFX, the runtime, or any jar TAKX ships (load/, modules/), whole or unpacked. What
-//   TAKX ships is read from the TAKX install when there is one, and otherwise from the TAKX jar manifest next to this
-//   file (gradle/takx-reactive/takx-jars-<TAKX version>.txt, also CLI-owned). With neither, the jar fails.
+//   TAKX ships comes from the TAKX jar manifest next to this file (gradle/takx-reactive/takx-jars-<TAKX version>.txt,
+//   also CLI-owned), and, for each jar the TAKX install has, from the jar itself. Without the manifest, the jar fails.
 import groovy.json.JsonSlurper
 
 apply plugin: 'java'
@@ -691,11 +691,11 @@ def buildWeb = setting('takxReactive.buildWeb', 'true') != 'false'
 def devJar = setting('takxReactiveDevJar', 'false') == 'true'
 // \`init --local\`: dev.atakreactive from ~/.m2 (publishToMavenLocal in a takx-reactive checkout).
 def useMavenLocal = setting('takxReactive.mavenLocal', 'false') == 'true'
-// Where the jar guard learns what TAKX ships: auto (the TAKX install if there is one, else the manifest), install, or
-// manifest. Only for checking the guard itself; leave it unset.
+// How the jar guard learns what TAKX ships: auto (the manifest, and the TAKX install's own jars where it has them) or
+// manifest (the manifest alone, as on a machine without TAKX). Only for checking the guard itself; leave it unset.
 def takxJarGuard = setting('takxReactive.takxJarGuard', 'auto')
-if (!(takxJarGuard in ['auto', 'install', 'manifest'])) {
-    throw new GradleException("takxReactive.takxJarGuard must be auto, install or manifest, got \${takxJarGuard}")
+if (!(takxJarGuard in ['auto', 'manifest'])) {
+    throw new GradleException("takxReactive.takxJarGuard must be auto or manifest, got \${takxJarGuard}")
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -862,33 +862,35 @@ base {
 
 // What TAKX itself ships, so that the jar task can refuse it inside the plugin jar: TAKX already loads it, and a second
 // copy in the plugin's module clashes (LinkageError, ClassCastException, natives loaded twice). Derived from TAKX, not
-// a list of package names. Two sources (docs/decisions/88-takx-jar-manifest.md):
-// - install: every jar under load/ and modules/ of each TAKX install of this version found ($TAKX_HOME, /opt/TAKX: a
-//   folder with load/platform-<version>.jar), matched entry by entry;
-// - manifest: gradle/takx-reactive/takx-jars-<version>.txt, generated from a real install: each jar's name, its
-//   classes' package directories and its other files' paths. Used when no install is found (CI, machines with only
-//   the compile jars).
-// The jars compiled against are always added, entry by entry. With neither an install nor a manifest, the jar fails.
+// a list of package names (docs/decisions/88-takx-jar-manifest.md):
+// - the manifest, gradle/takx-reactive/takx-jars-<version>.txt, generated from a real install, lists every jar under
+//   TAKX's load/ and modules/ by name, with the directories of its entries. A jar of the TAKX install found
+//   ($TAKX_HOME, /opt/TAKX: a folder with load/platform-<version>.jar) with one of those names is read entry by
+//   entry instead; every jar the install lacks (all of them on CI and download-only machines) is matched by its
+//   directories. An install that is missing jars, or holds only the compile jars, still gets the whole guard;
+// - the jars compiled against are always read entry by entry.
+// Without the manifest the guard can't tell what TAKX ships, so the jar fails.
 def takxManifestFile = file("gradle/takx-reactive/takx-jars-\${takxVersion}.txt")
+def takxManifestRel = "gradle/takx-reactive/takx-jars-\${takxVersion}.txt"
 def zipEntries = { File f ->
     new java.util.zip.ZipFile(f).withCloseable { z -> z.entries().toList().findAll { !it.directory }*.name }
 }
 def guardedEntry = { String e -> !e.startsWith('META-INF/') && e != 'module-info.class' }
 def parseTakxManifest = { File f ->
-    def jars = [:]            // jar name -> its entry prefixes
+    def jars = [:]            // jar name -> the directories of its entries
     def version = null
     def current = null
     f.eachLine('UTF-8') { String line, int n ->
         if (line.isEmpty() || line.startsWith('#')) return
         if (line.startsWith(' ')) {
-            if (current == null) throw new GradleException("\${f}:\${n}: an entry before any jar line")
+            if (current == null || !line.endsWith('/')) throw new GradleException("\${f}:\${n}: not a directory of a jar: \${line}")
             current << line.substring(1)
         } else if (line.startsWith('jar ')) {
             current = new LinkedHashSet<String>()
-            jars[new File(line.substring(4)).name] = current
+            jars[line.substring(4)] = current
         } else if (line.startsWith('takx-version ')) {
             version = line.substring('takx-version '.length()).trim()
-        } else if (!line.startsWith('takx-build ')) {
+        } else {
             throw new GradleException("\${f}:\${n}: not a TAKX jar manifest line: \${line}")
         }
     }
@@ -901,51 +903,45 @@ def parseTakxManifest = { File f ->
 def resolvedTakxGuard = null
 def takxGuard = {
     if (resolvedTakxGuard != null) return resolvedTakxGuard
-    def homes = [System.getenv('TAKX_HOME'), '/opt/TAKX'].findAll { it }.unique().collect { new File(it).canonicalFile }
-        .findAll { new File(it, "load/platform-\${takxVersion}.jar").isFile() }.unique()
-    def useInstall = takxJarGuard == 'install' || (takxJarGuard == 'auto' && homes)
+    if (!takxManifestFile.isFile()) {
+        throw new GradleException("Can't tell which jars TAKX \${takxVersion} ships, so the plugin jar can't be checked " +
+            "for TAKX's own code: \${takxManifestRel} is missing. A TAKX install alone isn't enough, as nothing tells " +
+            'whether it is complete. Re-run \`takx-reactive init\` to restore the file (it is CLI-owned; commit it).')
+    }
+    def manifestJars = parseTakxManifest(takxManifestFile)
+    def homes = takxJarGuard == 'manifest' ? [] :
+        [System.getenv('TAKX_HOME'), '/opt/TAKX'].findAll { it }.unique().collect { new File(it).canonicalFile }
+            .findAll { new File(it, "load/platform-\${takxVersion}.jar").isFile() }.unique()
     def files = new LinkedHashSet<File>()          // read entry by entry
-    def manifestJars = [:]                        // name -> entry prefixes (manifest only)
-    def source
-    if (useInstall) {
-        if (!homes) {
-            throw new GradleException("takxReactive.takxJarGuard=install, but no TAKX \${takxVersion} install was found " +
-                "(\\$TAKX_HOME, /opt/TAKX: a folder with load/platform-\${takxVersion}.jar).")
+    homes.each { home ->
+        ['load', 'modules'].each { sub ->
+            def d = new File(home, sub)
+            if (d.isDirectory()) d.eachFileRecurse(groovy.io.FileType.FILES) { if (it.name.endsWith('.jar')) files << it.canonicalFile }
         }
-        homes.each { home ->
-            ['load', 'modules'].each { sub ->
-                def d = new File(home, sub)
-                if (d.isDirectory()) d.eachFileRecurse(groovy.io.FileType.FILES) { if (it.name.endsWith('.jar')) files << it.canonicalFile }
-            }
-        }
-        source = "the TAKX \${takxVersion} install at \${homes.join(', ')}"
-    } else {
-        if (!takxManifestFile.isFile()) {
-            throw new GradleException("Can't tell which jars TAKX \${takxVersion} ships, so the plugin jar can't be " +
-                "checked for TAKX's own code: no TAKX \${takxVersion} install was found (\\$TAKX_HOME, /opt/TAKX)" +
-                (takxJarGuard == 'manifest' ? ' or used (takxReactive.takxJarGuard=manifest)' : '') +
-                ", and \${projectDir.toPath().relativize(takxManifestFile.toPath())} is missing. Re-run \`takx-reactive init\` " +
-                'to restore it, or set TAKX_HOME to a TAKX install.')
-        }
-        manifestJars = parseTakxManifest(takxManifestFile)
-        source = "the TAKX \${takxVersion} jar manifest \${projectDir.toPath().relativize(takxManifestFile.toPath())} " +
-            "(\${manifestJars.size()} jars; no TAKX \${takxVersion} install found\${takxJarGuard == 'manifest' ? ' or used' : ''})"
     }
     takxJars.files.each { files << it.canonicalFile }
-    def prefixes = new HashSet<String>()
-    manifestJars.values().each { prefixes.addAll(it) }
+    def haveNames = files*.name as Set
+    // The jars of the manifest that no file here stands for: matched by their directories.
+    def lacking = manifestJars.findAll { name, dirs -> !(name in haveNames) }
+    def dirs = new HashSet<String>()
+    lacking.values().each { dirs.addAll(it) }
+    def source = homes
+        ? "the TAKX \${takxVersion} install at \${homes.join(', ')}, and the jar manifest \${takxManifestRel} for the " +
+          "\${lacking.size()} of its \${manifestJars.size()} jars the install lacks"
+        : "the TAKX \${takxVersion} jar manifest \${takxManifestRel} (\${manifestJars.size()} jars; " +
+          (takxJarGuard == 'manifest' ? 'the TAKX install not used' : "no TAKX \${takxVersion} install found") + ')'
     resolvedTakxGuard = [
         source: source,
         files: files,
-        names: (files*.name + manifestJars.keySet()) as Set,
+        names: (haveNames + manifestJars.keySet()) as Set,
         // The entries among \`candidates\` that are TAKX's.
         match: { Set<String> candidates ->
             def hits = []
             def pending = new LinkedHashSet<String>(candidates.findAll(guardedEntry))
-            // Manifest: a class in one of TAKX's package directories, or exactly one of its other files.
+            // A jar this machine lacks: an entry in one of its directories.
             pending.findAll { e ->
                 def slash = e.lastIndexOf('/')
-                e in prefixes || (e.endsWith('.class') && slash > 0 && e.substring(0, slash + 1) in prefixes)
+                slash > 0 && e.substring(0, slash + 1) in dirs
             }.each { hits << it; pending.remove(it) }
             for (File j : files) {
                 if (pending.isEmpty()) break

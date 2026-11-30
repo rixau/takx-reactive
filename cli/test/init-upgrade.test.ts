@@ -162,7 +162,7 @@ describe('init re-run: template bump', () => {
 
   it('upgrades an unedited TAKX jar manifest; an edited one is kept with the template next to it', () => {
     const dir = scaffold();
-    asIfOlderInitWrote(dir, TAKX_JARS, 'takx-version 5.8.0\njar load/old.jar\n old/\n');
+    asIfOlderInitWrote(dir, TAKX_JARS, 'takx-version 5.8.0\njar old.jar\n old/\n');
     expect(reportLines(rerun(dir).stderr)).toContain(`  upgrade  ${TAKX_JARS} (unchanged since init wrote the 0.0.9 template)`);
     writeFileSync(join(dir, TAKX_JARS), `${read(dir, TAKX_JARS)} mine/\n`);
     const r = rerun(dir);
