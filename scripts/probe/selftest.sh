@@ -122,7 +122,7 @@ scenario_crash() {
   if flock -w 2 "$LOCK" true; then ok "crash: lock free within 2 s of SIGKILL"; else bad "crash: lock still held 2 s after SIGKILL"; fi
   $S "${PROBE[@]}" --lock-wait 5 --out "$ROOT/crash-b"
   expect_rc crash-next $? 0
-  grep -q 'leftover TAKX from an earlier, crashed session' "$ROOT/crash-b/session.log" && ok "crash: next session stopped the leftover TAKX" || bad "crash: leftover TAKX not reported"
+  leftover_handled crash crash-a crash-b
   grep -q 'removed jar under test' "$ROOT/crash-b/session.log" && ok "crash: next session removed the leftover jar" || bad "crash: leftover jar not removed"
   private_gone crash-a 5 # SIGKILLed: its watchdog stops the private X server
   baseline_ok crash; private_common crash-next crash-b
@@ -727,6 +727,20 @@ private_common() { # private_common NAME [DIR]: the session ran its TAKX on a pr
   grep -q "private display :[0-9]* ($b) stopped" "$d/session.log" && ok "$name: private display stopped in cleanup" || bad "$name: no 'private display stopped' line"
   private_gone "$dir"
 }
+# leftover_handled NAME A B: session A was SIGKILLed with its TAKX up. Either the next session B stopped that TAKX as a
+# leftover session one, or it had already exited with A's private display (stopped by A's watchdog, #126). Never taken
+# for the owner's, and not running now.
+leftover_handled() {
+  local name=$1 a=$ROOT/$2 b=$ROOT/$3 pid pids
+  pids=$(grep -o -E '(TAKX started \(pid|the hand-over command started TAKX \(pid) [0-9]+' "$a/session.log" | grep -o '[0-9]*$')
+  for pid in $pids; do
+    if kill -0 "$pid" 2>/dev/null; then bad "$name: A's TAKX $pid still running"; return; fi
+    if grep -q "stopping a TAKX this session did not start (pid $pid," "$b/session.log"; then bad "$name: A's TAKX $pid taken for the owner's"; return; fi
+  done
+  if grep -q 'leftover TAKX from an earlier, crashed session' "$b/session.log"; then ok "$name: next session stopped the leftover TAKX"
+  elif [ -n "$pids" ]; then ok "$name: the leftover TAKX ($pids) had exited with the killed session's private display"
+  else bad "$name: no TAKX recorded for the killed session"; fi
+}
 owner_on_real_display() { # the owner's TAKX runs on the selftest's (real) DISPLAY
   local p
   for p in $(pgrep -f -- "$PATTERN"); do
@@ -1010,8 +1024,8 @@ scenario_handover_session_killed() {
   [ -e "${TAKX_STATE_DIR:-/tmp/takx-reactive.state}/handover" ] && ok "handover-session-killed: marker left by the killed session" || bad "handover-session-killed: no marker after SIGKILL"
   $S "${PROBE[@]}" --lock-wait 10 --out "$b"
   expect_rc handover-session-killed-next $? 0
-  grep -q 'an earlier hand-over did not finish' "$b/session.log" && grep -q 'leftover TAKX from an earlier, crashed session' "$b/session.log" &&
-    ok "handover-session-killed: next session stopped the leftover TAKX (as a session one) and undid the hand-over" || bad "handover-session-killed: no recovery in the next session"
+  grep -q 'an earlier hand-over did not finish' "$b/session.log" && ok "handover-session-killed: next session undid the hand-over" || bad "handover-session-killed: no recovery in the next session"
+  leftover_handled handover-session-killed handover-session-killed-a handover-session-killed-b
   grep -q "the owner's ProjectData was put back from the snapshot" "$b/session.log" && ok "handover-session-killed: the owner's ProjectData was put back" || bad "handover-session-killed: owner's ProjectData not put back"
   handover_common handover-session-killed-b; owner_back handover-session-killed-b
 }
