@@ -1,8 +1,8 @@
-import { accessSync, constants, copyFileSync, existsSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
+import { accessSync, constants, copyFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { CliError } from '../lib/errors';
 import { inspectTakxInstall, type ResolvedTakxHome } from '../lib/takxHome';
-import { openBackup, type BackupRecord } from './backup';
+import { moveFile, openBackup, type BackupRecord } from './backup';
 import { checkSessionLock } from './process';
 import { RUNTIME_JAR } from '../preflight/runtime';
 
@@ -51,11 +51,18 @@ export function parseJarName(name: string, id: string): { id: string; version: s
   return m ? { id, version: m[1]! } : null;
 }
 
-/** Jars of `id` in `pluginsDir` (any version), sorted. For the runtime, every `plugin.takx-reactive-runtime-*.jar`. */
+/**
+ * Whether a file in `plugins/` belongs to `id`: the one rule for what installing `id` moves out and what
+ * restoring a backup of `id` may put back. For the runtime, every `plugin.takx-reactive-runtime-*.jar`.
+ */
+export function ownsJar(name: string, id: string): boolean {
+  return (id === RUNTIME_ID ? RUNTIME_JAR : jarPattern(id)).test(name);
+}
+
+/** Jars of `id` in `pluginsDir` (any version), sorted. */
 export function jarsOf(pluginsDir: string, id: string): string[] {
-  const re = id === RUNTIME_ID ? RUNTIME_JAR : jarPattern(id);
   return readdirSync(pluginsDir)
-    .filter((n) => re.test(n))
+    .filter((n) => ownsJar(n, id))
     .sort();
 }
 
@@ -147,22 +154,84 @@ export function install(jar: string, opts: InstallOptions): InstallResult {
   return { takxHome: takx.home, pluginsDir: takx.pluginsDir, installed: dest, moved, backupDir: backup.dir };
 }
 
+export interface RestoreResult {
+  pluginsDir: string;
+  /** The backup's jars, now back in `plugins/` under their own names. */
+  restored: string[];
+  /** Jars of the same ids that were in `plugins/` and were moved to a new backup. */
+  moved: string[];
+  backupDir: string | null;
+}
+
 /**
- * Put a backup's jars back into its `plugins/` folder: each is installed like a new jar,
- * so the jars of the same id that replaced it are moved to a new backup first.
- * Jars whose name isn't `plugin.<id>-<version>.jar` are refused.
+ * Put a backup's jars back into `plugins/`, as they were: the jars of the same ids now in
+ * `plugins/` move to a new backup, and the backup's jars are copied back under their own
+ * names (the backup is kept). A jar belongs to an id by {@link ownsJar}, the rule `install`
+ * moves jars by, so whatever `install` moved can be restored.
+ *
+ * All or nothing: every jar is checked before anything changes, and a failure part-way
+ * removes what was copied and moves back what was moved, leaving `plugins/` as it was.
  */
 export function restoreBackup(
   record: Pick<BackupRecord, 'dir' | 'jars'>,
-  opts: Omit<InstallOptions, 'id' | 'as'> & { ids: string[] },
-): InstallResult[] {
-  const results: InstallResult[] = [];
-  for (const jar of record.jars) {
-    const id = opts.ids.find((i) => parseJarName(jar, i));
-    if (!id) throw new CliError(`${jar} in ${record.dir} isn't a jar of ${opts.ids.join(' or ')}; not restored.`);
-    const src = join(record.dir, jar);
-    if (!existsSync(src)) throw new CliError(`${src} is gone; not restored.`);
-    results.push(install(src, { ...opts, id }));
+  opts: { takx: ResolvedTakxHome; ids: string[]; env?: NodeJS.ProcessEnv; now?: Date; platform?: NodeJS.Platform },
+): RestoreResult {
+  const env = opts.env ?? process.env;
+  const takx = inspectTakxInstall(opts.takx, opts.platform, env);
+  const pd = takx.pluginsDir;
+
+  // Check everything first.
+  if (record.jars.length === 0) throw new CliError(`${record.dir} holds no jars; nothing to restore.`);
+  const foreign = record.jars.filter((j) => !opts.ids.some((i) => ownsJar(j, i)));
+  if (foreign.length) {
+    throw new CliError(`Not restoring ${record.dir}: ${foreign.join(', ')} ${foreign.length > 1 ? "aren't jars" : "isn't a jar"} of ${opts.ids.join(' or ')}. Nothing was changed.`);
   }
-  return results;
+  const missing = record.jars.filter((j) => {
+    try {
+      return !statSync(join(record.dir, j)).isFile();
+    } catch {
+      return true;
+    }
+  });
+  if (missing.length) throw new CliError(`Not restoring ${record.dir}: ${missing.join(', ')} ${missing.length > 1 ? 'are' : 'is'} gone. Nothing was changed.`);
+  checkPluginsWritable(pd);
+  checkSessionLock(env, 'Nothing was restored.');
+  const ids = opts.ids.filter((i) => record.jars.some((j) => ownsJar(j, i)));
+
+  const backup = openBackup({ takxHome: takx.home, pluginsDir: pd, reason: `restoring ${basename(record.dir)}`, env, now: opts.now });
+  const added: string[] = [];
+  try {
+    for (const id of ids) for (const old of jarsOf(pd, id)) backup.move(old);
+    for (const j of record.jars) {
+      const partial = join(pd, `.${j}.takx-reactive-partial`);
+      try {
+        copyFileSync(join(record.dir, j), partial);
+        renameSync(partial, join(pd, j));
+      } finally {
+        rmSync(partial, { force: true });
+      }
+      added.push(j);
+    }
+  } catch (e) {
+    const left: string[] = [];
+    for (const a of added) {
+      try {
+        rmSync(join(pd, a), { force: true });
+      } catch {
+        left.push(`remove ${join(pd, a)}`);
+      }
+    }
+    for (const m of backup.moved) {
+      try {
+        moveFile(join(backup.dir!, m), join(pd, m));
+      } catch {
+        left.push(`move ${join(backup.dir!, m)} back to ${pd}`);
+      }
+    }
+    if (backup.dir && left.length === 0) rmSync(backup.dir, { recursive: true, force: true });
+    const why = e instanceof Error ? e.message : String(e);
+    if (left.length) throw new CliError(`Restoring ${record.dir} failed (${why}), and putting plugins/ back failed too. Still to do by hand: ${left.join('; ')}.`);
+    throw new CliError(`Restoring ${record.dir} failed (${why}). ${pd} was put back as it was.`);
+  }
+  return { pluginsDir: pd, restored: [...record.jars], moved: [...backup.moved], backupDir: backup.dir };
 }

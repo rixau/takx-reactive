@@ -213,6 +213,52 @@ describe('install', () => {
     expect(listBackups(env).map((b) => b.jars)).toEqual([['plugin.com.acme.map-0.2.0.jar'], ['plugin.com.acme.map-0.1.0.jar']]);
   });
 
+  // Review round 2 on PR #93: restore takes back exactly what install moves, all or nothing.
+  it('restores a mixed runtime backup (odd names included) that install made', () => {
+    const odd = { 'plugin.takx-reactive-runtime-0.1.0.jar': 'release', 'plugin.takx-reactive-runtime-dev-0.1.0.jar': 'dev', 'plugin.takx-reactive-runtime-0.1.0 (1).jar': 'copy' };
+    const { fake, env, takx } = setup({ ...odd, 'plugin.cotinspector-0.3.0.jar': 'stock' });
+    install(newJar('takx-runtime-0.2.0.jar', 'new'), { takx, id: RUNTIME_ID, as: 'plugin.takx-reactive-runtime-0.2.0.jar', env, now: new Date('2026-11-30T00:00:00Z') });
+    const [rec] = listBackups(env);
+    expect(rec!.jars).toEqual(Object.keys(odd).sort());
+    const r = restoreBackup(rec!, { takx, env, ids: [RUNTIME_ID], now: new Date('2026-11-30T00:00:01Z') });
+    expect(r.restored.sort()).toEqual(Object.keys(odd).sort());
+    expect(r.moved).toEqual(['plugin.takx-reactive-runtime-0.2.0.jar']);
+    expect(fake.plugins()).toEqual(['plugin.cotinspector-0.3.0.jar', ...Object.keys(odd)].sort());
+    for (const [n, c] of Object.entries(odd)) expect(readFileSync(join(fake.pluginsDir, n), 'utf-8')).toBe(c);
+    expect(readdirSync(rec!.dir).sort()).toEqual(['backup.json', ...Object.keys(odd)].sort()); // the backup is kept
+  });
+
+  it('refuses a backup holding a jar of another id before changing anything', () => {
+    const { fake, env, takx } = setup({ 'plugin.com.acme.map-0.2.0.jar': 'current' });
+    const dir = tempDir('takx-cli-backup-');
+    writeFileSync(join(dir, 'plugin.com.acme.map-0.1.0.jar'), 'old');
+    writeFileSync(join(dir, 'plugin.other-0.1.0.jar'), 'foreign');
+    expect(() => restoreBackup({ dir, jars: ['plugin.com.acme.map-0.1.0.jar', 'plugin.other-0.1.0.jar'] }, { takx, env, ids: ['com.acme.map'] })).toThrow(
+      /plugin\.other-0\.1\.0\.jar isn't a jar of com\.acme\.map\. Nothing was changed/,
+    );
+    expect(fake.plugins()).toEqual(['plugin.com.acme.map-0.2.0.jar']);
+    expect(listBackups(env)).toEqual([]);
+  });
+
+  it('a restore that fails part-way leaves plugins/ as it was', () => {
+    if (process.getuid?.() === 0) return; // root reads the unreadable jar anyway
+    const { fake, env, takx } = setup({ 'plugin.takx-reactive-runtime-0.2.0.jar': 'current', 'plugin.cotinspector-0.3.0.jar': 'stock' });
+    const dir = tempDir('takx-cli-backup-');
+    writeFileSync(join(dir, 'plugin.takx-reactive-runtime-0.1.0.jar'), 'a');
+    writeFileSync(join(dir, 'plugin.takx-reactive-runtime-dev-0.1.0.jar'), 'b');
+    chmodSync(join(dir, 'plugin.takx-reactive-runtime-dev-0.1.0.jar'), 0o000); // the second copy fails
+    try {
+      expect(() =>
+        restoreBackup({ dir, jars: ['plugin.takx-reactive-runtime-0.1.0.jar', 'plugin.takx-reactive-runtime-dev-0.1.0.jar'] }, { takx, env, ids: [RUNTIME_ID] }),
+      ).toThrow(/failed \(.*EACCES.*\)\. .* was put back as it was/);
+    } finally {
+      chmodSync(join(dir, 'plugin.takx-reactive-runtime-dev-0.1.0.jar'), 0o644);
+    }
+    expect(readdirSync(fake.pluginsDir).sort()).toEqual(['plugin.cotinspector-0.3.0.jar', 'plugin.takx-reactive-runtime-0.2.0.jar']); // no partial files either
+    expect(readFileSync(join(fake.pluginsDir, 'plugin.takx-reactive-runtime-0.2.0.jar'), 'utf-8')).toBe('current');
+    expect(listBackups(env)).toEqual([]);
+  });
+
   it('the test guard refuses a TAKX home outside the temp dir', () => {
     expect(process.env[TEST_ROOT_ENV]).toBeTruthy();
     expect(() => install(newJar('plugin.a-0.1.0.jar'), { takx: { home: '/opt/TAKX', source: 'flag' }, id: 'a' })).toThrow(/Test guard/);
