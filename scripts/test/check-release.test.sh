@@ -1,0 +1,240 @@
+#!/usr/bin/env bash
+# Tests for scripts/check-release.sh (#101): every check is shown failing on a fixture with one wrong value, so the
+# script can't pass vacuously, and the untouched fixture is shown passing every check.
+#
+# The fixture is a copy of what the checks read: version files, package.json/lockfiles, the built sdk/ and cli/
+# dist/, init's templates and the Gradle build files. The jars are stand-ins compiled with javac (BridgeInfo and
+# RuntimeBuildInfo with chosen values), so no TAKX jar and no Gradle build is needed.
+#
+# Needs: the SDK and CLI built (cd sdk && npm ci && npm run build; cd cli && npm ci && npm run build), node/npm,
+# and a JDK (javac, jar, javap).
+#
+#   scripts/test/check-release.test.sh
+
+set -uo pipefail
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+CHECK="$REPO/scripts/check-release.sh"
+unset GITHUB_ACTIONS TAKX_REACTIVE_LOCAL
+export TAKX_REACTIVE_NO_UPDATE_CHECK=1
+
+for f in sdk/dist/index.js cli/dist/index.cjs; do
+  [ -f "$REPO/$f" ] || { echo "check-release.test: $f is missing: build the SDK and CLI first" >&2; exit 2; }
+done
+
+V=$(tr -d '[:space:]' < "$REPO/version.txt")
+TAKX=$(sed -n "s/^def takxVersion = '\(.*\)'.*/\1/p" "$REPO/build.gradle")
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+# --------------------------------------------------------------------------------------------------- stand-in jars
+
+# fake_bridge_jar <jar> <bridge version> <takx version> [<extra class dir to merge>]
+fake_bridge_jar() {
+  local d; d=$(mktemp -d "$WORK/jar.XXXX")
+  mkdir -p "$d/src/dev/atakreactive/takx/bridge" "$d/out"
+  cat > "$d/src/dev/atakreactive/takx/bridge/BridgeInfo.java" <<EOF
+package dev.atakreactive.takx.bridge;
+public final class BridgeInfo {
+    public static void main(String[] args) { System.out.println("bridge=$2"); System.out.println("takx=$3"); }
+}
+EOF
+  javac -d "$d/out" "$d/src/dev/atakreactive/takx/bridge/BridgeInfo.java" && mkdir -p "$(dirname "$1")" && jar cf "$1" -C "$d/out" .
+}
+
+# fake_runtime_jar <jar> <version>
+fake_runtime_jar() {
+  local d; d=$(mktemp -d "$WORK/jar.XXXX")
+  mkdir -p "$d/src/dev/atakreactive/takx/runtime" "$d/out"
+  cat > "$d/src/dev/atakreactive/takx/runtime/RuntimeBuildInfo.java" <<EOF
+package dev.atakreactive.takx.runtime;
+final class RuntimeBuildInfo {
+    static final String VERSION = "$2";
+    static final boolean RELEASE = true;
+    private RuntimeBuildInfo() {}
+}
+EOF
+  javac -d "$d/out" "$d/src/dev/atakreactive/takx/runtime/RuntimeBuildInfo.java" && mkdir -p "$(dirname "$1")" && jar cf "$1" -C "$d/out" .
+}
+
+# ---------------------------------------------------------------------------------------------------------- fixture
+
+TEMPLATE="$WORK/template"
+build_template() {
+  local t="$TEMPLATE"
+  mkdir -p "$t/example" "$t/lib" "$t/runtime" "$t/sdk" "$t/cli/src"
+  cp "$REPO/version.txt" "$REPO/build.gradle" "$t/"
+  [ -f "$REPO/license.txt" ] && cp "$REPO/license.txt" "$t/"
+  cp "$REPO/example/version.txt" "$t/example/"
+  cp "$REPO/lib/build.gradle" "$t/lib/"
+  cp "$REPO/runtime/build.gradle" "$t/runtime/"
+  for p in sdk cli; do cp -r "$REPO/$p/package.json" "$REPO/$p/package-lock.json" "$REPO/$p/dist" "$t/$p/"; done
+  cp -r "$REPO/cli/src/templates" "$t/cli/src/"
+  # The SDK's prepack rebuilds dist/ with tsup, which the fixture doesn't have (and must not undo the mutations).
+  node -e 'const f=process.argv[1], fs=require("fs"); const j=JSON.parse(fs.readFileSync(f)); delete j.scripts.prepack;
+    fs.writeFileSync(f, JSON.stringify(j, null, 2) + "\n");' "$t/sdk/package.json"
+  fake_bridge_jar "$t/lib/build/libs/takx-bridge-$V.jar" "$V" "$TAKX"
+  fake_runtime_jar "$t/runtime/build/libs/plugin.takx-reactive-runtime-$V.jar" "$V"
+  fake_runtime_jar "$t/runtime/build/libs/plugin.takx-reactive-runtime-$V-dev.jar" "$V"
+  fake_bridge_jar "$t/example/build/libs/plugin.takx-reactive-example-0.1.0.jar" "$V" "$TAKX"
+}
+
+FX=''
+fresh() { FX="$WORK/fx.$RANDOM$RANDOM"; cp -r "$TEMPLATE" "$FX"; }
+setjson() { # <file> <js statement on j>
+  node -e 'const f=process.argv[1], fs=require("fs"); const j=JSON.parse(fs.readFileSync(f)); (0,eval)("(j)=>{"+process.argv[2]+"}")(j);
+    fs.writeFileSync(f, JSON.stringify(j, null, 2) + "\n");' "$1" "$2"
+}
+
+# ---------------------------------------------------------------------------------------------------------- harness
+
+PASSED=0
+FAILED=0
+OUT="$WORK/out"
+ok() { PASSED=$((PASSED + 1)); echo "  ok   $1"; }
+ko() { FAILED=$((FAILED + 1)); echo "  FAIL $1"; sed 's/^/       | /' "$OUT"; }
+
+# expect_fail <name> <check> <message substring>: on the current fixture, <check> exits 1 and prints the message.
+expect_fail() {
+  "$CHECK" --root "$FX" "$2" >"$OUT" 2>&1; local code=$?
+  if [ $code -eq 1 ] && grep -qF -- "$3" "$OUT"; then ok "$1"; else ko "$1 (exit $code, expected 1 and: $3)"; fi
+}
+# expect_pass <name> <check...>
+expect_pass() {
+  local name=$1; shift
+  "$CHECK" --root "$FX" "$@" >"$OUT" 2>&1; local code=$?
+  if [ $code -eq 0 ]; then ok "$name"; else ko "$name (exit $code, expected 0)"; fi
+}
+
+build_template
+
+echo "baseline"
+fresh; expect_pass "the untouched fixture passes every check" all
+"$CHECK" --root "$FX" nope >"$OUT" 2>&1; [ $? -eq 2 ] && ok "an unknown check is a usage error (exit 2)" || ko "an unknown check is a usage error (exit 2)"
+
+echo "versions"
+fresh; echo "0.1" > "$FX/version.txt"
+expect_fail "version.txt not major.minor.patch" versions 'version.txt is "0.1", not major.minor.patch'
+fresh; echo "01.2.3" > "$FX/version.txt"
+expect_fail "version.txt with a leading zero" versions 'version.txt is "01.2.3"'
+fresh; echo "0.2.0+build.5" > "$FX/version.txt"
+expect_fail "version.txt with build metadata" versions 'not major.minor.patch'
+fresh; echo "0.2.0-SNAPSHOT" > "$FX/version.txt"
+expect_fail "version.txt a SNAPSHOT" versions "a SNAPSHOT can't be published"
+fresh; setjson "$FX/sdk/package.json" 'j.version = "0.0.9"'
+expect_fail "sdk/package.json differs" versions 'sdk/package.json version is "0.0.9"'
+fresh; setjson "$FX/cli/package.json" 'j.version = "0.0.9"'
+expect_fail "cli/package.json differs" versions 'cli/package.json version is "0.0.9"'
+fresh; setjson "$FX/sdk/package-lock.json" 'j.version = "0.0.9"'
+expect_fail "sdk/package-lock.json version differs" versions 'sdk/package-lock.json version is "0.0.9"'
+fresh; setjson "$FX/cli/package-lock.json" 'j.packages[""].version = "0.0.9"'
+expect_fail "cli/package-lock.json packages[\"\"] differs" versions 'cli/package-lock.json packages[""].version is "0.0.9"'
+fresh; echo "0.2.0-rc.1" > "$FX/version.txt"
+for p in sdk cli; do
+  setjson "$FX/$p/package.json" 'j.version = "0.2.0-rc.1"'
+  setjson "$FX/$p/package-lock.json" 'j.version = "0.2.0-rc.1"; j.packages[""].version = "0.2.0-rc.1"'
+done
+expect_pass "a pre-release everywhere passes" versions
+
+echo "example-version"
+fresh; echo "1.0" > "$FX/example/version.txt"
+expect_fail "example/version.txt not semver" example-version 'example/version.txt is "1.0"'
+
+echo "sdk-dist"
+fresh; sed -i "s/SDK_VERSION = true ? \"$V\"/SDK_VERSION = true ? \"0.0.0\"/" "$FX/sdk/dist/index.cjs"
+expect_fail "CJS SDK_VERSION differs" sdk-dist 'sdk/dist/index.cjs stamps SDK_VERSION 0.0.0'
+fresh; sed -i 's/SDK_VERSION = true ? "[^"]*"/SDK_VERSION = __X__/' "$FX/sdk/dist/index.js"
+expect_fail "ESM SDK_VERSION unstamped" sdk-dist 'sdk/dist/index.js has no SDK_VERSION stamp'
+fresh; rm "$FX/sdk/dist/index.js"
+expect_fail "SDK not built" sdk-dist 'sdk/dist/index.js is missing'
+
+echo "cli-dist"
+fresh; sed -i "s/^var CLI_VERSION = \"$V\";/var CLI_VERSION = \"0.0.9\";/" "$FX/cli/dist/index.cjs"
+expect_fail "the built CLI's --version differs" cli-dist "the built CLI's --version prints \"0.0.9\""
+fresh; sed -i 's/return `${BIN_NAME} v${CLI_VERSION}`;/return `${BIN_NAME} v0.0.0`;/' "$FX/cli/dist/index.cjs"
+expect_fail "the built CLI's banner differs" cli-dist "the built CLI's banner is \"takx-reactive v0.0.0\""
+fresh; setjson "$FX/cli/package.json" 'j.name = "@takx-reactive/cli-renamed"'
+expect_fail "the CLI's npx hint names another package" cli-dist 'npx @takx-reactive/cli-renamed@latest'
+fresh; rm "$FX/cli/dist/index.cjs"
+expect_fail "CLI not built" cli-dist 'cli/dist/index.cjs is missing'
+
+echo "scaffold"
+fresh; G="$FX/cli/dist/templates/plugin/takx-reactive.gradle"; sed -i 's/dev\.atakreactive:takx-bridge:/dev.atakreactive:takx-bridge-x:/' "$G"
+expect_fail "the scaffold depends on an unpublished artifact" scaffold "references dev.atakreactive:takx-bridge-x, which the build doesn't publish"
+expect_fail "the scaffold lacks the bridge" scaffold "the scaffold doesn't depend on dev.atakreactive:takx-bridge"
+fresh; G="$FX/cli/dist/templates/plugin/takx-reactive.gradle"; sed -i 's/dev\.atakreactive:takx-runtime:${takxReactiveVersion}/dev.atakreactive:takx-runtime:0.0.9/' "$G"
+expect_fail "the scaffold pins the runtime to another version" scaffold "references dev.atakreactive:takx-runtime:0.0.9, not version $V"
+fresh; sed -i "/artifactId = 'takx-runtime-dev'/d" "$FX/runtime/build.gradle"
+expect_fail "the CLI's dev runtime isn't published" scaffold "references dev.atakreactive:takx-runtime-dev, which the build doesn't publish"
+fresh; sed -i "s/group = 'dev.atakreactive'/group = 'dev.other'/" "$FX/build.gradle"
+expect_fail "the build publishes another group" scaffold 'build.gradle publishes group "dev.other"'
+fresh; sed -i 's/{{takxReactiveVersion}}/0.0.9/' "$FX/cli/dist/templates/plugin/gradle.properties.tmpl"
+expect_fail "gradle.properties builds against another version" scaffold 'takxReactive.version="0.0.9"'
+fresh; sed -i 's/^takxReactive.mavenLocal=true # @if:local$/takxReactive.mavenLocal=true/' "$FX/cli/dist/templates/plugin/gradle.properties.tmpl"
+expect_fail "a non-local scaffold uses ~/.m2" scaffold 'a non-local scaffold sets takxReactive.mavenLocal=true'
+fresh; sed -i 's/"{{sdkDependency}}"/"^{{sdkDependency}}"/' "$FX/cli/dist/templates/plugin/web/package.json.tmpl"
+expect_fail "the SDK dependency is a range" scaffold "expected exactly \"$V\""
+fresh; TAKX_REACTIVE_LOCAL="$REPO" expect_pass "TAKX_REACTIVE_LOCAL in the environment doesn't make it a local scaffold" scaffold
+
+echo "pack"
+fresh; echo 'test("x")' > "$FX/sdk/dist/index.test.js"
+expect_fail "the SDK ships a test" pack "sdk's npm package ships a test file: dist/index.test.js"
+fresh; echo 'X=1' > "$FX/cli/dist/.env"
+expect_fail "the CLI ships a .env" pack "cli's npm package ships dist/.env"
+fresh; mkdir -p "$FX/cli/dist/templates/takx" && echo jar > "$FX/cli/dist/templates/takx/platform-$TAKX.jar"
+expect_fail "the CLI ships a TAKX jar" pack "cli's npm package ships the TAKX folder: dist/templates/takx/platform-$TAKX.jar"
+fresh; echo jar > "$FX/cli/dist/templates/plugin/client-$TAKX.jar"
+expect_fail "the CLI ships a jar" pack "cli's npm package ships an archive: dist/templates/plugin/client-$TAKX.jar"
+fresh; mkdir -p "$FX/sdk/src" && echo 'export {}' > "$FX/sdk/src/index.ts"; setjson "$FX/sdk/package.json" 'j.files.push("src")'
+expect_fail "the SDK ships sources" pack "sdk's npm package ships sources: src/index.ts"
+fresh; rm "$FX/cli/dist/templates/plugin/gradle/takx-reactive/takx-jars-$TAKX.txt"
+expect_fail "the CLI lacks the TAKX jar manifest" pack "cli's npm package is missing dist/templates/plugin/gradle/takx-reactive/takx-jars-$TAKX.txt"
+fresh; rm "$FX/cli/dist/templates/plugin/web/vite.config.ts"
+expect_fail "the CLI lacks a template file" pack "cli's npm package is missing dist/templates/plugin/web/vite.config.ts"
+fresh; rm "$FX/sdk/dist/index.d.ts"
+expect_fail "the SDK lacks its types" pack "sdk's npm package is missing dist/index.d.ts"
+fresh; setjson "$FX/cli/package.json" 'j.version = "0.0.9"'
+expect_fail "the CLI packs another version" pack "cli packs version \"0.0.9\""
+fresh; echo MIT > "$FX/license.txt"
+expect_fail "a chosen license without LICENSE in the SDK" pack "sdk's npm package is missing LICENSE"
+expect_fail "a chosen license without LICENSE in the CLI" pack "cli's npm package is missing LICENSE"
+echo "MIT License" | tee "$FX/sdk/LICENSE" > "$FX/cli/LICENSE"
+expect_pass "a chosen license with LICENSE in both passes" pack
+
+echo "bridge-jar"
+fresh; fake_bridge_jar "$FX/lib/build/libs/takx-bridge-$V.jar" 0.0.0 "$TAKX"
+expect_fail "the bridge jar reports another version" bridge-jar 'the bridge jar reports bridge=0.0.0'
+fresh; fake_bridge_jar "$FX/lib/build/libs/takx-bridge-$V.jar" "$V" 5.7.0
+expect_fail "the bridge jar reports another TAKX" bridge-jar 'the bridge jar reports takx=5.7.0'
+fresh; rm "$FX/lib/build/libs/takx-bridge-$V.jar"
+expect_fail "the bridge jar isn't built" bridge-jar "takx-bridge-$V.jar is missing"
+
+echo "runtime-jars"
+fresh; fake_runtime_jar "$FX/runtime/build/libs/plugin.takx-reactive-runtime-$V-dev.jar" 0.0.0
+expect_fail "the dev runtime reports another version" runtime-jars "the dev runtime jar's RuntimeBuildInfo has"
+fresh; fake_runtime_jar "$FX/runtime/build/libs/plugin.takx-reactive-runtime-$V.jar" unknown
+expect_fail "the release runtime reports another version" runtime-jars "the release runtime jar's RuntimeBuildInfo has"
+fresh; rm "$FX/runtime/build/libs/plugin.takx-reactive-runtime-$V.jar"
+expect_fail "the release runtime isn't built" runtime-jars "plugin.takx-reactive-runtime-$V.jar is missing"
+
+echo "example-jar"
+fresh; fake_bridge_jar "$FX/example/build/libs/plugin.takx-reactive-example-0.1.0.jar" 0.0.0 "$TAKX"
+expect_fail "the example's bridge reports another version" example-jar 'the bridge inside the example jar reports bridge=0.0.0'
+fresh; rm "$FX"/example/build/libs/*.jar
+expect_fail "the example jar isn't built" example-jar 'no example/build/libs/plugin.takx-reactive-example-*.jar'
+
+echo "unpublished (npm and curl stubbed)"
+STUB="$WORK/stub"; mkdir -p "$STUB"
+stub() { # <npm view output> <npm exit> <curl http code>
+  printf '#!/bin/sh\n[ "$1" = view ] || exec %q "$@"\necho %q\nexit %s\n' "$(command -v npm)" "$1" "$2" > "$STUB/npm"
+  printf '#!/bin/sh\necho %s\n' "$3" > "$STUB/curl"
+  chmod +x "$STUB/npm" "$STUB/curl"
+}
+fresh
+stub "npm error code E404" 1 404; PATH="$STUB:$PATH" expect_pass "a version on neither registry passes" unpublished
+stub "$V" 0 404; PATH="$STUB:$PATH" expect_fail "a version already on npm" unpublished "@takx-reactive/sdk@$V is already on npm"
+stub "npm error code E404" 1 200; PATH="$STUB:$PATH" expect_fail "a version already on Maven Central" unpublished "dev.atakreactive:takx-bridge:$V is already on Maven Central"
+stub "npm error code ETIMEDOUT" 1 000; PATH="$STUB:$PATH" expect_fail "an unreachable registry fails, not passes" unpublished "couldn't ask npm"
+
+echo
+echo "check-release.test: $PASSED passed, $FAILED failed"
+[ $FAILED -eq 0 ]
