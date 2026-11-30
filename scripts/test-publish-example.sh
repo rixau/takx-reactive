@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Tests for publish-example.yml's scripts (#105), with no TAKX and no network:
+#   - check-example-preview.sh on made-up jars: a clean set passes; TAKX entries, TAKX jar names and hashes and the
+#     token are caught in the top-level jar, in a nested jar and in a jar nested two levels down;
+#   - publish-example-release.sh against a stub `gh`: refuses while license.txt is PENDING, never attaches to a tag
+#     on another commit, replaces a preview, re-uploads a release only at its own commit.
+# Runs in a copy of the scripts it needs, so takx/ can hold a made-up "TAKX jar" for the hash rule.
+
+SRC="$(cd "$(dirname "$0")/.." && pwd)"
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+R="$T/repo"
+mkdir -p "$R/scripts" "$R/takx" "$R/cli/src/templates/plugin/gradle/takx-reactive"
+cp "$SRC/scripts/check-example-preview.sh" "$SRC/scripts/publish-example-release.sh" "$SRC/scripts/download-takx-jar.sh" "$R/scripts/"
+cp "$SRC/cli/src/templates/plugin/gradle/takx-reactive/takx-jars-5.8.0.txt" "$R/cli/src/templates/plugin/gradle/takx-reactive/"
+GUARD="$R/scripts/check-example-preview.sh"
+PASS=0; FAILS=0
+ok() { echo "ok: $1"; PASS=$((PASS + 1)); }
+bad() { echo "FAIL: $1"; FAILS=$((FAILS + 1)); }
+
+# A jar from a folder: jar <out> <dir>
+mkjar() { (cd "$2" && rm -f "$1" && zip -qrX "$1" .); }
+# A folder with a manifest line and one class: tree <dir> <manifest line>
+tree() { rm -rf "$1"; mkdir -p "$1/META-INF" "$1/dev/atakreactive/x"; printf 'Manifest-Version: 1.0\n%s\n' "$2" > "$1/META-INF/MANIFEST.MF"
+         echo class > "$1/dev/atakreactive/x/A.class"; }
+
+# The made-up TAKX jar (its hash is "known" because it is in takx/).
+tree "$T/takxjar" 'X: 1'; mkjar "$T/takx-fake.jar" "$T/takxjar"; cp "$T/takx-fake.jar" "$R/takx/fake-takx.jar"
+
+# build_set <out dir> [hook]: example jar + runtime jar (lib/outer.jar!/inner/deep.jar) + SHA256SUMS.
+# hook is a function run on the trees before packing: $T/ex, $T/rt, $T/outer, $T/deep.
+build_set() {
+    local out=$1 hook=${2:-}
+    tree "$T/ex" 'Implementation-Version: 0.1.0-pr7+abc1234'
+    tree "$T/rt" 'TAKX-Reactive-Build: release'
+    tree "$T/outer" 'X: outer'; tree "$T/deep" 'X: deep'
+    [ -z "$hook" ] || "$hook"
+    mkdir -p "$T/outer/inner" "$T/rt/lib"
+    mkjar "$T/outer/inner/deep.jar" "$T/deep"
+    mkjar "$T/rt/lib/outer.jar" "$T/outer"
+    rm -rf "$out"; mkdir -p "$out"
+    mkjar "$out/plugin.takx-reactive-example-0.1.0.jar" "$T/ex"
+    mkjar "$out/plugin.takx-reactive-runtime-0.1.0.jar" "$T/rt"
+    (cd "$out" && sha256sum plugin.takx-reactive-example-0.1.0.jar plugin.takx-reactive-runtime-0.1.0.jar > SHA256SUMS)
+}
+guard_passes() { local log=$T/guard.log; if env "${@:2}" "$GUARD" "$T/set" > "$log" 2>&1; then ok "$1"; else bad "$1: $(tail -1 "$log")"; fi; }
+guard_fails() { # name expected-message hook [env...]
+    local log=$T/guard.log; build_set "$T/set" "$3"
+    if env "${@:4}" "$GUARD" "$T/set" > "$log" 2>&1; then bad "$1: passed"; elif grep -qF -- "$2" "$log"; then ok "$1"
+    else bad "$1: wrong message: $(tail -1 "$log")"; fi
+}
+
+build_set "$T/set"
+guard_passes "clean set passes" FORBIDDEN_VALUE=s3cr3t-token EXPECT_EXAMPLE_VERSION=0.1.0-pr7+abc1234
+grep -q "plugin.takx-reactive-runtime-0.1.0.jar: .* 2 nested jar(s) checked at any depth, no token" "$T/guard.log" \
+    && ok "the guard reaches the jar two levels down" || bad "nested count: $(cat "$T/guard.log")"
+
+h_ex_class() { mkdir -p "$T/ex/gov/takx/api/apps"; echo x > "$T/ex/gov/takx/api/apps/X.class"; }
+h_outer_class() { mkdir -p "$T/outer/gov/takx/api/apps"; echo x > "$T/outer/gov/takx/api/apps/X.class"; }
+h_deep_class() { mkdir -p "$T/deep/gov/takx/api/apps"; echo x > "$T/deep/gov/takx/api/apps/X.class"; }
+h_deep_name() { mkdir -p "$T/deep/lib"; cp "$T/takx-fake.jar" "$T/deep/lib/bootstrap-5.8.0.jar"; }
+h_deep_hash() { mkdir -p "$T/deep/lib"; cp "$T/takx-fake.jar" "$T/deep/lib/innocent.jar"; }
+h_outer_hash() { mkdir -p "$T/rt/lib"; cp "$T/takx-fake.jar" "$T/rt/lib/innocent.jar"; }
+h_ex_token() { echo "const t = 's3cr3t-token'" > "$T/ex/leak.js"; }
+h_outer_token() { echo "s3cr3t-token" > "$T/outer/leak.txt"; }
+h_deep_token() { echo "s3cr3t-token" > "$T/deep/leak.txt"; }
+
+guard_fails "TAKX class in the example jar" "has entries in TAKX directories" h_ex_class
+guard_fails "TAKX class in a nested jar" "outer.jar has entries in TAKX directories" h_outer_class
+guard_fails "TAKX class two levels down" "outer.jar!/inner/deep.jar has entries in TAKX directories" h_deep_class
+guard_fails "TAKX jar name two levels down" "bundles a TAKX jar" h_deep_name
+guard_fails "TAKX jar hash one level down" "lib/innocent.jar is a TAKX jar" h_outer_hash
+guard_fails "TAKX jar hash two levels down" "deep.jar!/lib/innocent.jar is a TAKX jar" h_deep_hash
+guard_fails "token in the example jar" "plugin.takx-reactive-example-0.1.0.jar contains the CI token" h_ex_token FORBIDDEN_VALUE=s3cr3t-token
+guard_fails "token in a nested jar" "lib/outer.jar contains the CI token" h_outer_token FORBIDDEN_VALUE=s3cr3t-token
+guard_fails "token two levels down" "inner/deep.jar contains the CI token" h_deep_token FORBIDDEN_VALUE=s3cr3t-token
+guard_fails "wrong example version" "manifest says" "" EXPECT_EXAMPLE_VERSION=0.1.0
+build_set "$T/set"; cp "$T/takx-fake.jar" "$T/set/platform-5.8.0.jar"
+"$GUARD" "$T/set" > "$T/guard.log" 2>&1 && bad "extra file passed" || ok "extra file refused"
+
+# --- publish-example-release.sh against a stub gh -------------------------------------------------------------------
+# State: $S/tags/<tag> holds its commit; $S/rel/<tag>/ holds the assets. Every call is logged to $S/calls.
+S="$T/gh"; mkdir -p "$T/bin"
+cat > "$T/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+S=$GH_STUB; echo "gh $*" >> "$S/calls"
+case "$1 $2" in
+  "api repos/"*)
+    path=${2#repos/*/*/}
+    case "$path" in
+      git/matching-refs/tags/*) t=${path#git/matching-refs/tags/}; [ -f "$S/tags/$t" ] && echo "commit $(cat "$S/tags/$t")"; exit 0 ;;
+      *) echo "stub: unexpected api $2" >&2; exit 9 ;;
+    esac ;;
+  "release view") [ -d "$S/rel/$3" ] || exit 1
+    if [[ "$*" == *assets* ]]; then ls "$S/rel/$3"; fi ;;
+  "release delete") rm -rf "${S:?}/rel/$3"; [[ "$*" == *--cleanup-tag* ]] && rm -f "$S/tags/$3"; true ;;
+  "release create") t=$3; shift 3; target=""; files=()
+    while [ $# -gt 0 ]; do case "$1" in --target) target=$2; shift 2 ;; --title|--notes-file) shift 2 ;; --*) shift ;; *) files+=("$1"); shift ;; esac; done
+    # Like GitHub: an existing tag keeps its commit, whatever --target says.
+    [ -f "$S/tags/$t" ] || echo "$target" > "$S/tags/$t"
+    mkdir -p "$S/rel/$t"; for f in "${files[@]}"; do cp "$f" "$S/rel/$t/"; done ;;
+  "release upload") t=$3; shift 3; for f in "$@"; do [ "$f" = --clobber ] || cp "$f" "$S/rel/$t/"; done ;;
+  "release edit") ;;
+  *) echo "stub: unexpected gh $*" >&2; exit 9 ;;
+esac
+STUB
+chmod +x "$T/bin/gh"
+A=$(printf 'a%.0s' {1..40}); B=$(printf 'b%.0s' {1..40})
+echo "x" > "$T/notes.md"; echo GPL-3.0-only > "$T/license-ok"; echo PENDING > "$T/license-pending"
+build_set "$T/set"
+publish() { # name expect(ok|fail:<msg>) license mode tag sha
+    local log=$T/pub.log
+    if PATH="$T/bin:$PATH" GH_STUB=$S GH_REPO=o/r LICENSE_FILE="$T/$3" MODE=$4 TAG=$5 SHA=$6 DIR="$T/set" TITLE=t \
+        NOTES="$T/notes.md" "$R/scripts/publish-example-release.sh" > "$log" 2>&1; then
+        [ "$2" = ok ] && ok "$1" || bad "$1: published"
+    else
+        [ "$2" != ok ] && grep -qF -- "${2#fail:}" "$log" && ok "$1" || bad "$1: $(tail -2 "$log" | tr '\n' ' ')"
+    fi
+}
+reset_gh() { rm -rf "$S"; mkdir -p "$S/tags" "$S/rel"; : > "$S/calls"; }
+
+reset_gh; publish "PENDING licence: no pre-release" "fail:license.txt is 'PENDING'" license-pending preview example-preview-pr7 "$A"
+[ ! -s "$S/calls" ] && ok "PENDING licence: gh never called" || bad "PENDING licence called gh: $(cat "$S/calls")"
+reset_gh; publish "PENDING licence: no release" "fail:license.txt is 'PENDING'" license-pending release example-v0.1.0 "$A"
+reset_gh; publish "preview created" ok license-ok preview example-preview-pr7 "$A"
+[ "$(cat "$S/tags/example-preview-pr7")" = "$A" ] && [ "$(ls "$S/rel/example-preview-pr7" | wc -l)" = 3 ] && ok "preview tag at head, 3 assets" || bad "preview state"
+publish "preview replaced on the next push" ok license-ok preview example-preview-pr7 "$B"
+[ "$(cat "$S/tags/example-preview-pr7")" = "$B" ] && ok "replaced preview's tag moved to the new head" || bad "replaced preview tag"
+reset_gh; echo "$A" > "$S/tags/example-preview-pr7"
+publish "preview: stray tag on another commit, no release" "fail:without a release; not attaching" license-ok preview example-preview-pr7 "$B"
+[ ! -d "$S/rel/example-preview-pr7" ] && ok "  ...and nothing was created" || bad "created a release on a stray tag"
+reset_gh; echo "$A" > "$S/tags/example-v0.1.0"
+publish "release: tag on another commit, no release" "fail:bump example/version.txt" license-ok release example-v0.1.0 "$B"
+[ ! -d "$S/rel/example-v0.1.0" ] && ok "  ...and nothing was created" || bad "created a release on another commit's tag"
+reset_gh; publish "release created" ok license-ok release example-v0.1.0 "$A"
+publish "release re-published at its own commit" ok license-ok release example-v0.1.0 "$A"
+grep -q "release upload example-v0.1.0" "$S/calls" && ok "  ...by re-uploading" || bad "re-publish did not upload"
+publish "release re-published from another commit" "fail:bump example/version.txt" license-ok release example-v0.1.0 "$B"
+reset_gh; publish "mode/tag mismatch" "fail:can't publish tag" license-ok release example-preview-pr7 "$A"
+
+echo "test-publish-example: $PASS passed, $FAILS failed"
+[ "$FAILS" = 0 ]

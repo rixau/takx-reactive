@@ -1,27 +1,30 @@
 name: Publish example
 
-# Builds the example TAKX plugin jar, with the release runtime jar it installs with, and publishes both on this
-# repo's GitHub releases (docs/decisions/105-example-previews-on-github-releases.md). TAKX has no Arsenal C2, so a
-# release here is the place to download a build from.
+# Builds the example TAKX plugin jar, with the release runtime jar it installs with, for every PR that touches the
+# example, the bridge, the runtime or the SDK, and for example releases
+# (docs/decisions/105-example-previews-on-github-releases.md). TAKX has no Arsenal C2.
 #
-# - **Every same-repo PR** that touches the example, the bridge, the runtime, the SDK or this workflow publishes a
-#   preview: workflow artifact `example-preview-pr<N>`, and pre-release `example-preview-pr<N>` (one per PR,
-#   replaced on every push), linked from a sticky comment. The example jar's manifest says
-#   `<example version>-pr<N>+<short sha>`. The example builds lib/ and the SDK from source, so the preview carries
-#   the PR's library code. Closing the PR deletes the pre-release and its tag.
-# - **A PR that bumps example/version.txt** is a release candidate: the same pre-release, as `<version>-rc+<sha>`.
-# - **A push to main that changes example/version.txt** (compared with the push's base) creates release
-#   `example-v<version>`. Only the owner merges to main, so releases are owner-gated.
-# - **workflow_dispatch** re-publishes example/version.txt's release from main; `dry-run` builds and checks without
-#   creating anything, on any branch.
+# **While license.txt is PENDING, nothing here creates a GitHub release of any kind** (orchestrator, PR #128 round 1;
+# docs/decisions/100-license-source.md). The runtime bundles OpenJFX, WebKit, GStreamer and the MSVC runtime, and
+# whether we may redistribute them waits on the owner's licence decision (#109). Previews are workflow artifacts only.
+#
+# - **Every same-repo PR:** workflow artifact `example-preview-pr<N>` (14 days), linked from a sticky comment. The
+#   example jar's manifest says `<example version>-pr<N>+<short sha>`, built from the PR head. Once a licence is
+#   set, also pre-release `example-preview-pr<N>` (replaced on each push, deleted with its tag when the PR closes).
+# - **A PR that bumps example/version.txt** is a release candidate: `<version>-rc+<short sha>`.
+# - **Release `example-v<version>`:** only `workflow_dispatch` on main, by the repository owner, with dry-run off.
+#   A push to main that bumps example/version.txt (compared with the push's base) builds and checks the jars and
+#   says to run this by hand; it creates nothing.
+# - Every GitHub release first passes `scripts/check-license.sh` (strict) in the read-only license-gate job, and
+#   scripts/publish-example-release.sh refuses PENDING again and never attaches to a tag on another commit.
 #
 # Fork PRs never build or publish: they get no secrets, and the build compiles against the private TAKX jars
 # (docs/decisions/0000-ci-takx-jar.md). `pull_request`, never `pull_request_target`, so a fork's code never runs
 # with this repo's secrets or a write token. Nothing here publishes to npm or Maven.
 #
 # The TAKX jars are proprietary and this repo is public: they are downloaded into the gitignored takx/ folder for
-# the compile only. scripts/check-example-preview.sh checks the staged files before the artifact upload, again
-# before the release, and the release's asset names after it.
+# the compile only. scripts/check-example-preview.sh checks the staged files (nested jars at any depth) before the
+# artifact upload, again before any release, and the release's asset names after it.
 
 on:
   pull_request:
@@ -35,8 +38,10 @@ on:
       - 'settings.gradle'
       - 'gradle/**'
       - 'version.txt'
+      - 'license.txt'
       - 'scripts/build-example.sh'
       - 'scripts/check-example-preview.sh'
+      - 'scripts/publish-example-release.sh'
       - 'scripts/download-takx-jar.sh'
       - '.github/workflows/publish-example.yml'
   push:
@@ -74,7 +79,9 @@ jobs:
     steps:
       - run: echo "::notice title=publish-example skipped::Fork PRs get no preview (no secrets, and the build needs the private TAKX jars). Push the branch to this repo for one."
 
-  # Decides what this run does before anything is built.
+  # Decides what this run does before anything is built. Outputs:
+  #   mode     preview | rc | release (build these jars) | cleanup (the PR closed) | none
+  #   release  true when this run is to create a GitHub release (license-gate, then the release job)
   plan:
     if: >-
       github.event_name != 'pull_request' ||
@@ -86,7 +93,8 @@ jobs:
       suffix: ${{ steps.plan.outputs.suffix }}
       tag: ${{ steps.plan.outputs.tag }}
       sha: ${{ steps.plan.outputs.sha }}
-      dry-run: ${{ steps.plan.outputs.dry-run }}
+      release: ${{ steps.plan.outputs.release }}
+      license: ${{ steps.plan.outputs.license }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -103,57 +111,62 @@ jobs:
           BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
           REF: ${{ github.ref }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
+          ACTOR: ${{ github.triggering_actor }}
+          OWNER: ${{ github.repository_owner }}
           HAS_TOKEN: ${{ secrets.CI_SDK_TOKEN != '' }}
         run: |
           set -euo pipefail
           SHA=$(git rev-parse HEAD)
           VERSION=$(tr -d '[:space:]' < example/version.txt)
+          LICENSE=$(tr -d '[:space:]' < license.txt 2>/dev/null || echo PENDING)
           out() { echo "$1=$2" >> "$GITHUB_OUTPUT"; echo "$1=$2"; }
-          out sha "$SHA"
-          out version "$VERSION"
-          out dry-run "${DRY_RUN:-false}"
+          out sha "$SHA"; out version "$VERSION"; out license "${LICENSE:-PENDING}"
+          RELEASE=false
           if [ "$EVENT" = pull_request ] && [ "$ACTION" = closed ]; then
-            out mode cleanup; out tag "example-preview-pr$PR"; exit 0
+            out mode cleanup; out tag "example-preview-pr$PR"; out release false; exit 0
           fi
           if [ "$HAS_TOKEN" != true ]; then
             echo "::notice title=publish-example skipped::CI_SDK_TOKEN is not available to this run (Dependabot?), so the example can't be built."
-            out mode none; exit 0
+            out mode none; out release false; exit 0
           fi
-          base_version() { git fetch --no-tags --depth=1 origin "$BEFORE" 2>/dev/null || true
-                           git show "$BEFORE:example/version.txt" 2>/dev/null | tr -d '[:space:]'; }
           case "$EVENT" in
             pull_request)
-              BASE=$(base_version)
+              git fetch --no-tags --depth=1 origin "$BEFORE" 2>/dev/null || true
+              BASE=$(git show "$BEFORE:example/version.txt" 2>/dev/null | tr -d '[:space:]' || true)
               out tag "example-preview-pr$PR"
               if [ -n "$BASE" ] && [ "$BASE" != "$VERSION" ]; then
                 echo "example/version.txt $BASE -> $VERSION: release candidate"
                 out mode rc; out suffix "-rc+${SHA:0:7}"
               else
                 out mode preview; out suffix "-pr$PR+${SHA:0:7}"
+              fi
+              if [ "${LICENSE:-PENDING}" = PENDING ]; then
+                echo "::notice title=Preview is a workflow artifact only::license.txt is PENDING, so no pre-release is created (#109)."
+              else
+                RELEASE=true
               fi ;;
             workflow_dispatch)
-              if [ "$DRY_RUN" != true ] && [ "$REF" != refs/heads/main ]; then
-                echo "::error::A release is published from main only; run with dry-run on $REF."; exit 1
-              fi
-              out mode release; out tag "example-v$VERSION" ;;
+              out tag "example-v$VERSION"; out mode release
+              if [ "$DRY_RUN" != true ]; then
+                [ "$REF" = refs/heads/main ] || { echo "::error::A release is published from main only; run with dry-run on $REF."; exit 1; }
+                [ "$ACTOR" = "$OWNER" ] || { echo "::error::Only $OWNER may publish an example release; $ACTOR can run a dry run."; exit 1; }
+                RELEASE=true
+              fi ;;
             push)
-              # Three outcomes (atak-reactive's publish-example.yml): an unresolvable base (force push) publishes;
-              # a base without example/version.txt introduced it rather than bumping it; else publish on a change.
+              # Never a release by itself: the owner runs this workflow by hand (orchestrator, PR #128 round 1).
+              # Base unresolvable (force push) or version changed: build and check it now, so the hand-run is safe.
               git fetch --no-tags --depth=1 origin "$BEFORE" 2>/dev/null || true
-              if ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-                echo "Base $BEFORE is unavailable; treating $VERSION as new."
-                out mode release; out tag "example-v$VERSION"
-              elif ! git cat-file -e "$BEFORE:example/version.txt" 2>/dev/null; then
-                echo "::notice title=publish-example skipped::This push introduced example/version.txt ($VERSION). Run this workflow by hand to release it."
-                out mode none
-              elif [ "$(git show "$BEFORE:example/version.txt" | tr -d '[:space:]')" != "$VERSION" ]; then
-                out mode release; out tag "example-v$VERSION"
-              else
+              if git cat-file -e "$BEFORE^{commit}" 2>/dev/null \
+                 && [ "$(git show "$BEFORE:example/version.txt" 2>/dev/null | tr -d '[:space:]')" = "$VERSION" ]; then
                 echo "::notice title=publish-example skipped::example/version.txt is still $VERSION."
                 out mode none
+              else
+                echo "::notice title=Example $VERSION built, not released::Run Publish example by hand on main with dry-run off to release example-v$VERSION."
+                out mode release; out tag "example-v$VERSION"
               fi ;;
             *) echo "::error::unexpected event $EVENT"; exit 1 ;;
           esac
+          out release "$RELEASE"
 
   # Runs the PR's build with the TAKX download token and a read-only GITHUB_TOKEN; never the release token.
   build:
@@ -182,7 +195,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
       # Builds, stages example + runtime + SHA256SUMS in preview/, and runs check-example-preview.sh on it, which
-      # also fails if any jar entry contains the token.
+      # also fails if any file, in any jar at any depth, contains the token.
       - name: Build the example and runtime jars
         run: ./scripts/build-example.sh preview
         env:
@@ -203,14 +216,37 @@ jobs:
           # The jars are already compressed.
           compression-level: 0
 
-  # Creates the release. Runs no build: only the checked jars from the artifact, the check script, and gh.
-  publish:
-    needs: [plan, build]
-    if: needs.plan.outputs.dry-run != 'true'
+  # The licence publish gate, in strict mode, before any GitHub release (docs/decisions/100-license-source.md).
+  # Read-only: it runs Gradle, so it never gets the write token.
+  license-gate:
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - name: License gate (strict)
+        run: scripts/check-license.sh
+
+  # Creates the release or pre-release. Runs no build: the checked artifact, the check scripts and gh only.
+  release:
+    needs: [plan, build, license-gate]
+    if: needs.plan.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      pull-requests: write
+    outputs:
+      url: ${{ steps.release.outputs.url }}
     env:
       TAG: ${{ needs.plan.outputs.tag }}
       SHA: ${{ needs.plan.outputs.sha }}
@@ -218,7 +254,6 @@ jobs:
       FULL_VERSION: ${{ needs.plan.outputs.version }}${{ needs.plan.outputs.suffix }}
       PR: ${{ github.event.pull_request.number }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      ARTIFACT_URL: ${{ needs.build.outputs.artifact-url }}
       GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v7
@@ -254,56 +289,62 @@ jobs:
           } > notes.md
           cat notes.md
       - name: Create the release
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [ "$MODE" = release ]; then
-            # A published release never moves: re-publish only the same commit's jars.
-            if gh release view "$TAG" > /dev/null 2>&1; then
-              AT=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
-              [ "$AT" = "$SHA" ] || { echo "::error::$TAG already exists at $AT; bump example/version.txt instead of moving it to $SHA."; exit 1; }
-              gh release upload "$TAG" preview/* --clobber
-              gh release edit "$TAG" --notes-file notes.md
-            else
-              gh release create "$TAG" preview/* --target "$SHA" --title "Example $FULL_VERSION" \
-                --notes-file notes.md --latest=false
-            fi
-          else
-            # One pre-release per PR, replaced: the tag follows the PR head.
-            gh release delete "$TAG" --cleanup-tag --yes 2>/dev/null || true
-            KIND=$([ "$MODE" = rc ] && echo "release candidate" || echo "preview")
-            gh release create "$TAG" preview/* --target "$SHA" --prerelease --latest=false \
-              --title "Example $FULL_VERSION ($KIND of #$PR)" --notes-file notes.md
-          fi
-          mapfile -t ASSETS < <(gh release view "$TAG" --json assets --jq '.assets[].name')
-          ./scripts/check-example-preview.sh --names "${ASSETS[@]}"
+          if [ "$MODE" = release ]; then TITLE="Example $FULL_VERSION"
+          else TITLE="Example $FULL_VERSION ($([ "$MODE" = rc ] && echo "release candidate" || echo preview) of #$PR)"; fi
+          DIR=preview TITLE="$TITLE" NOTES=notes.md ./scripts/publish-example-release.sh
+          echo "url=$(gh release view "$TAG" --json url --jq .url)" >> "$GITHUB_OUTPUT"
+
+  # The sticky PR comment: the artifact always, the pre-release when there is one.
+  comment:
+    needs: [plan, build, release]
+    if: >-
+      !cancelled() && github.event_name == 'pull_request' && needs.build.result == 'success' &&
+      (needs.release.result == 'success' || needs.release.result == 'skipped')
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
       - name: Comment on the PR
-        if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          MODE: ${{ needs.plan.outputs.mode }}
+          LICENSE: ${{ needs.plan.outputs.license }}
+          FULL_VERSION: ${{ needs.plan.outputs.version }}${{ needs.plan.outputs.suffix }}
+          ARTIFACT_URL: ${{ needs.build.outputs.artifact-url }}
+          RELEASE_URL: ${{ needs.release.outputs.url }}
         run: |
           set -euo pipefail
-          URL=$(gh release view "$TAG" --json url --jq .url)
           {
             echo '<!-- publish-example -->'
             echo "**Example $([ "$MODE" = rc ] && echo "release candidate" || echo preview): \`$FULL_VERSION\`** (from ${SHA:0:7})"
             echo
-            echo "- Release: $URL"
-            echo "- Workflow artifact (14 days): ${ARTIFACT_URL:-$RUN_URL}"
+            echo "- Workflow artifact (14 days; sign in to download): $ARTIFACT_URL"
+            if [ -n "$RELEASE_URL" ]; then
+              echo "- Pre-release: $RELEASE_URL"
+            else
+              echo "- No pre-release: license.txt is \`$LICENSE\`, and nothing is released before the owner picks a licence (#109)."
+            fi
             echo
-            echo "Install both jars into TAKX's \`plugins/\` folder. Replaced on every push; deleted when this PR closes."
+            echo "Unzip, then install both jars into TAKX's \`plugins/\` folder. Replaced on every push."
           } > comment.md
-          ID=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
+          ID=$(gh api "repos/$GH_REPO/issues/$PR/comments" --paginate \
             --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- publish-example -->"))) | .id' | head -1)
           if [ -n "$ID" ]; then
-            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$ID" -F body=@comment.md > /dev/null
+            gh api -X PATCH "repos/$GH_REPO/issues/comments/$ID" -F body=@comment.md > /dev/null
           else
             gh pr comment "$PR" --body-file comment.md
           fi
 
-  # The PR closed (merged or not): delete its pre-release and tag, and say so in the sticky comment. The workflow
-  # artifacts expire on their own (14 days).
+  # The PR closed (merged or not): delete its pre-release and tag if there is one, and say so in the sticky comment.
+  # The workflow artifacts expire on their own (14 days).
   cleanup:
     needs: plan
     if: needs.plan.outputs.mode == 'cleanup'
@@ -329,6 +370,6 @@ jobs:
           ID=$(gh api "repos/$GH_REPO/issues/$PR/comments" --paginate \
             --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- publish-example -->"))) | .id' | head -1)
           if [ -n "$ID" ]; then
-            printf '%s\n' '<!-- publish-example -->' "~~Example preview~~: removed when this PR closed. Merged changes ship in the next \`example-v*\` release." > comment.md
+            printf '%s\n' '<!-- publish-example -->' "~~Example preview~~: this PR closed. Its pre-release, if any, was deleted; its workflow artifacts expire after 14 days." > comment.md
             gh api -X PATCH "repos/$GH_REPO/issues/comments/$ID" -F body=@comment.md > /dev/null
           fi
