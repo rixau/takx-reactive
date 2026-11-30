@@ -310,6 +310,7 @@ Each problem is one line (an `::error::` annotation in GitHub Actions), and the 
   - `unpublished-maven`: no published `artifactId` has a POM on Maven Central at `version.txt`.
   - `unpublished-npm`: neither npm package has `version.txt` in its packument's `time` map (an unpublished version leaves `versions` but stays in `time`, and npm refuses to reuse it).
   - `published-maven`: every published `artifactId` *is* on Central at `version.txt`.
+  - `publishable`: `license.txt` is a real license (not `PENDING`) and neither `package.json` has `"private": true` (#100). Every run with a registry check includes it, so a publish or resume run fails while the license is unpicked. Plain local runs only print a notice (in `pack`). `check-license.sh` stays the full license gate.
   - `unpublished` = `unpublished-maven unpublished-npm`. Anything the registries don't answer clearly (timeouts, 429s, 5xx) fails.
 
 ### How publish.yml (#104) calls it

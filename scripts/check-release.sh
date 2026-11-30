@@ -29,6 +29,10 @@
 #   published-maven    every published artifactId IS on Maven Central at version.txt (resuming npm after the jars
 #                      went out: npm must never advertise coordinates that aren't there, rixau/atak-reactive#7)
 #   unpublished      = unpublished-maven + unpublished-npm
+#   publishable        license.txt holds a real license (not PENDING) and neither package.json has "private": true
+#                      (#100's guard). Added to every run with a registry check, so a publish run fails while the
+#                      licence is unpicked; other runs only print a notice (see `pack`). scripts/check-license.sh
+#                      stays the full licence gate (POMs, LICENSE, jars).
 # Groups: source = versions example-version sdk-dist cli-dist scaffold pack (no TAKX jars needed);
 #         jars = bridge-jar runtime-jars example-jar; all = source + jars (the default). Registry checks are never
 #         in a group.
@@ -57,8 +61,9 @@ for c in "${CHECKS[@]}"; do
     source) EXPANDED+=("${SOURCE_CHECKS[@]}") ;;
     jars) EXPANDED+=("${JAR_CHECKS[@]}") ;;
     all) EXPANDED+=("${SOURCE_CHECKS[@]}" "${JAR_CHECKS[@]}") ;;
-    unpublished) EXPANDED+=(unpublished-maven unpublished-npm) ;;
-    versions|example-version|sdk-dist|cli-dist|scaffold|pack|bridge-jar|runtime-jars|example-jar|unpublished-maven|unpublished-npm|published-maven)
+    unpublished) EXPANDED+=(publishable unpublished-maven unpublished-npm) ;;
+    unpublished-maven|unpublished-npm|published-maven) EXPANDED+=(publishable "$c") ;;
+    versions|example-version|sdk-dist|cli-dist|scaffold|pack|bridge-jar|runtime-jars|example-jar|publishable)
       EXPANDED+=("$c") ;;
     *) echo "check-release: unknown check \"$c\" (see --help)" >&2; exit 2 ;;
   esac
@@ -269,7 +274,11 @@ check_pack() {
   local license=PENDING
   [ -f "$ROOT/license.txt" ] && license=$(tr -d '[:space:]' < "$ROOT/license.txt")
   # License hook (#100 owns license.txt and the package.json fields): once a real license is set, LICENSE must ship.
-  [ "$license" = PENDING ] && note "license.txt is PENDING (or absent): not requiring LICENSE in the tarballs yet (#100, #109)"
+  [ "$license" = PENDING ] && note "license.txt is PENDING (or absent): not requiring LICENSE in the tarballs yet (#100, #109); a publish run fails (publishable)"
+  for pkg in sdk cli; do
+    [ "$(json "$ROOT/$pkg/package.json" 'j.private')" = true ] \
+      && note "$pkg/package.json is \"private\": true (#100, while the licence is PENDING); a publish run fails (publishable)"
+  done
 
   local pkg list name must f rel
   for pkg in sdk cli; do
@@ -360,6 +369,18 @@ check_example_jar() {
   if [ "$(echo "$jars" | wc -l)" -ne 1 ]; then fail "more than one example jar: $(echo "$jars" | paste -sd' ' -)"; return; fi
   # The bridge a plugin ships is the copy merged into its jar.
   bridge_reports "$jars" "the bridge inside the example jar"
+}
+
+check_publishable() {
+  local license='' pkg
+  [ -f "$ROOT/license.txt" ] && license=$(tr -d '[:space:]' < "$ROOT/license.txt")
+  if [ -z "$license" ]; then fail "license.txt is missing or empty: nothing may be published (#100)"
+  elif [ "$license" = PENDING ]; then fail "license.txt is PENDING: the owner hasn't picked a license (#109), nothing may be published"
+  fi
+  for pkg in sdk cli; do
+    [ "$(json "$ROOT/$pkg/package.json" 'j.private')" = true ] \
+      && fail "$pkg/package.json has \"private\": true: npm refuses to publish it (scripts/set-license.sh removes it with a real license)"
+  done
 }
 
 # npm: is <name>@<V> used? Prints "published", "unpublished" (gone from `versions`, still in `time`: npm never lets

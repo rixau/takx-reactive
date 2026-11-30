@@ -69,8 +69,11 @@ build_template() {
   cp "$REPO/runtime/build.gradle" "$t/runtime/"
   for p in sdk cli; do cp -r "$REPO/$p/package.json" "$REPO/$p/package-lock.json" "$REPO/$p/dist" "$t/$p/"; done
   cp -r "$REPO/cli/src/templates" "$t/cli/src/"
-  # The SDK's prepack rebuilds dist/ with tsup, which the fixture doesn't have (and must not undo the mutations).
-  node -e 'const f=process.argv[1], fs=require("fs"); const j=JSON.parse(fs.readFileSync(f)); delete j.scripts.prepack;
+  mkdir -p "$t/scripts" && cp "$REPO/scripts/license-pack.mjs" "$REPO/scripts/license-ids.json" "$t/scripts/"
+  # The SDK's prepack rebuilds dist/ with tsup, which the fixture doesn't have (and must not undo the mutations);
+  # it keeps #100's licence hook.
+  node -e 'const f=process.argv[1], fs=require("fs"); const j=JSON.parse(fs.readFileSync(f));
+    j.scripts.prepack = "node ../scripts/license-pack.mjs prepack";
     fs.writeFileSync(f, JSON.stringify(j, null, 2) + "\n");' "$t/sdk/package.json"
   fake_bridge_jar "$t/lib/build/libs/takx-bridge-$V.jar" "$V" "$TAKX"
   fake_runtime_jar "$t/runtime/build/libs/plugin.takx-reactive-runtime-$V.jar" "$V"
@@ -223,11 +226,19 @@ fresh; rm "$FX/sdk/dist/index.d.ts"
 expect_fail "the SDK lacks its types" pack "sdk's npm package is missing dist/index.d.ts"
 fresh; setjson "$FX/cli/package.json" 'j.version = "0.0.9"'
 expect_fail "the CLI packs another version" pack "cli packs version \"0.0.9\""
-fresh; echo MIT > "$FX/license.txt"
+# A real licence, as scripts/set-license.sh leaves it: license.txt, the fields, no "private", and a root LICENSE.
+licensed() {
+  echo MIT > "$FX/license.txt"; echo "MIT License" > "$FX/LICENSE"
+  for p in sdk cli; do setjson "$FX/$p/package.json" 'j.license = "MIT"; delete j.private'; done
+}
+fresh; licensed
+expect_pass "a chosen license: #100's prepack puts LICENSE in both" pack
+fresh; licensed; for p in sdk cli; do setjson "$FX/$p/package.json" 'delete j.scripts.prepack'; done
 expect_fail "a chosen license without LICENSE in the SDK" pack "sdk's npm package is missing LICENSE"
 expect_fail "a chosen license without LICENSE in the CLI" pack "cli's npm package is missing LICENSE"
-echo "MIT License" | tee "$FX/sdk/LICENSE" > "$FX/cli/LICENSE"
-expect_pass "a chosen license with LICENSE in both passes" pack
+fresh
+expect_pass "a local run while PENDING and private passes" pack
+grep -qF 'cli/package.json is "private": true' "$OUT" && ok "  ... and reports private" || ko "a local run reports private"
 
 echo "bridge-jar"
 fresh; fake_bridge_jar "$FX/lib/build/libs/takx-bridge-$V.jar" 0.0.0 "$TAKX"
@@ -270,7 +281,14 @@ EOF
 }
 TIME_FREE='{"created":"2026-01-01T00:00:00.000Z","0.0.1":"2026-01-01T00:00:00.000Z"}'
 TIME_USED="{\"created\":\"2026-01-01T00:00:00.000Z\",\"$V\":\"2026-01-02T00:00:00.000Z\"}"
+# Publish runs (any registry check) also need a real licence and no "private" (#100).
 fresh
+stub "npm error code E404" 1 "" 404
+PATH="$STUB:$PATH" expect_fail "a publish run while license.txt is PENDING" unpublished "license.txt is PENDING"
+PATH="$STUB:$PATH" expect_fail "a resume run while license.txt is PENDING" unpublished-npm "license.txt is PENDING"
+licensed; setjson "$FX/cli/package.json" 'j.private = true'
+PATH="$STUB:$PATH" expect_fail "a publish run with a private package" unpublished "cli/package.json has \"private\": true"
+fresh; licensed
 stub "npm error code E404" 1 "" 404; PATH="$STUB:$PATH" expect_pass "a version on neither registry passes" unpublished
 stub "$TIME_FREE" 0 "" 404; PATH="$STUB:$PATH" expect_pass "a package with other versions passes" unpublished-npm
 stub "$TIME_USED" 0 "$V" 404; PATH="$STUB:$PATH" expect_fail "a version already on npm" unpublished-npm "@takx-reactive/sdk@$V is already on npm"
