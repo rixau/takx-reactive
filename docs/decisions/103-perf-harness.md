@@ -16,7 +16,7 @@
 - *Moving markers through TAKX's map object API on the EDT instead of CoT:* not how items arrive in the field, and it would put the load on the EDT both panels paint on.
 
 **Consequences:**
-- A headless `perf` session with the defaults (100 items, 1 Hz, 5 s phases, 10 s churn, 15 s per compared panel, 2 scenario runs) takes about 4 minutes, inside the 10-minute cap; #106 splits larger loads into `perf-scenario` and `perf-compare` sessions with `TAKX_REACTIVE_PERF_*` settings.
+- A headless `perf` session with the defaults (100 items, 1 Hz, 5 s phases, 10 s churn, 15 s per compared panel, 2 scenario runs) took 184 s in TAKX, inside the 10-minute cap; #106 splits larger loads into `perf-scenario` and `perf-compare` sessions with `TAKX_REACTIVE_PERF_*` settings.
 - The load generator reuses the Test page's `CotInjection` (TAKX's commo receive entry, called by name); a TAKX upgrade that renames it breaks both.
 
 **Made by:** implementer agent, #103.

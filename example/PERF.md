@@ -36,7 +36,7 @@ TAKX_REACTIVE_PERF_ITEMS=250 example/scripts/perf-session.sh --checks perf-compa
 | `RUNS` | 2 | scenario runs in one TAKX process (leak check) |
 | `ROUND_TRIPS` | 50 | iterations of each bridge round trip |
 
-The defaults take about 4 minutes; split larger loads into several sessions. Tables from saved files:
+The defaults take about 3 minutes (184 s for a whole `perf` session on the dev machine); split larger loads into several sessions. A phase shorter than `SAMPLE_MS` (often `cleanup`) gets no sample: lower `SAMPLE_MS` to see it. Tables from saved files:
 `cd example/web && npm run perf-table -- <out>/perf/perf-run1.json`.
 
 ## What a run measures
