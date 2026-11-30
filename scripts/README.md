@@ -288,6 +288,7 @@ scripts/check-release.sh                 # all: source + jars (build everything 
 scripts/check-release.sh source          # no TAKX jars: versions example-version sdk-dist cli-dist scaffold pack
 scripts/check-release.sh jars            # bridge-jar runtime-jars example-jar
 scripts/check-release.sh all unpublished # publish.yml: also refuse a version already on npm or Maven Central
+scripts/check-release.sh all published-maven unpublished-npm  # publish.yml resuming npm after the jars went out
 scripts/test/check-release.test.sh       # each check made to fail on a fixture (needs the SDK and CLI built, and a JDK)
 ```
 
@@ -299,10 +300,21 @@ Full run, as the ticket verifies it (needs the TAKX jars for the Gradle build):
 
 Each problem is one line (an `::error::` annotation in GitHub Actions), and the script exits 1 if there were any.
 
-- **versions:** `version.txt` is `major.minor.patch` or a pre-release like `0.2.0-rc.1` (no build metadata, no SNAPSHOT), and equals `sdk/` and `cli/` `package.json` and both lockfiles' root versions.
+- **versions:** `version.txt` is canonical `major.minor.patch` or a pre-release like `0.2.0-rc.1` (no leading zeros, also not in a numeric pre-release identifier like `rc.01`; no build metadata; no SNAPSHOT), and equals `sdk/` and `cli/` `package.json` and both lockfiles' root versions.
 - **example-version:** `example/version.txt` is valid semver.
 - **sdk-dist / cli-dist:** `SDK_VERSION` in `sdk/dist` (ESM and CJS), and the built CLI's `--version`, banner and `npx <package>@latest` hint.
-- **scaffold:** `takx-reactive init` without `--local` (and with `TAKX_REACTIVE_LOCAL` unset). Every `dev.atakreactive:<artifact>` the scaffold or the CLI references (the CLI's `dev` resolves `takx-runtime-dev`) must be one the Gradle build publishes (the `artifactId`s in `*/build.gradle`), at `takxReactive.version` = `version.txt`; the scaffold depends on `takx-bridge` and `takx-runtime`, sets no `takxReactive.mavenLocal`, and pins `@takx-reactive/sdk` to exactly `version.txt`.
-- **pack:** `npm pack --dry-run --json` (lifecycle scripts run, as at publish). Must ship: the SDK's `dist/index.{js,cjs,d.ts,d.cts}`; the CLI's `dist/index.cjs`, every file under `cli/src/templates` (the TAKX jar manifest included) and the Gradle wrapper; `LICENSE` once `license.txt` (#100) holds a real license. Must not ship: tests, `src/`, `.env`/`.npmrc`, `takx/`, `node_modules/`, or any archive but the Gradle wrapper jar.
+- **scaffold:** `takx-reactive init` without `--local` (and with `TAKX_REACTIVE_LOCAL` unset). Every `dev.atakreactive:<artifact>` the scaffold or the CLI references, in string or Gradle map notation (`group: 'dev.atakreactive', name: …, version: …`; any other use of the group in the scaffold's Gradle files fails as unreadable), (the CLI's `dev` resolves `takx-runtime-dev`) must be one the Gradle build publishes (the `artifactId`s in `*/build.gradle`), at `takxReactiveVersion` (checked to be `setting('takxReactive.version', null)`, and dev's init script to read `takxReactive.version`) = `version.txt`; the scaffold depends on `takx-bridge` and `takx-runtime`, sets no `takxReactive.mavenLocal`, and pins `@takx-reactive/sdk` to exactly `version.txt`.
+- **pack:** `npm pack --dry-run --json` (lifecycle scripts run, as at publish). Must ship: the SDK's `dist/index.{js,cjs,d.ts,d.cts}`; the CLI's `dist/index.cjs`, every file under `cli/src/templates` (the TAKX jar manifest included) and the Gradle wrapper; `LICENSE` once `license.txt` (#100) holds a real license. Must not ship, anywhere including `dist/`: tests, `src/`, keys and credentials (`.env*`, `.npmrc`, `.netrc`, `id_rsa*`/`id_ed25519*`…, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*credential*`, `*secret*`, `.git-credentials`, `.ssh/`, `.aws/` and similar), `takx/`, `node_modules/`, or any archive (`tgz`, `zip`, `jar`, …) but the Gradle wrapper jar.
 - **bridge-jar / runtime-jars / example-jar:** `BridgeInfo` from the built bridge jar and from the copy inside the example jar (`bridge=` and `takx=`), and `RuntimeBuildInfo.VERSION` in the release and dev runtime jars.
-- **unpublished** (network, never in a group): neither npm package nor any published artifact exists at `version.txt` yet. A version can never be published twice (rixau/atak-reactive PR #42).
+- **Registry checks** (network, never in a group). A version can never be published twice, not even after it was unpublished (rixau/atak-reactive PR #42):
+  - `unpublished-maven`: no published `artifactId` has a POM on Maven Central at `version.txt`.
+  - `unpublished-npm`: neither npm package has `version.txt` in its packument's `time` map (an unpublished version leaves `versions` but stays in `time`, and npm refuses to reuse it).
+  - `published-maven`: every published `artifactId` *is* on Central at `version.txt`.
+  - `unpublished` = `unpublished-maven unpublished-npm`. Anything the registries don't answer clearly (timeouts, 429s, 5xx) fails.
+
+### How publish.yml (#104) calls it
+
+Maven Central goes first, npm only after it (rixau/atak-reactive PR #42: npm must never advertise coordinates that aren't published).
+
+- **Fresh release:** `scripts/check-release.sh all unpublished` before anything is published.
+- **Finishing a half-done release** (the jars reached Central and the npm half failed): don't run the Maven job again. Run `scripts/check-release.sh all published-maven unpublished-npm`, then publish npm only. `published-maven` makes sure every jar really is on Central first. If only some jars reached Central, Central needs a new version: there is no partial-Maven resume.
