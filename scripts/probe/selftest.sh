@@ -914,11 +914,15 @@ scenario_private_leftover_mismatch() {
 startup_children() { # startup_children PID: the script's children that are its private X server or host-window keeper
   local c; for c in $(pgrep -P "$1"); do case $(cat "/proc/$c/comm" 2>/dev/null) in Xvfb|Xephyr|python3) echo "$c" ;; esac; done
 }
-in_startup() { # in_startup PID LOG: wait (up to 600 s, the lock may be busy) until the private X server is forked and the display not yet logged
+in_startup() { # in_startup PID LOG: wait (up to 600 s, the lock may be busy) until the private X server is forked, then
+  # SIGSTOP the script, so it can't get further; succeeds if the display wasn't logged yet (the caller SIGKILLs it).
   local t=0 c
   while [ $t -lt 30000 ]; do
     for c in $(startup_children "$1"); do
-      case $(cat "/proc/$c/comm" 2>/dev/null) in Xvfb|Xephyr) ! grep -q 'display backend:' "$2" 2>/dev/null && return 0 ;; esac
+      case $(cat "/proc/$c/comm" 2>/dev/null) in
+        Xvfb|Xephyr) sig_same STOP "$(ident "$1")"; ! grep -q 'display backend:' "$2" 2>/dev/null && return 0
+          sig_same CONT "$(ident "$1")"; return 1 ;;
+      esac
     done
     grep -q 'display backend:' "$2" 2>/dev/null && return 1
     kill -0 "$1" 2>/dev/null || return 1
@@ -936,7 +940,9 @@ scenario_private_startup_kill() {
   local a=$ROOT/private-startup-kill-a b=$ROOT/private-startup-kill-b c=$ROOT/private-startup-kill-c p kids w n left
   setsid "$S" "${PROBE[@]}" --restore never --out "$a" >"$a.out" 2>&1 & p=$!
   if in_startup "$p" "$a/session.log"; then
-    kids=$(startup_children "$p" | tr '\n' ' '); sig_same KILL "$(ident "$p")"; wait $p 2>/dev/null
+    kids=$(startup_children "$p" | tr '\n' ' ')
+    sleep 1; kids=$(startup_children "$p" | tr '\n' ' ') # the keeper (Xephyr) and server, both exec'd by now
+    sig_same KILL "$(ident "$p")"; wait $p 2>/dev/null
     ! grep -q 'display backend:' "$a/session.log" && ok "private-startup-kill: SIGKILLed during startup, server forked ($kids), display not logged yet" ||
       bad "private-startup-kill: the display was already logged (scenario didn't set up)"
     sleep 12; left=$(startup_left "$kids")
@@ -947,7 +953,7 @@ scenario_private_startup_kill() {
   else bad "private-startup-kill: first session never reached the private display's startup"; sig_same -KILL "$(ident "$p")"; fi
   setsid "$S" "${PROBE[@]}" --restore never --out "$b" >"$b.out" 2>&1 & p=$!
   if in_startup "$p" "$b/session.log"; then
-    kids=$(startup_children "$p" | tr '\n' ' ')
+    sleep 1; kids=$(startup_children "$p" | tr '\n' ' ')
     w=$(pgrep -P "$p" -f takx-session-watchdog)
     [ -n "$w" ] && sig_same KILL "$(ident "$w")"; sig_same -KILL "$(ident "$p")"; wait $p 2>/dev/null
     sleep 3; left=$(startup_left "$kids")
