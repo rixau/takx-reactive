@@ -88,6 +88,15 @@ jobs:
       - name: License wiring tests (PENDING here, and a copy switched to a real id)
         run: scripts/test-check-license.sh
 
+  # publish-example.yml's guard (no TAKX jar at any depth, no token) and its release script (no release while
+  # license.txt is PENDING, never on another commit's tag), on made-up jars and a stub gh (#105). No secrets.
+  publish-example-scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test the example publishing scripts
+        run: scripts/test-publish-example.sh
+
   # Needs no TAKX jar, so it also runs on fork PRs: a break in the example's web
   # app shows up even when example-build is skipped.
   example-web-build:
