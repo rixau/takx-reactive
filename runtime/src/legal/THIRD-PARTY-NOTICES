@@ -1,0 +1,69 @@
+THIRD-PARTY NOTICES: takx-reactive runtime (plugin.takx-reactive-runtime, dev.atakreactive:takx-runtime and
+dev.atakreactive:takx-runtime-dev)
+
+This jar's lib/ folder bundles OpenJFX 21.0.5 for Linux x64 and Windows x64, unmodified, as published by Gluon
+on Maven Central (org.openjfx:javafx-{base,graphics,controls,media,web,swing}:21.0.5, classifiers linux and win).
+The Windows overlays (lib/javafx-{graphics,media,web}-21.0.5-win-overlay.jar) hold entries of the `win` jars
+copied byte for byte; nothing is recompiled or changed. Neither the Maven Central jars nor the overlays carry
+licence files, so OpenJFX's own legal files are included here unchanged, from the OpenJFX 21.0.5 SDK
+(openjfx-21.0.5_linux-x64_bin-sdk.zip, sha256 e38b24a91b8c8bc20a3631d57cf0504be29df32aaf28bea8a0265d65c0f89965;
+the windows-x64 SDK's legal/ folder is identical), under:
+
+    META-INF/legal/openjfx/javafx.<module>/
+
+Source for all of OpenJFX 21.0.5, including the third-party libraries below as OpenJFX builds them:
+https://github.com/openjdk/jfx21u (tag 21.0.5+1).
+
+This file covers the bundled third-party code only. It does not state the licence of takx-reactive's own code.
+
+---------------------------------------------------------------------------------------------------------------
+1. OpenJFX (all six modules, every platform)
+   Licence: GNU General Public License v2 with the Classpath Exception.
+   Files:   META-INF/legal/openjfx/javafx.<module>/LICENSE, ADDITIONAL_LICENSE_INFO, ASSEMBLY_EXCEPTION
+   Covers:  the Java classes, and OpenJFX's own natives:
+            Linux:   libglass.so, libglassgtk3.so, libprism_common.so, libprism_es2.so, libprism_sw.so,
+                     libdecora_sse.so, libjavafx_font.so, libjavafx_font_freetype.so, libjavafx_font_pango.so,
+                     libjavafx_iio.so, libjfxmedia.so, libfxplugins.so, libavplugin-*.so, libjfxwebkit.so
+                     (OpenJFX parts)
+            Windows: glass.dll, prism_common.dll, prism_d3d.dll, prism_sw.dll, decora_sse.dll, javafx_font.dll,
+                     javafx_iio.dll, jfxmedia.dll, fxplugins.dll, jfxwebkit.dll (OpenJFX parts)
+            The libavplugin-*.so files are OpenJFX code that loads the system's FFmpeg libraries at run time;
+            no FFmpeg code is bundled. On Linux, FreeType, Pango, GTK and GLib are the system's, not bundled.
+
+2. Independent JPEG Group JPEG v9e (inside libjavafx_iio.so / javafx_iio.dll)
+   Licence: IJG License.               File: META-INF/legal/openjfx/javafx.graphics/jpeg_fx.md
+
+3. Mesa 3-D Graphics Library v21.0.3 (headers used by the ES2 pipeline, libprism_es2.so)
+   Licence: MIT (Mesa License).         File: META-INF/legal/openjfx/javafx.graphics/mesa3d.md
+
+4. GStreamer v1.22.6 ("gstreamer-lite": libgstreamer-lite.so, gstreamer-lite.dll; plugins in libfxplugins.so,
+   fxplugins.dll)
+   Licence: GNU LGPL v2.1 (parts BSD-style).  File: META-INF/legal/openjfx/javafx.media/gstreamer.md
+
+5. GNU GLib v2.78.1 ("glib-lite": glib-lite.dll, Windows only)
+   Licence: GNU LGPL v2.1.              File: META-INF/legal/openjfx/javafx.media/glib.md
+
+6. libffi v3.4.4 (inside glib-lite.dll, Windows only)
+   Licence: MIT.                        File: META-INF/legal/openjfx/javafx.media/libffi.md
+
+7. Microsoft DirectShow samples (base classes, inside fxplugins.dll, Windows only)
+   Licence: MIT.                        File: META-INF/legal/openjfx/javafx.media/directshow.md
+
+8. WebKit v619.1 (libjfxwebkit.so, jfxwebkit.dll)
+   Licence: GNU LGPL v2 / v2.1 and BSD-style (see the notice).  File: META-INF/legal/openjfx/javafx.web/webkit.md
+
+9. ICU4C v73.1 (inside libjfxwebkit.so, jfxwebkit.dll)
+   Licence: Unicode / ICU License.      File: META-INF/legal/openjfx/javafx.web/icu_web.md
+
+10. libxml2 v2.12.7 and libxslt v1.1.35 (inside libjfxwebkit.so, jfxwebkit.dll)
+   Licence: MIT.                        Files: META-INF/legal/openjfx/javafx.web/libxml2.md, libxslt.md
+
+11. Microsoft Visual C++ runtime and Universal C Runtime (Windows only, in javafx-graphics-21.0.5-win, so in
+    lib/javafx-graphics-21.0.5-win-overlay.jar):
+      msvcp140.dll, msvcp140_1.dll, msvcp140_2.dll, vcruntime140.dll, vcruntime140_1.dll, ucrtbase.dll,
+      and the 41 api-ms-win-core-*.dll / api-ms-win-crt-*.dll "API set" forwarders.
+    Copyright Microsoft Corporation. These are Microsoft's redistributable runtime files, distributed by OpenJFX
+    under the "Distributable Code" terms of the Microsoft Visual Studio licence (the files on its REDIST list).
+    OpenJFX ships no licence text for them, and none is reproduced here. They are bundled unmodified, only as
+    part of OpenJFX, and are not licensed under the GPL, the LGPL or takx-reactive's licence.
+---------------------------------------------------------------------------------------------------------------

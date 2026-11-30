@@ -179,7 +179,11 @@ jobs:
               [ -z "$DUP" ] || { echo "::error::$JAR: the javafx-$m overlay repeats linux entries: $(echo "$DUP" | head -5)"; exit 1; }
             done
             if unzip -Z1 "$JAR" | grep -E '(platform|client|bootstrap|takkernel-.*)-[0-9.]+\.jar$'; then echo "::error::$JAR bundles TAKX jars"; exit 1; fi
-            echo "$JAR: $(( $(stat -c %s "$JAR") / 1048576 )) MB, OpenJFX for linux and win"
+            # Third-party notices for the bundled OpenJFX and its natives (checkBuildStamps checks every native is named).
+            for f in META-INF/THIRD-PARTY-NOTICES META-INF/legal/openjfx/javafx.web/webkit.md META-INF/legal/openjfx/javafx.media/gstreamer.md META-INF/legal/openjfx/javafx.base/LICENSE; do
+              unzip -Z1 "$JAR" | grep -x "$f" > /dev/null || { echo "::error::$JAR has no $f"; exit 1; }
+            done
+            echo "$JAR: $(( $(stat -c %s "$JAR") / 1048576 )) MB, OpenJFX for linux and win, with notices"
           done
       # The runtime's version is the other half of the bridge/runtime compatibility check
       # (docs/decisions/9-runtime-compatibility-rule.md).

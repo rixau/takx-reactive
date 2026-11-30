@@ -174,6 +174,9 @@ def openjfxWinOverlay = tasks.register('openjfxWinOverlay') {
         }
     }
 }
+// Third-party notices (docs/decisions/102-one-runtime-jar-for-linux-and-windows.md): src/legal/THIRD-PARTY-NOTICES
+// names every bundled native library and its licence; src/legal/openjfx/ is OpenJFX 21.0.5's legal/ folder, unchanged.
+def legalDir = file('src/legal')
 def openjfxWinOverlayJars = files(openjfxWinOverlayDir.map { d -> project.fileTree(d).include('*.jar') }).builtBy(openjfxWinOverlay)
 dependencies {
     testRuntimeOnly openjfxWinOverlayJars
@@ -204,6 +207,9 @@ base {
 
 jar {
     into('lib') { from configurations.openjfx; from openjfxWinOverlayJars }
+    // Third-party notices for the bundled OpenJFX and its natives (both platforms), and OpenJFX's own legal files.
+    into('META-INF') { from(legalDir) { include 'THIRD-PARTY-NOTICES' } }
+    into('META-INF/legal') { from(legalDir) { include 'openjfx/**' } }
     manifest {
         attributes('Implementation-Title': 'takx-reactive runtime',
                    'Implementation-Version': project.version,
@@ -217,6 +223,9 @@ def devJar = tasks.register('devJar', Jar) {
     archiveClassifier = 'dev'
     from sourceSets.dev.output
     into('lib') { from configurations.openjfx; from openjfxWinOverlayJars }
+    // Third-party notices for the bundled OpenJFX and its natives (both platforms), and OpenJFX's own legal files.
+    into('META-INF') { from(legalDir) { include 'THIRD-PARTY-NOTICES' } }
+    into('META-INF/legal') { from(legalDir) { include 'openjfx/**' } }
     manifest {
         attributes('Implementation-Title': 'takx-reactive runtime (dev build)',
                    'Implementation-Version': project.version,
@@ -267,20 +276,50 @@ def checkBuildStamps = tasks.register('checkBuildStamps') {
                 if (libNames != expectedLib) {
                     throw new GradleException("${jarFile.name} has lib/ ${libNames}, expected ${expectedLib}")
                 }
+                // The notices: present, and naming every native library lib/ bundles (api-ms-win-*.dll and
+                // libavplugin-*.so by their family), with OpenJFX's legal files for every bundled module.
+                def noticesEntry = z.getEntry('META-INF/THIRD-PARTY-NOTICES')
+                if (noticesEntry == null) throw new GradleException("${jarFile.name} has no META-INF/THIRD-PARTY-NOTICES")
+                def notices = z.getInputStream(noticesEntry).withCloseable { it.getText('UTF-8') }
+                rootProject.openjfxModules.each { m ->
+                    ['LICENSE', 'ADDITIONAL_LICENSE_INFO', 'ASSEMBLY_EXCEPTION'].each { f ->
+                        if (z.getEntry("META-INF/legal/openjfx/javafx.${m}/${f}") == null) {
+                            throw new GradleException("${jarFile.name} lacks META-INF/legal/openjfx/javafx.${m}/${f}")
+                        }
+                    }
+                }
+                ['javafx.graphics/jpeg_fx.md', 'javafx.graphics/mesa3d.md', 'javafx.media/gstreamer.md',
+                 'javafx.media/glib.md', 'javafx.media/libffi.md', 'javafx.media/directshow.md',
+                 'javafx.web/webkit.md', 'javafx.web/icu_web.md', 'javafx.web/libxml2.md', 'javafx.web/libxslt.md'].each { f ->
+                    if (z.getEntry("META-INF/legal/openjfx/${f}") == null) throw new GradleException("${jarFile.name} lacks META-INF/legal/openjfx/${f}")
+                    if (!notices.contains("META-INF/legal/openjfx/${f}") && !notices.contains(f.substring(f.indexOf('/') + 1))) {
+                        throw new GradleException("META-INF/THIRD-PARTY-NOTICES doesn't point at ${f}")
+                    }
+                }
+                def unlisted = []
                 lib.each { e ->
                     def n = e.name.substring(4)
                     if (mavenCrc.containsKey(n) && mavenCrc[n] != e.crc) {
                         throw new GradleException("${jarFile.name}: lib/${n} differs from the Maven Central jar")
                     }
-                    def want = openjfxNativeChecks[n]
-                    if (!want) return
                     def inner = new java.util.zip.ZipInputStream(z.getInputStream(e)).withCloseable { zi ->
                         def names = [] as Set
                         for (def ie = zi.nextEntry; ie != null; ie = zi.nextEntry) names << ie.name
                         names
                     }
+                    inner.findAll { it ==~ /[^\/]+\.(so|dll)/ }.each { lib1 ->
+                        def named = lib1.startsWith('api-ms-win-') ? notices.contains('api-ms-win-core-*.dll')
+                            : lib1.startsWith('libavplugin-') ? notices.contains('libavplugin-*.so')
+                            : (notices =~ /(?<![\w.-])${java.util.regex.Pattern.quote(lib1)}(?![\w-])/).find()
+                        if (!named) unlisted << "lib/${n}!/${lib1}"
+                    }
+                    def want = openjfxNativeChecks[n]
+                    if (!want) return
                     def missing = want.findAll { !inner.contains(it) }
                     if (missing) throw new GradleException("${jarFile.name}: lib/${n} lacks ${missing}")
+                }
+                if (unlisted) {
+                    throw new GradleException("${jarFile.name}: META-INF/THIRD-PARTY-NOTICES doesn't name ${unlisted}")
                 }
             }
 
