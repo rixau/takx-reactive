@@ -329,8 +329,17 @@ Check ($r.text -match 'your ProgramProperties\.xml differs from its copy .* left
 Write-Host '-- TAKX hands over to a process the script cannot identify'
 $t = New-FakeTakx 'handoff'
 $plugins0 = Tree (Join-Path $t.home 'plugins')
-$r = Run-Smoke $t 'handoff' @()
-Check ($r.rc -eq 3 -and $r.text -match "can't identify as its own; it is left running") "handoff: exit 3, and says a TAKX it can't identify is left running ($($r.rc))"
+# Output to files, not this shell's pipe: the TAKX left running inherits the run's handles, and a pipe would wait for it.
+$env:FAKE_TAKX_SCENARIO = 'handoff'
+$so = Join-Path $t.base 'handoff.out'; $se = Join-Path $t.base 'handoff.err'
+$hp = Start-Process -FilePath $ps -PassThru -WindowStyle Hidden -RedirectStandardOutput $so -RedirectStandardError $se -ArgumentList @(
+    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$script`"", '-TakxHome', "`"$($t.home)`"", '-OutDir', (Join-Path $t.base 'out'),
+    '-StateDir', "`"$($t.state)`"", '-JarDir', "`"$fakeJars`"", '-CapSeconds', '25', '-StartSeconds', '15', '-StopSeconds', '2')
+[void]$hp.Handle
+Remove-Item Env:\FAKE_TAKX_SCENARIO
+$done = $hp.WaitForExit(120000)
+$text = (Get-Content -LiteralPath $so -Raw) + (Get-Content -LiteralPath $se -Raw)
+Check ($done -and $hp.ExitCode -eq 3 -and $text -match "can't identify as its own; it is left running") "handoff: exit 3, and says a TAKX it can't identify is left running ($(if ($done) { $hp.ExitCode } else { 'still running' }))"
 Check (@(Fake-Procs $t.home).Count -gt 0) 'handoff: that TAKX is not killed'
 Check (Test-Path -LiteralPath (Join-Path $t.state 'pending.json')) 'handoff: the marker is kept for -Restore'
 $r2 = Restore-Run $t
