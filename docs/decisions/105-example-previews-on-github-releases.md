@@ -42,7 +42,7 @@
 **Consequences:**
 - Each preview push stores about 86.5 MB as a release asset and again as a 14-day artifact. Only one preview release per open PR exists at a time.
 - The tag `example-preview-pr<N>` moves on every push. Don't build on it.
-- `workflow_dispatch` only exists once this workflow is on the default branch (`main`). Until `release/0.1.0` merges, the dispatch and `dry-run` paths can't be run. The PR path, which runs the same build and check, can.
+- `workflow_dispatch` without `dry-run` fails off `main`, so a release is only ever created from `main`. A `dry-run` dispatch works on any branch (run on PR #128's branch: the build passed and the publish was skipped).
 - A main release needs the owner's merge to `main`. Nothing here publishes to npm or Maven.
 - A PR that edits this workflow or the scripts can change what its own run does. That is the same trust as `test.yml`: only collaborators can push same-repo branches, and fork PRs never reach these jobs.
 
