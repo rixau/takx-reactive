@@ -139,6 +139,14 @@ And:
 
 For #76's `dev`, the session also passes through any `TAKX_REACTIVE_DEV_URL_<ID>` the caller exports (the whole environment is inherited).
 
+A scaffold made with `takx-reactive init --self-check` (results id = its plugin id) reports `panel-docked`, `takxready-received`, `page-origin` and `versions-compatible`. With `--checks dev-hmr` (#76) it adds `vite-connected` (Vite's client got `connected` over the CLI's long-poll HMR channel) and `hmr-update`: after it logs `self-check: waiting for a hot update` to `takx.log`, the session's command edits the page's `<h1>` (in `web/src/App.tsx`), and the check passes when the heading changes with the same page load and the App's React state kept. Example (TAKX started by the session with the dev runtime, the dev jar and the dev URL in the environment):
+
+```sh
+export TAKX_REACTIVE_DEV_URL_<ID>=http://127.0.0.1:<devPort>/   # with `takx-reactive dev serve` running in the scaffold
+scripts/takx-session.sh --jar runtime/build/libs/plugin.takx-reactive-runtime-<v>-dev.jar --jar <dev jar> \
+  --app '<family>/<type>' --expect <id> --checks dev-hmr --cmd '<wait for the log line, then edit web/src/App.tsx>'
+```
+
 `summary.json` gains `handover` (`null` for other sessions): `{commandExit, projectDataDir, takxStarts, takxLeftRunning, ownerProjectData: "identical" | "restored" | "NOT-restored" | "not-checked", installRestored, installDiffers: [...], violations: [...], removed: [...], putBack: [...]}`. The summary line adds `owner-data=<…> takx-starts=<n>`, `takx-left-running`, `VIOLATIONS=<n>` and `install=NOT-RESTORED`.
 
 ### Output directory
