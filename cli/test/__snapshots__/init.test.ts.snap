@@ -518,7 +518,7 @@ public class AcmeMapPlugin extends AAppPlugin
 // - Fails the jar without web/dist/index.html, or when index.html loads root-absolute URLs ("/assets/..."), which
 //   the runtime's asset server refuses behind its session token. Only a dev jar (-PtakxReactiveDevJar=true, used by
 //   \`takx-reactive dev\`, whose page comes from Vite) skips that check and the web build.
-// - Fails the jar if it bundles JavaFX, the runtime or TAKX jars.
+// - Fails the jar if it bundles JavaFX, the runtime or TAKX (whole jars, or their classes: gov/tak*, com/atakmap).
 import groovy.json.JsonSlurper
 
 apply plugin: 'java'
@@ -736,12 +736,15 @@ tasks.named('jar', Jar) {
         }
         def problems = []
         if (!names.contains('dev/atakreactive/takx/bridge/TakxBridge.class')) problems << 'the bridge is not merged in'
-        // App plugins share the runtime's JavaFX; a second copy would clash in one JVM.
+        // App plugins share the runtime's JavaFX; a second copy would clash in one JVM. TAKX supplies its own classes
+        // (gov/tak*, com/atakmap in its platform and kernel jars): copies here, whole jars or unpacked from an
+        // \`implementation\` dependency, would shadow or clash with them.
         def bundled = names.findAll {
-            it ==~ /(javafx|dev\\/atakreactive\\/takx\\/runtime)\\/.*/ || it ==~ /(.*\\/)?javafx-[^\\/]*\\.jar/ ||
+            it ==~ /(javafx|com\\/sun\\/javafx|dev\\/atakreactive\\/takx\\/runtime|gov\\/tak|gov\\/takx|com\\/atakmap)\\/.*/ ||
+                it ==~ /(.*\\/)?javafx-[^\\/]*\\.jar/ ||
                 it ==~ /(.*\\/)?(platform|client|bootstrap|takkernel-[^\\/]*)-[0-9.]+\\.jar/
         }
-        if (bundled) problems << "it bundles JavaFX, the runtime or TAKX jars: \${bundled.take(5)}"
+        if (bundled) problems << "it bundles JavaFX, the runtime or TAKX jars or classes (\${bundled.size()} entries): \${bundled.take(5)}"
         if (problems) {
             jarFile.delete()
             throw new GradleException("\${jarFile.name}: \${problems.join('; ')}")

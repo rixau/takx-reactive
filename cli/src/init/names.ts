@@ -23,6 +23,13 @@ export const EXAMPLE_NAMES = {
   id: 'takx-reactive-example',
 } as const;
 
+/**
+ * Ids the runtime refuses as a panel owner (`HostEventRules.RESERVED_IDS`: `HOST_NAMESPACE` and
+ * `ConsoleRouter.UNKNOWN_OWNER`); `ReactivePanel.builder` throws for them, so the plugin would never dock. Mirrored
+ * here; test/init.test.ts reads the runtime's sources so the two can't drift.
+ */
+export const RUNTIME_RESERVED_IDS: readonly string[] = ['takx', 'unknown'];
+
 const NAME_PATTERN = /^[A-Za-z][A-Za-z0-9 ._-]{0,63}$/;
 const PACKAGE_SEGMENT = /^[a-z_][a-z0-9_]*$/;
 
@@ -74,6 +81,9 @@ export function validatePackage(pkg: string): string | null {
 export function validateId(id: string): string | null {
   if (!PLUGIN_ID_PATTERN.test(id) || !/^[a-z0-9]/.test(id)) {
     return `Invalid plugin id "${id}": use 1-64 of a-z, 0-9, ".", "_" and "-", starting with a letter or digit (the runtime's rule).`;
+  }
+  if (RUNTIME_RESERVED_IDS.includes(id)) {
+    return `Invalid plugin id "${id}": the runtime reserves it (${RUNTIME_RESERVED_IDS.join(', ')}) and refuses to create its panel.`;
   }
   if (id === EXAMPLE_NAMES.id || id.startsWith('takx-reactive')) {
     // TAKX resolves @PluginDependency("plugin.takx-reactive-runtime") by jar-name prefix, so a plugin jar named

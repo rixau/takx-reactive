@@ -8,6 +8,8 @@
 #   5. buildWeb=true and a web build that produces no bundle: fails with the "produced no bundle" message.
 #   6. index.html with a root-absolute asset URL: fails; a dev jar (-PtakxReactiveDevJar=true) skips the check.
 #   7. The runtime as an `implementation` dependency: the jar task fails (it would bundle the runtime).
+#   8. A TAKX jar as an `implementation` dependency (unpacked into the jar), and one as a whole jar under resources:
+#      the jar task fails both times.
 #
 # Usage: cli/test/scaffold-build.sh [--self-check] [--out DIR]
 #   --self-check  scaffold with the headless self-check overlay (as the TAKX session does).
@@ -128,7 +130,24 @@ grep -q 'it bundles JavaFX, the runtime or TAKX jars' "$OUT/build7.log" || { tai
 cp "$OUT/build.gradle.saved" "$P/build.gradle"
 ok "a jar bundling the runtime fails and is removed"
 
+# 8. TAKX classes: unpacked from an `implementation` dependency, and a whole TAKX jar.
+SHARED=${TAKX_KERNEL_SHARED_JAR:-${TAKX_HOME:-/opt/TAKX}/modules/gov/tak/kernel/main/takkernel-shared-9.11.5.jar}
+[ -f "$SHARED" ] || fail "no TAKX kernel jar at $SHARED for step 8"
+printf '\ndependencies { implementation files("%s") }\n' "$SHARED" >> "$P/build.gradle"
+if gradle jar > "$OUT/build8a.log" 2>&1; then fail "a jar with TAKX classes unpacked into it built"; fi
+grep -q 'bundles JavaFX, the runtime or TAKX jars or classes' "$OUT/build8a.log" \
+  || { tail -30 "$OUT/build8a.log"; fail "no bundling message for unpacked TAKX classes"; }
+grep -qE '\[(gov/tak|com/atakmap)' "$OUT/build8a.log" || { tail -30 "$OUT/build8a.log"; fail "the message doesn't name the TAKX entries"; }
+cp "$OUT/build.gradle.saved" "$P/build.gradle"
+mkdir -p "$P/src/main/resources/lib"
+cp "$SHARED" "$P/src/main/resources/lib/"
+if gradle jar > "$OUT/build8b.log" 2>&1; then fail "a jar with a whole TAKX jar inside built"; fi
+grep -q 'lib/takkernel-shared-9.11.5.jar' "$OUT/build8b.log" || { tail -30 "$OUT/build8b.log"; fail "whole TAKX jar not named"; }
+rm -rf "$P/src/main/resources/lib"
+[ ! -f "$JAR" ] || fail "the bad jar was left in build/libs"
+ok "TAKX classes (unpacked from a dependency) and a whole TAKX jar both fail the jar"
+
 # Back to the scaffold as generated, rebuilt, for the caller (e.g. a TAKX session).
 sed -i 's/^takxReactive.buildWeb=false$/takxReactive.buildWeb=true/' "$P/gradle.properties"
-gradle jar > "$OUT/build8.log" 2>&1 || { tail -40 "$OUT/build8.log"; fail "final ./gradlew jar"; }
+gradle jar > "$OUT/build9.log" 2>&1 || { tail -40 "$OUT/build9.log"; fail "final ./gradlew jar"; }
 echo "PASS: $JAR"

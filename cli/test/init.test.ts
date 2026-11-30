@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { join, relative, sep } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
+  RUNTIME_RESERVED_IDS,
   classNameFor,
   defaultId,
   defaultName,
@@ -194,6 +195,8 @@ describe('init: names and ids', () => {
     [['--id', '.hidden'], 'Invalid plugin id'],
     [['--id', 'takx-reactive-example'], "takx-reactive's own"],
     [['--id', 'takx-reactive-runtime'], "takx-reactive's own"],
+    [['--id', 'takx'], 'the runtime reserves it'],
+    [['--id', 'unknown'], 'the runtime reserves it'],
     [['--package', 'acme'], 'at least two segments'],
     [['--package', 'com.Acme.map'], 'segment "Acme"'],
     [['--package', 'com.class.map'], 'Java keyword'],
@@ -231,6 +234,22 @@ describe('init: names and ids', () => {
     for (const n of ['Acme Map', 'x', 'A.b_c-d 1']) expect(validateName(n)).toBeNull();
     for (const p of ['com.acme.map', 'org.x_y.z9']) expect(validatePackage(p)).toBeNull();
     for (const id of ['com.acme.map', 'a', 'my-plugin_2']) expect(validateId(id)).toBeNull();
+  });
+
+  it("mirrors the runtime's reserved ids (HostEventRules.RESERVED_IDS)", () => {
+    const rt = join(CLI_DIR, '..', 'runtime/src/main/java/dev/atakreactive/takx/runtime');
+    const rules = readFileSync(join(rt, 'HostEventRules.java'), 'utf-8');
+    const set = /RESERVED_IDS\s*=\s*Set\.of\(([^)]*)\)/.exec(rules)?.[1];
+    expect(set, 'RESERVED_IDS = Set.of(...) not found').toBeDefined();
+    // Each element is a constant `[Class.]NAME`; resolve it in the runtime's sources.
+    const values = set!.split(',').map((ref) => {
+      const [cls, name] = ref.trim().includes('.') ? ref.trim().split('.') : ['HostEventRules', ref.trim()];
+      const src = readFileSync(join(rt, `${cls}.java`), 'utf-8');
+      const v = new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"`).exec(src)?.[1];
+      expect(v, `${cls}.${name}`).toBeDefined();
+      return v!;
+    });
+    expect([...RUNTIME_RESERVED_IDS].sort()).toEqual(values.sort());
   });
 
   it('dev ports are in 5180-5979', () => {
