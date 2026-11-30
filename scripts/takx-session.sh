@@ -199,12 +199,22 @@ LOG_OFFSET=0
 
 # takx_pids: the real TAKX JVMs. Only this user's processes count, and never one carrying the CLI test kit's marker
 # JVM argument (-Dtakx.reactive.fake=..., PR #84): a fake TAKX of a CLI test running in parallel must never be taken
-# for, or stopped as, the real TAKX.
+# for, or stopped as, the real TAKX. The marker only counts on a process that doesn't run from $TAKX_HOME.
 readonly FAKE_MARKER='-Dtakx.reactive.fake='
+# runs_from_install PID: its executable (or, if that can't be read, its argv[0]) is under $TAKX_HOME. Anything running from
+# the real install is a real TAKX, marker or not (review round 1 on PR #85).
+runs_from_install() {
+  local home exe
+  home=$(realpath -m "$TAKX_HOME")
+  exe=$(readlink "/proc/$1/exe" 2>/dev/null) || exe=""
+  [ -n "$exe" ] || exe=$(tr '\0' '\n' <"/proc/$1/cmdline" 2>/dev/null | head -n1)
+  [ -n "$exe" ] || return 0 # can't tell: count it
+  [[ $(realpath -m "$exe") == "$home"/* ]]
+}
 takx_pids() {
   local pid
   for pid in $(pgrep -u "$(id -u)" -f -- "$TAKX_PATTERN"); do
-    tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -q -E -- "(^| )$FAKE_MARKER" && continue
+    if tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -q -E -- "(^| )$FAKE_MARKER" && ! runs_from_install "$pid"; then continue; fi
     echo "$pid"
   done
   return 0
@@ -854,6 +864,11 @@ handover_snapshot() {
   rsync -rlpt "$PLUGINS_DIR/" "$h/plugins/" || { log "could not copy plugins/"; return 1; }
   tree_manifest "$PLUGINS_DIR" >"$h/plugins.manifest"
   install_manifest >"$h/install.manifest"
+  # A copy of the install's files up to 1 MiB outside plugins/ and the logs (~80 MB: the vmoptions, the launchers,
+  # conf/, ...), so a change the command makes there can be put back. Larger files (jars, the JRE's libraries) are only
+  # hashed: a change to one fails the session and blocks the owner's TAKX until the install is fixed.
+  rsync -rlpt --max-size=1m --exclude=/plugins --exclude='/*.log' --exclude='/*.log.[0-9]*' "$TAKX_HOME/" "$h/install/" ||
+    { log "could not copy the install's small files"; return 1; }
   printf 'pid=%s\nout=%s\ndir=%s\nsince=%s\n' "$$" "$OUT" "$h" "$(date -u +%FT%TZ)" >"$STATE_DIR/handover.tmp" &&
     mv "$STATE_DIR/handover.tmp" "$STATE_DIR/handover" || return 1
   HANDOVER_SNAPPED=1
@@ -867,7 +882,7 @@ handover_restore() {
   local evid=$1 h e name p last="" od diffs
   [ -f "$STATE_DIR/handover" ] || return 0
   h=$(sed -n 's/^dir=//p' "$STATE_DIR/handover")
-  if [ -z "$h" ] || [ ! -f "$h/owner-data.manifest" ] || [ ! -f "$h/install.manifest" ] || [ ! -d "$h/plugins" ]; then
+  if [ -z "$h" ] || [ ! -f "$h/owner-data.manifest" ] || [ ! -f "$h/install.manifest" ] || [ ! -d "$h/plugins" ] || [ ! -d "$h/install" ]; then
     warn "hand-over snapshot ${h:-<none>} is incomplete; the owner's ProjectData can't be checked"; return 1
   fi
   if [ -n "$(takx_pids)" ]; then warn "a TAKX is still running; not restoring the hand-over snapshot yet"; return 1; fi
@@ -893,8 +908,10 @@ handover_restore() {
     fi
   done < <(find "$h/plugins" -mindepth 1 -maxdepth 1 -print0)
   if [ "$(tree_manifest "$PLUGINS_DIR")" != "$(cat "$h/plugins.manifest")" ]; then warn "plugins/ still differs from before the hand-over"; fi
-  # The rest of the install: what the command added (backup folders, stray files) is moved out; a change to an
-  # existing entry can't be put back (no copy of the 500 MB install is kept), so it fails the session.
+  # The rest of the install: what the command added (backup folders, stray files) is moved out; what it changed or
+  # removed is put back from the copy of the install's small files (the vmoptions, the launchers, conf/, ...) and
+  # fails the session. A change that can't be put back (a large file, no copy kept) keeps the snapshot and the
+  # marker, so the owner's TAKX isn't started on a changed install (review round 1 on PR #85).
   while IFS= read -r p; do
     [ -n "$last" ] && [[ $p == "$last"/* ]] && continue
     last=$p
@@ -902,10 +919,35 @@ handover_restore() {
       log "hand-over: moved ${TAKX_HOME}/${p#./}, which the command added to the install, to $evid/install-added/"
     HANDOVER_REMOVED+=("$TAKX_HOME/${p#./}")
   done < <(LC_ALL=C comm -13 <(manifest_paths <"$h/install.manifest") <(install_manifest | manifest_paths))
+  local install_ok=1 changed
   diffs=$(diff <(cat "$h/install.manifest") <(install_manifest))
   if [ -n "$diffs" ]; then
     printf '%s\n' "$diffs" >"$evid/install-diff.txt"
-    handover_violation "the command changed or removed files of the install $TAKX_HOME outside plugins/, which the session can't put back: $(grep '^<' <<<"$diffs" | cut -f1 | cut -c3- | sort -u | head -n 5 | tr '\n' ' ')(all in $evid/install-diff.txt)"
+    changed=$(grep '^<' <<<"$diffs" | cut -f1 | cut -c3- | LC_ALL=C sort -u)
+    handover_violation "the command changed or removed files of the install $TAKX_HOME outside plugins/: $(head -n 5 <<<"$changed" | tr '\n' ' ')(all in $evid/install-diff.txt)"
+    while IFS= read -r p; do
+      [ -n "$p" ] || continue
+      if [ -d "$h/install/${p#./}" ] && [ ! -L "$h/install/${p#./}" ]; then
+        mkdir -p "$TAKX_HOME/${p#./}"
+      elif [ -e "$h/install/${p#./}" ] || [ -L "$h/install/${p#./}" ]; then
+        mkdir -p "$evid/install-changed/$(dirname "${p#./}")"
+        [ -e "$TAKX_HOME/${p#./}" ] && cp -P "$TAKX_HOME/${p#./}" "$evid/install-changed/${p#./}" 2>/dev/null
+        [ -d "$TAKX_HOME/${p#./}" ] && [ ! -L "$TAKX_HOME/${p#./}" ] && rm -rf "${TAKX_HOME:?}/${p#./}"
+        mkdir -p "$(dirname "$TAKX_HOME/${p#./}")"
+        if cp -P --remove-destination --preserve=mode,timestamps "$h/install/${p#./}" "$TAKX_HOME/${p#./}" 2>>"$evid/install-restore.log"; then
+          log "hand-over: put back $TAKX_HOME/${p#./}, which the command changed or removed"
+          HANDOVER_PUT_BACK+=("$TAKX_HOME/${p#./}")
+        fi
+      fi
+    done <<<"$changed"
+    diffs=$(diff <(cat "$h/install.manifest") <(install_manifest))
+    if [ -n "$diffs" ]; then
+      install_ok=0
+      printf '%s\n' "$diffs" >"$evid/install-diff-after-restore.txt"
+      warn "the install $TAKX_HOME could NOT be put back: $(grep '^[<>]' <<<"$diffs" | cut -f1 | cut -c3- | sort -u | head -n 5 | tr '\n' ' ')(no copy kept of large files; all in $evid/install-diff-after-restore.txt). The snapshot stays in $h and the owner's TAKX will not be started until the install matches it."
+    else
+      log "hand-over: the install outside plugins/ is identical to before again"
+    fi
   fi
   # The owner's ProjectData: byte-identical, or the command (or a TAKX it started) wrote it.
   od=$(cat "$h/owner-data-path")
@@ -929,6 +971,7 @@ handover_restore() {
       return 1
     fi
   fi
+  [ "$install_ok" = 1 ] || return 1
   rm -rf "$h"
   rm -f "$STATE_DIR/handover"
   return 0
@@ -941,12 +984,14 @@ handover_recover() {
   local evid
   evid=$QUARANTINE_DIR/$(date -u +%Y%m%dT%H%M%SZ)-handover
   warn "an earlier hand-over did not finish ($(tr '\n' ' ' <"$STATE_DIR/handover")); undoing it from its snapshot (evidence in $evid)"
-  local rc=0
+  local rc=0 n0=${#HANDOVER_VIOLATIONS[@]}
+  local -a v=("${HANDOVER_VIOLATIONS[@]+"${HANDOVER_VIOLATIONS[@]}"}") r=("${HANDOVER_REMOVED[@]+"${HANDOVER_REMOVED[@]}"}") b=("${HANDOVER_PUT_BACK[@]+"${HANDOVER_PUT_BACK[@]}"}")
+  local o=$HANDOVER_OWNER_DATA
   handover_restore "$evid" || rc=1
   # What that hand-over's command did is logged (above, as HAND-OVER VIOLATION) and kept in $evid, but it is not this
-  # session's result: this session's own verdict and hand-over (if any) start clean.
-  [ ${#HANDOVER_VIOLATIONS[@]} -gt 0 ] && warn "the unfinished hand-over had ${#HANDOVER_VIOLATIONS[@]} violation(s); see above and $evid"
-  HANDOVER_VIOLATIONS=(); HANDOVER_REMOVED=(); HANDOVER_PUT_BACK=(); HANDOVER_OWNER_DATA=not-checked
+  # session's result: this session's own verdict and hand-over record stay as they were.
+  [ ${#HANDOVER_VIOLATIONS[@]} -gt "$n0" ] && warn "the unfinished hand-over had $((${#HANDOVER_VIOLATIONS[@]} - n0)) violation(s); see above and $evid"
+  HANDOVER_VIOLATIONS=("${v[@]+"${v[@]}"}"); HANDOVER_REMOVED=("${r[@]+"${r[@]}"}"); HANDOVER_PUT_BACK=("${b[@]+"${b[@]}"}"); HANDOVER_OWNER_DATA=$o
   return $rc
 }
 

@@ -9,6 +9,7 @@
 #            display-retry display-twice display-not-back display-absent start-fail-display-ok display-stall
 #            display-owner-restart display-owner-pending display-frozen display-frozen-cap
 #            handover handover-crash handover-left-running handover-owner-data handover-session-killed handover-usage fake-takx
+#            handover-marked handover-install-edit handover-install-stuck
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 S=${TAKX_SESSION_SCRIPT:-scripts/takx-session.sh}
@@ -688,7 +689,7 @@ scenario_display_stall() {
 # ("Handing TAKX to a command"): it installs the probe jar into $TAKX_HOME/plugins (backing up into
 # $XDG_STATE_HOME, and, as a careless CLI might, into backup folders inside the install), writes the probe's
 # auto-start entry into the throw-away ProjectData, and starts and stops TAKX on $TAKX_PROJECTDATA_DIR.
-# Modes: ok (waits for the probe's results, stops TAKX), crash (SIGKILLs itself halfway through copying the jar),
+# Modes: marked (leave-running, with the CLI test kit's fake marker on the real TAKX), ok (waits for the probe's results, stops TAKX), crash (SIGKILLs itself halfway through copying the jar),
 # leave-running (exits once TAKX is up, like `dev`), owner-data (writes a file into the owner's ProjectData and
 # starts TAKX without the -J override, i.e. on the owner's ProjectData), hang (like leave-running, plus a file in the
 # owner's ProjectData, then sleeps: the selftest SIGKILLs the session).
@@ -717,14 +718,15 @@ XML
 pdarg="-J-Dprojectdata.dir=\$TAKX_PROJECTDATA_DIR"
 case \$mode in owner-data|hang) echo touched >"\$owner_pd/$HANDOVER_MARK.txt" ;; esac
 [ "\$mode" = owner-data ] && pdarg="-J-Dtakx.reactive.selftest=no-projectdata-override"
-(cd "\$TAKX_HOME" && setsid ./TAKX "\$pdarg" </dev/null >"\$XDG_STATE_HOME/takx.out" 2>&1 &)
+extra=""; [ "\$mode" = marked ] && extra=-J-Dtakx.reactive.fake=1
+(cd "\$TAKX_HOME" && setsid ./TAKX \$extra "\$pdarg" </dev/null >"\$XDG_STATE_HOME/takx.out" 2>&1 &)
 # Its own TAKX only: the one on \$TAKX_PROJECTDATA_DIR (a CLI test's fake TAKX may be running too, scenario fake-takx).
 own_takx() { local p; for p in \$(pgrep -u "\$(id -u)" -f -- '$PATTERN'); do tr '\\0' '\\n' </proc/\$p/cmdline | grep -qx -- "-Dprojectdata.dir=\$1" && echo \$p; done; }
 want_pd=\$TAKX_PROJECTDATA_DIR; [ "\$mode" = owner-data ] && want_pd=\$(dirname "\$owner_pd")
 t=0; until pid=\$(own_takx "\$want_pd"); [ -n "\$pid" ]; do sleep 0.2; t=\$((t + 1)); [ \$t -ge 150 ] && { echo "no TAKX"; exit 3; }; done
 echo "started TAKX \$pid"
 case \$mode in
-  leave-running) echo "leaving TAKX running"; exit 0 ;;
+  leave-running|marked) echo "leaving TAKX running"; exit 0 ;;
   owner-data|hang) exec sleep 300 ;;
 esac
 t=0; until [ -f "\$TAKX_REACTIVE_RESULTS_DIR/takx-probe.json" ]; do sleep 0.5; t=\$((t + 1)); [ \$t -ge 480 ] && { echo "no results"; exit 4; }; done
@@ -836,6 +838,65 @@ scenario_handover_session_killed() {
   handover_common handover-session-killed-b; owner_back handover-session-killed-b
 }
 
+scenario_handover_marked() {
+  note "handover-marked: the command starts the real TAKX with the fake marker (-Dtakx.reactive.fake=1) and leaves it running; it still counts as TAKX: watched, stopped, results awaited"
+  ensure_owner_takx
+  local cli d=$ROOT/handover-marked; cli=$(fake_cli)
+  $S --hand-over "$cli marked '$JAR' '$OWNER_PD'" --expect takx-probe --out "$d"
+  expect_rc handover-marked $? 0
+  jq -e '.verdict == "PASS" and .handover.takxStarts == 1 and .handover.takxLeftRunning and .handover.violations == []' "$d/summary.json" >/dev/null &&
+    grep -q 'stopping the TAKX the hand-over command left running' "$d/session.log" &&
+    ok "handover-marked: the marked real TAKX was seen, waited for and stopped" || bad "handover-marked: summary $(jq -c '{verdict, handover}' "$d/summary.json")"
+  handover_common handover-marked; owner_back handover-marked
+}
+
+# install-edit / install-stuck: the command changes files of the install outside plugins/. The selftest keeps its own
+# copies and puts them back if the session didn't, so a failing run can't leave the install changed.
+INSTALL_FILES=(TAKX.vmoptions common.vmoptions "Where is my ProjectData dir.txt" vc_redist-1.0.0.exe)
+install_backup() { local f; mkdir -p "$ROOT/install-backup"; for f in "${INSTALL_FILES[@]}"; do cp -p "/opt/TAKX/$f" "$ROOT/install-backup/"; done; }
+install_check() { # install_check NAME: every file byte-identical to the selftest's copy (put back by hand, and failed, if not)
+  local f bad_files=""
+  for f in "${INSTALL_FILES[@]}"; do
+    cmp -s "/opt/TAKX/$f" "$ROOT/install-backup/$f" || { bad_files="$bad_files '$f'"; cp -p "$ROOT/install-backup/$f" "/opt/TAKX/$f"; }
+  done
+  [ -z "$bad_files" ] && ok "$1: install files byte-identical to before" || bad "$1: install files differed (put back by the selftest):$bad_files"
+}
+scenario_handover_install_edit() {
+  note "handover-install-edit: the command edits TAKX.vmoptions, moves -Dprojectdata.dir in common.vmoptions and deletes a file; FAIL, every file put back, the owner's TAKX restarted on its own ProjectData without the edits"
+  ensure_owner_takx; install_backup
+  local d=$ROOT/handover-install-edit
+  $S --hand-over 'echo "-Dtakx.reactive.selftest85=1" >>"$TAKX_HOME/TAKX.vmoptions"; echo "-Dprojectdata.dir=/tmp/takx-reactive-selftest-elsewhere" >>"$TAKX_HOME/common.vmoptions"; rm "$TAKX_HOME/Where is my ProjectData dir.txt"' --out "$d"
+  expect_rc handover-install-edit $? 1
+  jq -e '.verdict == "FAIL" and (.handover.violations | map(select(test("changed or removed files of the install"))) | length) == 1 and (.handover.putBack | length) == 3' "$d/summary.json" >/dev/null &&
+    grep -q 'the install outside plugins/ is identical to before again' "$d/session.log" && ok "handover-install-edit: violation reported, the three files put back" ||
+    bad "handover-install-edit: summary $(jq -c '{verdict, handover}' "$d/summary.json")"
+  install_check handover-install-edit
+  owner_back handover-install-edit
+  if pgrep -f -- "$PATTERN" | xargs -r -I{} cat /proc/{}/cmdline | tr '\0' ' ' | grep -q 'selftest85\|takx-reactive-selftest-elsewhere'; then bad "handover-install-edit: a TAKX runs with the edited options"
+  else ok "handover-install-edit: no TAKX runs with the edited options"; fi
+  handover_common handover-install-edit
+}
+scenario_handover_install_stuck() {
+  note "handover-install-stuck: the command changes a large install file (no copy kept); FAIL, the owner's TAKX is not started and the hand-over stays pending until the install is fixed"
+  ensure_owner_takx; install_backup
+  local d=$ROOT/handover-install-stuck sd=${TAKX_STATE_DIR:-/tmp/takx-reactive.state}
+  $S --hand-over 'printf x >>"$TAKX_HOME/vc_redist-1.0.0.exe"' --out "$d"
+  expect_rc handover-install-stuck $? 1
+  jq -e '.verdict == "FAIL" and .ownerRestart == "pending"' "$d/summary.json" >/dev/null && grep -q 'could NOT be put back' "$d/session.log" &&
+    grep -q "refusing to start the owner's TAKX: an unfinished hand-over could not be undone" "$d/session.log" && ! owner_takx_running &&
+    [ -e "$sd/handover" ] && ok "handover-install-stuck: owner's TAKX not started on the changed install; hand-over kept pending" ||
+    bad "handover-install-stuck: summary $(jq -c '{verdict, ownerRestart}' "$d/summary.json"), marker $([ -e "$sd/handover" ] && echo kept || echo gone)"
+  $S "${PROBE[@]}" --out "$d-blocked"; expect_rc handover-install-stuck-blocked $? 5
+  # The owner fixes the install by hand (here: from the selftest's copy).
+  cmp -s /opt/TAKX/vc_redist-1.0.0.exe "$ROOT/install-backup/vc_redist-1.0.0.exe" && bad "handover-install-stuck: the large file was put back (scenario didn't set up)" ||
+    { cp -p "$ROOT/install-backup/vc_redist-1.0.0.exe" /opt/TAKX/; ok "handover-install-stuck: the large file still differed; fixed by hand"; }
+  install_check handover-install-stuck
+  ensure_owner_takx
+  [ ! -e "$sd/handover" ] && owner_takx_running && ok "handover-install-stuck: once the install matched, --hold finished the hand-over and started the owner's TAKX" ||
+    bad "handover-install-stuck: still pending after the fix"
+  baseline_ok handover-install-stuck
+}
+
 scenario_handover_usage() {
   note "handover-usage: --hand-over with --cmd, --runs, --hold, an empty command, or --app without --expect is refused"
   $S --hand-over true --cmd true --out "$ROOT/hu-1"; expect_rc handover-usage-cmd $? 64
@@ -874,7 +935,7 @@ SCENARIOS=("$@")
 [ ${#SCENARIOS[@]} -gt 0 ] || SCENARIOS=(pass fail cap concurrent lock-timeout crash interrupt stale-out no-expect skip-only two-docs crash-owner cmd-skip waiter-dirty hold
   runs runs-fail runs-cap runs-interrupt runs-usage runs-sigkill-first runs-takx-dies dump dump-sigquit external-term log-rotation
   display-retry display-twice display-not-back display-absent start-fail-display-ok display-stall display-owner-restart display-owner-pending
-  display-frozen display-frozen-cap handover handover-crash handover-left-running handover-owner-data handover-session-killed handover-usage fake-takx)
+  display-frozen display-frozen-cap handover handover-crash handover-left-running handover-owner-data handover-session-killed handover-usage fake-takx handover-marked handover-install-edit handover-install-stuck)
 for s in "${SCENARIOS[@]}"; do "scenario_${s//-/_}"; done
 # The display scenarios run with --restore never; put the owner's TAKX back on the real display.
 case " ${SCENARIOS[*]} " in *" display-"*|*" start-fail-display-ok "*) owner_back_to_desktop; x_kill; ensure_owner_takx ;; esac
