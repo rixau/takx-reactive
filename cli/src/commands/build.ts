@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
-import { existsSync, readdirSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join, relative } from 'node:path';
 import { checkPluginJar, takxShippedJarNames } from '../lib/jarCheck';
 import { pick } from '../lib/args';
 import { defineCommand } from '../lib/command';
@@ -10,8 +11,8 @@ import { type Logger } from '../lib/log';
 import { requireProject, type Project } from '../lib/project';
 import { inspectTakxInstall, resolveTakxHome, type ResolvedTakxHome } from '../lib/takxHome';
 import { restoreHint } from '../takx/backup';
-import { install, jarPattern } from '../takx/install';
-import { start, stop } from '../takx/process';
+import { install } from '../takx/install';
+import { checkSessionLock, start, stop } from '../takx/process';
 import { runPreflight, type CheckResult, type PreflightResult } from '../preflight';
 import { checkCompatibility } from '../preflight/runtime';
 
@@ -94,38 +95,53 @@ async function gradleJar(project: Project, env: NodeJS.ProcessEnv, log: Logger, 
   if (!existsSync(wrapper)) {
     throw new CliError(`No Gradle wrapper (${wrapper}) in the project.`, 1, 'Re-run "takx-reactive init" in the project to restore it.');
   }
-  const args = ['jar'];
+  // The init script reports the jar the `jar` task produces (its exact archive file), so any version build.gradle
+  // sets is found, and a stale jar of another version in build/libs is never picked. It changes nothing in the build.
+  const tmp = mkdtempSync(join(tmpdir(), 'takx-reactive-build-'));
+  const report = join(tmp, 'jar-path');
+  const initScript = join(tmp, 'report-jar.gradle');
+  writeFileSync(initScript, REPORT_JAR_INIT_SCRIPT);
+  const args = ['jar', '--init-script', initScript];
   // takx-reactive.gradle finds TAKX's jars through TAKX_HOME: --takx counts for the build too.
-  const gradleEnv = takxFlag ? { ...env, TAKX_HOME: takxFlag } : env;
-  log.step(`Building the plugin jar: ${formatCommand(win ? 'gradlew.bat' : './gradlew', args)}`);
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn(wrapper, args, { cwd: project.root, env: gradleEnv, stdio: ['ignore', 2, 2], shell: win });
-    child.on('error', (e) => reject(new CliError(`Couldn't run ${wrapper}: ${e.message}`)));
-    child.on('close', (code, signal) => {
-      if (code === 0) resolve();
-      else reject(new CliError(`The Gradle build failed (${signal ?? `exit ${code}`}); its output is above.`));
-    });
-  });
-
-  const libs = join(project.root, 'build', 'libs');
-  const re = jarPattern(project.config.pluginId);
-  let jars: Array<{ path: string; mtime: number }> = [];
+  const gradleEnv = { ...env, ...(takxFlag ? { TAKX_HOME: takxFlag } : {}), [JAR_REPORT_ENV]: report };
+  log.step(`Building the plugin jar: ${formatCommand(win ? 'gradlew.bat' : './gradlew', ['jar'])}`);
   try {
-    jars = readdirSync(libs)
-      .filter((n) => re.test(n))
-      .map((n) => ({ path: join(libs, n), mtime: statSync(join(libs, n)).mtimeMs }))
-      .sort((a, b) => b.mtime - a.mtime);
-  } catch {
-    /* no build/libs */
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(wrapper, args, { cwd: project.root, env: gradleEnv, stdio: ['ignore', 2, 2], shell: win });
+      child.on('error', (e) => reject(new CliError(`Couldn't run ${wrapper}: ${e.message}`)));
+      child.on('close', (code, signal) => {
+        if (code === 0) resolve();
+        else reject(new CliError(`The Gradle build failed (${signal ?? `exit ${code}`}); its output is above.`));
+      });
+    });
+    let jar = '';
+    try {
+      jar = readFileSync(report, 'utf-8').trim();
+    } catch {
+      /* not reported */
+    }
+    if (!jar) throw new CliError("Gradle finished, but didn't report the jar task's output.", 1, 'Is takx-reactive.gradle applied in build.gradle?');
+    if (!existsSync(jar)) throw new CliError(`Gradle finished, but its jar ${jar} doesn't exist.`);
+    const expected = `plugin.${project.config.pluginId}-`;
+    if (!basename(jar).startsWith(expected)) {
+      throw new CliError(`Gradle built ${basename(jar)}, not ${expected}<version>.jar.`, 1, 'Is takx-reactive.gradle applied in build.gradle, and does takx-reactive.json name this plugin?');
+    }
+    return jar;
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
   }
-  if (jars.length === 0) {
-    throw new CliError(`Gradle finished, but there is no build/libs/plugin.${project.config.pluginId}-<version>.jar.`, 1, 'Is takx-reactive.gradle applied in build.gradle?');
-  }
-  // Newest by mtime: older versions' jars linger in build/libs (atak-reactive's lesson), and an
-  // up-to-date jar keeps its old mtime, so "written by this run" would miss it.
-  if (jars.length > 1) log.detail(`(${jars.length} plugin jars in build/libs; using the newest)`);
-  return jars[0]!.path;
 }
+
+/** Env var naming the file the init script writes the jar path to (the test kit's stub gradlew honours it too). */
+export const JAR_REPORT_ENV = 'TAKX_REACTIVE_JAR_REPORT';
+
+const REPORT_JAR_INIT_SCRIPT = `// Written by takx-reactive build: reports the :jar task's archive file.
+gradle.taskGraph.whenReady { graph ->
+    def jar = graph.allTasks.find { it.path == ':jar' }
+    def out = System.getenv('${JAR_REPORT_ENV}')
+    if (jar != null && out) new File(out).text = jar.archiveFile.get().asFile.absolutePath
+}
+`;
 
 /**
  * Preflight's TAKX and runtime checks (#75), which `--install` needs: the install, its
@@ -162,6 +178,8 @@ async function installJar(
   log: Logger,
 ): Promise<void> {
   const inst = inspectTakxInstall(takx, process.platform, env);
+  // Before anything changes, whether TAKX is running or not; stop() and install() check again.
+  checkSessionLock(env, 'Nothing was installed.');
   const name = jar.split(/[\\/]/).pop()!;
   const stopped = await stop({ takx, log, yes: opts.yes, force: opts.force, purpose: `to install ${name}`, env });
   let failure: unknown;

@@ -51,7 +51,7 @@ function inside(child: string, parent: string): boolean {
  * doesn't exist, and where `flock` isn't available. Under the test guard only an explicit
  * `TAKX_LOCK_FILE` inside the test root counts, so tests never depend on a real session.
  */
-export function checkSessionLock(env: NodeJS.ProcessEnv = process.env): void {
+export function checkSessionLock(env: NodeJS.ProcessEnv = process.env, outcome = 'Nothing was changed.'): void {
   if (env.TAKX_REACTIVE_HANDOVER === '1') return;
   const lock = env.TAKX_LOCK_FILE || DEFAULT_LOCK_FILE;
   const testRoot = process.env[TEST_ROOT_ENV] || env[TEST_ROOT_ENV];
@@ -62,7 +62,7 @@ export function checkSessionLock(env: NodeJS.ProcessEnv = process.env): void {
   const r = spawnSync('flock', ['-n', '-E', '75', lock, 'true'], { stdio: 'ignore' });
   if (r.status === 75) {
     throw new CliError(
-      `A takx-session.sh session holds the TAKX lock (${lock}), so the CLI won't stop or start TAKX now. Nothing was changed.`,
+      `A takx-session.sh session holds the TAKX lock (${lock}), so the CLI won't touch TAKX or its plugins now. ${outcome}`,
       1,
       'Wait for the session to finish and run the command again.',
     );
@@ -132,6 +132,8 @@ export async function stop(opts: StopOptions): Promise<StopResult> {
       );
     }
   }
+  // Again after the prompt, which can stay open for any length of time.
+  checkSessionLock(env);
   log.step(`Stopping ${which}`);
   // Signal only PIDs that are still this install's TAKX right now (a PID can be reused).
   const current = findRunning(takx, env);
@@ -201,7 +203,7 @@ export async function start(opts: StartOptions): Promise<number> {
     log.warn(`TAKX is already running (pid ${running.join(', ')}); not starting another.`);
     return running[0]!;
   }
-  checkSessionLock(env);
+  checkSessionLock(env, 'TAKX was not started.');
   const args = launcherArgs(opts.jvmArgs, env);
   log.step(`Starting TAKX: ${formatCommand(install.launcher, args)}`);
   let exited: { code: number | null; signal: NodeJS.Signals | null } | undefined;

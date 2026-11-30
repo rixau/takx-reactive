@@ -110,7 +110,7 @@ touch "$P/web/src/App.tsx" # a web/ change that would otherwise run the web buil
 PATH="$STUBS:$PATH" gradle jar > "$OUT/build3.log" 2>&1 || { tail -40 "$OUT/build3.log"; fail "buildWeb=false build"; }
 [ ! -f "$STUBS/calls" ] || fail "buildWeb=false still called: $(cat "$STUBS/calls")"
 grep -q '^> Task :webBuild SKIPPED' "$OUT/build3.log" || fail "webBuild not skipped"
-unzip -Z1 "$JAR" | grep -qx web/index.html || fail "buildWeb=false jar has no web/index.html"
+grep -qx web/index.html <<<"$(unzip -Z1 "$JAR")" || fail "buildWeb=false jar has no web/index.html"
 ok "buildWeb=false: no node/npm/npx called, the committed bundle is in the jar"
 
 # 4. buildWeb=false, no bundle.

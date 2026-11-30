@@ -1,5 +1,6 @@
 // `takx-reactive build` and `build --install`, run as the built CLI against a project whose ./gradlew is a stub
 // (makeBuildableProject) and the fake TAKX install. Real Gradle on a real scaffold: cli/test/scaffold-build.sh.
+import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -13,6 +14,7 @@ import {
   REPO_VERSION,
   runCli,
   type FakeTakx,
+  waitFor,
 } from './testkit';
 
 afterEach(cleanupAll);
@@ -42,7 +44,7 @@ describe('build', () => {
     const p = makeBuildableProject();
     const r = runCli(['build'], { cwd: join(p.root) });
     expect(r.status, r.stderr).toBe(0);
-    expect(p.gradleCalls()).toEqual([expect.stringMatching(/^gradlew jar TAKX_HOME=/)]);
+    expect(p.gradleCalls()).toEqual([expect.stringMatching(/^gradlew jar --init-script \S+\/report-jar\.gradle TAKX_HOME=/)]);
     expect(r.stdout).toBe(`${join(p.root, 'build', 'libs', JAR)}\n`);
     expect(r.stderr).toContain('fake gradle on stdout'); // Gradle's stdout goes to stderr
     expect(r.stderr).toMatch(new RegExp(`Built build/libs/${JAR.replace(/\./g, '\\.')} \\(\\d+ KB, 7 files, 2 under web/; plugin com\\.acme\\.map\\.MapPlugin\\)`));
@@ -72,14 +74,42 @@ describe('build', () => {
     expect(r.stderr).toMatch(/No Gradle wrapper .*gradlew/);
   });
 
-  it('picks the newest jar of this plugin in build/libs, never another plugin\'s', () => {
+  it("reports the jar Gradle produced, not the newest one in build/libs", () => {
     const p = makeBuildableProject();
-    const r1 = runCli(['build'], { cwd: p.root });
-    expect(r1.status).toBe(0);
     p.setJar(pluginJarEntries(), 'plugin.com.acme.map-0.2.0.jar');
+    expect(runCli(['build'], { cwd: p.root }).status).toBe(0);
+    p.setJar(pluginJarEntries(), JAR); // back to 0.1.0: the 0.2.0 jar lingers, newer than nothing Gradle wrote
     writeFileSync(join(p.root, 'build', 'libs', 'plugin.com.acme.map-extra-9.9.9.jar'), 'other');
-    const r2 = runCli(['build'], { cwd: p.root });
-    expect(r2.stdout.trim()).toBe(join(p.root, 'build', 'libs', 'plugin.com.acme.map-0.2.0.jar'));
+    const r = runCli(['build'], { cwd: p.root });
+    expect(r.stdout.trim()).toBe(join(p.root, 'build', 'libs', JAR));
+  });
+
+  // Review round 1 on PR #93: free-form Gradle versions whose qualifier has digit-led parts.
+  it.each(['1.0.0-beta-2', '0.1.0-1', '2.0.0-rc.1+build.5', '1.2-SNAPSHOT'])('builds and installs version %s', (v) => {
+    const name = `plugin.com.acme.map-${v}.jar`;
+    const t = takxWithRuntime({ 'plugin.com.acme.map-0.0.9.jar': 'old', 'plugin.com.acme.map-extra-0.1.0.jar': 'other' });
+    const p = makeBuildableProject({ jarName: name });
+    const r = runCli(['build', '--install'], { cwd: p.root, takx: t });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout.trim()).toBe(join(p.root, 'build', 'libs', name));
+    expect(t.plugins()).toEqual([name, 'plugin.com.acme.map-extra-0.1.0.jar', `plugin.takx-reactive-runtime-${REPO_VERSION}.jar`].sort());
+  });
+
+  it("a version that doesn't start with major.minor builds, but --install says why it can't install it", () => {
+    const p = makeBuildableProject({ jarName: 'plugin.com.acme.map-dev.jar' });
+    expect(runCli(['build'], { cwd: p.root }).status).toBe(0);
+    const t = takxWithRuntime();
+    const r = runCli(['build', '--install'], { cwd: p.root, takx: t });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('The version must start with major.minor');
+    expect(t.plugins()).not.toContain('plugin.com.acme.map-dev.jar');
+  });
+
+  it("Gradle building another plugin's jar is an error", () => {
+    const p = makeBuildableProject({ jarName: 'plugin.other-0.1.0.jar' });
+    const r = runCli(['build'], { cwd: p.root });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('Gradle built plugin.other-0.1.0.jar, not plugin.com.acme.map-<version>.jar');
   });
 
   describe('the jar check', () => {
@@ -137,7 +167,7 @@ describe('build', () => {
     const t = makeFakeTakx();
     const p = makeBuildableProject();
     expect(runCli(['build', '--takx', t.home], { cwd: p.root }).status).toBe(0);
-    expect(p.gradleCalls()[0]).toBe(`gradlew jar TAKX_HOME=${t.home}`);
+    expect(p.gradleCalls()[0]).toMatch(new RegExp(`^gradlew jar --init-script \\S+ TAKX_HOME=${t.home.replace(/[.]/g, '\\.')}$`));
   });
 });
 
@@ -317,6 +347,29 @@ describe('build --install', () => {
     expect(r.status).toBe(1);
     expect(r.stderr).toMatch(/Not installed: the project's bridge is 7\.7\.0 but the installed runtime is/);
     expect(t.plugins()).not.toContain(JAR);
+  });
+
+  // Review round 1 on PR #93: a session's lock stops the install itself, not only the stop and start.
+  it('a session holding the lock: nothing installed or moved, TAKX running or not', async () => {
+    const t = takxWithRuntime({ 'plugin.com.acme.map-0.0.9.jar': 'old' });
+    const p = makeBuildableProject();
+    const lock = join(t.home, '..', 'session.lock');
+    writeFileSync(lock, '');
+    const holder = spawn('flock', ['-o', lock, 'sleep', '30'], { stdio: 'ignore' });
+    try {
+      await waitFor(() => spawnSync('flock', ['-n', '-E', '75', lock, 'true']).status === 75, 5000, 'the lock');
+      for (const args of [['--yes'], ['--yes', '--start']]) {
+        const r = runCli(['build', '--install', ...args], { cwd: p.root, takx: t, env: { TAKX_LOCK_FILE: lock } });
+        expect(r.status).toBe(1);
+        expect(r.stderr).toContain("session holds the TAKX lock");
+        expect(r.stderr).toContain('Nothing was installed.');
+        expect(r.stderr).not.toContain('was installed, but');
+      }
+      expect(t.plugins()).toEqual(['plugin.com.acme.map-0.0.9.jar', `plugin.takx-reactive-runtime-${REPO_VERSION}.jar`]);
+      expect(t.events()).toEqual([]);
+    } finally {
+      holder.kill('SIGKILL');
+    }
   });
 
   it('a TAKX home outside the test root is refused (test guard), before anything runs', () => {

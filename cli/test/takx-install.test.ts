@@ -1,6 +1,6 @@
 // The install model (cli/src/takx): install/backup against the fake TAKX install, and stop/start against the fake
 // TAKX JVM. In process; test/setup.ts keeps every TAKX home inside the temp dir.
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -59,7 +59,8 @@ describe('jar names', () => {
       expect(re.test(no), no).toBe(false);
     }
     expect(parseJarName('plugin.a-1-0.1.0.jar', 'a')).toBeNull(); // id "a-1", not a version of "a"
-    expect(parseJarName('plugin.a-1.2-0.1.0.jar', 'a')).toBeNull();
+    // Known ambiguity (documented): an id ending in -<n>.<n> reads as a version of the shorter id.
+    expect(parseJarName('plugin.a-1.2-0.1.0.jar', 'a')).toEqual({ id: 'a', version: '1.2-0.1.0' });
     expect(parseJarName('plugin.a-1-0.1.0.jar', 'a-1')).toEqual({ id: 'a-1', version: '0.1.0' });
   });
 
@@ -126,6 +127,42 @@ describe('install', () => {
     const { fake: f2, env: e2, takx: t2 } = setup({ 'plugin.takx-reactive-runtime-0.1.0-dev.jar': 'dev' });
     install(newJar('plugin.takx-reactive-runtime-0.1.0.jar'), { takx: t2, id: RUNTIME_ID, env: e2 });
     expect(f2.plugins()).toEqual(['plugin.takx-reactive-runtime-0.1.0.jar']);
+  });
+
+  // Review round 1 on PR #93: TAKX and preflight take any plugin.takx-reactive-runtime-*.jar for the runtime.
+  it('installing the runtime moves every plugin.takx-reactive-runtime-*.jar, whatever follows the prefix', () => {
+    const odd = [
+      'plugin.takx-reactive-runtime-0.1.0-1.jar',
+      'plugin.takx-reactive-runtime-0.1.0 (1).jar',
+      'plugin.takx-reactive-runtime-0.1.0-dev-1.jar',
+      'plugin.takx-reactive-runtime-dev-0.1.0.jar',
+      'plugin.takx-reactive-runtime-0.1.0-20261129.123456-1.jar',
+    ];
+    const { fake, env, takx } = setup({ ...Object.fromEntries(odd.map((n) => [n, n])), 'plugin.takx-reactive-example-0.1.0.jar': 'not a runtime' });
+    const r = install(newJar('takx-runtime-0.1.0.jar'), { takx, id: RUNTIME_ID, as: 'plugin.takx-reactive-runtime-0.1.0.jar', env });
+    expect(fake.plugins()).toEqual(['plugin.takx-reactive-example-0.1.0.jar', 'plugin.takx-reactive-runtime-0.1.0.jar']);
+    expect(r.moved.map((m) => m.name).sort()).toEqual([...odd].sort());
+  });
+
+  it('versions with digit-led qualifier parts are versions of the plugin', () => {
+    for (const v of ['1.0.0-beta-2', '0.1.0-1', '2.0.0-rc.1+build.5']) {
+      expect(parseJarName(`plugin.com.acme.map-${v}.jar`, 'com.acme.map'), v).toEqual({ id: 'com.acme.map', version: v });
+    }
+  });
+
+  it('refuses to touch plugins/ while a session holds the lock', async () => {
+    const { fake, env, takx, state } = setup({ 'plugin.com.acme.map-0.1.0.jar': 'old' });
+    const lock = join(state, 'lock');
+    writeFileSync(lock, '');
+    const holder = spawn('flock', ['-o', lock, 'sleep', '30'], { stdio: 'ignore' });
+    try {
+      await waitFor(() => spawnSync('flock', ['-n', '-E', '75', lock, 'true']).status === 75, 5000, 'the lock');
+      expect(() => install(newJar('plugin.com.acme.map-0.2.0.jar'), { takx, id: 'com.acme.map', env })).toThrow(/session holds the TAKX lock.*Nothing was installed/);
+      expect(fake.plugins()).toEqual(['plugin.com.acme.map-0.1.0.jar']);
+      expect(listBackups(env)).toEqual([]);
+    } finally {
+      holder.kill('SIGKILL');
+    }
   });
 
   it('refuses a jar whose name is not plugin.<id>-<version>.jar', () => {
@@ -262,7 +299,7 @@ describe('stop and start', () => {
     writeFileSync(lock, '');
     let holder: ChildProcess | undefined;
     try {
-      holder = spawn('flock', [lock, 'sleep', '30'], { stdio: 'ignore' });
+      holder = spawn('flock', ['-o', lock, 'sleep', '30'], { stdio: 'ignore' });
       await waitFor(() => {
         try {
           checkSessionLock(env);
@@ -279,12 +316,39 @@ describe('stop and start', () => {
     } finally {
       holder?.kill('SIGKILL');
     }
-    // A lock file outside the test root is never consulted under the guard.
     // Under the guard the real lock (/tmp/takx-reactive.lock, often inside the test root) is never consulted,
     // explicitly named or not, and neither is one outside the test root.
     expect(() => checkSessionLock({})).not.toThrow();
     expect(() => checkSessionLock({ TAKX_LOCK_FILE: '/tmp/takx-reactive.lock' })).not.toThrow();
     expect(() => checkSessionLock({ TAKX_LOCK_FILE: '/var/lock/x' })).not.toThrow();
+  });
+
+  // Review round 1 on PR #93: an interactive prompt can stay open for any length of time.
+  it('checks the lock again after the prompt, right before SIGTERM', async () => {
+    const { fake, env, takx, state } = setup();
+    const lock = join(state, 'lock');
+    writeFileSync(lock, '');
+    await fake.start();
+    const pid = fake.jvmPids()[0]!;
+    let grabber: ChildProcess | undefined;
+    try {
+      await expect(
+        stop({
+          takx,
+          log: quiet,
+          purpose: 'to x',
+          env,
+          confirm: async () => {
+            grabber = spawn('flock', ['-o', lock, 'sleep', '30'], { stdio: 'ignore' });
+            await waitFor(() => spawnSync('flock', ['-n', '-E', '75', lock, 'true']).status === 75, 5000, 'the lock');
+            return true;
+          },
+        }),
+      ).rejects.toThrow(/session holds the TAKX lock/);
+      expect(fake.events()).not.toContain(`sigterm pid=${pid}`);
+    } finally {
+      grabber?.kill('SIGKILL');
+    }
   });
 
   it('only stops TAKX of this install', async () => {

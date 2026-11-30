@@ -555,6 +555,8 @@ code=$(cat "$D/.fake/exit")
 [ "$code" = 0 ] || { echo "FAILURE: fake build failed" >&2; exit "$code"; }
 mkdir -p "$D/build/libs"
 cp "$D/.fake/plugin.jar" "$D/build/libs/$(cat "$D/.fake/jar-name")"
+# What build's init script does with real Gradle: report the jar task's output.
+[ -z "\${TAKX_REACTIVE_JAR_REPORT:-}" ] || echo "$D/build/libs/$(cat "$D/.fake/jar-name")" > "$TAKX_REACTIVE_JAR_REPORT"
 `,
   );
   chmodSync(gradlew, 0o755);

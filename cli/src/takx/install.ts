@@ -3,6 +3,8 @@ import { basename, dirname, join } from 'node:path';
 import { CliError } from '../lib/errors';
 import { inspectTakxInstall, type ResolvedTakxHome } from '../lib/takxHome';
 import { openBackup, type BackupRecord } from './backup';
+import { checkSessionLock } from './process';
+import { RUNTIME_JAR } from '../preflight/runtime';
 
 /**
  * Putting jars into `<TAKX>/plugins` (docs/decisions/74-install-model.md):
@@ -19,12 +21,20 @@ import { openBackup, type BackupRecord } from './backup';
 export const RUNTIME_ID = 'takx-reactive-runtime';
 
 /**
- * A version as it ends a plugin jar's name: at least major.minor, then qualifiers that
- * start with a letter (`-dev`, `-SNAPSHOT`, `-rc.1`). Requiring both keeps ids apart that
- * share a prefix: `plugin.acme-map-0.1.0.jar` is never a version of `acme`, and
- * `plugin.a-1-0.1.0.jar` never a version of `a`.
+ * A version as it ends a plugin jar's name, by Gradle/semver rules: at least major.minor,
+ * then any qualifier parts (`-dev`, `-SNAPSHOT`, `-rc.1`, `-beta-2`, `-1`, `+build.5`).
+ * Requiring major.minor first keeps ids apart that share a prefix: `plugin.acme-map-0.1.0.jar`
+ * is never a version of `acme`, and `plugin.a-1-0.1.0.jar` never a version of `a`. (An id
+ * that itself ends in `-<n>.<n>`, like `a-1.2`, would still be ambiguous with `a`.)
  */
-const VERSION_SUFFIX = String.raw`\d+\.\d+(?:\.\d+)*(?:[-+.][A-Za-z][A-Za-z0-9.]*)*`;
+const VERSION_SUFFIX = String.raw`\d+\.\d+(?:\.\d+)*(?:[-+._~][0-9A-Za-z]+)*`;
+
+/**
+ * Every jar TAKX would take for the runtime: it resolves `@PluginDependency("plugin.takx-reactive-runtime")` by
+ * this prefix (6-runtime-library-plugin.md), and preflight counts runtimes the same way. The prefix is ours alone,
+ * so installing a runtime moves all of them: there must only ever be one.
+ */
+export { RUNTIME_JAR };
 
 function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -41,9 +51,9 @@ export function parseJarName(name: string, id: string): { id: string; version: s
   return m ? { id, version: m[1]! } : null;
 }
 
-/** Jars of `id` in `pluginsDir` (any version), sorted. */
+/** Jars of `id` in `pluginsDir` (any version), sorted. For the runtime, every `plugin.takx-reactive-runtime-*.jar`. */
 export function jarsOf(pluginsDir: string, id: string): string[] {
-  const re = jarPattern(id);
+  const re = id === RUNTIME_ID ? RUNTIME_JAR : jarPattern(id);
   return readdirSync(pluginsDir)
     .filter((n) => re.test(n))
     .sort();
@@ -113,6 +123,8 @@ export function install(jar: string, opts: InstallOptions): InstallResult {
     throw new CliError(`Can't install ${jar}: ${(e as Error).message}.`);
   }
   checkPluginsWritable(takx.pluginsDir);
+  // A takx-session.sh session resets plugins/ to its baseline: never change it under one.
+  checkSessionLock(env, 'Nothing was installed.');
   if (realpathSync(dirname(jar)) === realpathSync(takx.pluginsDir)) {
     throw new CliError(`${jar} is already in ${takx.pluginsDir}; install a jar from outside it.`);
   }
