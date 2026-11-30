@@ -1,0 +1,8 @@
+/* TAKX's theme tokens (--takx-*, set by the runtime), with fallbacks for a plain browser. */
+body {
+  margin: 0;
+  background: var(--takx-color-background, #0f0f23);
+  color: var(--takx-color-foreground, #edf2f4);
+  font-family: var(--takx-font-family, system-ui, sans-serif);
+  font-size: var(--takx-font-size, 13px);
+}

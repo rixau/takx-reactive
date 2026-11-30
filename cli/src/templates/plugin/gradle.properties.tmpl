@@ -1,0 +1,17 @@
+# takx-reactive settings, read by takx-reactive.gradle.
+
+# The takx-reactive line this plugin builds against: the bridge merged into the jar, and the runtime it needs in TAKX
+# (same major.minor). Keep web/package.json's @takx-reactive/sdk on the same version.
+takxReactive.version={{takxReactiveVersion}}
+
+# Package of the generated TakxReactiveBuildInfo class (the plugin's version and id as constants).
+takxReactive.javaPackage={{package}}
+
+# The web-build switch. true: `./gradlew jar` builds web/ with npm first. false: the build needs no Node and bundles
+# the committed web/dist: build it (cd web && npm ci && npm run build), commit it, and remove web/dist/ from
+# .gitignore. Either way the jar fails without web/dist/index.html.
+takxReactive.buildWeb=true
+# @if:local
+# Local mode (takx-reactive init --local): dev.atakreactive comes from ~/.m2, installed by ./gradlew publishToMavenLocal # @if:local
+# in a takx-reactive checkout. Remove this setting once that version is on Maven Central. # @if:local
+takxReactive.mavenLocal=true # @if:local

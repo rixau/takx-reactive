@@ -1,0 +1,361 @@
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { join, relative, sep } from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+import {
+  RUNTIME_RESERVED_IDS,
+  classNameFor,
+  defaultId,
+  defaultName,
+  defaultPackage,
+  devPortFor,
+  validateId,
+  validateName,
+  validatePackage,
+} from '../src/init/names';
+import { renderText } from '../src/init/scaffold';
+import { parseProjectConfig } from '../src/lib/project';
+import { cleanupAll, CLI_DIR, REPO_VERSION, runCli, tempDir, writeTree } from './testkit';
+
+// Runs the built CLI (npm test builds first), so the templates come from dist/templates as npm ships them.
+afterAll(cleanupAll);
+
+const ACME = ['--name', 'Acme Map', '--package', 'com.acme.map', '--yes'];
+
+function tree(root: string): string[] {
+  const out: string[] = [];
+  const walk = (d: string) => {
+    for (const e of readdirSync(d).sort()) {
+      const p = join(d, e);
+      if (statSync(p).isDirectory()) walk(p);
+      else out.push(relative(root, p).split(sep).join('/'));
+    }
+  };
+  walk(root);
+  return out;
+}
+
+const BINARY = /\.(png|jar|tgz)$/;
+
+/** Every generated file: text as is (the version replaced, so a version bump doesn't churn the snapshot), binaries hashed. */
+function snapshotOf(root: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const f of tree(root)) {
+    const buf = readFileSync(join(root, f));
+    out[f] = BINARY.test(f)
+      ? `<binary ${buf.length} bytes, sha256 ${createHash('sha256').update(buf).digest('hex').slice(0, 16)}>`
+      : buf.toString('utf-8').replaceAll(REPO_VERSION, '<version>');
+  }
+  return out;
+}
+
+function scaffold(args: string[] = ACME, dirName = 'acme-map'): { dir: string; r: ReturnType<typeof runCli> } {
+  const cwd = tempDir('takx-cli-init-');
+  const r = runCli(['init', dirName, ...args], { cwd });
+  return { dir: join(cwd, dirName), r };
+}
+
+const read = (dir: string, f: string) => readFileSync(join(dir, f), 'utf-8');
+
+describe('init: the generated tree', () => {
+  it('matches the snapshot', () => {
+    const { dir, r } = scaffold();
+    expect(r.status, r.stderr).toBe(0);
+    expect(snapshotOf(dir)).toMatchSnapshot();
+  });
+
+  it('substitutes names, the id, the dev port and the version', () => {
+    const { dir } = scaffold();
+    const java = read(dir, 'src/main/java/com/acme/map/AcmeMapPlugin.java');
+    expect(java).toContain('package com.acme.map;');
+    expect(java).toContain('public class AcmeMapPlugin extends AAppPlugin');
+    expect(java).toContain('static final String FAMILY = "com.acme.map";');
+    expect(java).toContain('static final String TYPE = "Acme Map";');
+    expect(java).toContain('@PluginDependency("plugin.takx-reactive-runtime")');
+    const marker = parseProjectConfig(read(dir, 'takx-reactive.json'));
+    expect(marker).toEqual({ schemaVersion: 1, pluginId: 'com.acme.map', devPort: devPortFor('com.acme.map') });
+    expect(read(dir, 'settings.gradle')).toBe("rootProject.name = 'com.acme.map'\n");
+    expect(read(dir, 'gradle.properties')).toMatch(new RegExp(`^takxReactive.version=${REPO_VERSION.replaceAll('.', '\\.')}$`, 'm'));
+    expect(read(dir, 'gradle.properties')).toMatch(/^takxReactive.javaPackage=com.acme.map$/m);
+    expect(read(dir, 'gradle.properties')).toMatch(/^takxReactive.buildWeb=true$/m);
+    expect(read(dir, 'gradle.properties')).not.toContain('mavenLocal');
+    const pkg = JSON.parse(read(dir, 'web/package.json'));
+    expect(pkg.name).toBe('com.acme.map-web');
+    expect(pkg.dependencies['@takx-reactive/sdk']).toBe(REPO_VERSION);
+    expect(read(dir, 'web/index.html')).toContain('<title>Acme Map</title>');
+    for (const f of tree(dir)) {
+      if (!BINARY.test(f)) expect(read(dir, f), f).not.toMatch(/\{\{\w+\}\}|__packagePath__|__className__|@if:/);
+    }
+  });
+
+  it("keeps the CLI-owned Gradle file free of project values, applied from the author's build.gradle", () => {
+    const { dir } = scaffold();
+    const owned = read(dir, 'takx-reactive.gradle');
+    expect(owned).toBe(readFileSync(join(CLI_DIR, 'src/templates/plugin/takx-reactive.gradle'), 'utf-8'));
+    expect(owned).not.toMatch(/acme/i);
+    expect(read(dir, 'build.gradle')).toMatch(/^apply from: 'takx-reactive.gradle'$/m);
+  });
+
+  it('web/vite.config.ts: relative base, loopback, strict port from the marker', () => {
+    const { dir } = scaffold();
+    const vite = read(dir, 'web/vite.config.ts');
+    expect(vite).toMatch(/base: '\.\/'/);
+    expect(vite).toMatch(/host: '127\.0\.0\.1'/);
+    expect(vite).toMatch(/port: marker\.devPort/);
+    expect(vite).toMatch(/strictPort: true/);
+    expect(vite).toContain("'../takx-reactive.json'");
+    expect(read(dir, 'web/index.html')).not.toMatch(/(src|href)="\//);
+  });
+
+  it('ships the Gradle wrapper from the repo (8.14.3), gradlew executable', () => {
+    const { dir } = scaffold();
+    expect(statSync(join(dir, 'gradlew')).mode & 0o111).not.toBe(0);
+    expect(readFileSync(join(dir, 'gradle/wrapper/gradle-wrapper.jar'))).toEqual(
+      readFileSync(join(CLI_DIR, '..', 'gradle/wrapper/gradle-wrapper.jar')),
+    );
+    expect(read(dir, 'gradle/wrapper/gradle-wrapper.properties')).toContain('gradle-8.14.3-');
+    expect(tree(dir)).toContain('.gitignore');
+  });
+
+  it('--port sets the dev port; the default is derived from the id, so two ids differ', () => {
+    const { dir } = scaffold([...ACME, '--port', '6123']);
+    expect(parseProjectConfig(read(dir, 'takx-reactive.json')).devPort).toBe(6123);
+    expect(devPortFor('com.acme.map')).not.toBe(devPortFor('com.acme.other'));
+  });
+
+  it('derives every name from the directory with --yes (and warns about the placeholder package)', () => {
+    const { dir, r } = scaffold(['--yes'], 'field-notes');
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).toContain('placeholder package com.example.fieldnotes');
+    expect(existsSync(join(dir, 'src/main/java/com/example/fieldnotes/FieldNotesPlugin.java'))).toBe(true);
+    expect(parseProjectConfig(read(dir, 'takx-reactive.json')).pluginId).toBe('com.example.fieldnotes');
+  });
+
+  it('--dry-run lists the files and writes nothing', () => {
+    const { dir, r } = scaffold([...ACME, '--dry-run']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).toContain('create takx-reactive.gradle');
+    expect(r.stderr).toContain('create src/main/java/com/acme/map/AcmeMapPlugin.java');
+    expect(existsSync(dir)).toBe(false);
+  });
+});
+
+describe('init: the Java follows the Jandex rules', () => {
+  const javaFiles = (dir: string) => tree(dir).filter((f) => f.endsWith('.java'));
+
+  it.each([[[]], [['--self-check']]])('no anonymous classes and no enum with constructor arguments %j', (extra) => {
+    const { dir } = scaffold([...ACME, ...extra]);
+    const files = javaFiles(dir);
+    expect(files.length).toBeGreaterThan(0);
+    for (const f of files) {
+      const src = read(dir, f);
+      // `new Foo(...) {` or `new Foo<>() {`: an anonymous class.
+      expect(src, f).not.toMatch(/\bnew\s+[\w.<>?,\s]+\([^;{}]*\)\s*\{/);
+      // An enum constant list with arguments: `enum E { A(1), ... }`.
+      expect(src, f).not.toMatch(/\benum\s+\w+\s*\{[^}]*\w\s*\(/);
+    }
+  });
+});
+
+describe('init --self-check', () => {
+  it('a normal scaffold has no self-check code at all', () => {
+    const { dir } = scaffold();
+    for (const f of tree(dir)) {
+      if (!BINARY.test(f)) expect(read(dir, f), f).not.toMatch(/SelfCheck|selfCheck|TAKX_REACTIVE_RESULTS_DIR/);
+    }
+  });
+
+  it('adds the overlay: two classes, two lines in the plugin class, the page module and its import', () => {
+    const { dir, r } = scaffold([...ACME, '--self-check']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).toContain("don't ship it");
+    const added = tree(dir).filter((f) => /self-?check/i.test(f));
+    expect(added.sort()).toEqual([
+      'src/main/java/com/acme/map/TakxReactiveSelfCheck.java',
+      'src/main/java/com/acme/map/TakxReactiveSelfCheckBridge.java',
+      'web/src/selfCheck.ts',
+    ]);
+    const plugin = read(dir, 'src/main/java/com/acme/map/AcmeMapPlugin.java');
+    expect(plugin).toContain('final TakxReactiveSelfCheck selfCheck = TakxReactiveSelfCheck.attach(builder);');
+    expect(plugin).toContain('selfCheck.start(panel);');
+    expect(read(dir, 'web/src/main.tsx')).toContain("import './selfCheck';");
+    expect(read(dir, 'src/main/java/com/acme/map/TakxReactiveSelfCheck.java')).toContain('"TAKX_REACTIVE_RESULTS_DIR"');
+    // Apart from those lines, the plugin class is the normal scaffold's.
+    const plain = scaffold().dir;
+    const strip = (s: string) => s.split('\n').filter((l) => !/selfCheck|SelfCheck/.test(l)).join('\n');
+    expect(strip(plugin)).toBe(read(plain, 'src/main/java/com/acme/map/AcmeMapPlugin.java'));
+  });
+});
+
+describe('init: names and ids', () => {
+  it.each([
+    [['--id', 'Com.Acme'], 'Invalid plugin id "Com.Acme"'],
+    [['--id', 'a'.repeat(65)], 'Invalid plugin id'],
+    [['--id', 'acme map'], 'Invalid plugin id'],
+    [['--id', '.hidden'], 'Invalid plugin id'],
+    [['--id', 'takx-reactive-example'], "takx-reactive's own"],
+    [['--id', 'takx-reactive-runtime'], "takx-reactive's own"],
+    [['--id', 'takx'], 'the runtime reserves it'],
+    [['--id', 'unknown'], 'the runtime reserves it'],
+    [['--package', 'acme'], 'at least two segments'],
+    [['--package', 'com.Acme.map'], 'segment "Acme"'],
+    [['--package', 'com.class.map'], 'Java keyword'],
+    [['--package', 'com.1acme'], 'segment "1acme"'],
+    [['--package', 'dev.atakreactive.takx.example'], "takx-reactive's own"],
+    [['--package', 'dev.atakreactive.mine'], "takx-reactive's own"],
+    [['--package', 'gov.takx.mine'], 'reserved'],
+    [['--name', 'takx-reactive Example'], "example plugin's TAKX app type"],
+    [['--name', 'Acme/Map'], 'Invalid name'],
+    [['--name', 'Acme "Map"'], 'Invalid name'],
+    [['--name', '1st'], 'Invalid name'],
+  ])('refuses %j', (bad, message) => {
+    const args = ['--name', 'Acme Map', '--package', 'com.acme.map', '--yes'];
+    for (let i = 0; i < bad.length; i += 2) {
+      const at = args.indexOf(bad[i]!);
+      if (at >= 0) args.splice(at, 2);
+      args.push(bad[i]!, bad[i + 1]!);
+    }
+    const { dir, r } = scaffold(args);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(message);
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  it('derives names', () => {
+    expect(defaultName('acme-map')).toBe('Acme Map');
+    expect(defaultName('2024_fieldNotes')).toBe('Field Notes');
+    expect(defaultName('---')).toBe('My Plugin');
+    expect(defaultPackage('Acme Map')).toBe('com.example.acmemap');
+    expect(defaultPackage('Class')).toBe('com.example.plugin');
+    expect(defaultId('com.acme.map')).toBe('com.acme.map');
+    expect(defaultId(`com.${'x'.repeat(70)}.tool`)).toBe('tool');
+    expect(classNameFor('Acme Map')).toBe('AcmeMapPlugin');
+    expect(classNameFor('Map Plugin')).toBe('MapPlugin');
+    for (const n of ['Acme Map', 'x', 'A.b_c-d 1']) expect(validateName(n)).toBeNull();
+    for (const p of ['com.acme.map', 'org.x_y.z9']) expect(validatePackage(p)).toBeNull();
+    for (const id of ['com.acme.map', 'a', 'my-plugin_2']) expect(validateId(id)).toBeNull();
+  });
+
+  it("mirrors the runtime's reserved ids (HostEventRules.RESERVED_IDS)", () => {
+    const rt = join(CLI_DIR, '..', 'runtime/src/main/java/dev/atakreactive/takx/runtime');
+    const rules = readFileSync(join(rt, 'HostEventRules.java'), 'utf-8');
+    const set = /RESERVED_IDS\s*=\s*Set\.of\(([^)]*)\)/.exec(rules)?.[1];
+    expect(set, 'RESERVED_IDS = Set.of(...) not found').toBeDefined();
+    // Each element is a constant `[Class.]NAME`; resolve it in the runtime's sources.
+    const values = set!.split(',').map((ref) => {
+      const [cls, name] = ref.trim().includes('.') ? ref.trim().split('.') : ['HostEventRules', ref.trim()];
+      const src = readFileSync(join(rt, `${cls}.java`), 'utf-8');
+      const v = new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"`).exec(src)?.[1];
+      expect(v, `${cls}.${name}`).toBeDefined();
+      return v!;
+    });
+    expect([...RUNTIME_RESERVED_IDS].sort()).toEqual(values.sort());
+  });
+
+  it('dev ports are in 5180-5979', () => {
+    for (const id of ['a', 'b', 'com.acme.map', 'x'.repeat(64)]) {
+      expect(devPortFor(id)).toBeGreaterThanOrEqual(5180);
+      expect(devPortFor(id)).toBeLessThan(5980);
+    }
+  });
+});
+
+describe('init: never overwrites', () => {
+  it('refuses a non-empty directory without --force, writing nothing', () => {
+    const cwd = tempDir();
+    writeTree(join(cwd, 'acme'), { 'notes.txt': 'mine' });
+    const r = runCli(['init', 'acme', ...ACME], { cwd });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('is not empty (notes.txt)');
+    expect(r.stderr).toContain('--force');
+    expect(tree(join(cwd, 'acme'))).toEqual(['notes.txt']);
+  });
+
+  it('a directory with only .git counts as empty', () => {
+    const cwd = tempDir();
+    mkdirSync(join(cwd, 'acme', '.git'), { recursive: true });
+    const r = runCli(['init', 'acme', ...ACME], { cwd });
+    expect(r.status, r.stderr).toBe(0);
+  });
+
+  it('--force adds the missing files and keeps existing ones byte for byte', () => {
+    const cwd = tempDir();
+    const mine = { 'build.gradle': '// my build\n', 'web/vite.config.ts': '// my vite config\n', 'README.md': 'mine\n' };
+    writeTree(join(cwd, 'acme'), mine);
+    const r = runCli(['init', 'acme', ...ACME, '--force'], { cwd });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).toMatch(/Kept 2 existing files/);
+    for (const [f, content] of Object.entries(mine)) expect(read(join(cwd, 'acme'), f)).toBe(content);
+    expect(existsSync(join(cwd, 'acme', 'takx-reactive.gradle'))).toBe(true);
+  });
+
+  it('refuses an existing takx-reactive project, even with --force', () => {
+    const { dir } = scaffold();
+    const before = snapshotOf(dir);
+    for (const extra of [[], ['--force']]) {
+      const r = runCli(['init', '.', ...ACME, ...extra], { cwd: dir });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain('already a takx-reactive project');
+    }
+    expect(snapshotOf(dir)).toEqual(before);
+  });
+
+  it('refuses a file as the target', () => {
+    const cwd = tempDir();
+    writeFileSync(join(cwd, 'acme'), 'x');
+    const r = runCli(['init', 'acme', ...ACME], { cwd });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('is not a directory');
+  });
+});
+
+describe('init --local', () => {
+  /** A stand-in takx-reactive checkout whose SDK packs without a build. */
+  function fakeCheckout(version = REPO_VERSION): string {
+    const root = tempDir('takx-cli-checkout-');
+    writeTree(root, {
+      'version.txt': `${version}\n`,
+      'sdk/package.json': JSON.stringify({ name: '@takx-reactive/sdk', version, files: ['index.js'] }),
+      'sdk/index.js': 'export const x = 1;\n',
+    });
+    return root;
+  }
+
+  it('points Gradle at ~/.m2 and web/ at the packed SDK, and warns when ~/.m2 lacks the jars', () => {
+    const checkout = fakeCheckout();
+    const { dir, r } = scaffold([...ACME, '--local', checkout]);
+    expect(r.status, r.stderr).toBe(0);
+    expect(read(dir, 'gradle.properties')).toMatch(/^takxReactive.mavenLocal=true$/m);
+    const tgz = `takx-reactive-sdk-${REPO_VERSION}.tgz`;
+    expect(JSON.parse(read(dir, 'web/package.json')).dependencies['@takx-reactive/sdk']).toBe(`file:vendor/${tgz}`);
+    expect(readFileSync(join(dir, 'web/vendor', tgz)).subarray(0, 2)).toEqual(Buffer.from([0x1f, 0x8b]));
+    // The test kit's HOME is a fresh temp dir, so nothing is in its ~/.m2.
+    expect(r.stderr).toContain(`dev.atakreactive:takx-bridge:${REPO_VERSION} is not in ~/.m2`);
+    expect(r.stderr).toContain(`./gradlew publishToMavenLocal in ${checkout}`);
+  });
+
+  it('takes the checkout from TAKX_REACTIVE_LOCAL, and builds against its version', () => {
+    const checkout = fakeCheckout('9.8.7');
+    const cwd = tempDir();
+    const r = runCli(['init', 'acme', ...ACME], { cwd, env: { TAKX_REACTIVE_LOCAL: checkout } });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).toContain('builds against 9.8.7');
+    expect(read(join(cwd, 'acme'), 'gradle.properties')).toMatch(/^takxReactive.version=9\.8\.7$/m);
+  });
+
+  it('refuses a directory that is not a takx-reactive checkout', () => {
+    const { dir, r } = scaffold([...ACME, '--local', tempDir()]);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('is not a takx-reactive checkout');
+    expect(existsSync(dir)).toBe(false);
+  });
+});
+
+describe('template rendering', () => {
+  it('applies @if lines and substitutions, and rejects unknown keys and flags', () => {
+    const t = 'a={{x}}\nkeep # @if:on\ndrop // @if:off\n{/* @if:on */}\nend';
+    expect(renderText(t, { x: '1' }, { on: true, off: false })).toBe('a=1\nkeep\n\nend');
+    expect(() => renderText('{{y}}', {}, {})).toThrow(/unknown template variable/);
+    expect(() => renderText('x // @if:nope', {}, {})).toThrow(/unknown @if flag/);
+  });
+});

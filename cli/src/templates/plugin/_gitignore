@@ -1,0 +1,16 @@
+# Gradle
+.gradle/
+build/
+
+# Node
+web/node_modules/
+
+# The web bundle, rebuilt by ./gradlew jar. With takxReactive.buildWeb=false in gradle.properties, remove this line
+# and commit web/dist.
+web/dist/
+
+# IDE / OS
+.idea/
+*.iml
+.vscode/
+.DS_Store

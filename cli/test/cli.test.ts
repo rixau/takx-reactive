@@ -7,7 +7,9 @@ import { cleanupAll, CLI_DIR, REPO_VERSION, runCli } from './testkit';
 afterAll(cleanupAll);
 
 const BANNER = `takx-reactive v${REPO_VERSION}`;
-const STUBS = ['init', 'dev', 'build', 'preflight'];
+const COMMANDS = ['init', 'dev', 'build', 'preflight'];
+/** Commands whose tickets haven't landed yet. */
+const STUBS = ['dev', 'build', 'preflight'];
 
 describe('takx-reactive CLI', () => {
   it('reports the version from version.txt', () => {
@@ -50,11 +52,11 @@ describe('version banner', () => {
     const r = runCli(args);
     expect(r.status).toBe(0);
     expect(r.stderrLines).toEqual([BANNER]);
-    for (const cmd of STUBS) expect(r.stdout).toMatch(new RegExp(`^  ${cmd} +\\S`, 'm'));
+    for (const cmd of COMMANDS) expect(r.stdout).toMatch(new RegExp(`^  ${cmd} +\\S`, 'm'));
     expect(r.stdout).toContain('npx @takx-reactive/cli@latest <command>');
   });
 
-  it.each(STUBS)('%s --help: banner first, the command usage, exit 0, command not run', (cmd) => {
+  it.each(COMMANDS)('%s --help: banner first, the command usage, exit 0, command not run', (cmd) => {
     for (const args of [[cmd, '--help'], [cmd, '-h'], ['help', cmd]]) {
       const r = runCli(args);
       expect(r.status).toBe(0);
@@ -114,8 +116,8 @@ describe('flags', () => {
   });
 
   it('--help after -- is a positional, not help', () => {
-    const r = runCli(['init', '--', '--help']);
+    const r = runCli(['dev', '--', '--help']);
     expect(r.status).toBe(1);
-    expect(r.stderr).toContain('takx-reactive init is not implemented yet');
+    expect(r.stderr).toContain('takx-reactive dev is not implemented yet');
   });
 });
