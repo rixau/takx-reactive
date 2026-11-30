@@ -18,7 +18,7 @@ cd "$D"
   echo
   "${T[@]}" --by-load 'quiet=real/compare-quiet.json' '100 @ 1 Hz=real/perf-100.json,real/compare-100.json' \
     '250 @ 1 Hz=real/compare-250.json' '500 @ 1 Hz=real/compare-500.json'
-  for f in real/perf-100.json real/compare-quiet.json real/compare-100.json real/compare-250.json real/compare-500.json; do
+  for f in real/perf-100.json real/scenario-100-5runs.json real/compare-quiet.json real/compare-100.json real/compare-250.json real/compare-500.json; do
     echo; "${T[@]}" "$f" | sed 's/^### /#### /; s/^## 1 file(s): /### /'
   done
   echo; echo '## Jars and the OpenJFX unpack'; echo
