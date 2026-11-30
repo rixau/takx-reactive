@@ -40,7 +40,7 @@ on:
     paths:
       - .github/workflows/publish.yml
       - scripts/publish-*.sh
-      - scripts/test/publish.test.sh
+      - scripts/test/publish*.test.sh
       - scripts/test/fake-registry.mjs
       - scripts/check-release.sh
       - scripts/check-license.sh
@@ -80,9 +80,27 @@ concurrency:
   group: publish-${{ github.event_name == 'workflow_dispatch' && 'dispatch' || github.ref }}
   cancel-in-progress: false
 
+# What scripts/publish-plan.sh reads: the run's context and the dispatch inputs, as environment variables only (never
+# interpolated into a script). `plan` validates them; every later job re-derives the plan from them and the trusted
+# checkout of this run's own commit (`publish-plan.sh check`) instead of trusting `plan`'s outputs. Job conditions
+# that decide whether anything publishes use the typed inputs directly, never `plan`'s outputs.
+env:
+  EVENT: ${{ github.event_name }}
+  ACTOR: ${{ github.actor }}
+  TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+  OWNER: ${{ github.repository_owner }}
+  REF: ${{ github.ref }}
+  SHA: ${{ github.sha }}
+  IN_DRY_RUN: ${{ inputs.dry-run }}
+  IN_MODE: ${{ inputs.mode }}
+  IN_RELEASE_KEY: ${{ inputs.release-key }}
+  IN_CENTRAL_RELEASE: ${{ inputs.central-release }}
+  IN_VERSION: ${{ inputs.version }}
+
 jobs:
   # What this run is: dry or real, fresh or resume, and the commit everything is built from. A real run must be a
-  # dispatch by the owner from main or release/*; anything else is refused here, before any job with a secret.
+  # dispatch by the owner (github.actor and github.triggering_actor) from main or release/*; anything else is refused
+  # here, before any job with a secret, and again by `publish-plan.sh check` in every later job.
   plan:
     runs-on: ubuntu-latest
     # Fork PRs get nothing: the build needs the private TAKX jars (same gate as test.yml).
@@ -97,56 +115,14 @@ jobs:
       commit: ${{ steps.plan.outputs.commit }}
       version: ${{ steps.plan.outputs.version }}
       release-key: ${{ steps.plan.outputs.release-key }}
+      central-release: ${{ steps.plan.outputs.central-release }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Plan the run
+      - name: Plan the run (validates every input; refuses a real run by anyone but the owner, or off main/release/*)
         id: plan
-        env:
-          EVENT: ${{ github.event_name }}
-          IN_DRY_RUN: ${{ inputs.dry-run }}
-          IN_MODE: ${{ inputs.mode }}
-          IN_RELEASE_KEY: ${{ inputs.release-key }}
-          IN_VERSION: ${{ inputs.version }}
-          ACTOR: ${{ github.actor }}
-          OWNER: ${{ github.repository_owner }}
-          REF: ${{ github.ref }}
-          SHA: ${{ github.sha }}
-        run: |
-          DRY=true MODE=fresh RELEASE_KEY=false
-          if [ "$EVENT" = workflow_dispatch ]; then
-            [ "$IN_DRY_RUN" = false ] && DRY=false
-            MODE=${IN_MODE:-fresh}
-            [ "$IN_RELEASE_KEY" = true ] && [ $DRY = true ] && RELEASE_KEY=true
-          fi
-          if [ $DRY = false ]; then
-            [ "$ACTOR" = "$OWNER" ] || { echo "::error::Only $OWNER can fire a real publish (this run is $ACTOR's)."; exit 1; }
-            [[ "$REF" == refs/heads/main || "$REF" == refs/heads/release/* ]] \
-              || { echo "::error::A real publish runs from main or a release/* branch, not $REF."; exit 1; }
-          fi
-          VERSION=$(tr -d '[:space:]' < version.txt)
-          COMMIT=$SHA
-          if [ "$MODE" = resume-npm ]; then
-            # npm is built from the commit the jars on Central were built from (their POMs' <scm><tag>), never from
-            # this branch's newer HEAD.
-            VERSION=${IN_VERSION:-$VERSION}
-            if FOUND=$(scripts/publish-maven.sh published-commit --version "$VERSION"); then
-              COMMIT=$FOUND
-              echo "Resuming $VERSION: the jars on Central were built from $COMMIT; npm is built from it too."
-            elif [ $DRY = true ]; then
-              echo "::warning::Dry run of resume-npm: $VERSION isn't on Central, so a real resume would stop here. Using $SHA."
-            else
-              exit 1
-            fi
-          fi
-          {
-            echo "dry-run=$DRY"; echo "mode=$MODE"; echo "commit=$COMMIT"; echo "version=$VERSION"; echo "release-key=$RELEASE_KEY"
-          } >> "$GITHUB_OUTPUT"
-          {
-            echo "### Publish $VERSION: $([ $DRY = true ] && echo 'DRY RUN, nothing is published' || echo 'REAL PUBLISH')"
-            echo "mode \`$MODE\`, commit \`$COMMIT\`, event \`$EVENT\`$([ $RELEASE_KEY = true ] && echo ', signed with the release key')"
-          } >> "$GITHUB_STEP_SUMMARY"
+        run: scripts/publish-plan.sh plan
 
   # Gates first, before anything is built for publishing: the license (#100), the tag, and whether the version is free
   # on Central and npm (#101, rixau/atak-reactive#7). A real run stops at the first problem; a dry run warns.
@@ -156,11 +132,25 @@ jobs:
     permissions:
       contents: read
     env:
-      DRY: ${{ needs.plan.outputs.dry-run }}
-      MODE: ${{ needs.plan.outputs.mode }}
+      DRY: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry-run == false) && 'false' || 'true' }}
+      MODE: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode == 'resume-npm') && 'resume-npm' || 'fresh' }}
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
+      # This run's own commit (as trusted as this file) first, to re-check plan's outputs with its scripts.
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Re-check the plan
+        run: scripts/publish-plan.sh check
+        env:
+          PLAN_DRY_RUN: ${{ needs.plan.outputs.dry-run }}
+          PLAN_MODE: ${{ needs.plan.outputs.mode }}
+          PLAN_COMMIT: ${{ needs.plan.outputs.commit }}
+          PLAN_VERSION: ${{ needs.plan.outputs.version }}
+          PLAN_RELEASE_KEY: ${{ needs.plan.outputs.release-key }}
+          PLAN_CENTRAL_RELEASE: ${{ needs.plan.outputs.central-release }}
+      - uses: actions/checkout@v7
+        if: needs.plan.outputs.commit != github.sha
         with:
           ref: ${{ needs.plan.outputs.commit }}
           persist-credentials: false
@@ -209,7 +199,21 @@ jobs:
     env:
       COMMIT: ${{ needs.plan.outputs.commit }}
     steps:
+      # This run's own commit (as trusted as this file) first, to re-check plan's outputs with its scripts.
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Re-check the plan
+        run: scripts/publish-plan.sh check
+        env:
+          PLAN_DRY_RUN: ${{ needs.plan.outputs.dry-run }}
+          PLAN_MODE: ${{ needs.plan.outputs.mode }}
+          PLAN_COMMIT: ${{ needs.plan.outputs.commit }}
+          PLAN_VERSION: ${{ needs.plan.outputs.version }}
+          PLAN_RELEASE_KEY: ${{ needs.plan.outputs.release-key }}
+          PLAN_CENTRAL_RELEASE: ${{ needs.plan.outputs.central-release }}
+      - uses: actions/checkout@v7
+        if: needs.plan.outputs.commit != github.sha
         with:
           ref: ${{ needs.plan.outputs.commit }}
           persist-credentials: false
@@ -255,7 +259,7 @@ jobs:
             build/staging-deploy/
             build/npm/*.tgz
           if-no-files-found: error
-          retention-days: ${{ needs.plan.outputs.dry-run == 'true' && 3 || 30 }}
+          retention-days: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry-run == false) && 30 || 3 }}
 
   # The publishing scripts' own tests: every guard made to fail on a fixture, and the real upload/publish paths run
   # against a local fake Central Portal and npm registry. No TAKX jar, no secret.
@@ -265,7 +269,21 @@ jobs:
     permissions:
       contents: read
     steps:
+      # This run's own commit (as trusted as this file) first, to re-check plan's outputs with its scripts.
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Re-check the plan
+        run: scripts/publish-plan.sh check
+        env:
+          PLAN_DRY_RUN: ${{ needs.plan.outputs.dry-run }}
+          PLAN_MODE: ${{ needs.plan.outputs.mode }}
+          PLAN_COMMIT: ${{ needs.plan.outputs.commit }}
+          PLAN_VERSION: ${{ needs.plan.outputs.version }}
+          PLAN_RELEASE_KEY: ${{ needs.plan.outputs.release-key }}
+          PLAN_CENTRAL_RELEASE: ${{ needs.plan.outputs.central-release }}
+      - uses: actions/checkout@v7
+        if: needs.plan.outputs.commit != github.sha
         with:
           ref: ${{ needs.plan.outputs.commit }}
           persist-credentials: false
@@ -278,6 +296,9 @@ jobs:
           node-version-file: .nvmrc
       - name: Publishing scripts fail on every wrong input
         run: scripts/test/publish.test.sh
+      - name: No input can inject plan's outputs or make a run real
+        if: ${{ !cancelled() }}
+        run: scripts/test/publish-plan.test.sh
 
   # ------------------------------------------------------------------------------------------------- Maven Central
   # Maven goes first and npm only after the jars are actually on Central: neither registry lets a version be reused,
@@ -286,14 +307,30 @@ jobs:
 
   maven-dry-run:
     needs: [plan, build]
-    if: needs.plan.outputs.dry-run == 'true' && needs.plan.outputs.release-key != 'true' && needs.plan.outputs.mode == 'fresh'
+    if: >-
+      !(github.event_name == 'workflow_dispatch' && inputs.dry-run == false) && !(github.event_name == 'workflow_dispatch' && inputs.release-key == true) &&
+      !(github.event_name == 'workflow_dispatch' && inputs.mode == 'resume-npm')
     runs-on: ubuntu-latest
     permissions:
       contents: read
     env:
       COMMIT: ${{ needs.plan.outputs.commit }}
     steps:
+      # This run's own commit (as trusted as this file) first, to re-check plan's outputs with its scripts.
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Re-check the plan
+        run: scripts/publish-plan.sh check
+        env:
+          PLAN_DRY_RUN: ${{ needs.plan.outputs.dry-run }}
+          PLAN_MODE: ${{ needs.plan.outputs.mode }}
+          PLAN_COMMIT: ${{ needs.plan.outputs.commit }}
+          PLAN_VERSION: ${{ needs.plan.outputs.version }}
+          PLAN_RELEASE_KEY: ${{ needs.plan.outputs.release-key }}
+          PLAN_CENTRAL_RELEASE: ${{ needs.plan.outputs.central-release }}
+      - uses: actions/checkout@v7
+        if: needs.plan.outputs.commit != github.sha
         with:
           ref: ${{ needs.plan.outputs.commit }}
           persist-credentials: false
@@ -312,18 +349,32 @@ jobs:
     needs: [plan, build]
     # Real fresh runs, and dry runs asked to sign with the real key (which then stop before the upload too).
     if: >-
-      github.event_name == 'workflow_dispatch' && needs.plan.outputs.mode == 'fresh' &&
-      (needs.plan.outputs.dry-run == 'false' || needs.plan.outputs.release-key == 'true')
+      github.event_name == 'workflow_dispatch' && inputs.mode != 'resume-npm' &&
+      (inputs.dry-run == false || inputs.release-key == true)
     runs-on: ubuntu-latest
     environment: release
     permissions:
       contents: read
     env:
       COMMIT: ${{ needs.plan.outputs.commit }}
-      DRY: ${{ needs.plan.outputs.dry-run }}
+      DRY: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry-run == false) && 'false' || 'true' }}
       MANUAL: ${{ inputs.central-release == 'manual' && 'true' || '' }}
     steps:
+      # This run's own commit (as trusted as this file) first, to re-check plan's outputs with its scripts.
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Re-check the plan
+        run: scripts/publish-plan.sh check
+        env:
+          PLAN_DRY_RUN: ${{ needs.plan.outputs.dry-run }}
+          PLAN_MODE: ${{ needs.plan.outputs.mode }}
+          PLAN_COMMIT: ${{ needs.plan.outputs.commit }}
+          PLAN_VERSION: ${{ needs.plan.outputs.version }}
+          PLAN_RELEASE_KEY: ${{ needs.plan.outputs.release-key }}
+          PLAN_CENTRAL_RELEASE: ${{ needs.plan.outputs.central-release }}
+      - uses: actions/checkout@v7
+        if: needs.plan.outputs.commit != github.sha
         with:
           ref: ${{ needs.plan.outputs.commit }}
           persist-credentials: false
@@ -347,7 +398,7 @@ jobs:
       # npm must not start before the jars resolve from repo1.maven.org. With central-release: manual the bundle waits
       # in the Portal for the owner and npm-publish doesn't run: finish with resume-npm after pressing Publish.
       - name: Wait until the jars are on Maven Central
-        if: needs.plan.outputs.dry-run == 'false' && inputs.central-release != 'manual'
+        if: github.event_name == 'workflow_dispatch' && inputs.dry-run == false && inputs.central-release != 'manual'
         run: scripts/publish-maven.sh wait-central --timeout 60
 
   # ------------------------------------------------------------------------------------------------------------ npm
@@ -355,13 +406,27 @@ jobs:
   npm-dry-run:
     needs: [plan, build, maven-dry-run, maven-publish]
     if: >-
-      !cancelled() && needs.plan.outputs.dry-run == 'true' && needs.build.result == 'success' &&
+      !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.dry-run == false) && needs.build.result == 'success' &&
       !contains(needs.*.result, 'failure')
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
+      # This run's own commit (as trusted as this file) first, to re-check plan's outputs with its scripts.
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Re-check the plan
+        run: scripts/publish-plan.sh check
+        env:
+          PLAN_DRY_RUN: ${{ needs.plan.outputs.dry-run }}
+          PLAN_MODE: ${{ needs.plan.outputs.mode }}
+          PLAN_COMMIT: ${{ needs.plan.outputs.commit }}
+          PLAN_VERSION: ${{ needs.plan.outputs.version }}
+          PLAN_RELEASE_KEY: ${{ needs.plan.outputs.release-key }}
+          PLAN_CENTRAL_RELEASE: ${{ needs.plan.outputs.central-release }}
+      - uses: actions/checkout@v7
+        if: needs.plan.outputs.commit != github.sha
         with:
           ref: ${{ needs.plan.outputs.commit }}
           persist-credentials: false
@@ -388,17 +453,31 @@ jobs:
     # After the jars are on Central (fresh, automatic release), or straight away when resuming npm (maven-publish
     # skipped). Never after a manual Central release: the jars aren't released until the owner presses Publish.
     if: >-
-      !cancelled() && github.event_name == 'workflow_dispatch' && needs.plan.outputs.dry-run == 'false' &&
+      !cancelled() && github.event_name == 'workflow_dispatch' && inputs.dry-run == false &&
       needs.build.result == 'success' &&
       ((needs.maven-publish.result == 'success' && inputs.central-release != 'manual') ||
-       (needs.maven-publish.result == 'skipped' && needs.plan.outputs.mode == 'resume-npm'))
+       (needs.maven-publish.result == 'skipped' && inputs.mode == 'resume-npm'))
     runs-on: ubuntu-latest
     environment: release
     permissions:
       contents: read
       id-token: write  # npm provenance, or trusted publishing instead of NPM_TOKEN
     steps:
+      # This run's own commit (as trusted as this file) first, to re-check plan's outputs with its scripts.
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Re-check the plan
+        run: scripts/publish-plan.sh check
+        env:
+          PLAN_DRY_RUN: ${{ needs.plan.outputs.dry-run }}
+          PLAN_MODE: ${{ needs.plan.outputs.mode }}
+          PLAN_COMMIT: ${{ needs.plan.outputs.commit }}
+          PLAN_VERSION: ${{ needs.plan.outputs.version }}
+          PLAN_RELEASE_KEY: ${{ needs.plan.outputs.release-key }}
+          PLAN_CENTRAL_RELEASE: ${{ needs.plan.outputs.central-release }}
+      - uses: actions/checkout@v7
+        if: needs.plan.outputs.commit != github.sha
         with:
           ref: ${{ needs.plan.outputs.commit }}
           persist-credentials: false
@@ -425,7 +504,7 @@ jobs:
   release:
     needs: [plan, build, npm-publish]
     if: >-
-      !cancelled() && github.event_name == 'workflow_dispatch' && needs.plan.outputs.dry-run == 'false' &&
+      !cancelled() && github.event_name == 'workflow_dispatch' && inputs.dry-run == false &&
       needs.npm-publish.result == 'success'
     runs-on: ubuntu-latest
     permissions:
@@ -433,10 +512,28 @@ jobs:
     env:
       COMMIT: ${{ needs.plan.outputs.commit }}
       VERSION: ${{ needs.plan.outputs.version }}
-      MODE: ${{ needs.plan.outputs.mode }}
+      MODE: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode == 'resume-npm') && 'resume-npm' || 'fresh' }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      # This run's own commit (as trusted as this file) first, to re-check plan's outputs with its scripts.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Re-check the plan
+        run: scripts/publish-plan.sh check
+        env:
+          PLAN_DRY_RUN: ${{ needs.plan.outputs.dry-run }}
+          PLAN_MODE: ${{ needs.plan.outputs.mode }}
+          PLAN_COMMIT: ${{ needs.plan.outputs.commit }}
+          PLAN_VERSION: ${{ needs.plan.outputs.version }}
+          PLAN_RELEASE_KEY: ${{ needs.plan.outputs.release-key }}
+          PLAN_CENTRAL_RELEASE: ${{ needs.plan.outputs.central-release }}
+      - uses: actions/checkout@v7
+        if: needs.plan.outputs.commit != github.sha
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
       - uses: actions/download-artifact@v7
         with:
           name: release-${{ needs.plan.outputs.version }}-${{ github.run_id }}

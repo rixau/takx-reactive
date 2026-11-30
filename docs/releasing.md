@@ -12,7 +12,7 @@ Why it works this way is in `docs/decisions/104-publish-workflow.md`.
 
 ## What can publish
 
-Only one thing publishes: **a `workflow_dispatch` of Publish with `dry-run` unticked, fired by you (`rixau`) from `main` or a `release/*` branch.** The jobs that hold a secret (`maven-publish`, `npm-publish`) also run in the `release` environment. Each one waits for your approval, so a real run asks you twice: once before the upload to Central, and once before npm.
+Only one thing publishes: **a `workflow_dispatch` of Publish with `dry-run` unticked, fired by you (`rixau`) from `main` or a `release/*` branch.** A re-run of a real run must also be started by you (`github.triggering_actor`). The jobs that hold a secret (`maven-publish`, `npm-publish`) also run in the `release` environment. Each one waits for your approval, so a real run asks you twice: once before the upload to Central, and once before npm.
 
 Everything else is a dry run, and a dry run can't publish:
 - every pull request and push that touches the publishing files;
