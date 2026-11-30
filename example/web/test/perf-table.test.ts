@@ -7,7 +7,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { tables, type PerfDoc } from '../scripts/perf-table.ts';
+import { cpuCosts, footprints, loadSummary, tables, type PerfDoc } from '../scripts/perf-table.ts';
 
 const doc: PerfDoc = {
   schema: 'takx-reactive-perf/2',
@@ -70,8 +70,9 @@ test('scenario CPU leaves out transitions and short tail samples', () => {
 
 test('the comparison reports per-rep memory deltas and only the phase panel\'s paints', () => {
   const md = tables(doc, ['t']);
-  assert.match(md, /\| compare-react \| 2 \| 50 \| 40 \| 60 \| 14\.1 \| 15 ± 7\.1 \(n=2\) \| 30 ± 14\.1 \(n=2\) \| 40 ± 14\.1 \(n=2\) \|/);
-  assert.match(md, /\| compare-native \| 1 \| 30 \| 30 \| 30 \|  \| 2 \(n=1\) \|  \| 10 \(n=1\) \|/);
+  // CPU leaves out repetition 1 (warm-up): react keeps only its rep-2 sample, native has none left
+  assert.match(md, /\| compare-react \| 2 \| 60 \| 60 \| 60 \|  \| 15 ± 7\.1 \(n=2\) \| 30 ± 14\.1 \(n=2\) \| 40 ± 14\.1 \(n=2\) \|/);
+  assert.match(md, /\| compare-native \| 1 \|  \|  \|  \|  \| 2 \(n=1\) \|  \| 10 \(n=1\) \|/);
   assert.match(md, /\| react \| 2\/3 \| 2 \| 200 \| 150 \| 250 \| 70\.7 \| 250 \| 150 \| 170 \| 190 \|/);
   assert.match(md, /\| native \| 1\/1 \| 1 \| 130 \| 130 \| 130 \|  \| 130 \| 5 \| 110 \|  \|/);
   assert.match(md, /"Painted": end of the EDT paint pass/);
@@ -82,6 +83,71 @@ test('several files are pooled', () => {
   assert.match(md, /## 2 file\(s\): a, b/);
   assert.match(md, /\| syncRead \| 8 \| 2\.5 \|/);
   assert.match(md, /\| react \| 4\/6 \|/);
+});
+
+test('a scenario phase with fewer than two full samples is left blank and named', () => {
+  const md = tables(doc, ['t']);
+  // churn has one full sample (50 %): no statistics, listed under the table
+  assert.match(md, /\| churn \| 1 \| 1 \|  \|  \|  \|  \|  \|/);
+  assert.match(md, /Left out: churn \(n=1: 50 %\)/);
+});
+
+test("each panel's footprint is its settled start less the no-panel phase's, per repetition", () => {
+  const d: PerfDoc = {
+    ...doc,
+    compare: {
+      phases: [
+        { rep: 1, phase: 'compare-none', before: { heapAfterGcMb: 300, rssMb: 2000, nonHeapRssMb: 1000 } },
+        { rep: 1, phase: 'compare-react', before: { heapAfterGcMb: 303, rssMb: 2060, nonHeapRssMb: 1020 } },
+        { rep: 1, phase: 'compare-native', before: { heapAfterGcMb: 301, rssMb: 2100, nonHeapRssMb: 1050 } },
+        { rep: 2, phase: 'compare-native', before: { heapAfterGcMb: 301, rssMb: 2140, nonHeapRssMb: 1070 } },
+        { rep: 2, phase: 'compare-react', before: { heapAfterGcMb: 303, rssMb: 2080, nonHeapRssMb: 1030 } },
+        { rep: 2, phase: 'compare-none', before: { heapAfterGcMb: 300, rssMb: 2020, nonHeapRssMb: 1010 } },
+        { rep: 3, phase: 'compare-react', before: { heapAfterGcMb: 1, rssMb: 1 } }, // no none phase in rep 3: skipped
+      ],
+    },
+  };
+  const fp = footprints([d]);
+  assert.deepEqual(fp.map((f) => [f.panel, f.rep, f.heap, f.nonHeap, f.rss]), [
+    ['react', 1, 3, 20, 60], ['native', 1, 1, 50, 100], ['react', 2, 3, 20, 60], ['native', 2, 1, 60, 120],
+  ]);
+  const md = tables(d, ['t']);
+  assert.match(md, /\| react \| 2 \| 3 ± 0 \(n=2\) \| 20 ± 0 \(n=2\) \| 60 ± 0 \(n=2\) \|/);
+  assert.match(md, /\| native \| 2 \| 1 ± 0 \(n=2\) \| 55 ± 7\.1 \(n=2\) \| 110 ± 14\.1 \(n=2\) \|/);
+});
+
+test('the by-load summary pools each load\'s files', () => {
+  const md = loadSummary([{ label: '100 @ 1 Hz', docs: [doc, doc] }, { label: 'quiet', docs: [doc] }]);
+  assert.match(md, /\| 100 @ 1 Hz \| react \| 4\/6 \| 4 \| 200 \| 150 \| 250 \| 57\.7 \| 250 \|/);
+  assert.match(md, /\| quiet \| native \| 1\/1 \| 1 \| 130 \|/);
+  assert.match(md, /\| quiet \| react \| 1 \| 60 \| 60 \| 60 \|  \|/);
+  assert.throws(() => loadSummary([{ label: 'x', docs: [{ ...doc, schema: 'nope' }] }]), /x: schema nope/);
+});
+
+test('CPU cost is paired per repetition, with the warm-up repetition left out', () => {
+  const S = (t: number, rep: number, phase: string, cpu: number) => [t, 1000, rep, phase, cpu, 1, 1, 0];
+  const d: PerfDoc = {
+    ...doc,
+    samples: [
+      S(1, 1, 'compare-none', 90), S(2, 1, 'compare-react', 95), S(3, 1, 'compare-native', 92), // warm-up: left out
+      S(4, 2, 'compare-native', 30), S(5, 2, 'compare-native', 34), S(6, 2, 'compare-react', 40), S(7, 2, 'compare-none', 20),
+      S(8, 3, 'compare-none', 10), S(9, 3, 'compare-react', 30), S(10, 3, 'compare-native', 18),
+    ],
+  };
+  assert.deepEqual(cpuCosts([d]).map((k) => [k.panel, k.rep, k.cost]), [['react', 2, 20], ['native', 2, 12], ['react', 3, 20], ['native', 3, 8]]);
+  const md = tables(d, ['t']);
+  assert.match(md, /CPU cost per panel, paired by repetition .*: react 20 ± 0 \(n=2\); native 10 ± 2\.8 \(n=2\)\./);
+  assert.match(loadSummary([{ label: 'L', docs: [d] }]), /\| L \| native \| 2 \| 10 \| 2\.8 \| 8 \| 12 \|/);
+});
+
+test('the leak line gives the growth per run, not only the verdict', () => {
+  const d: PerfDoc = { ...doc, scenario: [1, 2, 3].map((run) => ({ run, closedAfterSettled: { heapAfterGcMb: 334 + run * 0.75, nonHeapRssMb: 1300 + run * 10 } })) };
+  assert.match(tables(d, ['t']), /Leak check \(t\): heap after GC 334\.8 → 335\.5 → 336\.3 MB \(per run 0\.75, 0\.75\); RSS outside the heap 1310 → 1320 → 1330 MB \(per run 10, 10\)\. The harness's verdict, against its thresholds only/);
+});
+
+test('provenance from the file is printed under the heading', () => {
+  const d: PerfDoc = { ...doc, provenance: { commit: 'c7a0d3ba9045', exampleBuild: 'perf', display: 'real :0', jarsSha256: { 'a.jar': 'b8240c503017730434a3' } } };
+  assert.match(tables(d, ['t']), /commit c7a0d3b, example perf, display real :0; jars a\.jar b8240c503017\./);
 });
 
 test('refuses another schema', () => {
