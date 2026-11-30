@@ -16,6 +16,12 @@ import java.util.function.UnaryOperator;
  * reads it from the system property {@code takx.reactive.devUrl.<plugin id>} or the environment variable
  * {@code TAKX_REACTIVE_DEV_URL_<PLUGIN_ID>} (id upper-cased, other characters as {@code _}). A release build never
  * uses it: it logs that the override was ignored and serves the bundle.
+ * <p>
+ * <b>Dev server not answering</b> (#77, docs/decisions/77-dev-server-reconnect.md): in a dev build with a dev URL, a
+ * failed page load shows {@link DevServerWait}'s waiting page, served by the plugin's asset server with its CSP,
+ * which retries the dev URL (1 s, 2 s, 4 s, then every 5 s; not while the panel is paused, at once on resume) and
+ * moves to it once it answers. The navigation lock allows exactly that move. Like the override, it exists only in dev
+ * builds: a release jar doesn't contain the page's files, and nothing routes to it.
  */
 final class DevMode
 {

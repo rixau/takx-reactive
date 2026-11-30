@@ -13,6 +13,14 @@ import type { Plugin, ViteDevServer } from 'vite';
  *   the page).
  * - `boot` is a fresh token per server start: a page polling with an older one gets 410 and
  *   reconnects (Vite's client then pings and reloads the page onto the new server).
+ * - Reconnect (#77): the shim doesn't rely on Vite's client alone to come back (it gives up
+ *   when its first connection fails, and waits for `visibilitychange` while hidden). After a
+ *   410 or any failed poll it pings with backoff ({@link RECONNECT_BACKOFF_MS}: 1 s, 2 s, 4 s,
+ *   then 5 s for as long as the server is down) and reloads the page once the server answers. It
+ *   never stops: if the page is still there {@link RELOAD_GRACE_MS} after a reload (the reload
+ *   was cancelled or didn't happen), it starts over. A reload that fails because the server went
+ *   away again is the runtime's to recover (a dev build's waiting page,
+ *   docs/decisions/77-dev-server-reconnect.md).
  * - `GET /__hmr_poll/poll?ping=1` answers 204: Vite's `vite-ping` reconnect probe.
  * - An inline classic script, first in `<head>`, replaces `window.WebSocket` for Vite's own
  *   `vite-hmr`/`vite-ping` sockets only, so Vite's client runs unchanged.
@@ -28,14 +36,53 @@ export const HOLD_MS = 20_000;
 /** Messages kept for pages that poll late. */
 export const LOG_CAP = 200;
 
+/** Delay before each reconnect ping; the last one repeats for as long as the server is down. */
+export const RECONNECT_BACKOFF_MS = [1000, 2000, 4000, 5000];
+/** After a reload, how long the page may still be there before the shim starts pinging again. */
+export const RELOAD_GRACE_MS = 10_000;
+
+export interface HmrShimOptions {
+  /** Reconnect backoff (default {@link RECONNECT_BACKOFF_MS}); tests shorten it. */
+  backoffMs?: number[];
+  /** Default {@link RELOAD_GRACE_MS}; tests shorten it. */
+  reloadGraceMs?: number;
+}
+
 /**
  * The page side, run as a classic inline script before `/@vite/client`. It also keeps
- * `window.__takxHmrPoll` = `{ opened, connected, updates, messages }` (counts), which the
- * scaffold's self-check reads; nothing else depends on it.
+ * `window.__takxHmrPoll` = `{ opened, connected, updates, messages, reconnects, pings, reloads }`
+ * (counts), which the scaffold's self-check reads; nothing else depends on it.
  */
-export const HMR_SHIM = `(() => {
+export function hmrShim(opts: HmrShimOptions = {}): string {
+  const backoff = (opts.backoffMs ?? RECONNECT_BACKOFF_MS).filter((n) => Number.isFinite(n) && n >= 0);
+  if (backoff.length === 0) throw new Error('backoffMs needs at least one delay');
+  const grace = opts.reloadGraceMs ?? RELOAD_GRACE_MS;
+  return `(() => {
   const Native = window.WebSocket;
-  const stats = (window.__takxHmrPoll = { opened: 0, connected: 0, updates: 0, messages: 0 });
+  const stats = (window.__takxHmrPoll = { opened: 0, connected: 0, updates: 0, messages: 0, reconnects: 0, pings: 0, reloads: 0 });
+  const BACKOFF = ${JSON.stringify(backoff)};
+  let reconnecting = false;
+  // The server went away (a failed poll) or restarted (410): ping with backoff until it answers, then
+  // reload onto it. Never gives up; if the page is still here after the reload, start over.
+  const reconnect = () => {
+    if (reconnecting) return;
+    reconnecting = true;
+    stats.reconnects++;
+    let n = 0;
+    const next = () => setTimeout(ping, BACKOFF[Math.min(n++, BACKOFF.length - 1)]);
+    const ping = () => {
+      stats.pings++;
+      fetch('${POLL_PATH}?ping=1', { cache: 'no-store' })
+        .then((r) => r.ok, () => false)
+        .then((ok) => {
+          if (!ok) return next();
+          stats.reloads++;
+          location.reload();
+          setTimeout(() => { n = 0; next(); }, ${grace});
+        });
+    };
+    next();
+  };
   class PollSocket extends EventTarget {
     constructor(url, protocol) {
       super();
@@ -59,7 +106,9 @@ export const HMR_SHIM = `(() => {
           if (!r.ok) throw new Error('status ' + r.status); // 410: the server restarted
           batch = await r.json();
         } catch (e) {
+          if (this.readyState >= 2) return; // closed on purpose
           if (this.readyState === 1) this._close(); else this._fail();
+          reconnect();
           return;
         }
         if (this.readyState >= 2) return;
@@ -91,6 +140,10 @@ export const HMR_SHIM = `(() => {
   if (Native) Shim.prototype = Native.prototype;
   window.WebSocket = Shim;
 })();`;
+}
+
+/** The shim with the default timings (what the plugin injects). */
+export const HMR_SHIM = hmrShim();
 
 interface Message {
   id: number;

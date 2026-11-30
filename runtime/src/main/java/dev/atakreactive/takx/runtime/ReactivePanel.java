@@ -65,6 +65,8 @@ public final class ReactivePanel extends JPanel
     private final String pageUrl;
     private final NavigationPolicy navigationPolicy;
     private volatile NavigationLock navigationLock; // set on the FX thread
+    /** Dev builds with a dev URL only (#77): the waiting page shown while the dev server doesn't answer. */
+    private final DevServerWait devWait;
     private final ConsoleRouter.Sink consoleSink;
     private final Path webViewDir;
     private final RuntimeCompatibility.Result compatibility;
@@ -146,6 +148,8 @@ public final class ReactivePanel extends JPanel
         // Release builds never take a dev-server override (docs/decisions/7-release-build.md).
         final String devUrl = DevMode.devUrl(owner, DevMode.releaseBuild(), System::getProperty, System::getenv);
         pageUrl = devUrl != null ? devUrl : assets.server().indexUrl();
+        // Null in a release build (devUrl is always null there, and create() refuses anyway).
+        devWait = DevServerWait.create(owner, devUrl, assets.server());
         navigationPolicy = new NavigationPolicy(NavigationPolicy.originOf(pageUrl));
         injector = new BridgeInjector(owner, b.bridge, b.custom.snapshot());
         panelName = PanelNames.acquire(owner, b.panelName != null ? b.panelName : PanelNames.fromWebRoot(b.webRoot));
@@ -185,8 +189,9 @@ public final class ReactivePanel extends JPanel
         eng.setOnError(ev -> ReactiveRuntime.log.warn("[takx-reactive] {}: WebEngine error: {}", owner,
                 SessionToken.redact(ev.getMessage())));
         // Before the first load: the page may only navigate within its own origin (docs/decisions/7-navigation-lock.md).
-        navigationLock = NavigationLock.install(eng, navigationPolicy, owner, pageUrl, true);
+        navigationLock = NavigationLock.install(eng, navigationPolicy, owner, pageUrl, true, devWait);
         injector.attach(eng, navigationPolicy);
+        if (devWait != null) devWait.attach(eng); // a dev server that doesn't answer gets the waiting page (#77)
         eng.getLoadWorker().stateProperty().addListener((obs, old, state) -> {
             if (state == Worker.State.SUCCEEDED && eng.getLocation() != null
                     && !eng.getLocation().isEmpty())
@@ -266,6 +271,12 @@ public final class ReactivePanel extends JPanel
     boolean webViewQueuedAfterSceneGraphInit()
     {
         return webViewQueuedAfterSceneGraphInit;
+    }
+
+    /** Tests: the dev-server waiting page (dev builds with a dev URL only), or null. */
+    DevServerWait devServerWait()
+    {
+        return devWait;
     }
 
     /** Tests: the WebView, or null before it is created and after {@link #destroy()}. */
@@ -546,6 +557,7 @@ public final class ReactivePanel extends JPanel
         hostEvents.destroy();
         ThemeWatcher.unregister(injector);
         injector.release();
+        if (devWait != null) devWait.close();
         Platform.runLater(() -> {
             final WebView v = view;
             view = null;
@@ -588,6 +600,8 @@ public final class ReactivePanel extends JPanel
     private void sync()
     {
         injector.setPaused(lifecycle.eventsBlocked());
+        // A paused panel's waiting page doesn't probe the dev server; a resume re-arms it (#77). Never waits.
+        if (devWait != null) devWait.setPaused(lifecycle.eventsBlocked());
         lifecycleState = lifecycle.state();
         pauses = lifecycle.pauses();
         resumes = lifecycle.resumes();

@@ -38,12 +38,15 @@ final class NavigationLock
     private final String homeUrl;
     private final AtomicLong blocked = new AtomicLong();
     private volatile boolean policyClientInstalled;
+    /** Dev builds only (#77): the dev-server waiting page's exception, or null. */
+    private final DevServerWait devWait;
 
-    private NavigationLock(String owner, NavigationPolicy policy, String homeUrl)
+    private NavigationLock(String owner, NavigationPolicy policy, String homeUrl, DevServerWait devWait)
     {
         this.owner = owner;
         this.policy = policy;
         this.homeUrl = homeUrl;
+        this.devWait = devWait;
     }
 
     /**
@@ -55,8 +58,20 @@ final class NavigationLock
     static NavigationLock install(WebEngine eng, NavigationPolicy policy, String owner, String homeUrl,
                                   boolean usePolicyClient)
     {
+        return install(eng, policy, owner, homeUrl, usePolicyClient, null);
+    }
+
+    /**
+     * As above, plus (dev builds only) the dev-server waiting page's exception: the runtime's own load of that page,
+     * and from it a move to exactly the configured dev URL ({@link DevServerWait#exception}). A release build never
+     * has one: {@link DevServerWait#create} returns null there.
+     */
+    static NavigationLock install(WebEngine eng, NavigationPolicy policy, String owner, String homeUrl,
+                                  boolean usePolicyClient, DevServerWait devWait)
+    {
         if (!Platform.isFxApplicationThread()) throw new IllegalStateException("not on the JavaFX thread");
-        final NavigationLock lock = new NavigationLock(owner, policy, homeUrl);
+        if (devWait != null && RuntimeBuildInfo.RELEASE) throw new IllegalStateException("dev-only exception in a release build");
+        final NavigationLock lock = new NavigationLock(owner, policy, homeUrl, devWait);
         if (usePolicyClient) lock.installPolicyClient(eng);
         eng.setCreatePopupHandler(features -> {
             lock.block(NavigationPolicy.Action.NEW_WINDOW, "(window.open)");
@@ -138,6 +153,15 @@ final class NavigationLock
     private boolean decide(NavigationPolicy.Action action, URL url)
     {
         final String s = url == null ? null : url.toExternalForm();
+        if (devWait != null)
+        {
+            final Boolean d = devWait.decide(action, s);
+            if (d != null)
+            {
+                if (!d) block(action, s);
+                return d;
+            }
+        }
         if (policy.allows(action, s)) return true;
         block(action, s);
         return false;
@@ -156,6 +180,11 @@ final class NavigationLock
 
     private void guard(WebEngine eng, String location)
     {
+        if (devWait != null)
+        {
+            devWait.locationChanged(location);
+            if (devWait.guardAllows(location)) return;
+        }
         if (location == null || location.isEmpty() || policy.allows(NavigationPolicy.Action.NAVIGATE, location)) return;
         block(NavigationPolicy.Action.NAVIGATE, location);
         ReactiveRuntime.log.warn("[takx-reactive] {}: the page left {} anyway; stopping that load and reloading the "
