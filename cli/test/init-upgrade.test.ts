@@ -202,6 +202,23 @@ describe('init re-run: an edited CLI-owned file', () => {
     expect(readFileSync(join(dir, 'takx-reactive.gradle'))).toEqual(TEMPLATE_GRADLE);
   });
 
+  it('--replace also removes the side file in the same run, so the next run is a no-op', () => {
+    const dir = scaffold();
+    writeFileSync(join(dir, 'takx-reactive.gradle'), '// mine\n');
+    rerun(dir);
+    expect(existsSync(join(dir, `takx-reactive.gradle${NEW_SUFFIX}`))).toBe(true);
+    const dry = rerun(dir, ['--replace', 'takx-reactive.gradle', '--dry-run']);
+    expect(reportLines(dry.stderr)).toContain(
+      `  remove   takx-reactive.gradle${NEW_SUFFIX} (takx-reactive.gradle matches the ${REPO_VERSION} template now)`,
+    );
+    const r = rerun(dir, ['--replace', 'takx-reactive.gradle']);
+    expect(reportLines(r.stderr)).toEqual(reportLines(dry.stderr));
+    expect(existsSync(join(dir, `takx-reactive.gradle${NEW_SUFFIX}`))).toBe(false);
+    const before = state(dir);
+    expect(rerun(dir).stderr).toContain('Already up to date');
+    expect(state(dir)).toEqual(before);
+  });
+
   it('once the author takes the template, the side file is removed and upgrades apply again', () => {
     const dir = scaffold();
     writeFileSync(join(dir, 'takx-reactive.gradle'), '// mine\n');
@@ -219,6 +236,19 @@ describe('init re-run: an edited CLI-owned file', () => {
     writeFileSync(join(dir, 'takx-reactive.gradle'), TEMPLATE_GRADLE.toString().replaceAll('\n', '\r\n'));
     const before = state(dir);
     expect(rerun(dir).stderr).toContain('Already up to date');
+    expect(state(dir)).toEqual(before);
+  });
+
+  it('a CRLF checkout of the whole project, manifest included, is a no-op', () => {
+    const dir = scaffold();
+    for (const f of files(dir)) {
+      const buf = readFileSync(join(dir, f));
+      if (!buf.includes(0)) writeFileSync(join(dir, f), buf.toString('latin1').replace(/\r?\n/g, '\r\n'), 'latin1');
+    }
+    const before = state(dir);
+    const r = rerun(dir);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).toContain('Already up to date');
     expect(state(dir)).toEqual(before);
   });
 
@@ -276,6 +306,23 @@ describe('init re-run: no manifest', () => {
     const m = manifestOf(dir);
     expect(m.options.package).toBe('com.acme.map');
     expect(m.options.id).toBe('com.acme.map');
+  });
+});
+
+describe('init re-run: no manifest, invalid derived options', () => {
+  it("refuses an id init's rules reject before writing anything, so it never writes a manifest it can't read back", () => {
+    const dir = scaffold();
+    rmSync(join(dir, '.takx-reactive'), { recursive: true });
+    const marker = JSON.parse(read(dir, 'takx-reactive.json'));
+    writeFileSync(join(dir, 'takx-reactive.json'), `${JSON.stringify({ ...marker, pluginId: 'takx-reactive-foo' }, null, 2)}\n`);
+    writeFileSync(join(dir, 'takx-reactive.gradle'), '// hand-made\n');
+    const before = state(dir);
+    const r = rerun(dir);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("Can't upgrade .: Invalid plugin id");
+    expect(r.stderr).toContain('nothing was changed');
+    expect(state(dir)).toEqual(before);
+    expect(existsSync(join(dir, MANIFEST_PATH))).toBe(false);
   });
 });
 

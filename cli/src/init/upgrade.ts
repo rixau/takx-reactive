@@ -189,23 +189,29 @@ export function planUpgrade(input: UpgradeInput): UpgradePlan {
       plan.ops.push({ kind: 'write', path: f.path, content: f.content, executable: f.executable, create: true });
       continue;
     }
-    const have = contentHash(readFileSync(p));
-    if (have === want) {
-      // Up to date. A leftover side file holding exactly this template is ours and now redundant.
+    // Once the file is (or is about to be) the current template, a side file holding exactly that template is ours
+    // and redundant.
+    const dropSideFile = () => {
       if (existsSync(abs(root, newPath)) && !unsafeReason(root, newPath) && contentHash(readFileSync(abs(root, newPath))) === want) {
         detail(`remove   ${newPath} (${f.path} matches ${tmpl} now)`);
         plan.ops.push({ kind: 'remove', path: newPath });
       }
+    };
+    const have = contentHash(readFileSync(p));
+    if (have === want) {
+      dropSideFile();
       continue;
     }
     if (entry && entry.sha256 === have) {
       detail(`upgrade  ${f.path} (unchanged since init wrote the ${manifest!.cliVersion} template)`);
       plan.ops.push({ kind: 'write', path: f.path, content: f.content, executable: f.executable, create: false });
+      dropSideFile();
       continue;
     }
     if (input.replace.has(f.path)) {
       warn(`replace  ${f.path} (named with --replace: your edits are overwritten)`);
       plan.ops.push({ kind: 'write', path: f.path, content: f.content, executable: f.executable, create: false });
+      dropSideFile();
       continue;
     }
     plan.customised.push(f.path);
@@ -234,7 +240,8 @@ export function planUpgrade(input: UpgradeInput): UpgradePlan {
   const manifestUnsafe = unsafeReason(root, MANIFEST_PATH);
   if (manifestUnsafe) {
     warn(`skip     ${MANIFEST_PATH}: ${manifestUnsafe}; not followed or written`);
-  } else if (!existsSync(mp) || readFileSync(mp, 'utf-8') !== text) {
+  } else if (!existsSync(mp) || contentHash(readFileSync(mp)) !== contentHash(Buffer.from(text))) {
+    // Compared with CRLF read as LF, like every other file: a core.autocrlf checkout of an unchanged manifest is unchanged.
     detail(`${manifest ? 'update' : 'create'}   ${MANIFEST_PATH}`);
     plan.ops.push({ kind: 'write', path: MANIFEST_PATH, content: Buffer.from(text), executable: false, create: false });
   }

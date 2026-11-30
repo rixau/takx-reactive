@@ -193,6 +193,18 @@ function upgradeProject(
   const marker = parseProjectConfig(migratedMarker?.text ?? markerText, PROJECT_MARKER);
   const manifest = readManifest(dir, CLI_VERSION);
   const options = manifest?.options ?? deriveOptions(dir, marker.pluginId);
+  if (!manifest) {
+    // The manifest checks its options with init's name rules (stricter than the marker's id pattern): refuse here,
+    // before writing anything, rather than write a manifest that every later run rejects.
+    const problem = validateId(options.id) ?? validateName(options.name) ?? validatePackage(options.package);
+    if (problem) {
+      throw new CliError(
+        `Can't upgrade ${shown}: ${problem} (read from ${PROJECT_MARKER} and the directory name); nothing was changed.`,
+        1,
+        `Fix it in ${PROJECT_MARKER} (pluginId) or rename the directory, then re-run init.`,
+      );
+    }
+  }
 
   const files = planScaffold({
     names: namesOf(options),

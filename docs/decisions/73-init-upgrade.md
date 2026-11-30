@@ -16,7 +16,7 @@
    - `files` lists **every template file**, each with the hash of the template content as of `cliVersion`. That is what `init` wrote, or would have written where the file already existed (`--force`) or was edited. A file whose hash matches its entry is the CLI's, unedited.
    - Hashes read CRLF as LF in text files (anything without a NUL byte), so a Windows checkout with `core.autocrlf` doesn't make every file look edited.
    - `options` are the scaffold's names and flags, so a re-run renders the templates the same way. They are validated with `init`'s own name rules, because they become paths and Java source.
-   - The output is deterministic (sorted, no timestamps), and it is rewritten only when its bytes change.
+   - The output is deterministic (sorted, no timestamps), and it is rewritten only when its content changes, compared with CRLF read as LF like every other file. A `core.autocrlf` checkout of an unchanged manifest therefore stays unchanged (review round 1).
    - A manifest whose `cliVersion` is newer than the CLI is refused, and nothing is changed. Otherwise an old cached `npx` CLI would "upgrade" files to its older templates.
 
 2. **Ownership.**
@@ -27,10 +27,10 @@
    - **CLI-owned, missing:** recreated.
    - **CLI-owned, identical to the current template:** nothing. A leftover `<file>.takx-reactive-new` with exactly that content is removed, since it is now redundant.
    - **CLI-owned, hash matches the manifest entry (unedited older template):** replaced through a temp file and a rename.
-   - **CLI-owned, anything else (edited, or no entry):** kept byte for byte. The current template is written to `<file>.takx-reactive-new`, only if that file is missing or different. A warning names both files and says how to resolve it: merge your edits into the new file and move it over the original. Once the file matches its entry again, later upgrades apply automatically. `--force` doesn't replace it; `--replace <file>[,<file>]` does, and only for CLI-owned paths.
+   - **CLI-owned, anything else (edited, or no entry):** kept byte for byte. The current template is written to `<file>.takx-reactive-new`, only if that file is missing or different. A warning names both files and says how to resolve it: merge your edits into the new file and move it over the original. Once the file matches its entry again, later upgrades apply automatically. `--force` doesn't replace it; `--replace <file>[,<file>]` does, and only for CLI-owned paths. An upgrade or `--replace` removes the side file in the same run when it holds exactly the template (review round 1), so the next run is a no-op.
    - **Author-owned, existing:** never rewritten.
    - **Author-owned, missing:** created only when the manifest has no entry for it, which means the file is new in this template. A file the manifest lists that is gone was deleted by the author, and it stays deleted.
-   - **No manifest** (hand-made, or older than this ticket): every existing file that differs from the current template is treated as customised, and no author file is created. The options are read from the marker (`pluginId`), `gradle.properties` (`javaPackage`, `mavenLocal`) and the directory name. The run then writes a manifest.
+   - **No manifest** (hand-made, or older than this ticket): every existing file that differs from the current template is treated as customised, and no author file is created. The options are read from the marker (`pluginId`), `gradle.properties` (`javaPackage`, `mavenLocal`) and the directory name. They are checked with `init`'s name rules, the same ones the manifest uses, before anything is written. A `pluginId` that the marker's pattern allows but `init` rejects (a reserved id, the `takx-reactive` prefix) is refused with the reason, so `init` never writes a manifest it can't read back (review round 1). Otherwise the run writes a manifest.
    - **Nothing to change:** `Already up to date with the <version> template.` and not one byte is written (tests compare every file's hash, mode and mtime).
 
 4. **Required settings in author files** are checked with regexes, but only to give advice, never to edit. This is the difference from atak-reactive's `applyAlwaysOnPatches`, whose substring match drove a rewrite (rixau/atak-reactive#5). Each missing setting gets a warning with the exact line to add:
