@@ -288,18 +288,19 @@ public final class PerfSampler
             final StackTraceElement[] stack = t.getStackTrace();
             if (waitsOnFx(stack))
             {
-                if (fxWaits.incrementAndGet() == 1) firstFxWait = st + " " + top(stack, 12);
+                if (fxWaits.incrementAndGet() == 1) firstFxWait = st + " " + top(stack, 40);
             } else if (inFx(stack))
             {
-                if (fxInternal.incrementAndGet() == 1) firstFxInternal = st + " " + top(stack, 12);
+                if (fxInternal.incrementAndGet() == 1) firstFxInternal = st + " " + top(stack, 40);
             }
         }
     }
 
     /**
      * Whether a waiting EDT stack breaks the threading rule: it holds a JavaFX/WebKit frame and is blocked in a hand-off
-     * that waits for another thread's answer ({@code runAndWait}, a future, a latch), or a takx-reactive frame is the one
-     * waiting. JavaFX's own short lock inside {@code JFXPanel}'s paint is {@link #inFx} only (reported, not a violation).
+     * that waits for another thread's answer ({@code runAndWait}, a future, a latch), or a takx-reactive frame (other than
+     * {@link PaintClock}'s paint-pass wrapper) is on it. JavaFX's own render lock inside {@code JFXPanel}'s paint is
+     * {@link #inFx} only (reported, not a violation).
      */
     static boolean waitsOnFx(StackTraceElement[] stack)
     {
@@ -308,7 +309,8 @@ public final class PerfSampler
         {
             final String c = e.getClassName();
             final String m = e.getMethodName();
-            if (c.startsWith("dev.atakreactive.")) return true;
+            // PaintClock wraps every Swing paint pass during a session, so its frame sits under JFXPanel's own paint.
+            if (c.startsWith("dev.atakreactive.") && !c.startsWith(PaintClock.class.getName())) return true;
             if (m.equals("runAndWait") || (c.equals("java.util.concurrent.FutureTask") && m.equals("get"))
                     || (c.equals("java.util.concurrent.CountDownLatch") && m.equals("await"))) return true;
         }
