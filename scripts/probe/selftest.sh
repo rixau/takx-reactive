@@ -8,7 +8,7 @@
 #            runs-sigkill-first runs-takx-dies dump dump-sigquit external-term log-rotation
 #            display-retry display-twice display-not-back display-absent start-fail-display-ok display-stall
 #            display-owner-restart display-owner-pending display-frozen display-frozen-cap
-#            handover handover-crash handover-left-running handover-owner-data handover-session-killed handover-usage
+#            handover handover-crash handover-left-running handover-owner-data handover-session-killed handover-usage fake-takx
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 S=${TAKX_SESSION_SCRIPT:-scripts/takx-session.sh}
@@ -718,7 +718,10 @@ pdarg="-J-Dprojectdata.dir=\$TAKX_PROJECTDATA_DIR"
 case \$mode in owner-data|hang) echo touched >"\$owner_pd/$HANDOVER_MARK.txt" ;; esac
 [ "\$mode" = owner-data ] && pdarg="-J-Dtakx.reactive.selftest=no-projectdata-override"
 (cd "\$TAKX_HOME" && setsid ./TAKX "\$pdarg" </dev/null >"\$XDG_STATE_HOME/takx.out" 2>&1 &)
-t=0; until pid=\$(pgrep -f -- '$PATTERN'); do sleep 0.2; t=\$((t + 1)); [ \$t -ge 150 ] && { echo "no TAKX"; exit 3; }; done
+# Its own TAKX only: the one on \$TAKX_PROJECTDATA_DIR (a CLI test's fake TAKX may be running too, scenario fake-takx).
+own_takx() { local p; for p in \$(pgrep -u "\$(id -u)" -f -- '$PATTERN'); do tr '\\0' '\\n' </proc/\$p/cmdline | grep -qx -- "-Dprojectdata.dir=\$1" && echo \$p; done; }
+want_pd=\$TAKX_PROJECTDATA_DIR; [ "\$mode" = owner-data ] && want_pd=\$(dirname "\$owner_pd")
+t=0; until pid=\$(own_takx "\$want_pd"); [ -n "\$pid" ]; do sleep 0.2; t=\$((t + 1)); [ \$t -ge 150 ] && { echo "no TAKX"; exit 3; }; done
 echo "started TAKX \$pid"
 case \$mode in
   leave-running) echo "leaving TAKX running"; exit 0 ;;
@@ -842,6 +845,24 @@ scenario_handover_usage() {
   $S --hand-over true --app "$APP" --out "$ROOT/hu-4"; expect_rc handover-usage-app $? 64
 }
 
+scenario_fake_takx() {
+  note "fake-takx: a CLI test's fake TAKX (cmdline matches TAKX's, plus -Dtakx.reactive.fake=1) runs during a session and a hand-over; neither sees, stops nor counts it"
+  local d=$ROOT/fake-takx fake cli
+  # perl rewrites its command line, so pgrep sees exactly what the CLI test kit's fake launcher would show.
+  perl -e '$0 = "/tmp/takx-reactive-fake/jre/bin/java -Dtakx.reactive.fake=1 -classpath x install4j.org.jboss.modules.Main_TAKX"; $SIG{TERM} = sub { print STDERR "fake got SIGTERM\n"; exit 1 }; sleep 900' 2>"$ROOT/fake-takx.err" & fake=$!
+  sleep 0.5
+  pgrep -f -- "$PATTERN" | grep -qx "$fake" && ok "fake-takx: the fake matches TAKX's process pattern" || bad "fake-takx: fake doesn't match the pattern (scenario didn't set up)"
+  $S "${PROBE[@]}" --out "$d"; expect_rc fake-takx $? 0
+  cli=$(fake_cli)
+  $S --hand-over "$cli ok '$JAR' '$OWNER_PD'" --expect takx-probe --out "$d-handover"; expect_rc fake-takx-handover $? 0
+  kill -0 "$fake" 2>/dev/null && ! grep -q 'fake got SIGTERM' "$ROOT/fake-takx.err" && ok "fake-takx: the fake survived both sessions, never signalled" || bad "fake-takx: the fake was stopped"
+  ! grep -q "pid $fake\b" "$d/session.log" "$d-handover/session.log" && ok "fake-takx: neither session mentions the fake's pid" || bad "fake-takx: a session acted on the fake"
+  jq -e '.handover.violations == [] and .handover.takxStarts == 1' "$d-handover/summary.json" >/dev/null && ok "fake-takx: the hand-over didn't take the fake for a TAKX on another ProjectData" ||
+    bad "fake-takx: hand-over summary $(jq -c .handover "$d-handover/summary.json")"
+  kill "$fake" 2>/dev/null; wait "$fake" 2>/dev/null
+  baseline_ok fake-takx; no_session_takx fake-takx
+}
+
 scenario_runs_usage() {
   note "runs-usage: --runs outside 1-5, or with --hold, is refused"
   $S "${PROBE[@]}" --runs 0 --out "$ROOT/runs-usage-0"; expect_rc runs-usage-0 $? 64
@@ -853,7 +874,7 @@ SCENARIOS=("$@")
 [ ${#SCENARIOS[@]} -gt 0 ] || SCENARIOS=(pass fail cap concurrent lock-timeout crash interrupt stale-out no-expect skip-only two-docs crash-owner cmd-skip waiter-dirty hold
   runs runs-fail runs-cap runs-interrupt runs-usage runs-sigkill-first runs-takx-dies dump dump-sigquit external-term log-rotation
   display-retry display-twice display-not-back display-absent start-fail-display-ok display-stall display-owner-restart display-owner-pending
-  display-frozen display-frozen-cap handover handover-crash handover-left-running handover-owner-data handover-session-killed handover-usage)
+  display-frozen display-frozen-cap handover handover-crash handover-left-running handover-owner-data handover-session-killed handover-usage fake-takx)
 for s in "${SCENARIOS[@]}"; do "scenario_${s//-/_}"; done
 # The display scenarios run with --restore never; put the owner's TAKX back on the real display.
 case " ${SCENARIOS[*]} " in *" display-"*|*" start-fail-display-ok "*) owner_back_to_desktop; x_kill; ensure_owner_takx ;; esac

@@ -197,7 +197,18 @@ FINAL_RC=$EXIT_ENV
 LOG_INODE=""
 LOG_OFFSET=0
 
-takx_pids() { pgrep -f -- "$TAKX_PATTERN" || true; }
+# takx_pids: the real TAKX JVMs. Only this user's processes count, and never one carrying the CLI test kit's marker
+# JVM argument (-Dtakx.reactive.fake=..., PR #84): a fake TAKX of a CLI test running in parallel must never be taken
+# for, or stopped as, the real TAKX.
+readonly FAKE_MARKER='-Dtakx.reactive.fake='
+takx_pids() {
+  local pid
+  for pid in $(pgrep -u "$(id -u)" -f -- "$TAKX_PATTERN"); do
+    tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -q -E -- "(^| )$FAKE_MARKER" && continue
+    echo "$pid"
+  done
+  return 0
+}
 
 record_takx() { printf '%s %s\n' "$1" "$2" >"$STATE_DIR/takx"; }
 
@@ -812,6 +823,10 @@ handover_watch() {
   want=$(realpath -m "$DATA_DIR")
   for pid in $(takx_pids); do
     [[ " $HANDOVER_SEEN " == *" $pid "* ]] && continue
+    # Judge only a live JVM whose command line can still be read as TAKX's: a short-lived child TAKX forks (or any
+    # process that just exited) can match pgrep and then read back empty as a zombie, while kill -0 still succeeds.
+    [ "$(awk '{print $3}' "/proc/$pid/stat" 2>/dev/null)" = Z ] && continue
+    tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -q -E -- "$TAKX_PATTERN" || continue
     pd=$(takx_projectdata "$pid")
     kill -0 "$pid" 2>/dev/null || continue
     if [ -n "$pd" ] && [ "$(realpath -m "$pd")" = "$want" ]; then
