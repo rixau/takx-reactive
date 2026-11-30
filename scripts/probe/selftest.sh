@@ -1011,8 +1011,10 @@ scenario_handover_leftovers_takx() {
   [ -n "$tp" ] && [ -n "$sl" ] && awk '/^takx [0-9]+ leftover/ {exit !($6 == $7)}' "$d/handover.out" &&
     ok "handover-leftovers-takx: TAKX $tp and sleep $sl started in the command's process group" || bad "handover-leftovers-takx: $(tr '\n' ' ' <"$d/handover.out")"
   leftovers_gone handover-leftovers-takx "$sl"
-  grep -q "killing what the hand-over command left running in its process group [0-9]*: pid $sl (sleep 902)\$" "$d/session.log" &&
-    ok "handover-leftovers-takx: only the sleep was killed from the group" || bad "handover-leftovers-takx: $(grep 'left running in its process group' "$d/session.log" || echo 'no kill logged')"
+  # The fake CLI's own subshells may be killed with the sleep; TAKX never is.
+  local k; k=$(grep 'killing what the hand-over command left running in its process group' "$d/session.log")
+  grep -q "pid $sl (sleep 902)" <<<"$k" && ! grep -q "pid $tp " <<<"$k" &&
+    ok "handover-leftovers-takx: the sleep was killed from the group, TAKX $tp was not" || bad "handover-leftovers-takx: ${k:-no kill logged}"
   grep -q "stopping the TAKX the hand-over command left running (pid $tp)" "$d/session.log" && ! grep -q 'sending SIGKILL' "$d/session.log" &&
     ok "handover-leftovers-takx: stop_takx stopped the command's TAKX with SIGTERM" || bad "handover-leftovers-takx: TAKX $tp not stopped by stop_takx"
   jq -e '.verdict == "PASS" and .handover.takxLeftRunning and .checks.pass > 0 and .handover.violations == []' "$d/summary.json" >/dev/null &&
