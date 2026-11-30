@@ -63,7 +63,7 @@ param(
     [string]$StateDir,
     # Only undo an interrupted earlier run (restore plugins\), then stop.
     [switch]$Restore,
-    # Print what would be done (paths found, jars, checks) and change nothing.
+    # Print what would be done (paths found, jars, checks). Changes nothing in TAKX; writes only <out>\session.log.
     [switch]$DryRun,
     # Keep the throw-away ProjectData in <out>\takx-data.
     [switch]$KeepData
@@ -701,7 +701,7 @@ function Invoke-Smoke {
     $lastOwnerPoll = 0
     while ($true) {
         if (Test-Path -LiteralPath (Join-Path $results "$RESULTS_ID.json") -PathType Leaf) { Log 'results arrived'; break }
-        $newLog = Read-LogFrom $script:TakxLogPath $script:LogOffset
+        $newLog = if ($confirmed) { '' } else { Read-LogFrom $script:TakxLogPath $script:LogOffset }
         foreach ($m in [regex]::Matches($newLog, 'ProjectData directory: ([^\r\n]+)')) {
             $dir = $m.Groups[1].Value.Trim()
             if ((Same-Path $dir $ourPd) -or (Test-Path -LiteralPath (Join-Path $dir $script:Marker))) { if (-not $confirmed) { Log "TAKX reports ProjectData $dir (the throw-away one)" }; $confirmed = $true }

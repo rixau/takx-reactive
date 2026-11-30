@@ -156,7 +156,11 @@ export async function gradleBuild(
   };
   try {
     await new Promise<void>((resolve, reject) => {
-      const child = spawn(wrapper, args, { cwd: project.root, env: gradleEnv, stdio: ['ignore', 2, 2], shell: win });
+      // On Windows the .bat runs through cmd.exe, which gets one unquoted command line: run it by its name in the
+      // project folder (cwd), and quote arguments with spaces (a temp dir under C:\Users\Jane Doe), #107.
+      const child = win
+        ? spawn('gradlew.bat', args.map((a) => (/\s/.test(a) ? `"${a}"` : a)), { cwd: project.root, env: gradleEnv, stdio: ['ignore', 2, 2], shell: true })
+        : spawn(wrapper, args, { cwd: project.root, env: gradleEnv, stdio: ['ignore', 2, 2] });
       child.on('error', (e) => reject(new CliError(`Couldn't run ${wrapper}: ${e.message}`)));
       child.on('close', (code, signal) => {
         if (code === 0) resolve();

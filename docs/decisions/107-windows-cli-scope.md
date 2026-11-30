@@ -13,7 +13,10 @@
   `scripts/takx-session.sh`'s lock with `flock`, and keep backups under `XDG_STATE_HOME`. Windows has none of these.
   `findTakxJvms` returns nothing there, so `build --install` would think TAKX isn't running and replace jars under a
   running TAKX. `dev` would also start a second TAKX on the same ProjectData. Refusing is the safe failure.
-- **Two Windows fixes this needed**, both small:
+- **Windows fixes this needed**, all small, found by the new CI jobs:
+  - `build` runs `gradlew.bat` through `cmd.exe`, which gets one unquoted command line. A project or temp folder with
+    a space (`C:\Users\Jane Doe\...`) broke it: it now runs `gradlew.bat` by name in the project folder and quotes
+    arguments with spaces.
   - `init --local` runs `npm pack` through `cmd.exe` on Windows, where npm is `npm.cmd`. Node runs `.cmd` files only
     through a shell. Without this, `--local`, the only way to build against unpublished artifacts, failed on Windows.
   - In the example's own build (not the CLI): `npm.cmd` for its web build, as the scaffold's `takx-reactive.gradle`

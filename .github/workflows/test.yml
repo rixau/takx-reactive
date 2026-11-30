@@ -465,7 +465,10 @@ jobs:
           $env:TAKX_PLATFORM_JAR = Join-Path $repo 'takx\platform-5.8.0.jar'
           $env:TAKX_KERNEL_ENGINE_JAR = Join-Path $repo 'takx\takkernel-engine-9.11.5.jar'
           $env:TAKX_KERNEL_SHARED_JAR = Join-Path $repo 'takx\takkernel-shared-9.11.5.jar'
+          # Spaces in the project path and the temp folder, as under C:\Users\Jane Doe: cmd.exe gets one command line.
           $p = Join-Path $env:RUNNER_TEMP 'Win Check'
+          $env:TEMP = $env:TMP = Join-Path $env:RUNNER_TEMP 'tmp with space'
+          New-Item -ItemType Directory -Force $env:TEMP | Out-Null
           function Fail([string]$m) { Write-Host "::error::$m"; exit 1 }
           node $cli init $p --yes --local $repo --package dev.wincheck.app --name 'Win Check'
           if ($LASTEXITCODE) { Fail "init --local failed ($LASTEXITCODE)" }

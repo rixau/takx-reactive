@@ -201,7 +201,8 @@ E2E 'partial-fail' 1 'FAIL' { param($t, $r); Check ($r.summary.results.partial -
 E2E 'invalid' 2 'NO-RESULTS' { param($t, $r); Check ($r.summary.results.invalid -eq 1) 'invalid: counted as invalid' }
 E2E 'ignore-j' 1 'FAIL' {
     param($t, $r)
-    Check ($r.text -match 'VIOLATION: TAKX started on ProjectData') 'ignore-j: TAKX on the owner ProjectData is a violation'
+    # Whichever the script sees first: the log line, or the owner's ProjectData changing.
+    Check ($r.text -match 'VIOLATION: (TAKX started on ProjectData|your ProjectData changed while TAKX was starting)') 'ignore-j: TAKX on the owner ProjectData is a violation'
     Check ($r.text -match 'VIOLATION: your ProgramProperties\.xml changed during the run \(put back\)') 'ignore-j: the owner preference file was put back'
     Check ((Get-Content -LiteralPath (Join-Path $t.owner 'ProgramProperties.xml') -Raw) -eq '<owner-prefs/>') 'ignore-j: the owner ProgramProperties.xml is the original again'
     Check ((Get-Content -LiteralPath (Join-Path $r.out 'owner-projectdata-diff.txt') -Raw) -match 'added: Projects\\2026_11_30_12_00_00') 'ignore-j: the other change is listed for the owner'

@@ -76,7 +76,7 @@ $env:TAKX_KERNEL_SHARED_JAR = "$t\modules\gov\tak\kernel\main\takkernel-shared-9
 From the folder that holds `scripts\` (or wherever you saved the script):
 
 ```powershell
-# 1. See what it found and would do. Changes nothing.
+# 1. See what it found and would do. Changes nothing in TAKX.
 powershell -ExecutionPolicy Bypass -File scripts\windows-smoke.ps1 -JarDir C:\Users\me\Downloads\example-v0.1.0.zip -DryRun
 
 # 2. The run (about 5 minutes; the cap is 15).
