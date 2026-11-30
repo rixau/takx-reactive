@@ -183,7 +183,9 @@ fi
 MODE=session          # session, handover or hold (set once the lock is held)
 TAKX_PID=""           # the TAKX this script started (session or owner)
 OWNER_WAS_RUNNING=0   # a TAKX that was not a leftover session one was running when we started
-CMD_PID=""
+CMD_PID=""            # the running --cmd or hand-over command (cleared once it has exited)
+CMD_PGID=""           # its process group, kept after it exits until what it left running there is killed (#121)
+CMD_WHAT=""           # "test command" or "hand-over command", for the log
 CAP_HIT=0
 STOP_KILLED=0         # stop_takx had to SIGKILL
 RUN=0                 # current TAKX run (1..RUNS)
@@ -1045,7 +1047,7 @@ run_handover() {
     TAKX_REACTIVE_HANDOVER=1 TAKX_REACTIVE_NO_UPDATE_CHECK=1 TAKX_SESSION_DIR="$OUT" TAKX_REACTIVE_RESULTS_DIR="$RESULTS_DIR" \
     TAKX_REACTIVE_CHECKS="$CHECKS" TAKX_REACTIVE_RUN=1 TAKX_REACTIVE_RUNS=1 TAKX_REACTIVE_ATTEMPT=1 TAKX_SESSION_DEADLINE="$DEADLINE" \
     setsid bash -c "$HANDOVER_CMD" </dev/null >"$OUT/handover.out" 2>&1 9>&-) &
-  CMD_PID=$!
+  CMD_PID=$!; CMD_PGID=$CMD_PID; CMD_WHAT="hand-over command"
   while kill -0 "$CMD_PID" 2>/dev/null; do
     if ! handover_watch; then log "killing the hand-over command: it ran TAKX on another ProjectData"; kill_cmd; break; fi
     if [ "$(time_left)" -le 0 ]; then
@@ -1113,7 +1115,7 @@ run_cmd() {
   (exec env --default-signal=INT,TERM,HUP TAKX_SESSION_DIR="$OUT" TAKX_REACTIVE_RESULTS_DIR="$RESULTS_DIR" TAKX_REACTIVE_CHECKS="$CHECKS" \
     TAKX_REACTIVE_RUN="$RUN" TAKX_REACTIVE_RUNS="$RUNS" TAKX_REACTIVE_ATTEMPT="$ATTEMPT" TAKX_SESSION_DEADLINE="$DEADLINE" TAKX_PID="$TAKX_PID" \
     setsid bash -c "$CMD" </dev/null >"$out" 2>&1 9>&-) &
-  CMD_PID=$!
+  CMD_PID=$!; CMD_PGID=$CMD_PID; CMD_WHAT="test command$RUN_TAG"
   while kill -0 "$CMD_PID" 2>/dev/null; do
     if [ "$(time_left)" -le 0 ]; then
       CAP_HIT=1; log "session cap (${CAP}s) hit while the test command was running; killing it"
@@ -1135,12 +1137,67 @@ run_cmd() {
   if [ -z "$CMD_RC" ] || [ "$CMD_RC" = 0 ]; then CMD_RC=$rc; fi
 }
 
+# cmd_group: "PID ARGS" of every live process of this user still in the command's process group (setsid makes the
+# command its group's leader), except a TAKX JVM and anything a TAKX started: a TAKX the command left running is
+# stopped by stop_takx, which tells it apart from the owner's, and is never signalled here (#121).
+cmd_group() {
+  local takx
+  takx=" $(takx_pids | tr '\n' ' ') "
+  ps -e -o pid=,ppid=,pgid=,uid=,stat=,args= 2>/dev/null | awk -v g="$CMD_PGID" -v u="$(id -u)" -v takx="$takx" '
+    { pid[$1] = 1; ppid[$1] = $2; pgid[$1] = $3; uid[$1] = $4; stat[$1] = $5; line = $0
+      for (i = 1; i <= 5; i++) sub(/^ *[^ ]+/, "", line)
+      sub(/^ +/, "", line); args[$1] = substr(line, 1, 160) }
+    END {
+      for (p in pid) {
+        if (pgid[p] != g || uid[p] != u || stat[p] ~ /^Z/) continue
+        skip = 0
+        for (q = p; q > 1 && (q in pid); q = ppid[q]) if (index(takx, " " q " ")) { skip = 1; break }
+        if (!skip) print p, args[p]
+      }
+    }'
+}
+
+describe_procs() { # "PID ARGS" lines -> "pid PID (ARGS), pid PID (ARGS)"
+  local pid args out=""
+  while read -r pid args; do out="$out${out:+, }pid $pid ($args)"; done <<<"$1"
+  printf '%s' "$out"
+}
+
+# kill_cmd: kill the command's process group: SIGTERM, then SIGKILL after 5 s. Also after the command has exited on
+# its own: whatever it left running in its group (a `dev serve &`, a listener, a sleep) would otherwise outlive the
+# session and the lock (#121). A TAKX in the group is left to stop_takx (cmd_group). Logs what it kills.
 kill_cmd() {
-  [ -n "$CMD_PID" ] || return 0
-  kill -TERM -- "-$CMD_PID" 2>/dev/null
-  local t0; t0=$(now)
-  while kill -0 "$CMD_PID" 2>/dev/null && [ $(($(now) - t0)) -lt 5 ]; do sleep 0.2; done
-  kill -KILL -- "-$CMD_PID" 2>/dev/null
+  [ -n "$CMD_PGID" ] || return 0
+  local procs pids t0 sig
+  procs=$(cmd_group)
+  if [ -z "$procs" ]; then CMD_PGID=""; return 0; fi
+  if [ -n "$CMD_PID" ]; then
+    log "killing the $CMD_WHAT's process group $CMD_PGID: $(describe_procs "$procs")"
+  else
+    log "killing what the $CMD_WHAT left running in its process group $CMD_PGID: $(describe_procs "$procs")"
+  fi
+  for sig in TERM KILL; do
+    pids=$(cut -d' ' -f1 <<<"$procs")
+    # The whole group at once when nothing in it is spared (nothing forked in between escapes); one by one otherwise.
+    if [ "$(takx_in_group)" = 0 ]; then
+      kill "-$sig" -- "-$CMD_PGID" 2>/dev/null
+    else
+      # shellcheck disable=SC2086 # word splitting of the pid list is intended
+      kill "-$sig" $pids 2>/dev/null
+    fi
+    [ "$sig" = KILL ] && break
+    t0=$(now)
+    while procs=$(cmd_group) && [ -n "$procs" ] && [ $(($(now) - t0)) -lt 5 ]; do sleep 0.2; done
+    [ -n "$procs" ] || break
+    log "still running 5s after SIGTERM, sending SIGKILL: $(cut -d' ' -f1 <<<"$procs" | paste -sd' ')"
+  done
+  CMD_PGID=""
+}
+# takx_in_group: how many processes in the command's group cmd_group spares (a TAKX, or what it started).
+takx_in_group() {
+  local all
+  all=$(ps -e -o pgid=,uid=,stat= 2>/dev/null | awk -v g="$CMD_PGID" -v u="$(id -u)" '$1 == g && $2 == u && $3 !~ /^Z/' | wc -l)
+  echo $((all - $(cmd_group | grep -c .)))
 }
 
 wait_results() {
@@ -1498,6 +1555,7 @@ run_attempt() {
         log "TAKX (pid ${TAKX_PID:-none}) exited on its own during run $((RUN - 1)); it may not have saved its state, so later runs can't be trusted"
         lost_or "TAKX exited after run $((RUN - 1))" "$EXIT_START"; return
       fi
+      kill_cmd # what run $((RUN - 1))'s test command left running (#121)
       log "stopping TAKX cleanly for run $RUN/$RUNS"
       STOP_KILLED=0 # only this stop counts; the session's first stop may have had to SIGKILL a leftover or owner TAKX
       stop_takx || exit "$EXIT_ENV"
@@ -1556,6 +1614,7 @@ attempt_failed_checks() {
 prepare_retry() {
   local a=$OUT/attempt1 f
   STAGE="retry"
+  kill_cmd # what attempt 1's test command left running (#121)
   if [ -n "$(takx_pids)" ]; then stop_takx || exit "$EXIT_ENV"; fi
   TAKX_PID=""
   mkdir -p "$a"
