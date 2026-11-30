@@ -57,7 +57,9 @@ export async function packSdk(checkout: LocalCheckout, env: NodeJS.ProcessEnv): 
   const sdkDir = join(checkout.root, 'sdk');
   const tmp = mkdtempSync(join(tmpdir(), 'takx-reactive-sdk-pack-'));
   try {
-    const r = await exec('npm', ['pack', '--silent', '--pack-destination', tmp], { cwd: sdkDir, env, check: false });
+    // npm is npm.cmd on Windows, which runs only through cmd.exe (docs/decisions/107-windows-cli-scope.md).
+    const win = process.platform === 'win32';
+    const r = await exec('npm', ['pack', '--silent', '--pack-destination', win ? `"${tmp}"` : tmp], { cwd: sdkDir, env, check: false, shell: win });
     const name = r.stdout.trim().split('\n').pop() ?? '';
     if (r.code !== 0 || !name || !existsSync(join(tmp, name))) {
       throw new CliError(

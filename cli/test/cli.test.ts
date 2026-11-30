@@ -110,11 +110,15 @@ describe('flags', () => {
     expect(runCli(['dev', '--port']).stderr).toContain('--port needs a value <n>.');
   });
 
+  // On Windows, dev refuses before anything else (docs/decisions/107-windows-cli-scope.md).
+  const WIN = process.platform === 'win32';
+  const WINDOWS_REFUSAL = "takx-reactive dev isn't supported on Windows in takx-reactive 0.1.0";
+
   it('accepts valid flags (dev then needs a project)', () => {
     const r = runCli(['dev', '--port=5180', '--takx', '/tmp/x', '-y']);
     expect(r.status).toBe(1);
     expect(r.stderrLines[0]).toBe(BANNER);
-    expect(r.stderr).toContain('Not in a takx-reactive project');
+    expect(r.stderr).toContain(WIN ? WINDOWS_REFUSAL : 'Not in a takx-reactive project');
     expect(r.stdout).toBe('');
   });
 
@@ -127,6 +131,6 @@ describe('flags', () => {
   it('--help after -- is a positional, not help', () => {
     const r = runCli(['dev', '--', '--help']);
     expect(r.status).toBe(1);
-    expect(r.stderr).toContain('Unknown dev subcommand "--help"');
+    expect(r.stderr).toContain(WIN ? WINDOWS_REFUSAL : 'Unknown dev subcommand "--help"');
   });
 });

@@ -115,7 +115,8 @@ describe('init: the generated tree', () => {
 
   it('ships the Gradle wrapper from the repo (8.14.3), gradlew executable', () => {
     const { dir } = scaffold();
-    expect(statSync(join(dir, 'gradlew')).mode & 0o111).not.toBe(0);
+    // Windows has no executable bit (cli-windows, #107).
+    if (process.platform !== 'win32') expect(statSync(join(dir, 'gradlew')).mode & 0o111).not.toBe(0);
     expect(readFileSync(join(dir, 'gradle/wrapper/gradle-wrapper.jar'))).toEqual(
       readFileSync(join(CLI_DIR, '..', 'gradle/wrapper/gradle-wrapper.jar')),
     );

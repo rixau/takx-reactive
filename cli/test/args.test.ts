@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { COMMON_FLAGS, formatFlags, parseArgs, pick } from '../src/lib/args';
 import { UsageError } from '../src/lib/errors';
@@ -7,7 +8,8 @@ const spec = { ...pick('port', 'takx', 'yes', 'dry-run'), name: { type: 'string'
 describe('parseArgs', () => {
   it('parses every flag type, both --x v and --x=v, and short aliases', () => {
     const r = parseArgs(['--port', '5180', '--takx=rel/takx', '-y', '--name', 'foo', 'pos'], spec, { cwd: '/work', maxPositionals: 1 });
-    expect(r.flags).toEqual({ port: 5180, takx: '/work/rel/takx', yes: true, 'dry-run': false, name: 'foo' });
+    // resolve: on Windows '/work' is on the current drive (cli-windows, #107).
+    expect(r.flags).toEqual({ port: 5180, takx: resolve('/work', 'rel/takx'), yes: true, 'dry-run': false, name: 'foo' });
     expect(r.positionals).toEqual(['pos']);
   });
 

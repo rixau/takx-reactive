@@ -8,6 +8,7 @@ import { defineCommand } from '../lib/command';
 import { CliError, UsageError } from '../lib/errors';
 import { formatCommand } from '../lib/exec';
 import { type Logger } from '../lib/log';
+import { refuseOnWindows } from '../lib/platform';
 import { requireProject, type Project } from '../lib/project';
 import { inspectTakxInstall, resolveTakxHome, type ResolvedTakxHome } from '../lib/takxHome';
 import { restoreHint } from '../takx/backup';
@@ -27,7 +28,8 @@ export const build = defineCommand({
     '--install puts the jar into <TAKX>/plugins. Older versions of this plugin there are moved (never deleted) to',
     '${XDG_STATE_HOME:-~/.local/state}/takx-reactive/replaced/<UTC time>/; other jars are left alone. A compatible',
     'takx-reactive runtime must already be installed. A running TAKX is stopped first (after asking, unless --yes)',
-    'with SIGTERM, so it saves its project, and started again afterwards.',
+    'with SIGTERM, so it saves its project, and started again afterwards. Linux only: on Windows, --install refuses',
+    '(install the jar by hand with TAKX closed).',
   ],
   flags: {
     ...pick('takx', 'yes'),
@@ -39,6 +41,7 @@ export const build = defineCommand({
     if (!flags.install && (flags.force || flags.start || flags.yes)) {
       throw new UsageError(`${flags.force ? '--force' : flags.start ? '--start' : '--yes'} only applies with --install.`);
     }
+    if (flags.install) refuseOnWindows('build --install');
     const project = requireProject(cwd);
 
     // With --install, check the TAKX install and its runtime (preflight) before a long build.
@@ -153,7 +156,11 @@ export async function gradleBuild(
   };
   try {
     await new Promise<void>((resolve, reject) => {
-      const child = spawn(wrapper, args, { cwd: project.root, env: gradleEnv, stdio: ['ignore', 2, 2], shell: win });
+      // On Windows the .bat runs through cmd.exe, which gets one unquoted command line: run it by its name in the
+      // project folder (cwd), and quote arguments with spaces (a temp dir under C:\Users\Jane Doe), #107.
+      const child = win
+        ? spawn('gradlew.bat', args.map((a) => (/\s/.test(a) ? `"${a}"` : a)), { cwd: project.root, env: gradleEnv, stdio: ['ignore', 2, 2], shell: true })
+        : spawn(wrapper, args, { cwd: project.root, env: gradleEnv, stdio: ['ignore', 2, 2] });
       child.on('error', (e) => reject(new CliError(`Couldn't run ${wrapper}: ${e.message}`)));
       child.on('close', (code, signal) => {
         if (code === 0) resolve();

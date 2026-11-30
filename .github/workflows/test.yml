@@ -383,6 +383,170 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
+  # The Windows smoke test kit (#107, docs/windows-smoke-test.md). No TAKX here: the owner runs the real thing (#113).
+  # This proves what can be proven without it, on Windows:
+  # - the example plugin jar and the release runtime jar build (the example's npm runs as npm.cmd), and the example's
+  #   results file is written and replaced on Windows paths (ResultsFileTest, part of :example:build);
+  # - scripts/windows-smoke.ps1 on Windows PowerShell 5.1 and on PowerShell 7, end to end against a fake TAKX folder
+  #   (scripts/test/windows-smoke.test.ps1): every verdict, plugins\ put back byte-identical after every outcome
+  #   (including a run killed halfway, then -Restore), the owner's ProjectData watched, the jars just built accepted;
+  # - the CLI commands 0.1.0 supports on Windows (docs/decisions/107-windows-cli-scope.md) for real: init --local,
+  #   build (gradlew.bat, real Gradle) and preflight; dev and build --install refuse.
+  windows-smoke-kit:
+    runs-on: windows-latest
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # LF checkout, as the npm package and the Linux jobs have it: with Windows' default autocrlf the CLI's templates
+      # would be CRLF here, which no user gets.
+      - name: Check out with LF line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: |
+            example/web/package-lock.json
+            sdk/package-lock.json
+            cli/package-lock.json
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Download the TAKX jars
+        run: ./scripts/download-takx-jar.sh
+        env:
+          GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
+      - name: Build the example plugin jar (with its tests) and the release runtime jar on Windows
+        run: ./gradlew :example:build :runtime:jar
+      - name: The example's results file works on Windows paths
+        run: |
+          R=example/build/test-results/test/TEST-dev.atakreactive.takx.example.ResultsFileTest.xml
+          grep -o 'tests="[0-9]*" skipped="0" failures="0" errors="0"' "$R" || { cat "$R"; echo "::error::ResultsFileTest did not pass on Windows"; exit 1; }
+      - name: Stage the jars as a preview has them
+        run: |
+          V=$(tr -d '[:space:]' < version.txt); EV=$(tr -d '[:space:]' < example/version.txt)
+          mkdir -p smoke-jars
+          cp "example/build/libs/plugin.takx-reactive-example-$EV.jar" "runtime/build/libs/plugin.takx-reactive-runtime-$V.jar" smoke-jars/
+          ls -l smoke-jars
+      - name: windows-smoke.ps1 on Windows PowerShell 5.1 (fake TAKX, the jars just built)
+        shell: powershell
+        run: |
+          $PSVersionTable.PSVersion.ToString()
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\test\windows-smoke.test.ps1 -JarDir smoke-jars
+          exit $LASTEXITCODE
+      - name: windows-smoke.ps1 on PowerShell 7 (fake TAKX)
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $PSVersionTable.PSVersion.ToString()
+          & pwsh -NoProfile -File scripts/test/windows-smoke.test.ps1 -JarDir smoke-jars
+          exit $LASTEXITCODE
+      - name: Publish the libraries to Maven local and build the CLI
+        if: ${{ !cancelled() }}
+        run: |
+          ./gradlew publishToMavenLocal
+          (cd sdk && npm ci)
+          (cd cli && npm ci && npm run build)
+      - name: CLI on Windows - init --local, build (gradlew.bat), preflight; dev and build --install refuse
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:TAKX_REACTIVE_NO_UPDATE_CHECK = '1'
+          $repo = $PWD.Path
+          $cli = Join-Path $repo 'cli\dist\index.cjs'
+          $env:TAKX_PLATFORM_JAR = Join-Path $repo 'takx\platform-5.8.0.jar'
+          $env:TAKX_KERNEL_ENGINE_JAR = Join-Path $repo 'takx\takkernel-engine-9.11.5.jar'
+          $env:TAKX_KERNEL_SHARED_JAR = Join-Path $repo 'takx\takkernel-shared-9.11.5.jar'
+          # Spaces in the project path and the temp folder, as under C:\Users\Jane Doe: cmd.exe gets one command line.
+          $p = Join-Path $env:RUNNER_TEMP 'Win Check'
+          $env:TEMP = $env:TMP = Join-Path $env:RUNNER_TEMP 'tmp with space'
+          New-Item -ItemType Directory -Force $env:TEMP | Out-Null
+          function Fail([string]$m) { Write-Host "::error::$m"; exit 1 }
+          node $cli init $p --yes --local $repo --package dev.wincheck.app --name 'Win Check'
+          if ($LASTEXITCODE) { Fail "init --local failed ($LASTEXITCODE)" }
+          if (-not (Test-Path (Join-Path $p 'gradlew.bat'))) { Fail 'init wrote no gradlew.bat' }
+          Push-Location (Join-Path $p 'web\src')
+          $jar = (node $cli build | Out-String).Trim()
+          $rc = $LASTEXITCODE
+          Pop-Location
+          if ($rc) { Fail "takx-reactive build failed ($rc)" }
+          if (-not (Test-Path -LiteralPath $jar -PathType Leaf)) { Fail "build printed '$jar', which is not a file" }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $z = [IO.Compression.ZipFile]::OpenRead($jar); $names = @($z.Entries | ForEach-Object FullName); $z.Dispose()
+          foreach ($e in 'web/index.html', 'dev/wincheck/app/WinCheckPlugin.class', 'dev/atakreactive/takx/bridge/TakxBridge.class') {
+            if ($names -notcontains $e) { Fail "$jar has no $e" }
+          }
+          Write-Host "ok: takx-reactive build on Windows: $jar ($($names.Count) entries)"
+          # A stand-in TAKX folder (preflight reads it, never runs it) with the runtime jar just built installed.
+          $fake = Join-Path $env:RUNNER_TEMP 'Fake TAKX'
+          New-Item -ItemType Directory -Force (Join-Path $fake 'plugins'), (Join-Path $fake 'load'), (Join-Path $fake 'data\ProjectData') | Out-Null
+          Set-Content -LiteralPath (Join-Path $fake 'TAKX.exe') -Value 'stand-in'
+          Copy-Item $env:TAKX_PLATFORM_JAR (Join-Path $fake 'load\platform-5.8.0.jar')
+          Set-Content -LiteralPath (Join-Path $fake 'common.vmoptions') -Value "-Dprojectdata.dir=$(Join-Path $fake 'data')"
+          Copy-Item (Get-ChildItem smoke-jars -Filter 'plugin.takx-reactive-runtime-*.jar').FullName (Join-Path $fake 'plugins')
+          Push-Location $p
+          $pf = (node $cli preflight --json --takx $fake | Out-String) | ConvertFrom-Json
+          Pop-Location
+          $checks = @($pf.checks)
+          Write-Host "preflight on Windows: $(($checks | ForEach-Object { "$($_.id)=$($_.status)" }) -join ' ')"
+          foreach ($id in 'takx.install', 'takx.version', 'takx.plugins', 'java', 'node', 'runtime.present', 'runtime.compatible', 'runtime.build') {
+            $c = $checks | Where-Object id -eq $id
+            if (-not $c -or $c.status -ne 'ok') { Fail "preflight check $id is not ok: $($c | ConvertTo-Json -Compress)" }
+          }
+          if (-not ($checks | Where-Object { $_.id -like 'project.*' })) { Fail 'preflight ran no project checks' }
+          if ($pf.ok -ne $true) { Fail 'preflight failed a check' }
+          Write-Host 'ok: preflight on Windows passes on a stand-in TAKX with the runtime just built'
+          Push-Location $p
+          foreach ($a in @(@('dev'), @('dev', 'serve'), @('build', '--install', '--yes'))) {
+            $err = (node $cli @a 2>&1 | Out-String)
+            if ($LASTEXITCODE -ne 1 -or $err -notmatch "isn't supported on Windows in takx-reactive 0\.1\.0") { Fail "$($a -join ' ') did not refuse: $LASTEXITCODE $err" }
+            Write-Host "ok: $($a -join ' ') refuses on Windows"
+          }
+          Pop-Location
+          exit 0  # the refusals' exit code 1 is expected; don't let it become the step's
+      - name: Keep JVM crash logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: hs_err-windows-smoke-kit-${{ github.run_attempt }}
+          path: |
+            **/hs_err_pid*.log
+            **/replay_pid*.log
+          if-no-files-found: ignore
+          retention-days: 30
+
+  # The CLI's tests on Windows (#107, docs/decisions/107-windows-cli-scope.md): the ones for the commands 0.1.0
+  # supports there. Needs no TAKX jar, so it runs on fork PRs too. The others drive a fake TAKX through /proc and
+  # bash, as dev and build --install do on Linux.
+  cli-windows:
+    runs-on: windows-latest
+    steps:
+      # LF checkout, as the npm package and the Linux jobs have it: with Windows' default autocrlf the CLI's templates
+      # would be CRLF here, which no user gets.
+      - name: Check out with LF line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: cli/package-lock.json
+      - name: Install, typecheck, and test the CLI on Windows
+        working-directory: cli
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+          npx vitest run test/windows-scope.test.ts test/args.test.ts test/cli.test.ts test/project.test.ts test/init.test.ts test/init-upgrade.test.ts test/preflight.test.ts test/takx-jars.test.ts test/updateCheck.test.ts
+
   # Builds the example TAKX plugin jar, web bundle included, so a break in the
   # example shows up on the PR that caused it. atak-reactive went months with
   # nothing building its example (rixau/atak-reactive#38).
@@ -446,8 +610,8 @@ jobs:
         run: |
           FILES=$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" \
             --paginate --jq '.[].filename')
-          if echo "$FILES" | grep -qE '^(lib|runtime|example|cli/src/templates)/|^cli/test/scaffold-build\.sh$|^scripts/check-release\.sh$|^(build|settings)\.gradle$|^gradle/|^version\.txt$'; then
-            echo "::warning title=TAKX jar jobs deferred::This fork PR changes lib/, runtime/, example/, init's templates or the Gradle build, but lib-compile, runtime-compile, runtime-windows and example-build did not run (they need the private TAKX jars). Re-push the branch to this repo to verify before merge."
+          if echo "$FILES" | grep -qE '^(lib|runtime|example|cli/src/templates)/|^cli/test/scaffold-build\.sh$|^scripts/check-release\.sh$|^scripts/(windows-smoke\.ps1|test/windows-smoke\.test\.ps1|test/fake-takx\.cs|test/send-ctrl-c\.cs)$|^(build|settings)\.gradle$|^gradle/|^version\.txt$'; then
+            echo "::warning title=TAKX jar jobs deferred::This fork PR changes lib/, runtime/, example/, init's templates or the Gradle build, but lib-compile, runtime-compile, runtime-windows, windows-smoke-kit and example-build did not run (they need the private TAKX jars). Re-push the branch to this repo to verify before merge."
           else
-            echo "::notice title=TAKX jar jobs skipped::Fork PR does not touch the Java builds; lib-compile, runtime-compile, runtime-windows and example-build run on the branch after merge."
+            echo "::notice title=TAKX jar jobs skipped::Fork PR does not touch the Java builds; lib-compile, runtime-compile, runtime-windows, windows-smoke-kit and example-build run on the branch after merge."
           fi
