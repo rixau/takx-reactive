@@ -38,6 +38,8 @@ export const LOG_CAP = 200;
 
 /** Delay before each reconnect ping; the last one repeats for as long as the server is down. */
 export const RECONNECT_BACKOFF_MS = [1000, 2000, 4000, 5000];
+/** A reconnect ping that hasn't answered by then counts as "not up" (a hung server must not stop the loop). */
+export const PING_TIMEOUT_MS = 3000;
 /** After a reload, how long the page may still be there before the shim starts pinging again. */
 export const RELOAD_GRACE_MS = 10_000;
 
@@ -46,6 +48,8 @@ export interface HmrShimOptions {
   backoffMs?: number[];
   /** Default {@link RELOAD_GRACE_MS}; tests shorten it. */
   reloadGraceMs?: number;
+  /** Default {@link PING_TIMEOUT_MS}; tests shorten it. */
+  pingTimeoutMs?: number;
 }
 
 /**
@@ -57,6 +61,7 @@ export function hmrShim(opts: HmrShimOptions = {}): string {
   const backoff = (opts.backoffMs ?? RECONNECT_BACKOFF_MS).filter((n) => Number.isFinite(n) && n >= 0);
   if (backoff.length === 0) throw new Error('backoffMs needs at least one delay');
   const grace = opts.reloadGraceMs ?? RELOAD_GRACE_MS;
+  const pingTimeout = opts.pingTimeoutMs ?? PING_TIMEOUT_MS;
   return `(() => {
   const Native = window.WebSocket;
   const stats = (window.__takxHmrPoll = { opened: 0, connected: 0, updates: 0, messages: 0, reconnects: 0, pings: 0, reloads: 0 });
@@ -72,8 +77,15 @@ export function hmrShim(opts: HmrShimOptions = {}): string {
     const next = () => setTimeout(ping, BACKOFF[Math.min(n++, BACKOFF.length - 1)]);
     const ping = () => {
       stats.pings++;
-      fetch('${POLL_PATH}?ping=1', { cache: 'no-store' })
-        .then((r) => r.ok, () => false)
+      // A ping the server accepts but never answers counts as down after the timeout, so the loop goes on.
+      const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+      const timer = setTimeout(() => { if (ctl) ctl.abort(); }, ${pingTimeout});
+      const timedOut = new Promise((resolve) => setTimeout(() => resolve(false), ${pingTimeout} + 50));
+      Promise.race([
+        fetch('${POLL_PATH}?ping=1', { cache: 'no-store', signal: ctl ? ctl.signal : undefined }).then((r) => r.ok, () => false),
+        timedOut,
+      ])
+        .then((ok) => { clearTimeout(timer); return ok; })
         .then((ok) => {
           if (!ok) return next();
           stats.reloads++;

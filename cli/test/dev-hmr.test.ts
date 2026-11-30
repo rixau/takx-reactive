@@ -4,7 +4,7 @@ import { createServer, request, type IncomingMessage, type Server, type ServerRe
 import { JSDOM } from 'jsdom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  HMR_SHIM, hmrOverHttp, hmrShim, installHmrPoll, LOG_CAP, POLL_PATH, RECONNECT_BACKOFF_MS, RELOAD_GRACE_MS, SEND_PATH, type HmrPollOptions,
+  HMR_SHIM, hmrOverHttp, hmrShim, installHmrPoll, LOG_CAP, PING_TIMEOUT_MS, POLL_PATH, RECONNECT_BACKOFF_MS, RELOAD_GRACE_MS, SEND_PATH, type HmrPollOptions,
 } from '../src/dev/hmrPoll';
 
 type Handler = (req: IncomingMessage, res: ServerResponse, next: () => void) => void;
@@ -381,6 +381,7 @@ describe('hmrPoll: the shim reconnects after a restart (#77)', () => {
   it('defaults: 1 s, 2 s, 4 s, then 5 s; 10 s grace after a reload', () => {
     expect(RECONNECT_BACKOFF_MS).toEqual([1000, 2000, 4000, 5000]);
     expect(RELOAD_GRACE_MS).toBe(10_000);
+    expect(PING_TIMEOUT_MS).toBe(3000);
     expect(HMR_SHIM).toBe(hmrShim());
     expect(() => hmrShim({ backoffMs: [] })).toThrow();
   });
@@ -416,6 +417,49 @@ describe('hmrPoll: the shim reconnects after a restart (#77)', () => {
     await new Promise((r) => setTimeout(r, 100));
     expect(p.window.__takxHmrPoll.reconnects).toBe(0);
     expect(p.fetches.filter((f) => f.includes('ping'))).toEqual([]);
+  });
+
+  /**
+   * Review round 1 on PR #116: a server that accepts the ping and never answers (a wedged Vite, a stale port hold)
+   * must not stop the loop. Each ping times out as "down", the backoff goes on, and once a real server answers on
+   * that port the page reloads.
+   */
+  it('a ping that is accepted but never answered times out; reconnects once a real server answers', async () => {
+    const { createServer: createNetServer } = await import('node:net');
+    const first = await harness({ holdMs: 60_000 }, {}, 0);
+    const port = first.port;
+    const dom = new JSDOM('<!doctype html><html><head></head><body></body></html>', { runScripts: 'outside-only', url: `http://127.0.0.1:${port}/` });
+    doms.push(dom);
+    const w = dom.window as any;
+    w.fetch = (url: string, init?: RequestInit) => fetch(new URL(url, `http://127.0.0.1:${port}`), init);
+    w.AbortController = AbortController;
+    w.eval(hmrShim({ ...FAST, pingTimeoutMs: 200 }));
+    const stats = () => w.__takxHmrPoll as { pings: number; reloads: number };
+    const ws = new w.WebSocket(`ws://127.0.0.1:${port}/`, 'vite-hmr');
+    const sockets = new Set<import('node:net').Socket>();
+    const black = createNetServer((sock) => {
+      sockets.add(sock); // accept, never answer, never close
+      sock.on('error', () => {});
+    });
+    try {
+      await vi.waitFor(() => expect(ws.readyState).toBe(1));
+      await first.kill();
+      await new Promise<void>((r) => black.listen(port, '127.0.0.1', () => r()));
+      // Several pings reach the black hole, each times out, none reloads.
+      await vi.waitFor(() => expect(sockets.size).toBeGreaterThanOrEqual(3), { timeout: 5000 });
+      expect(stats().reloads).toBe(0);
+      const pings = stats().pings;
+      // Replace it with a real server: the loop is still going and reloads.
+      for (const sock of sockets) sock.destroy();
+      await new Promise<void>((r) => black.close(() => r()));
+      await harness({ boot: () => 'boot2' }, {}, port);
+      await vi.waitFor(() => expect(stats().reloads).toBe(1), { timeout: 5000 });
+      expect(stats().pings).toBeGreaterThan(pings);
+    } finally {
+      ws.close();
+      for (const sock of sockets) sock.destroy();
+      if (black.listening) black.close();
+    }
   });
 
   /**
