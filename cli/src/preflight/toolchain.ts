@@ -65,8 +65,8 @@ export interface JavaProbe {
 
 /**
  * Find the Java Gradle would use (`JAVA_HOME`, else `java` on PATH, as `gradlew` does)
- * and its `javac` (next to `java`, after following symlinks: `/usr/bin/java` is usually
- * a link into the JDK).
+ * and require `javac` in that same JDK: next to the real `java` after following
+ * symlinks (`/usr/bin/java` is usually a link into the JDK), never from elsewhere.
  */
 export function probeJava(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): JavaProbe {
   const home = env.JAVA_HOME?.trim();
@@ -86,7 +86,9 @@ export function probeJava(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = pr
   } catch {
     /* keep the link's dir */
   }
-  const javac = inDir(binDir, 'javac', platform) ?? (home ? null : inDir(dirname(java), 'javac', platform));
+  // Only the javac of the JDK that java belongs to counts: gradlew runs on this java, and a
+  // javac elsewhere on PATH (Debian alternatives: java -> JRE 21, javac -> JDK 17) is not its compiler.
+  const javac = inDir(binDir, 'javac', platform);
   const r = spawnSync(java, ['-version'], { encoding: 'utf-8', env, timeout: 15_000 });
   const out = `${r.stderr ?? ''}${r.stdout ?? ''}`;
   if (r.error || r.status !== 0) {

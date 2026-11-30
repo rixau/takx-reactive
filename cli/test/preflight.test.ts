@@ -9,7 +9,7 @@ import { checkCompatibility, readRuntimeJar } from '../src/preflight/runtime';
 import { parseJavaVersion } from '../src/preflight/toolchain';
 import { TEST_ROOT_ENV } from '../src/lib/takxHome';
 import { classWithStrings, writePluginJar, writeRuntimeJar, zipBytes } from './fixtures/runtimeJar';
-import { emptyBin, makeFakeJdk, makeFakeNodeBin, makeJavaLinkBin } from './fixtures/toolchain';
+import { emptyBin, makeFakeJdk, makeFakeNodeBin, makeJavaLinkBin, makeMixedLinkBin } from './fixtures/toolchain';
 import { cleanupAll, makeFakeTakx, makeProject, randomPort, runCli, TEMP_ROOT, tempDir, type FakeTakx } from './testkit';
 
 afterAll(cleanupAll);
@@ -180,6 +180,17 @@ describe('Java', () => {
       expect(c.status, v).toBe('fail');
       expect(c.message).toMatch(/Java (11|8) /);
     }
+  });
+
+  it("a JRE on PATH fails even when PATH's javac links into another JDK (Debian alternatives)", async () => {
+    const jre21 = makeFakeJdk({ version: '21.0.5', javac: false });
+    const jdk17 = makeFakeJdk({ version: '17.0.2' });
+    const m = machine({ env: { JAVA_HOME: undefined } });
+    m.env.PATH = [makeMixedLinkBin(jre21, jdk17), m.nodeBin].join(delimiter);
+    const c = check(await pf(m), 'java');
+    expect(c.status).toBe('fail');
+    expect(c.message).toContain('Java 21');
+    expect(c.message).toContain('is a JRE');
   });
 
   it('a JDK newer than Gradle 8.14 supports warns', async () => {

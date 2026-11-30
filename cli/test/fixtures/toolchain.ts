@@ -44,6 +44,17 @@ export function makeJavaLinkBin(jdkHome: string): string {
   return bin;
 }
 
+/**
+ * A bin dir like Debian's /usr/bin with alternatives from two installs: `java` links to
+ * `javaHome`'s java and `javac` to `javacHome`'s javac.
+ */
+export function makeMixedLinkBin(javaHome: string, javacHome: string): string {
+  const bin = tempDir('takx-cli-mixedbin-');
+  symlinkSync(join(javaHome, 'bin', 'java'), join(bin, 'java'));
+  symlinkSync(join(javacHome, 'bin', 'javac'), join(bin, 'javac'));
+  return bin;
+}
+
 /** An empty bin dir (nothing on PATH). */
 export function emptyBin(): string {
   return tempDir('takx-cli-emptybin-');
