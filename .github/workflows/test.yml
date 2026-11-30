@@ -218,6 +218,20 @@ jobs:
           (cd cli && npm ci && npm run build)
           cli/test/scaffold-build.sh
           cli/test/scaffold-build.sh --self-check
+      # Last, so it runs whichever step failed. A JVM that crashes in native code (JavaFX/WebKit) leaves only an exit
+      # code in the Gradle log; its hs_err file (native frames, threads, recent events) is the evidence (#119,
+      # docs/decisions/119-webkit-deferred-open-crash.md). Test JVMs, and the child JVMs some tests start, write it to
+      # their working directory (runtime/). Log files only: never the TAKX jars.
+      - name: Keep JVM crash logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: hs_err-runtime-${{ github.run_attempt }}
+          path: |
+            **/hs_err_pid*.log
+            **/replay_pid*.log
+          if-no-files-found: ignore
+          retention-days: 30
 
   # Builds the example TAKX plugin jar, web bundle included, so a break in the
   # example shows up on the PR that caused it. atak-reactive went months with

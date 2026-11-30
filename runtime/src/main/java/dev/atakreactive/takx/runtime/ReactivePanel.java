@@ -569,6 +569,12 @@ public final class ReactivePanel extends JPanel
             {
                 v.getEngine().load(null);
                 ConsoleRouter.instance().unregister(v);
+                // #119: while the page is still loading (any fetch in flight), WebPage.open doesn't load at once: it
+                // posts the native open to the FX queue, and that posted call doesn't check whether the page was
+                // disposed. If the WebView were collected before it ran, WebKit's Disposer could destroy the page
+                // first and the deferred open would crash the JVM (SIGSEGV in WebPage.twkOpen), taking TAKX down.
+                // Keep the WebView reachable until a task queued after that open has run (the FX queue is FIFO).
+                Platform.runLater(() -> java.lang.ref.Reference.reachabilityFence(v));
             }
             // On the FX thread: from the EDT, JFXPanel.setScene would wait for the FX thread.
             fxPanel.setScene(null);
