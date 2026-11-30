@@ -84,6 +84,6 @@ than `SAMPLE_MS` gets few or no full samples (often `load` and `cleanup`): lower
 is given with n, mean, median, p95 and standard deviation.
 
 The checks in the results file (`perf-*`) prove the harness ran and its data is whole (every phase reported in order,
-the list saw every item, 0 batches unsubscribed, both panels painted pings, the EDT never waited on JavaFX, no leak).
+the list saw every item, 0 batches unsubscribed, both panels painted pings, the EDT never waited on JavaFX, memory growth under the leak thresholds).
 The numbers live in `<session out>/perf/perf-run<k>.json` (schema `takx-reactive-perf/2`: raw samples, latency
 samples, pings, round-trip samples, settled memory readings) and every table is derived from those rows.

@@ -19,7 +19,7 @@ spread of 2–16 points.
 too noisy to measure at these sizes.
 
 **Leaks.** Over 5 runs in one TAKX process, the Java heap grew a steady **~0.7 MB per run** and didn't level off.
-RSS outside the heap grew by less each run. No leak above the harness's thresholds was found, but 5 runs can't rule out a
+RSS outside the heap grew unevenly (+91, +11, +37, +5 MB per run). No growth above the harness's thresholds was found, but 5 runs can't rule out a
 slow one, and no longer soak test was run.
 
 **Startup.** The runtime jar is **86 MB**. JavaFX copies **108 MiB** of native libraries into `~/.openjfx/cache`.
@@ -135,8 +135,8 @@ less the no-panel reading in the same repetition. Mean ± sd over repetitions:
   +0.73, +0.74, +0.75 and +0.70 MB. The heap at `closed`, before each run, grows the same way. Each run creates and
   removes 101 map items. The growth could be in the library, in the example page or in TAKX: I didn't take a heap
   histogram, so the source isn't identified.
-- **RSS outside the heap** grows by less each run: +91, +11, +37, then +5 MB. That looks like warm-up and allocator
-  retention, not a leak, but it is noisy.
+- **RSS outside the heap** grows unevenly: +91, +11, +37, then +5 MB. That may be warm-up and allocator retention,
+  but it is noisy and 5 runs can't separate it from a slow leak.
 - **The harness's verdict** is "levels off" for both. That only means the growth stayed under its thresholds of
   32 MB heap and 128 MB RSS per run.
 - **What this shows:** no leak large enough to see in 5 runs. A slow heap growth is real, and a longer soak test
