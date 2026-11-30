@@ -7,8 +7,9 @@
 | `generate-takx-jar-manifest.sh` | Regenerates the TAKX jar manifest the scaffold's jar guard uses without a TAKX install (`cli/src/templates/plugin/gradle/takx-reactive/takx-jars-<version>.txt`, #88) from a real install, read-only. `--check` compares instead of writing. Run it after a TAKX upgrade. |
 | `check-local-consumer.sh` | Builds a plugin outside the repo against the jars `./gradlew publishToMavenLocal` installed (#71); `--example` builds the example plugin that way. |
 | `check-license.sh` | The license publish gate (#100): exits 1 while `license.txt` is `PENDING` or the POMs, package.json, `LICENSE`, npm tarballs or jars disagree with it; `--warn` prints the problems and exits 0 (CI until #109). `test-check-license.sh` tests it, the Gradle publish guard and the npm hooks. |
-| `set-license.sh` | Sets the release's license: writes `license.txt` and the `license` field of `sdk/` and `cli/` package.json and lockfiles. Add the `LICENSE` text yourself. |
-| `license-pack.mjs` | npm `prepack`/`prepublishOnly` hook for `sdk/` and `cli/`: copies the root `LICENSE` into the package, refuses `npm publish` while `license.txt` is `PENDING`. |
+| `set-license.sh` | Sets the release's license: checks the id (`license-ids.json`), writes `license.txt` and the `license` field of `sdk/` and `cli/` package.json and lockfiles, and sets `"private": true` while `PENDING` (removed for a real id). Add the `LICENSE` text yourself. |
+| `license-pack.mjs` | `valid [ID]`: the one license rule (`PENDING` or a key of `license-ids.json`). Also the npm `prepack`/`prepublishOnly` hook for `sdk/` and `cli/`: copies the root `LICENSE` into the package, refuses `npm publish` unless the license is real and valid. |
+| `license-ids.json` | The SPDX ids the release may use, with the URL the POM carries; read by `build.gradle` and `license-pack.mjs`. |
 | `probe/` | A tiny app plugin that implements the results channel, used to test `takx-session.sh` itself. `probe/build.sh` builds it with plain `javac`; `probe/selftest.sh` runs every scenario below against the real TAKX. |
 
 ## takx-session.sh

@@ -21,18 +21,15 @@ def repoVersion = file('version.txt').text.trim()
 // owner picks one (#109), then an SPDX id from takxLicenses. The POMs below, the jars' META-INF/LICENSE,
 // sdk/ and cli/ package.json (their tests compare) and scripts/check-license.sh all follow it.
 def takxLicensePending = 'PENDING'
-// The ids we might pick, with the URL the POM carries. The POM's <name> is the SPDX id itself, as the Maven POM
-// reference recommends. Add an entry here to allow another id.
-def takxLicenses = [
-    'GPL-3.0-only'     : 'https://www.gnu.org/licenses/gpl-3.0.txt',
-    'GPL-3.0-or-later' : 'https://www.gnu.org/licenses/gpl-3.0.txt',
-    'Apache-2.0'       : 'https://www.apache.org/licenses/LICENSE-2.0.txt',
-    'MIT'              : 'https://opensource.org/license/mit',
-]
+// The ids we might pick, with the URL the POM carries: scripts/license-ids.json, the one list every check uses
+// (scripts/license-pack.mjs, set-license.sh, check-license.sh). A value is valid when it is PENDING or exactly one of
+// its keys; SPDX expressions (`A OR B`) aren't supported. The POM's <name> is the SPDX id itself, as the Maven POM
+// reference recommends. Add an entry there to allow another id.
+def takxLicenses = new groovy.json.JsonSlurper().parse(file('scripts/license-ids.json')) as Map
 def takxLicense = file('license.txt').text.trim()
 if (takxLicense != takxLicensePending && !takxLicenses.containsKey(takxLicense)) {
     throw new GradleException("license.txt says '${takxLicense}', which is neither ${takxLicensePending} nor a " +
-        "known SPDX id (${takxLicenses.keySet().join(', ')}). Add it to takxLicenses in build.gradle.")
+        "known SPDX id (${takxLicenses.keySet().join(', ')}). Add it to scripts/license-ids.json.")
 }
 // Once a real id is set the LICENSE text must exist: it goes into every published jar's META-INF/.
 def takxLicenseFile = file('LICENSE')

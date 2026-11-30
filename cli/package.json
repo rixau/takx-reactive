@@ -38,5 +38,6 @@
     "type": "git",
     "url": "https://github.com/rixau/takx-reactive.git",
     "directory": "cli"
-  }
+  },
+  "private": true
 }

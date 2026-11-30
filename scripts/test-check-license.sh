@@ -64,6 +64,36 @@ if [ "$VALUE" = PENDING ]; then
     [ $rc -ne 0 ] && grep -q 'refusing to publish' <<<"$out" && ok "$d: npm publish refused while PENDING (prepublishOnly)" \
       || bad "$d: npm publish --dry-run was not refused: exit $rc"
   done
+  # The hard guard: "private": true. npm and pnpm refuse it on paths that skip prepublishOnly (--ignore-scripts, a
+  # packed tarball). These run without --dry-run (npm's dry-run doesn't check "private"), so they point at a registry
+  # that refuses connections (port 9) with a fake token and a throw-away npmrc: if the guard failed, nothing could
+  # be published, and the missing EPRIVATE fails the test.
+  printf 'registry=http://127.0.0.1:9/\n//127.0.0.1:9/:_authToken=fake\n' > "$TMP/npmrc"
+  dead() { NPM_CONFIG_USERCONFIG=$TMP/npmrc NPM_CONFIG_REGISTRY=http://127.0.0.1:9/ "$@" --registry http://127.0.0.1:9/; }
+  for d in sdk cli; do
+    out=$(cd "$ROOT/$d" && dead npm publish --ignore-scripts 2>&1)
+    grep -q EPRIVATE <<<"$out" && ok "$d: npm publish --ignore-scripts refused (EPRIVATE)" || bad "$d: npm publish --ignore-scripts: $(tail -3 <<<"$out")"
+  done
+  mkdir -p "$TMP/tgz"
+  if tgz=$(cd "$ROOT/cli" && npm pack --ignore-scripts --pack-destination "$TMP/tgz" 2>/dev/null | tail -1) && [ -f "$TMP/tgz/$tgz" ]; then
+    tar -xzOf "$TMP/tgz/$tgz" package/package.json | node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>process.exit(JSON.parse(s).private===true?0:1))' \
+      && ok "cli: the packed tarball carries \"private\": true" || bad "cli: the packed tarball isn't private"
+    out=$(cd "$TMP/tgz" && dead npm publish "./$tgz" 2>&1)
+    grep -q EPRIVATE <<<"$out" && ok "cli: npm publish of the packed tarball refused (EPRIVATE)" || bad "cli: tarball publish: $(tail -3 <<<"$out")"
+  else
+    bad "cli: npm pack failed"
+  fi
+  # pnpm 9 into the temp dir (from the normal registry), so the publish itself only ever sees the dead one.
+  PNPM=
+  if npm install --prefix "$TMP/pnpm" --no-audit --no-fund --silent pnpm@9 >/dev/null 2>&1; then PNPM=$TMP/pnpm/node_modules/.bin/pnpm
+  elif command -v pnpm >/dev/null; then PNPM=$(command -v pnpm); fi
+  if [ -n "$PNPM" ]; then
+    out=$(cd "$ROOT/sdk" && dead "$PNPM" publish --no-git-checks --ignore-scripts 2>&1)
+    grep -qE 'EPRIVATE|private' <<<"$out" && ! grep -q ECONNREFUSED <<<"$out" && ok "sdk: pnpm publish --ignore-scripts refused (private)" \
+      || bad "sdk: pnpm publish --ignore-scripts: $(tail -3 <<<"$out")"
+  else
+    echo "skip pnpm publish check: pnpm isn't available (none installed, and pnpm@9 could not be fetched)"
+  fi
   out=$(cd "$ROOT/cli" && npm pack --dry-run --json 2>&1); rc=$?
   [ $rc -eq 0 ] && grep -q 'packed without a LICENSE' <<<"$out" && ok "cli: npm pack still works while PENDING, with a notice" \
     || bad "cli: npm pack while PENDING: exit $rc"
@@ -90,10 +120,23 @@ printf 'Fixture LICENSE for scripts/test-check-license.sh. Not a license text.\n
 printf 'Not-A-Known-Id\n' > "$COPY/license.txt"
 out=$(cd "$COPY" && ./gradlew -q generatePomFileForTakxBridgePublication 2>&1); rc=$?
 [ $rc -ne 0 ] && grep -q "neither PENDING nor a known SPDX id" <<<"$out" && ok "an unknown id fails the build" || bad "unknown id: build exit $rc"
-expect "set-license.sh rejects an unknown id" bash -c "! '$COPY/scripts/set-license.sh' Not-A-Known-Id"
+for id in Not-A-Known-Id 'MIT|Apache' pending 'MIT OR Apache-2.0'; do
+  expect "set-license.sh rejects '$id' and changes nothing" bash -c "! '$COPY/scripts/set-license.sh' '$id' && grep -qx Not-A-Known-Id '$COPY/license.txt'"
+done
+# The npm hook applies the same rule, not just "isn't PENDING": an unknown id with a matching package.json is refused.
+for id in FOO pending; do
+  printf '%s\n' "$id" > "$COPY/license.txt"
+  node -e "const f='$COPY/cli/package.json',j=require(f);j.license='$id';delete j.private;require('fs').writeFileSync(f,JSON.stringify(j,null,2)+'\n')"
+  expect "npm prepublishOnly refuses license '$id'" bash -c "! (cd '$COPY/cli' && node ../scripts/license-pack.mjs publish)"
+  expect "gate refuses license '$id'" bash -c "! (cd '$COPY' && scripts/check-license.sh >/dev/null 2>&1)"
+done
 
 # The owner's change: one command plus the LICENSE text.
 "$COPY/scripts/set-license.sh" "$FIXTURE_ID" >/dev/null
+for d in sdk cli; do
+  node -e "process.exit('private' in require('$COPY/$d/package.json') ? 1 : 0)" \
+    && ok "$d: set-license.sh removed \"private\"" || bad "$d: still private after set-license.sh $FIXTURE_ID"
+done
 out=$(cd "$COPY" && ./gradlew -q generatePomFileForTakxBridgePublication generatePomFileForTakxRuntimePublication \
   generatePomFileForTakxRuntimeDevPublication 2>&1) || bad "POM generation failed: $out"
 for p in takxBridge:lib takxRuntime:runtime takxRuntimeDev:runtime; do

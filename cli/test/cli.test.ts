@@ -30,6 +30,14 @@ describe('takx-reactive CLI', () => {
     expect(lock.packages[''].license, 'run scripts/set-license.sh: cli/package-lock.json must match').toBe(license);
   });
 
+  // npm and pnpm refuse to publish a private package whatever the flags, so it stays private until a license is set.
+  it('package.json is private exactly while license.txt is PENDING', () => {
+    const license = readFileSync(join(CLI_DIR, '..', 'license.txt'), 'utf-8').trim();
+    const pkg = JSON.parse(readFileSync(join(CLI_DIR, 'package.json'), 'utf-8'));
+    if (license === 'PENDING') expect(pkg.private, 'run scripts/set-license.sh PENDING').toBe(true);
+    else expect(pkg, 'run scripts/set-license.sh: no "private" once a license is set').not.toHaveProperty('private');
+  });
+
   it('fails on an unknown command', () => {
     const r = runCli(['nope']);
     expect(r.status).toBe(1);

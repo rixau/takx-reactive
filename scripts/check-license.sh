@@ -31,6 +31,8 @@ if [ -z "$VALUE" ] || [ "$(grep -c . "$LICENSE_TXT")" -ne 1 ]; then
   problem "license.txt must hold one line: an SPDX id or $PENDING"
 fi
 note "license.txt: ${VALUE:-<empty>}"
+# The one validity rule (also used by set-license.sh and the npm hooks; Gradle reads the same scripts/license-ids.json).
+if [ -n "$VALUE" ] && ! msg=$(node "$ROOT/scripts/license-pack.mjs" valid "$VALUE" 2>&1); then problem "${msg#license: }"; fi
 [ "$VALUE" = "$PENDING" ] && problem "license.txt is $PENDING: the owner hasn't picked a license (#109); nothing may be published"
 
 # --- package.json and lockfiles ------------------------------------------------------------------------------------
@@ -39,6 +41,11 @@ for d in sdk cli; do
   [ "$got" = "$VALUE" ] || problem "$d/package.json says \"license\": \"$got\", license.txt says $VALUE (scripts/set-license.sh sets both)"
   got=$(node -p "require('$ROOT/$d/package-lock.json').packages[''].license ?? '<none>'")
   [ "$got" = "$VALUE" ] || problem "$d/package-lock.json's root says \"license\": \"$got\", license.txt says $VALUE"
+  # "private": true exactly while PENDING: npm and pnpm refuse a private package whatever the flags (--ignore-scripts,
+  # a packed tarball). A publish workflow must also see it absent before it publishes.
+  got=$(node -p "require('$ROOT/$d/package.json').private === true")
+  want=false; [ "$VALUE" = "$PENDING" ] && want=true
+  [ "$got" = "$want" ] || problem "$d/package.json: \"private\": true must be set exactly while license.txt is $PENDING (scripts/set-license.sh)"
   for hook in 'prepack:license-pack.mjs prepack' 'prepublishOnly:license-pack.mjs publish'; do
     script=$(node -p "require('$ROOT/$d/package.json').scripts?.['${hook%%:*}'] ?? ''")
     [[ "$script" == *"${hook#*:}"* ]] || problem "$d/package.json's ${hook%%:*} script doesn't run ${hook#*:}"
