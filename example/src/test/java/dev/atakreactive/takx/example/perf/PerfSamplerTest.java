@@ -39,4 +39,18 @@ class PerfSamplerTest
         assertFalse(PerfSampler.waitsOnFx(idle));
         assertFalse(PerfSampler.inFx(idle));
     }
+
+    @Test
+    void findsTheHeapReservationInSmaps()
+    {
+        // A file mapping, then a 1 GiB reservation split in two (committed part, reserved part), then a small anon map
+        // that isn't contiguous.
+        final java.util.List<String> smaps = java.util.List.of(
+                "00400000-00401000 r-xp 00000000 08:01 123  /usr/bin/java", "Size: 4 kB", "Rss: 4 kB",
+                "100000000-110000000 rw-p 00000000 00:00 0", "Size: 262144 kB", "Rss: 200000 kB",
+                "110000000-140000000 ---p 00000000 00:00 0", "Size: 786432 kB", "Rss: 0 kB",
+                "150000000-150100000 rw-p 00000000 00:00 0", "Size: 1024 kB", "Rss: 1024 kB");
+        org.junit.jupiter.api.Assertions.assertEquals(200000L, PerfSampler.heapResidentKb(smaps, 1L << 30));
+        org.junit.jupiter.api.Assertions.assertNull(PerfSampler.heapResidentKb(smaps, 8L << 30));
+    }
 }

@@ -184,13 +184,11 @@ final class PerfChecks
         Thread.sleep(settleMs);
         final Map<String, Object> m = new LinkedHashMap<>();
         m.put("heapAfterGcMb", heap);
-        final Double rss = PerfSampler.rssMb();
-        final double committed = s.sampler().heapCommittedMb();
-        m.put("rssMb", rss);
-        m.put("heapCommittedMb", committed);
-        // RSS less the committed Java heap: WebKit, JavaFX, native and JVM memory outside the heap. After the full GCs
-        // the committed heap is (nearly) all resident, so this takes the heap's sawtooth out of the RSS comparison.
-        m.put("nonHeapRssMb", rss == null ? null : rss - committed);
+        m.put("rssMb", PerfSampler.rssMb());
+        m.put("heapCommittedMb", s.sampler().heapCommittedMb());
+        // RSS less the heap's resident pages (smaps): WebKit, JavaFX, native and JVM memory outside the heap, without the
+        // heap's sawtooth.
+        m.put("nonHeapRssMb", PerfSampler.nonHeapRssMb());
         return m;
     }
 

@@ -57,7 +57,7 @@ over all of them): `cd example/web && npm run perf-table -- <out1>/perf/perf-run
   mounted) -> `unsubscribed` (same load, no hook: the page must receive 0 batches) -> `cleanup` -> `cleaned` ->
   `closed-after`, run `RUNS` times in one process. `churn` minus `unsubscribed` is what the library costs on a busy map.
 - **Leak check**: after `closed` and `closed-after` of each run, full GCs and `SETTLE_MS` of quiet, then Java heap after
-  the GC and **RSS outside the Java heap** (RSS less the committed heap: WebKit, JavaFX, native; total RSS is reported
+  the GC and **RSS outside the Java heap** (RSS less the heap's resident pages, from `/proc/self/smaps`: WebKit, JavaFX, native; total RSS is reported
   too). A leak keeps growing: it fails when the last run's growth is over the
   threshold (RSS `LEAK_RSS_MB`, heap a quarter of it) and at least half the run before's. Warm-up and allocator
   retention level off. With fewer than three runs it is inconclusive.

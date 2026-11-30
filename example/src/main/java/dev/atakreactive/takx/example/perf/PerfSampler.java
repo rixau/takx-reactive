@@ -285,6 +285,105 @@ public final class PerfSampler
         return null;
     }
 
+    /**
+     * RSS outside the Java heap, in MB: total RSS less the resident part of the heap's reservation, read from
+     * {@code /proc/self/smaps} (review round 1 on PR #127: WebKit's and native memory without the GC's sawtooth; RSS
+     * less the <i>committed</i> heap went negative, since committed heap isn't all resident). Null without /proc or
+     * when the heap's reservation can't be found.
+     */
+    public static Double nonHeapRssMb()
+    {
+        try
+        {
+            final Long heapKb = heapResidentKb(Files.readAllLines(Path.of("/proc/self/smaps")), Runtime.getRuntime().maxMemory());
+            final Double rss = rssMb();
+            return heapKb == null || rss == null ? null : rss - heapKb / 1024.0;
+        } catch (IOException | RuntimeException e)
+        {
+            return null;
+        }
+    }
+
+    /**
+     * The resident kB of the Java heap in {@code smaps}: the run of address-contiguous anonymous mappings whose total
+     * size is the heap's reservation ({@code maxHeapBytes}, within 10% + 64 MB; the reservation is split where parts are
+     * committed and parts aren't). Null if no run matches. Pure, for {@code PerfSamplerTest}.
+     */
+    static Long heapResidentKb(List<String> smaps, long maxHeapBytes)
+    {
+        final long maxKb = maxHeapBytes / 1024;
+        long runStart = -1;
+        long runEnd = -1;
+        long runSizeKb = 0;
+        long runRssKb = 0;
+        long bestRssKb = -1;
+        long curStart = -1;
+        long curEnd = -1;
+        boolean curAnon = false;
+        long curSizeKb = 0;
+        long curRssKb = 0;
+        // Each mapping: header line, then "Size:", "Rss:" ... ; flush a mapping when the next header starts.
+        final List<String> lines = new ArrayList<>(smaps);
+        lines.add("0-0 ---p 00000000 00:00 0");
+        for (String line : lines)
+        {
+            final int sp = line.indexOf(' ');
+            final int dash = line.indexOf('-');
+            final boolean header = dash > 0 && sp > dash && line.substring(0, dash).chars().allMatch(c -> Character.digit(c, 16) >= 0);
+            if (header)
+            {
+                if (curStart >= 0)
+                {
+                    if (curAnon && curStart == runEnd)
+                    {
+                        runEnd = curEnd;
+                        runSizeKb += curSizeKb;
+                        runRssKb += curRssKb;
+                    } else
+                    {
+                        if (runStart >= 0 && matches(runSizeKb, maxKb)) bestRssKb = Math.max(bestRssKb, runRssKb);
+                        if (curAnon)
+                        {
+                            runStart = curStart;
+                            runEnd = curEnd;
+                            runSizeKb = curSizeKb;
+                            runRssKb = curRssKb;
+                        } else
+                        {
+                            runStart = runEnd = -1;
+                            runSizeKb = runRssKb = 0;
+                        }
+                    }
+                }
+                curStart = Long.parseUnsignedLong(line.substring(0, dash), 16);
+                curEnd = Long.parseUnsignedLong(line.substring(dash + 1, sp), 16);
+                // Anonymous: no path after the inode column.
+                final String[] f = line.trim().split("\\s+");
+                curAnon = f.length <= 5;
+                curSizeKb = 0;
+                curRssKb = 0;
+            } else if (line.startsWith("Size:"))
+            {
+                curSizeKb = kb(line);
+            } else if (line.startsWith("Rss:"))
+            {
+                curRssKb = kb(line);
+            }
+        }
+        if (runStart >= 0 && matches(runSizeKb, maxKb)) bestRssKb = Math.max(bestRssKb, runRssKb);
+        return bestRssKb < 0 ? null : bestRssKb;
+    }
+
+    private static boolean matches(long sizeKb, long maxKb)
+    {
+        return sizeKb >= maxKb * 0.95 && sizeKb <= maxKb * 1.1 + 64 * 1024;
+    }
+
+    private static long kb(String line)
+    {
+        return Long.parseLong(line.replaceAll("[^0-9]", ""));
+    }
+
     private void watch()
     {
         while (running())
