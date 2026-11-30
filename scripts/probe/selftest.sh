@@ -9,7 +9,7 @@
 #            display-retry display-twice display-not-back display-absent start-fail-display-ok display-stall
 #            display-owner-restart display-owner-pending display-frozen display-frozen-cap
 #            handover handover-crash handover-left-running handover-owner-data handover-session-killed handover-usage fake-takx
-#            handover-marked handover-install-edit handover-install-stuck handover-install-dir
+#            handover-marked handover-install-edit handover-install-stuck handover-install-dir handover-after-blocked
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 S=${TAKX_SESSION_SCRIPT:-scripts/takx-session.sh}
@@ -901,6 +901,47 @@ scenario_handover_install_stuck() {
   baseline_ok handover-install-stuck
 }
 
+# A session after a blocked hand-over undoes it at its start, can't, exits 5, and then (cleanup) tries to restart the
+# owner's TAKX: the block must be reported once, not once per pass (#92).
+handover_report_count() { # handover_report_count NAME DIR QUARANTINE_BEFORE: the block reported once by a later session
+  local d=$2 q=${TAKX_QUARANTINE_DIR:-$HOME/.local/state/takx-reactive/quarantine} n_q n_w n_v n_n
+  n_q=$(comm -13 <(printf '%s\n' "$3") <(find "$q" -mindepth 1 -maxdepth 1 -name '*-handover' 2>/dev/null | sort) | grep -c .)
+  n_w=$(grep -c 'an earlier hand-over did not finish' "$d/session.log")
+  n_v=$(grep -c 'HAND-OVER VIOLATION' "$d/session.log")
+  n_n=$(grep -c 'could NOT be put back' "$d/session.log")
+  [ "$n_q" = 1 ] && [ "$n_w" = 1 ] && [ "$n_v" = 1 ] && [ "$n_n" = 1 ] &&
+    grep -q "the earlier hand-over still can't be undone" "$d/session.log" &&
+    grep -q "refusing to start the owner's TAKX: an unfinished hand-over could not be undone" "$d/session.log" &&
+    ok "$1: block reported once (1 quarantine dir, 1 warning, 1 violation, 1 could-not-put-back)" ||
+    bad "$1: block reported $n_w time(s): $n_q new quarantine dir(s), $n_v violation line(s), $n_n could-not-put-back line(s)"
+}
+scenario_handover_after_blocked() {
+  note "handover-after-blocked: sessions after a blocked hand-over exit 5 and report the block once each (one quarantine dir, each path once in installDiffers)"
+  ensure_owner_takx; install_backup
+  local d=$ROOT/handover-after-blocked sd=${TAKX_STATE_DIR:-/tmp/takx-reactive.state} q=${TAKX_QUARANTINE_DIR:-$HOME/.local/state/takx-reactive/quarantine} before
+  $S --hand-over 'printf x >>"$TAKX_HOME/vc_redist-1.0.0.exe"' --out "$d"
+  expect_rc handover-after-blocked $? 1
+  [ -e "$sd/handover" ] && ok "handover-after-blocked: the hand-over is blocked (marker kept)" || bad "handover-after-blocked: not blocked (scenario didn't set up)"
+  before=$(find "$q" -mindepth 1 -maxdepth 1 -name '*-handover' 2>/dev/null | sort)
+  $S --hand-over true --out "$d-next"; expect_rc handover-after-blocked-next $? 5
+  handover_report_count handover-after-blocked-next "$d-next" "$before"
+  jq -e '.ownerRestart == "pending" and .handover.installRestored == false and .handover.installDiffers == ["/opt/TAKX/vc_redist-1.0.0.exe"] and .handover.violations == []' "$d-next/summary.json" >/dev/null &&
+    ok "handover-after-blocked-next: installDiffers lists the path once, owner's TAKX pending" ||
+    bad "handover-after-blocked-next: summary $(jq -c '{ownerRestart, handover}' "$d-next/summary.json")"
+  before=$(find "$q" -mindepth 1 -maxdepth 1 -name '*-handover' 2>/dev/null | sort)
+  $S "${PROBE[@]}" --out "$d-probe"; expect_rc handover-after-blocked-probe $? 5
+  handover_report_count handover-after-blocked-probe "$d-probe" "$before"
+  ! owner_takx_running && [ -e "$sd/handover" ] && ok "handover-after-blocked: owner's TAKX still not started, hand-over still pending" ||
+    bad "handover-after-blocked: the block was lifted without a fix"
+  # The owner fixes the install by hand (here: from the selftest's copy).
+  cp -p "$ROOT/install-backup/vc_redist-1.0.0.exe" /opt/TAKX/
+  install_check handover-after-blocked
+  ensure_owner_takx
+  [ ! -e "$sd/handover" ] && owner_takx_running && ok "handover-after-blocked: once the install matched, the hand-over finished and the owner's TAKX started" ||
+    bad "handover-after-blocked: still pending after the fix"
+  baseline_ok handover-after-blocked
+}
+
 scenario_handover_install_dir() {
   note "handover-install-dir: the command deletes conf/ (files and folders); FAIL, every file and the folders' modes put back, so the owner's TAKX restarts"
   ensure_owner_takx
@@ -961,7 +1002,7 @@ SCENARIOS=("$@")
 [ ${#SCENARIOS[@]} -gt 0 ] || SCENARIOS=(pass fail cap concurrent lock-timeout crash interrupt stale-out no-expect skip-only two-docs crash-owner cmd-skip waiter-dirty hold
   runs runs-fail runs-cap runs-interrupt runs-usage runs-sigkill-first runs-takx-dies dump dump-sigquit external-term log-rotation
   display-retry display-twice display-not-back display-absent start-fail-display-ok display-stall display-owner-restart display-owner-pending
-  display-frozen display-frozen-cap handover handover-crash handover-left-running handover-owner-data handover-session-killed handover-usage fake-takx handover-marked handover-install-edit handover-install-stuck handover-install-dir)
+  display-frozen display-frozen-cap handover handover-crash handover-left-running handover-owner-data handover-session-killed handover-usage fake-takx handover-marked handover-install-edit handover-install-stuck handover-install-dir handover-after-blocked)
 for s in "${SCENARIOS[@]}"; do "scenario_${s//-/_}"; done
 # The display scenarios run with --restore never; put the owner's TAKX back on the real display.
 case " ${SCENARIOS[*]} " in *" display-"*|*" start-fail-display-ok "*) owner_back_to_desktop; x_kill; ensure_owner_takx ;; esac

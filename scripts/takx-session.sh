@@ -802,6 +802,7 @@ HANDOVER_INSTALL_DIFFERS=()     # the install paths that still differ
 HANDOVER_VIOLATIONS=()  # what the command did that it must not (each fails the session)
 HANDOVER_REMOVED=()     # what the command added to the install (moved out)
 HANDOVER_PUT_BACK=()    # plugins/ entries it changed or removed (put back)
+HANDOVER_RECOVER_FAILED="" # the marker of an earlier hand-over this session couldn't undo (reported once, #92)
 
 handover_violation() { HANDOVER_VIOLATIONS+=("$1"); warn "HAND-OVER VIOLATION: $1"; }
 
@@ -1005,6 +1006,13 @@ handover_recover() {
     log "this session's hand-over could not be undone (see above); the snapshot and marker stay"
     return 1
   fi
+  # An earlier hand-over this session already tried to undo (at its start) and couldn't: a second pass (launch_takx
+  # owner in cleanup) would only report the same block again, with a second quarantine dir and every path twice in
+  # installDiffers (#92). Same marker, same answer; a different marker is checked as usual.
+  if [ -n "$HANDOVER_RECOVER_FAILED" ] && [ "$(cat "$STATE_DIR/handover" 2>/dev/null)" = "$HANDOVER_RECOVER_FAILED" ]; then
+    log "the earlier hand-over still can't be undone (see above); the snapshot and marker stay"
+    return 1
+  fi
   local evid
   evid=$QUARANTINE_DIR/$(date -u +%Y%m%dT%H%M%SZ)-handover
   warn "an earlier hand-over did not finish ($(tr '\n' ' ' <"$STATE_DIR/handover")); undoing it from its snapshot (evidence in $evid)"
@@ -1016,6 +1024,7 @@ handover_recover() {
   # session's result: this session's own verdict and hand-over record stay as they were.
   [ ${#HANDOVER_VIOLATIONS[@]} -gt "$n0" ] && warn "the unfinished hand-over had $((${#HANDOVER_VIOLATIONS[@]} - n0)) violation(s); see above and $evid"
   HANDOVER_VIOLATIONS=("${v[@]+"${v[@]}"}"); HANDOVER_REMOVED=("${r[@]+"${r[@]}"}"); HANDOVER_PUT_BACK=("${b[@]+"${b[@]}"}"); HANDOVER_OWNER_DATA=$o
+  [ "$rc" = 0 ] || HANDOVER_RECOVER_FAILED=$(cat "$STATE_DIR/handover" 2>/dev/null)
   return $rc
 }
 
@@ -1230,7 +1239,7 @@ summary() {
   if [ "$MODE" = handover ]; then
     handover=$(jq -n --arg cmdRc "${CMD_RC:-}" --argjson starts "$HANDOVER_STARTS" --argjson left "$HANDOVER_LEFT" \
       --arg ownerData "$HANDOVER_OWNER_DATA" --arg pd "$DATA_DIR" --argjson installRestored "$HANDOVER_INSTALL_RESTORED" \
-      --argjson installDiffers "$(printf '%s\n' "${HANDOVER_INSTALL_DIFFERS[@]+"${HANDOVER_INSTALL_DIFFERS[@]}"}" | jq -R . | jq -s 'map(select(. != ""))')" \
+      --argjson installDiffers "$(printf '%s\n' "${HANDOVER_INSTALL_DIFFERS[@]+"${HANDOVER_INSTALL_DIFFERS[@]}"}" | jq -R . | jq -s 'map(select(. != "")) | unique')" \
       --argjson violations "$(printf '%s\n' "${HANDOVER_VIOLATIONS[@]+"${HANDOVER_VIOLATIONS[@]}"}" | jq -R . | jq -s 'map(select(. != ""))')" \
       --argjson removed "$(printf '%s\n' "${HANDOVER_REMOVED[@]+"${HANDOVER_REMOVED[@]}"}" | jq -R . | jq -s 'map(select(. != ""))')" \
       --argjson putBack "$(printf '%s\n' "${HANDOVER_PUT_BACK[@]+"${HANDOVER_PUT_BACK[@]}"}" | jq -R . | jq -s 'map(select(. != ""))')" \
