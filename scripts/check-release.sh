@@ -208,6 +208,11 @@ check_scaffold() {
   while IFS= read -r gf; do
     while IFS= read -r line; do
       line=${line%%//*}
+      # A resolution override can repoint any coordinate (the group's included) at another version or module.
+      if [[ "$line" =~ (useVersion|useTarget|dependencySubstitution|substitute[[:space:]]|resolutionStrategy\.force|[[:space:]]force[[:space:]]*(=|\()|strictly|require[[:space:]]*\(|prefer[[:space:]]*\() ]]; then
+        fail "the scaffold's ${gf#"$p"/} overrides dependency resolution, which can repoint dev.atakreactive: $(echo "$line" | sed -E 's/^[[:space:]]+//')"
+        continue
+      fi
       [[ "$line" =~ [\'\"]dev\.atakreactive[\'\"] ]] || continue
       if [[ "$line" =~ (include|exclude)Group[[:space:]]*\(?[[:space:]]*[\'\"]dev\.atakreactive[\'\"] || "$line" =~ \.group[[:space:]]*==[[:space:]]*[\'\"]dev\.atakreactive[\'\"] ]]; then
         continue

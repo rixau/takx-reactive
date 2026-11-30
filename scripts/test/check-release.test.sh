@@ -176,6 +176,10 @@ fresh; addep "implementation group: 'dev.atakreactive', name: 'takx-bridge', ver
 expect_pass "map notation: a published artifact at takxReactiveVersion passes" scaffold
 fresh; addep "implementation([group: 'dev.atakreactive'] + extras)"
 expect_fail "map notation without a name" scaffold "has a dev.atakreactive dependency without a name"
+fresh; addep "configurations.all { resolutionStrategy.eachDependency { d -> if (d.requested.group == 'dev.atakreactive') d.useVersion '0.0.9' } }"
+expect_fail "a version override on the group" scaffold "overrides dependency resolution, which can repoint dev.atakreactive"
+fresh; addep "configurations.all { resolutionStrategy.dependencySubstitution { substitute module('dev.atakreactive:takx-bridge') using module('dev.other:x:1') } }"
+expect_fail "a module substitution" scaffold "overrides dependency resolution"
 fresh; addep "def g = 'dev.atakreactive'"
 expect_fail "an unreadable use of the group" scaffold "uses dev.atakreactive in a way this check can't read: def g = 'dev.atakreactive'"
 fresh; sed -i "s/^def takxReactiveVersion = setting('takxReactive.version', null)/def takxReactiveVersion = '0.0.9'/" "$FX/cli/dist/templates/plugin/takx-reactive.gradle"
