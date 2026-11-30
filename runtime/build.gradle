@@ -75,6 +75,14 @@ configurations {
     devCompileOnly.extendsFrom compileOnly
 }
 
+// The dev-server waiting page (#77, docs/decisions/77-dev-server-reconnect.md) is a dev-build resource only: the dev
+// jar always has it, the main jar only when the whole build is a dev build (-PtakxReactiveDevBuild=true, which is how
+// the runtime's tests run as a dev build). A release jar never contains it; checkBuildStamps checks that.
+def devOnlyResources = 'src/devOnly/resources'
+def devWaitEntry = 'dev/atakreactive/takx/runtime/devwait/'
+sourceSets.dev.resources.srcDir(devOnlyResources)
+if (!releaseBuild) sourceSets.main.resources.srcDir(devOnlyResources)
+
 def testDataDir = layout.buildDirectory.dir('test-data')
 test {
     useJUnitPlatform()
@@ -139,7 +147,15 @@ def checkBuildStamps = tasks.register('checkBuildStamps') {
             if (stamp != mode) {
                 throw new GradleException("${jarFile.name} says TAKX-Reactive-Build: ${stamp}, expected ${mode}")
             }
-            logger.lifecycle("${jarFile.name}: TAKX-Reactive-Build: ${stamp}")
+            // The dev-server waiting page (#77): in every dev jar, in no release jar.
+            def waitPage = new java.util.jar.JarFile(jarFile).withCloseable { j ->
+                j.entries().toList().findAll { it.name.startsWith(devWaitEntry) && !it.directory }*.name.sort()
+            }
+            def expectedPage = mode == 'dev' ? [devWaitEntry + 'index.html', devWaitEntry + 'wait.js'] : []
+            if (waitPage != expectedPage) {
+                throw new GradleException("${jarFile.name} (${mode}) has the dev-server waiting page files ${waitPage}, expected ${expectedPage}")
+            }
+            logger.lifecycle("${jarFile.name}: TAKX-Reactive-Build: ${stamp}, dev-server waiting page: ${waitPage ? 'yes' : 'no'}")
         }
     }
 }

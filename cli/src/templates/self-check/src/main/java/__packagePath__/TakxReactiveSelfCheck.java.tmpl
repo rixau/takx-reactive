@@ -33,11 +33,16 @@ import java.util.function.Supplier;
 public final class TakxReactiveSelfCheck
 {
     static final String RESULTS_DIR_ENV = "TAKX_REACTIVE_RESULTS_DIR";
-    /** The session's check set ({@code --checks}); {@code dev-hmr} adds the hot-reload checks for takx-reactive dev. */
+    /**
+     * The session's check set ({@code --checks}); {@code dev-hmr} adds the hot-reload checks for takx-reactive dev,
+     * {@code dev-reconnect} the reconnect checks (#77).
+     */
     static final String CHECKS_ENV = "TAKX_REACTIVE_CHECKS";
     static final long VITE_DEADLINE_MS = 30_000;
     /** How long to wait for the session's edit to arrive as a hot update. */
     static final long HMR_DEADLINE_MS = 240_000;
+    /** How long to wait for the page to come back from the dev server after each of the session's restarts. */
+    static final long RECONNECT_DEADLINE_MS = 150_000;
     /** The page's handle on the self-check: {@code window.takxReactiveSelfCheck}. */
     static final String BRIDGE_NAME = "takxReactiveSelfCheck";
     static final long DOCK_DEADLINE_MS = 30_000;
@@ -118,6 +123,7 @@ public final class TakxReactiveSelfCheck
         });
         final String set = System.getenv(CHECKS_ENV);
         if (set != null && java.util.Arrays.asList(set.split(",")).contains("dev-hmr")) devChecks(ready);
+        if (set != null && java.util.Arrays.asList(set.split(",")).contains("dev-reconnect")) reconnectChecks(panel, ready);
         write();
     }
 
@@ -152,6 +158,45 @@ public final class TakxReactiveSelfCheck
             return "heading '" + first[2] + "' -> '" + now[2] + "' by a hot update (same page load " + now[0]
                     + ", React state kept: mount " + now[1] + ", HMR stats " + hmr(now) + ")";
         });
+    }
+
+    /**
+     * {@code --checks dev-reconnect} (#77, takx-reactive dev): the session's command keeps Vite down until the dev
+     * runtime shows its waiting page, then starts it; the page must load from the dev server. Then, after each of
+     * {@code self-check: waiting for a dev server restart} and {@code ... outage} in {@code takx.log}, the command
+     * stops Vite and starts it again (at once, then after a pause past the reconnect backoff's cap); each time a new
+     * page load must come from the dev server.
+     */
+    private void reconnectChecks(ReactivePanel panel, boolean ready)
+    {
+        final String url = panel.pageUrl();
+        final String[] load = new String[1];
+        check("dev-first-load", () -> {
+            expect(ready, "the page never loaded from the dev server " + url);
+            expect(waitFor(() -> pageBridge.devStatus() != null, VITE_DEADLINE_MS), "the page reported no dev status");
+            final String href = pageBridge.report()[0];
+            expect(href.startsWith(url), "the page is at " + redact(href) + ", not the dev server " + url);
+            load[0] = pageBridge.devStatus()[0];
+            return "load " + load[0] + " from the dev server " + url;
+        });
+        for (String step : new String[] { "restart", "outage" })
+        {
+            // The session's --cmd stops and starts Vite once it sees this line in takx.log.
+            log.info("[{}] self-check: waiting for a dev server {}", TakxReactiveBuildInfo.PLUGIN_ID, step);
+            check("dev-reload-after-" + step, () -> {
+                final String before = load[0];
+                expect(before != null, "no earlier load from the dev server");
+                final long deadline = Math.max(0, Math.min(RECONNECT_DEADLINE_MS, sessionTimeLeftMs() - 20_000));
+                final boolean reloaded = waitFor(() -> !before.equals(pageBridge.devStatus()[0])
+                        && pageBridge.report()[0].startsWith(url), deadline);
+                final String[] now = pageBridge.devStatus();
+                expect(reloaded, "no new page load from the dev server " + url + " within " + deadline + " ms after the "
+                        + step + " (still load " + now[0] + ", at " + redact(pageBridge.report()[0]) + ")");
+                load[0] = now[0];
+                return "load " + before + " -> " + now[0] + " from the dev server " + url + " (HMR stats " + hmr(now)
+                        + ")";
+            });
+        }
     }
 
     private static long sessionTimeLeftMs()

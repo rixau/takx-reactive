@@ -147,6 +147,8 @@ scripts/takx-session.sh --jar runtime/build/libs/plugin.takx-reactive-runtime-<v
   --app '<family>/<type>' --expect <id> --checks dev-hmr --cmd '<wait for the log line, then edit web/src/App.tsx>'
 ```
 
+With `--checks dev-reconnect` (#77) it adds `dev-first-load`, `dev-reload-after-restart` and `dev-reload-after-outage`. The session's command keeps Vite (`takx-reactive dev serve`) down until the dev runtime logs that it shows its waiting page (`the dev server … is not answering; showing the waiting page`), then starts it: `dev-first-load` passes when the page loads from the dev server. After each of `self-check: waiting for a dev server restart` and `… outage` in `takx.log`, the command stops Vite and starts it again (at once, then after a pause longer than the reconnect backoff's 5 s cap); each check passes when a new page load (a new load id) comes from the dev server.
+
 `summary.json` gains `handover` (`null` for other sessions): `{commandExit, projectDataDir, takxStarts, takxLeftRunning, ownerProjectData: "identical" | "restored" | "NOT-restored" | "not-checked", installRestored, installDiffers: [...], violations: [...], removed: [...], putBack: [...]}`. The summary line adds `owner-data=<…> takx-starts=<n>`, `takx-left-running`, `VIOLATIONS=<n>` and `install=NOT-RESTORED`.
 
 ### Output directory

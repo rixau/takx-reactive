@@ -191,8 +191,13 @@ final class AssetServer implements AutoCloseable
             final String method = ex.getRequestMethod();
             final String path = ex.getRequestURI().getPath();
             final String rest = token.strip(path);
-            final AssetRouter.Response r = rest == null ? AssetRouter.Response.text(403, "forbidden")
-                    : router.route(method, rest);
+            final AssetRouter.Response r;
+            if (rest == null) r = AssetRouter.Response.text(403, "forbidden");
+            // Dev builds only (#77): the dev-server waiting page. RELEASE is a compile-time constant, so a release
+            // build's class has no such branch at all.
+            else if (!RuntimeBuildInfo.RELEASE && DevServerWait.handles(rest))
+                r = DevServerWait.route(this, method, rest, ex.getRequestURI().getRawQuery());
+            else r = router.route(method, rest);
             final var h = ex.getResponseHeaders();
             h.set("Content-Type", r.contentType());
             h.set("Content-Security-Policy", CONTENT_SECURITY_POLICY);

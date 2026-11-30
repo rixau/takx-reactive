@@ -18,5 +18,6 @@
 - **Phase 4's `dev` command needs a dev build of the runtime installed in TAKX**, since the published runtime ignores the override. Options for Phase 4: publish a dev variant next to the release jar, or have the CLI build or download one. This is the main cost of this decision.
 - Environment variable names can collide for ids that differ only in `.`/`-`/`_` (`a.b` and `a-b`). Dev only; the system property is exact.
 - A dev-build panel has no session token or CSP from the runtime (the dev server serves the page), but keeps the navigation lock.
+- **Amended by `77-dev-server-reconnect.md`:** a dev build with a dev URL also shows a waiting page (from the asset server, with its token and CSP) while the dev server doesn't answer, with a navigation-lock exception for exactly the move from that page to the dev URL. Dev builds only; the release jar is checked not to contain or serve it.
 
 **Made by:** implementer agent, #7.

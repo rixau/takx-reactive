@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Waiting for the dev server</title>
+<!-- takx-reactive dev builds only (#77). Served by the plugin's asset server with its CSP: no inline script. -->
+<style>
+  body { font-family: sans-serif; margin: 0; padding: 1.25em; color: #ddd; background: #2b2b2b; line-height: 1.4; }
+  h3 { margin-top: 0; font-weight: 600; }
+  code { background: rgba(255, 255, 255, 0.08); padding: 0 0.25em; border-radius: 3px; word-break: break-all; }
+  #status { opacity: 0.75; }
+</style>
+<script src="wait.js" defer></script>
+</head>
+<body>
+<h3 id="takx-reactive-dev-wait">Waiting for the dev server at <code id="dev-url">{{DEV_URL}}</code></h3>
+<p>This panel runs on a dev build of the takx-reactive runtime and loads its page from the dev server
+(<code>takx-reactive dev</code>). It switches to it as soon as it answers.</p>
+<p id="status">Checking&hellip;</p>
+</body>
+</html>
