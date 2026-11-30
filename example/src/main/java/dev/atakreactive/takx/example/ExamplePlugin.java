@@ -105,16 +105,18 @@ public class ExamplePlugin extends AAppPlugin
         if (panel != null) return;
         final ExampleBridge bridge = new ExampleBridge(programEnvironment, HeadlessChecks.mainBridgeVersionOverride());
         final ExampleChecksBridge checksBridge = new ExampleChecksBridge();
-        // The Perf page's channel (#103). TAKX's map object manager is looked up only when the native panel opens.
-        final PerfSession perf = new PerfSession(PerfConfig.from(System.getenv()), uiSpaceManager,
-                () -> HeadlessChecks.takxService(gov.takx.api.mapobject.IMapObjectManager.class));
+        // The Perf page's channel (#103), only in a perf build (-PexamplePerf=true). TAKX's map object manager is looked
+        // up only when it is needed (the native panel, removing the load's items).
+        final PerfSession perf = ExampleBuildInfo.PERF ? new PerfSession(PerfConfig.from(System.getenv()), uiSpaceManager,
+                () -> HeadlessChecks.takxService(gov.takx.api.mapobject.IMapObjectManager.class)) : null;
         // Custom bridges (#10): the page check channel, and one so the stop/start cycles show if destroyed panels
         // keep theirs.
-        panel = ReactivePanel.builder(OWNER, ExamplePlugin.class).bridge(bridge)
+        final ReactivePanel.Builder b = ReactivePanel.builder(OWNER, ExamplePlugin.class).bridge(bridge)
                 .addBridge(ExampleChecksBridge.NAME, checksBridge)
-                .addBridge(MAIN_CUSTOM_BRIDGE, new ExampleCustomBridge(MAIN_CUSTOM_BRIDGE))
-                .addBridge(PerfBridge.NAME, new PerfBridge(perf)).build();
-        perf.attach(panel);
+                .addBridge(MAIN_CUSTOM_BRIDGE, new ExampleCustomBridge(MAIN_CUSTOM_BRIDGE));
+        if (perf != null) b.addBridge(PerfBridge.NAME, new PerfBridge(perf));
+        panel = b.build();
+        if (perf != null) perf.attach(panel);
         final URL icon = ExamplePlugin.class.getClassLoader().getResource("icons/example.png");
         // Where the panel goes when it is popped out (also what IUISpaceManager.showExternalizedComponent needs).
         ReactiveDocking.dock(uiSpaceManager, ReactiveDocking.descriptor(panel, TITLE, icon)

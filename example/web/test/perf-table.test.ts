@@ -1,4 +1,4 @@
-// The JSON-to-table script (#103): example/web/scripts/perf-table.ts, on a small file of the schema PerfChecks.java
+// The JSON-to-table script (#103): example/web/scripts/perf-table.ts, on small files of the schema PerfChecks.java
 // writes. Every number in the tables is recomputed from the raw rows.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,59 +10,82 @@ import { fileURLToPath } from 'node:url';
 import { tables, type PerfDoc } from '../scripts/perf-table.ts';
 
 const doc: PerfDoc = {
-  schema: 'takx-reactive-perf/1',
+  schema: 'takx-reactive-perf/2',
   set: 'perf',
   versions: { takxReactive: '0.1.0', runtime: '0.1.0', runtimeBuild: 'release', takx: '5.8.0' },
   machine: { os: 'Linux 6', arch: 'amd64', cpus: 8, java: 'Temurin 17' },
-  config: { items: 100, hz: 1, pingMs: 1000 },
+  config: { items: 100, hz: 1, pingMs: 1000, sampleMs: 1000 },
+  sampleIntervalMs: 1000,
+  paintPoint: 'edt-paint-pass',
+  paintPointText: 'end of the EDT paint pass',
   roundTrips: { syncRead: { samples: [1, 2, 3, 4] }, queuedWrite: { samples: [0.5] }, queuedWriteApplied: { samples: [] }, eventDelivery: { samples: [2, 4] } },
-  scenario: [{ run: 1, closedHeapAfterGcMb: 300, closedAfterHeapAfterGcMb: 310, page: { metrics: { 'load.driver': 'java-cot', 'churn.eventsReceived': 33, 'unsubscribed.eventsReceived': 0 } } }],
+  scenario: [{ run: 1, closedSettled: { heapAfterGcMb: 300, rssMb: 2000 }, closedAfterSettled: { heapAfterGcMb: 310, rssMb: 2100 }, page: { metrics: { 'load.driver': 'java-cot', 'churn.eventsReceived': 33, 'unsubscribed.eventsReceived': 0 } } }],
+  compare: {
+    phases: [
+      { rep: 1, phase: 'compare-react', before: { heapAfterGcMb: 300, rssMb: 2000 }, after: { heapAfterGcMb: 310, rssMb: 2050 } },
+      { rep: 2, phase: 'compare-react', before: { heapAfterGcMb: 300, rssMb: 2000 }, after: { heapAfterGcMb: 320, rssMb: 2030 } },
+      { rep: 1, phase: 'compare-native', before: { heapAfterGcMb: 300, rssMb: 2000 }, after: { heapAfterGcMb: 302, rssMb: 2010 } },
+    ],
+  },
+  leak: { heapVerdict: 'levels off', rssVerdict: 'levels off', rssThresholdMb: 128 },
   threading: { edtFxWaits: 0 },
-  sampleColumns: ['tMs', 'run', 'phase', 'cpuPct', 'heapMb', 'rssMb', 'edtLagMs'],
+  sampleColumns: ['tMs', 'durMs', 'run', 'phase', 'cpuPct', 'heapMb', 'rssMb', 'edtLagMs'],
   samples: [
-    [1, 1, 'idle', 10, 200, 900, 1],
-    [2, 1, 'idle', 20, 210, 910, 3],
-    [3, 1, 'churn', 50, 250, 950, 12],
-    [4, 0, 'compare-react', 40, 260, 960, 5],
-    [5, 0, 'compare-native', 30, 255, 955, 7],
-    [6, 0, 'compare-none', 25, 250, 950, null],
+    [1, 1000, 1, 'idle', 10, 200, 900, 1],
+    [2, 1000, 1, 'idle', 20, 210, 910, 3],
+    [3, 200, 1, 'idle', 900, 210, 910, 99], // a short tail sample: not in CPU or lag statistics
+    [4, 1000, 1, '~gc-closed', 400, 210, 910, 50], // a transition: left out
+    [5, 1000, 1, 'churn', 50, 250, 950, 12],
+    [6, 1000, 1, 'compare-react', 40, 260, 960, 5],
+    [7, 1000, 2, 'compare-react', 60, 260, 960, 5],
+    [8, 1000, 1, 'compare-native', 30, 255, 955, 7],
+    [9, 1000, 1, 'compare-none', 25, 250, 950, null],
   ],
-  latencyColumns: ['run', 'phase', 'panel', 'sentMs', 'stage1Ms', 'stage2Ms', 'paintMs', 'batches'],
+  latencyColumns: ['run', 'phase', 'panel', 'sentMs', 'stage1Ms', 'stage2Ms', 'stage3Ms', 'paintMs', 'batches'],
   latencies: [
-    [0, 'compare-react', 'react', 1, 100, 120, 150, 1],
-    [0, 'compare-react', 'react', 2, 200, 220, 250, 2],
-    [0, 'compare-native', 'native', 3, 5, 110, 130, 1],
-    [0, 'compare-native', 'react', 4, 1, 1, 9999, 1], // another panel's sample in the native phase: not counted
+    [1, 'compare-react', 'react', 1, 100, 120, 140, 150, 1],
+    [1, 'compare-react', 'react', 2, 200, 220, 240, 250, 2],
+    [1, 'compare-native', 'native', 3, 5, 110, -1, 130, 1],
+    [1, 'compare-native', 'react', 4, 1, 1, 1, 9999, 1], // another panel's sample in the native phase: not counted
+    [1, '~setup-compare-native', 'native', 5, 1, 1, -1, 800, 1], // a setup paint: not counted
   ],
   pingColumns: ['run', 'phase', 'sentMs'],
-  pings: [[0, 'compare-react', 1], [0, 'compare-react', 2], [0, 'compare-react', 3], [0, 'compare-native', 3]],
+  pings: [[1, 'compare-react', 1], [1, 'compare-react', 2], [1, 'compare-react', 3], [1, 'compare-native', 3]],
 };
 
-test('round trips are summarized from the raw samples', () => {
-  const md = tables(doc, 't');
-  assert.match(md, /\| syncRead \| 4 \| 2\.5 \| 4 \| 4 \|/);
-  assert.match(md, /\| queuedWriteApplied \| 0 \|  \|  \|  \|/);
-  assert.match(md, /\| eventDelivery \| 2 \| 3 \| 4 \| 4 \|/);
+test('round trips are summarized from the raw samples, with median and sd', () => {
+  const md = tables(doc, ['t']);
+  assert.match(md, /\| syncRead \| 4 \| 2\.5 \| 2 \| 4 \| 1\.291 \|/);
+  assert.match(md, /\| queuedWriteApplied \| 0 \|  \|  \|  \|  \|/);
 });
 
-test('scenario phases average the samples of each run and phase', () => {
-  const md = tables(doc, 't');
-  // idle: CPU (10+20)/2, heap 205, RSS 905, EDT lag max 3
-  assert.match(md, /\| idle \| 15 \| 205 \| 905 \| 3 \|/);
-  assert.match(md, /\| churn \| 50 \| 250 \| 950 \| 12 \|/);
-  assert.match(md, /\| 1 \| java-cot \|  \| 33 \|  \| 0 \|  \| 300 \| 310 \|/);
+test('scenario CPU leaves out transitions and short tail samples', () => {
+  const md = tables(doc, ['t']);
+  // idle: (10+20)/2, median 10, p95 20, sd 7.1; EDT lag max 3 (not the tail's 99)
+  assert.match(md, /\| idle \| 1 \| 2 \| 15 \| 10 \| 20 \| 7\.1 \| 3 \|/);
+  assert.doesNotMatch(md, /~gc-closed/);
+  assert.match(md, /\| 1 \| java-cot \|  \| 33 \|  \| 0 \|  \| 300 \| 2000 \| 310 \| 2100 \|/);
+  assert.match(md, /Java heap levels off; RSS levels off/);
 });
 
-test('the comparison counts only the phase panel\'s samples, and pings sent in that phase', () => {
-  const md = tables(doc, 't');
-  assert.match(md, /\| compare-react \| 40 \| 260 \| 960 \| 5 \| 2\/3 \| 150 \| 170 \| 200 \| 250 \| 250 \|/);
-  assert.match(md, /\| compare-native \| 30 \| 255 \| 955 \| 7 \| 1\/1 \| 5 \| 110 \| 130 \| 130 \| 130 \|/);
-  assert.match(md, /\| compare-none \| 25 \| 250 \| 950 \|  \| -\/0 \|/);
-  assert.match(md, /waited on JavaFX 0 time/);
+test('the comparison reports per-rep memory deltas and only the phase panel\'s paints', () => {
+  const md = tables(doc, ['t']);
+  assert.match(md, /\| compare-react \| 2 \| 50 \| 40 \| 60 \| 14\.1 \| 15 ± 7\.1 \(n=2\) \| 40 ± 14\.1 \(n=2\) \|/);
+  assert.match(md, /\| compare-native \| 1 \| 30 \| 30 \| 30 \|  \| 2 \(n=1\) \| 10 \(n=1\) \|/);
+  assert.match(md, /\| react \| 2\/3 \| 2 \| 200 \| 150 \| 250 \| 70\.7 \| 250 \| 150 \| 170 \| 190 \|/);
+  assert.match(md, /\| native \| 1\/1 \| 1 \| 130 \| 130 \| 130 \|  \| 130 \| 5 \| 110 \|  \|/);
+  assert.match(md, /"Painted": end of the EDT paint pass/);
+});
+
+test('several files are pooled', () => {
+  const md = tables([doc, doc], ['a', 'b']);
+  assert.match(md, /## 2 file\(s\): a, b/);
+  assert.match(md, /\| syncRead \| 8 \| 2\.5 \|/);
+  assert.match(md, /\| react \| 4\/6 \|/);
 });
 
 test('refuses another schema', () => {
-  assert.throws(() => tables({ ...doc, schema: 'other' }), /schema other/);
+  assert.throws(() => tables({ ...doc, schema: 'takx-reactive-perf/1' }), /schema takx-reactive-perf\/1/);
 });
 
 test('runs as a script on files', () => {
@@ -70,7 +93,7 @@ test('runs as a script on files', () => {
   const f = join(dir, 'perf-run1.json');
   writeFileSync(f, JSON.stringify(doc));
   const script = fileURLToPath(new URL('../scripts/perf-table.ts', import.meta.url));
-  const out = execFileSync(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', script, f], { encoding: 'utf-8' });
-  assert.match(out, /## .*perf-run1\.json/);
-  assert.match(out, /\| syncRead \| 4 \|/);
+  const out = execFileSync(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', script, f, f], { encoding: 'utf-8' });
+  assert.match(out, /## 2 file\(s\): .*perf-run1\.json/);
+  assert.match(out, /\| syncRead \| 8 \|/);
 });

@@ -70,12 +70,15 @@ public final class PerfBridge
         return session.emit("perf-echo", "{\"seq\":" + PerfJson.str(seq == null ? "" : seq) + "}") ? "true" : "false";
     }
 
-    /** A React panel latency sample, ms after the send: when the batch arrived, when React committed, when painted. */
-    public String latency(String sent, String bridge, String commit, String paint, String batches)
+    /**
+     * A React panel latency sample, ms after the send: when the batch arrived, when React committed, and the second
+     * animation frame after that (now). Java ends it at the JFXPanel's next paint ({@link PerfSession#reactFrame}).
+     */
+    public String latency(String sent, String bridge, String commit, String frame, String batches)
     {
         final long s = parseLong(sent);
         if (s <= 0) return "false";
-        session.latency("react", s, parseLong(bridge), parseLong(commit), parseLong(paint), parseLong(batches));
+        session.reactFrame(s, parseLong(bridge), parseLong(commit), parseLong(frame), parseLong(batches));
         return "true";
     }
 

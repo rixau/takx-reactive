@@ -13,8 +13,10 @@ test('nearest-rank percentiles', () => {
 });
 
 test('summarize sorts, skips non-finite samples and handles none', () => {
-  assert.deepEqual(summarize([3, 1, null, Number.NaN, 2, undefined, 4]), { n: 4, mean: 2.5, p50: 2, p95: 4, max: 4, min: 1 });
-  assert.deepEqual(summarize([]), { n: 0, mean: null, p50: null, p95: null, max: null, min: null });
+  const s = summarize([3, 1, null, Number.NaN, 2, undefined, 4]);
+  assert.deepEqual({ ...s, sd: Math.round(s.sd! * 1000) / 1000 }, { n: 4, mean: 2.5, p50: 2, p95: 4, max: 4, min: 1, sd: 1.291 });
+  assert.equal(summarize([5]).sd, null);
+  assert.deepEqual(summarize([]), { n: 0, mean: null, p50: null, p95: null, max: null, min: null, sd: null });
   // 20 samples: p95 is the 19th.
   const twenty = Array.from({ length: 20 }, (_, i) => i + 1);
   assert.equal(summarize(twenty).p95, 19);

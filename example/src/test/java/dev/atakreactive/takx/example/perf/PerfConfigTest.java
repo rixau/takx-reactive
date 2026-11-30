@@ -31,7 +31,7 @@ class PerfConfigTest
     void jsonForThePage()
     {
         assertEquals("{\"items\":100,\"hz\":1,\"phaseMs\":5000,\"churnMs\":10000,\"compareMs\":15000,\"pingMs\":1000,"
-                + "\"sampleMs\":1000,\"runs\":2,\"roundTrips\":50}", PerfConfig.defaults().json());
+                + "\"sampleMs\":1000,\"runs\":3,\"roundTrips\":50,\"compareReps\":2,\"settleMs\":2000,\"leakRssMb\":128}", PerfConfig.defaults().json());
         assertEquals(2.5, PerfConfig.from(Map.of("TAKX_REACTIVE_PERF_HZ", "2.5")).hz());
     }
 }

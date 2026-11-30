@@ -7,9 +7,11 @@
 // - useLatencyProbe: "send -> painted" for the React panel. Java's load generator re-sends the probe marker with the
 //   title LAT-<send ms>; when this panel's list shows a new one, it reports three stages relative to the send, all on
 //   the wall clock TAKX's JVM shares with its WebView: `bridge` (the mapItemsChanged batch that carried it arrived),
-//   `commit` (React committed the list) and `paint` (the second animation frame after that, the frame is up). Java's
-//   native panel reports the same send time when its renderer paints it (NativePerfPanel), so the two are comparable.
-import { useEffect, useRef } from 'react';
+//   `commit` (React committed the list: a layout effect, before the browser paints) and `frame` (the second animation
+//   frame after the commit: WebKit has produced the frame with it). The sample isn't finished there: Java ends it at
+//   the JFXPanel's next paint on the EDT (PaintClock.java), the same point the native panel's sample ends at, so the
+//   desktop WebView's hop into TAKX's window is counted.
+import { useLayoutEffect, useRef } from 'react';
 import { addMarker, getMapCenter, getMapItem, off, on, removeMarker, updateMarker, type MapItemData } from '@takx-reactive/sdk';
 import { perfBridge } from './exampleBridge';
 import { probeSent, summarize, type Summary } from './perf/stats';
@@ -99,12 +101,12 @@ on('mapItemsChanged', () => {
   batches += 1;
 });
 
-/** One React panel sample, ms after the send. */
+/** One React panel sample as the page sees it, ms after the send (Java adds the paint). */
 export interface ReactLatency {
   sent: number;
   bridge: number;
   commit: number;
-  paint: number;
+  frame: number;
   batches: number;
 }
 
@@ -116,7 +118,7 @@ export function useLatencyProbe(items: readonly MapItemData[], report: (s: React
   const last = useRef(0);
   const reportRef = useRef(report);
   reportRef.current = report;
-  useEffect(() => {
+  useLayoutEffect(() => {
     let sent = 0;
     for (const i of items) {
       const s = probeSent(i.title);
@@ -128,7 +130,7 @@ export function useLatencyProbe(items: readonly MapItemData[], report: (s: React
     const commit = Date.now() - sent;
     const b = batches;
     requestAnimationFrame(() =>
-      requestAnimationFrame(() => reportRef.current({ sent, bridge, commit, paint: Date.now() - sent, batches: b })),
+      requestAnimationFrame(() => reportRef.current({ sent, bridge, commit, frame: Date.now() - sent, batches: b })),
     );
   }, [items]);
 }

@@ -21,9 +21,14 @@ import java.util.concurrent.CopyOnWriteArrayList;
  */
 public final class PerfSession
 {
-    /** One "send -> painted" sample, ms after the send. {@code -1}: that stage wasn't seen. */
-    public record Latency(int run, String phase, String panel, long sentMs, long stage1Ms, long stage2Ms, long paintMs,
-            long batches)
+    /**
+     * One "send -> painted" sample, ms after the send; {@code -1}: that stage wasn't seen. Its run and phase are the
+     * ping's, from when it was sent, so a ping sent near a phase's end still counts for that phase. Stages: React 1 =
+     * the batch reached the page, 2 = React committed (layout effect), 3 = the page's second animation frame after
+     * that; native 1 = TAKX notified the listener, 2 = the batch flushed, 3 = -1. {@code paintMs}: {@link PaintClock}.
+     */
+    public record Latency(int run, String phase, String panel, long sentMs, long stage1Ms, long stage2Ms, long stage3Ms,
+            long paintMs, long batches)
     {
     }
 
@@ -33,6 +38,8 @@ public final class PerfSession
     }
 
     public static final String NATIVE_TITLE = "takx-reactive Native (perf)";
+    /** The phase that ends a run: the sampler stops (an interactive run doesn't leave it running). */
+    public static final String DONE = "done";
 
     private final PerfConfig config;
     private final IUISpaceManager ui;
@@ -92,6 +99,13 @@ public final class PerfSession
     /** Tags samples, and pings, with the page's or Java's current phase. Starts the sampler on first use. */
     public void phase(int run, String name)
     {
+        if (DONE.equals(name))
+        {
+            sampler.phase(run, name);
+            sampler.stop();
+            phases.add(new Phase(run, name, System.currentTimeMillis()));
+            return;
+        }
         sampler.start();
         sampler.phase(run, name);
         phases.add(new Phase(run, name, System.currentTimeMillis()));
@@ -102,15 +116,34 @@ public final class PerfSession
         return List.copyOf(phases);
     }
 
+    /** sent ms -> the ping, for attributing latency samples to the phase they were sent in. */
+    private final Map<Long, Ping> pingBySent = new ConcurrentHashMap<>();
+
     public void pingSent(long sentMs)
     {
-        pings.add(new Ping(sampler.currentRun(), sampler.currentPhase(), sentMs));
+        final Ping p = new Ping(sampler.currentRun(), sampler.currentPhase(), sentMs);
+        pings.add(p);
+        pingBySent.put(sentMs, p);
     }
 
-    public void latency(String panelName, long sent, long stage1, long stage2, long paint, long batches)
+    public void latency(String panelName, long sent, long stage1, long stage2, long stage3, long paint, long batches)
     {
-        latencies.add(new Latency(sampler.currentRun(), sampler.currentPhase(), panelName, sent, stage1, stage2, paint,
-                batches));
+        final Ping p = pingBySent.get(sent);
+        latencies.add(new Latency(p != null ? p.run() : sampler.currentRun(), p != null ? p.phase() : sampler.currentPhase(),
+                panelName, sent, stage1, stage2, stage3, paint, batches));
+    }
+
+    /**
+     * The React panel reported a probe title at its second animation frame after the commit: the sample ends at the
+     * JFXPanel's next paint on the EDT ({@link PaintClock}); without the clock, at the frame (the JSON's
+     * {@code paintPoint} says which). Any thread; never waits.
+     */
+    public void reactFrame(long sent, long bridge, long commit, long frame, long batches)
+    {
+        if (!PaintClock.afterNextJfxPaint(at -> latency("react", sent, bridge, commit, frame, at - sent, batches)))
+        {
+            latency("react", sent, bridge, commit, frame, frame, batches);
+        }
     }
 
     public List<Latency> latencies()
@@ -159,7 +192,7 @@ public final class PerfSession
         if (nativePanel == null)
         {
             nativePanel = new NativePerfPanel(mapObjects.get(), (sent, seen, flushed, painted, batches) -> latency("native", sent,
-                    seen < 0 ? -1 : seen - sent, flushed < 0 ? -1 : flushed - sent, painted - sent, batches));
+                    seen < 0 ? -1 : seen - sent, flushed < 0 ? -1 : flushed - sent, -1, painted - sent, batches));
         }
         if (!nativeDocked && ui != null)
         {
@@ -204,11 +237,35 @@ public final class PerfSession
         });
     }
 
+    /**
+     * The panel is going away (plugin stop): stops the sampler and the load, closes the native panel, and deletes any
+     * map item the harness or the page's stand-in load left ({@link PerfLoad#UID_PREFIX}), so an interrupted run
+     * leaves nothing on the user's map.
+     */
     public void shutdown()
     {
         sampler.stop();
         final PerfLoad l = load;
         if (l != null) l.shutdown();
-        SwingUtilities.invokeLater(this::closeNative);
+        SwingUtilities.invokeLater(() -> {
+            closeNative();
+            removeItems(mapObjects.get(), PerfLoad.UID_PREFIX);
+        });
+    }
+
+    /** Deletes every map item whose uid starts with {@code prefix}; returns how many. EDT. */
+    public static int removeItems(IMapObjectManager m, String prefix)
+    {
+        if (m == null) return 0;
+        int n = 0;
+        for (gov.takx.api.mapobject.IMapObject o : new java.util.ArrayList<>(m.getMapObjects()))
+        {
+            if (o.getUid() != null && o.getUid().startsWith(prefix))
+            {
+                m.deleteMapObject(o);
+                n++;
+            }
+        }
+        return n;
     }
 }

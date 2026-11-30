@@ -1,17 +1,32 @@
-// Turns the Perf harness's raw JSON (<session dir>/perf/perf-run<k>.json, schema takx-reactive-perf/1, written by
-// PerfChecks.java) into Markdown tables (#103). Every number is derived here from the raw rows (samples, latencies,
-// pings, round-trip samples), never copied from a summary, so #106's tables can be regenerated and checked.
+// Turns the Perf harness's raw JSON (<session dir>/perf/perf-run<k>.json, schema takx-reactive-perf/2, written by
+// PerfChecks.java) into Markdown tables (#103). Every number is derived here from the raw rows (samples, latency
+// samples, pings, round-trip samples, settled memory readings), never copied from a summary, so #106's tables can be
+// regenerated and checked. Several files (repeated sessions of one cell) are pooled into one set of tables.
 //
 //   node --experimental-strip-types example/web/scripts/perf-table.ts <perf-run1.json> [...more]
+//
+// Rules (review round 1 on PR #127):
+// - Phases named "~..." are transitions (open/close, GC and settle, a panel's setup) and are left out.
+// - CPU and EDT lag use only samples at least half a sampling interval long (each sample lies wholly inside its phase,
+//   so the last one of a phase is short).
+// - Memory is never a mean of heap-in-use (GC noise): the scenario reports heap after a GC and RSS after a settle at
+//   fixed points; the comparison reports each panel's change in those across its measured phase, per repetition.
+// - Every statistic has its n, mean, median (p50), p95 and standard deviation.
 //
 // Tested by test/perf-table.test.ts.
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { fmt, summarize, type Summary } from '../src/perf/stats.ts';
 
-export const SCHEMA = 'takx-reactive-perf/1';
+export const SCHEMA = 'takx-reactive-perf/2';
 
-type Row = (string | number | null)[];
+type Cell = string | number | null;
+type Row = Cell[];
+
+interface Settled {
+  heapAfterGcMb?: number | null;
+  rssMb?: number | null;
+}
 
 export interface PerfDoc {
   schema: string;
@@ -19,9 +34,13 @@ export interface PerfDoc {
   versions?: Record<string, string | null>;
   machine?: Record<string, unknown>;
   config?: Record<string, number>;
+  paintPoint?: string;
+  paintPointText?: string;
+  sampleIntervalMs?: number;
   roundTrips?: Record<string, { samples?: number[] } | string> | null;
-  scenario?: { run: number; closedHeapAfterGcMb?: number; closedAfterHeapAfterGcMb?: number; page?: { metrics?: Record<string, unknown> } }[];
-  compare?: Record<string, unknown>;
+  scenario?: { run: number; closedSettled?: Settled; closedAfterSettled?: Settled; page?: { metrics?: Record<string, unknown> } }[];
+  compare?: { phases?: { rep: number; phase: string; before?: Settled; after?: Settled }[] } & Record<string, unknown>;
+  leak?: Record<string, unknown>;
   threading?: Record<string, unknown>;
   sampleColumns?: string[];
   samples?: Row[];
@@ -31,8 +50,10 @@ export interface PerfDoc {
   pings?: Row[];
 }
 
+type Rec = Record<string, Cell>;
+
 /** Rows as objects keyed by the file's own column names. */
-function records(columns: string[] | undefined, rows: Row[] | undefined): Record<string, string | number | null>[] {
+function records(columns: string[] | undefined, rows: Row[] | undefined): Rec[] {
   if (!columns || !rows) return [];
   return rows.map((r) => Object.fromEntries(columns.map((c, i) => [c, r[i] ?? null])));
 }
@@ -44,94 +65,141 @@ function table(head: string[], rows: string[][]): string {
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
+/** n, mean, median, p95, sd. */
+const STAT_HEAD = ['n', 'mean', 'median', 'p95', 'sd'];
 function stat(s: Summary, digits = 1): string[] {
-  return [String(s.n), fmt(s.mean, digits), fmt(s.p95, digits), fmt(s.max, digits)];
+  return [String(s.n), fmt(s.mean, digits), fmt(s.p50, digits), fmt(s.p95, digits), fmt(s.sd, digits)];
 }
 
-/** The scenario's phase order (Java's closed phases around the page's). */
+/** "mean ± sd (n)" for a few repetition values. */
+function pm(values: (number | null)[], digits = 1): string {
+  const s = summarize(values);
+  if (s.n === 0) return '';
+  return `${fmt(s.mean, digits)}${s.sd === null ? '' : ` ± ${fmt(s.sd, digits)}`} (n=${s.n})`;
+}
+
+/** The scenario's measured phases, in order (Java's closed phases around the page's). */
 export const SCENARIO_ORDER = ['closed', 'idle', 'subscribed', 'load', 'loaded', 'churn', 'unsubscribed', 'cleanup', 'cleaned', 'closed-after'];
 export const COMPARE_ORDER = ['compare-none', 'compare-react', 'compare-native'];
 
-export function tables(doc: PerfDoc, name = 'perf'): string {
-  if (doc.schema !== SCHEMA) throw new Error(`${name}: schema ${String(doc.schema)}, expected ${SCHEMA}`);
+interface Pooled {
+  name: string;
+  samples: Rec[];
+  full: Rec[];
+  latencies: Rec[];
+  pings: Rec[];
+}
+
+function pool(docs: PerfDoc[], names: string[]): Pooled {
+  const samples: Rec[] = [];
+  const full: Rec[] = [];
+  const latencies: Rec[] = [];
+  const pings: Rec[] = [];
+  for (const d of docs) {
+    const iv = num(d.sampleIntervalMs) ?? num(d.config?.sampleMs) ?? 1000;
+    for (const s of records(d.sampleColumns, d.samples)) {
+      if (typeof s.phase === 'string' && s.phase.startsWith('~')) continue;
+      samples.push(s);
+      if ((num(s.durMs) ?? iv) * 2 >= iv) full.push(s);
+    }
+    latencies.push(...records(d.latencyColumns, d.latencies));
+    pings.push(...records(d.pingColumns, d.pings));
+  }
+  return { name: names.join(', '), samples, full, latencies, pings };
+}
+
+export function tables(input: PerfDoc | PerfDoc[], names: string[] = ['perf']): string {
+  const docs = Array.isArray(input) ? input : [input];
+  docs.forEach((d, i) => {
+    if (d.schema !== SCHEMA) throw new Error(`${names[i] ?? 'perf'}: schema ${String(d.schema)}, expected ${SCHEMA}`);
+  });
+  const p = pool(docs, names);
   const out: string[] = [];
-  const v = doc.versions ?? {};
-  const c = doc.config ?? {};
-  out.push(`## ${name}`);
+  const d0 = docs[0]!;
+  const v = d0.versions ?? {};
+  const c = d0.config ?? {};
+  out.push(`## ${docs.length} file(s): ${p.name}`);
   out.push(
     `takx-reactive ${v.takxReactive ?? '?'} (runtime ${v.runtime ?? '?'}, ${v.runtimeBuild ?? '?'} build), TAKX ${v.takx ?? '?'}; ` +
-      `${String(doc.machine?.os ?? '?')} ${String(doc.machine?.arch ?? '')}, ${String(doc.machine?.cpus ?? '?')} CPUs, ${String(doc.machine?.java ?? '?')}; ` +
-      `set ${doc.set ?? '?'}; ${c.items ?? '?'} items at ${c.hz ?? '?'} Hz, ping every ${c.pingMs ?? '?'} ms.`,
+      `${String(d0.machine?.os ?? '?')} ${String(d0.machine?.arch ?? '')}, ${String(d0.machine?.cpus ?? '?')} CPUs, ${String(d0.machine?.java ?? '?')}; ` +
+      `set ${d0.set ?? '?'}; ${c.items ?? '?'} items at ${c.hz ?? '?'} Hz, ping every ${c.pingMs ?? '?'} ms. ` +
+      `CPU: % of one core per sample of ${c.sampleMs ?? '?'} ms.`,
   );
 
-  const rt = doc.roundTrips;
-  if (rt && typeof rt === 'object') {
+  // Round trips, pooled.
+  const rtKeys = ['syncRead', 'queuedWrite', 'queuedWriteApplied', 'eventDelivery'];
+  if (docs.some((d) => d.roundTrips && typeof d.roundTrips === 'object')) {
     out.push('', '### Bridge round trips (ms)', '');
-    const rows = ['syncRead', 'queuedWrite', 'queuedWriteApplied', 'eventDelivery'].map((k) => {
-      const x = rt[k];
-      return [k, ...stat(summarize(typeof x === 'object' && x ? (x.samples ?? []) : []), 3)];
+    const rows = rtKeys.map((k) => {
+      const xs: number[] = [];
+      for (const d of docs) {
+        const x = d.roundTrips?.[k];
+        if (x && typeof x === 'object') xs.push(...(x.samples ?? []));
+      }
+      return [k, ...stat(summarize(xs), 3)];
     });
-    out.push(table(['round trip', 'n', 'mean', 'p95', 'max'], rows));
+    out.push(table(['round trip', ...STAT_HEAD], rows));
   }
 
-  const samples = records(doc.sampleColumns, doc.samples);
-  const runs = [...new Set(samples.map((s) => num(s.run)).filter((r): r is number => r !== null && r > 0))].sort((a, b) => a - b);
-  const phaseStats = (run: number, phase: string) => {
-    const xs = samples.filter((s) => s.run === run && s.phase === phase);
-    return {
-      cpu: summarize(xs.map((s) => num(s.cpuPct))),
-      heap: summarize(xs.map((s) => num(s.heapMb))),
-      rss: summarize(xs.map((s) => num(s.rssMb))),
-      lag: summarize(xs.map((s) => num(s.edtLagMs))),
-    };
-  };
-  if (runs.length > 0) {
-    out.push('', '### Scenario: TAKX per phase (CPU % of one core, heap and RSS MB, means; EDT lag max ms)', '');
-    const head = ['phase'];
-    for (const r of runs) head.push(`run ${r} CPU`, `run ${r} heap`, `run ${r} RSS`, `run ${r} EDT lag`);
+  // Scenario CPU per phase, pooled over runs and files.
+  const scen = p.full.filter((s) => SCENARIO_ORDER.includes(String(s.phase)) && (num(s.run) ?? 0) > 0);
+  if (scen.length > 0) {
+    out.push('', '### Scenario: TAKX CPU per phase (% of one core; samples pooled over runs and files)', '');
     const rows = SCENARIO_ORDER.map((ph) => {
-      const cells = [ph];
-      for (const r of runs) {
-        const p = phaseStats(r, ph);
-        cells.push(fmt(p.cpu.mean), fmt(p.heap.mean), fmt(p.rss.mean), fmt(p.lag.max, 0));
-      }
-      return cells;
+      const xs = scen.filter((s) => s.phase === ph);
+      const runs = new Set(xs.map((s) => `${String(s.run)}`)).size;
+      return [ph, String(runs), ...stat(summarize(xs.map((s) => num(s.cpuPct)))), fmt(summarize(xs.map((s) => num(s.edtLagMs))).max, 0)];
     });
-    out.push(table(head, rows));
-    const scen = doc.scenario ?? [];
-    if (scen.length > 0) {
-      out.push('', '### Scenario: page metrics and leak check', '');
-      const keys = ['load.driver', 'load.timeToConsistentMs', 'churn.eventsReceived', 'churn.batchCadenceMs', 'unsubscribed.eventsReceived', 'cleanup.timeToConsistentMs'];
-      const rows = scen.map((s) => {
-        const m = s.page?.metrics ?? {};
-        return [String(s.run), ...keys.map((k) => (typeof m[k] === 'number' ? fmt(m[k] as number) : String(m[k] ?? ''))), fmt(num(s.closedHeapAfterGcMb)), fmt(num(s.closedAfterHeapAfterGcMb))];
-      });
-      out.push(table(['run', ...keys, 'closed heap after GC', 'closed-after heap after GC'], rows));
+    out.push(table(['phase', 'runs', ...STAT_HEAD, 'EDT lag max ms'], rows));
+  }
+  const scenRecs = docs.flatMap((d) => d.scenario ?? []);
+  if (scenRecs.length > 0) {
+    out.push('', '### Scenario: page metrics, and memory at fixed points (after a GC and a settle)', '');
+    const keys = ['load.driver', 'load.timeToConsistentMs', 'churn.eventsReceived', 'churn.batchCadenceMs', 'unsubscribed.eventsReceived', 'cleanup.timeToConsistentMs'];
+    const rows = scenRecs.map((s) => {
+      const m = s.page?.metrics ?? {};
+      return [String(s.run), ...keys.map((k) => (typeof m[k] === 'number' ? fmt(m[k] as number) : String(m[k] ?? ''))),
+        fmt(num(s.closedSettled?.heapAfterGcMb)), fmt(num(s.closedSettled?.rssMb)), fmt(num(s.closedAfterSettled?.heapAfterGcMb)), fmt(num(s.closedAfterSettled?.rssMb))];
+    });
+    out.push(table(['run', ...keys, 'closed heap MB', 'closed RSS MB', 'closed-after heap MB', 'closed-after RSS MB'], rows));
+    for (const [i, d] of docs.entries()) {
+      if (d.leak) out.push('', `Leak check (${names[i] ?? 'file'}): Java heap ${String(d.leak.heapVerdict ?? '?')}; RSS ${String(d.leak.rssVerdict ?? '?')} (threshold ${String(d.leak.rssThresholdMb ?? '?')} MB).`);
     }
   }
 
-  const lat = records(doc.latencyColumns, doc.latencies);
-  const pings = records(doc.pingColumns, doc.pings);
-  const cmp = COMPARE_ORDER.filter((ph) => samples.some((s) => s.phase === ph));
-  if (cmp.length > 0) {
-    out.push('', '### React panel vs native Swing panel under the same load', '');
-    const rows = cmp.map((ph) => {
-      const p = phaseStats(0, ph);
-      const panel = ph === 'compare-react' ? 'react' : ph === 'compare-native' ? 'native' : null;
-      const ls = panel ? lat.filter((l) => l.phase === ph && l.panel === panel) : [];
-      const sent = pings.filter((x) => x.phase === ph).length;
-      const paint = summarize(ls.map((l) => num(l.paintMs)));
-      const s1 = summarize(ls.map((l) => num(l.stage1Ms)).filter((x) => x !== null && x >= 0));
-      const s2 = summarize(ls.map((l) => num(l.stage2Ms)).filter((x) => x !== null && x >= 0));
-      return [ph, fmt(p.cpu.mean), fmt(p.heap.mean), fmt(p.rss.mean), fmt(p.lag.max, 0), panel ? `${paint.n}/${sent}` : `-/${sent}`,
-        fmt(s1.mean), fmt(s2.mean), fmt(paint.mean), fmt(paint.p95), fmt(paint.max)];
+  // React vs native, pooled over repetitions and files.
+  const cmpRecs = docs.flatMap((d) => d.compare?.phases ?? []);
+  if (cmpRecs.length > 0 || p.full.some((s) => COMPARE_ORDER.includes(String(s.phase)))) {
+    out.push('', '### React panel vs native Swing panel under the same load (pooled over repetitions; panel order alternated)', '');
+    const rows = COMPARE_ORDER.map((ph) => {
+      const cpu = summarize(p.full.filter((s) => s.phase === ph).map((s) => num(s.cpuPct)));
+      const reps = cmpRecs.filter((r) => r.phase === ph);
+      const dHeap = reps.map((r) => (num(r.after?.heapAfterGcMb) !== null && num(r.before?.heapAfterGcMb) !== null ? r.after!.heapAfterGcMb! - r.before!.heapAfterGcMb! : null));
+      const dRss = reps.map((r) => (num(r.after?.rssMb) !== null && num(r.before?.rssMb) !== null ? r.after!.rssMb! - r.before!.rssMb! : null));
+      return [ph, String(reps.length), fmt(cpu.mean), fmt(cpu.p50), fmt(cpu.p95), fmt(cpu.sd), pm(dHeap), pm(dRss)];
     });
-    out.push(table(['phase', 'CPU %', 'heap MB', 'RSS MB', 'EDT lag max', 'painted/sent', 'stage 1 mean', 'stage 2 mean', 'send->painted mean', 'p95', 'max'], rows));
-    out.push('', 'Stages, ms after the send: React 1 = the batch reached the page, 2 = React committed; native 1 = TAKX notified the listener, 2 = the batch flushed.');
+    out.push(table(['phase', 'reps', 'CPU mean', 'CPU median', 'CPU p95', 'CPU sd', 'Δ heap after GC MB', 'Δ RSS MB'], rows));
+    out.push('', '### Send → painted (ms after the send)', '');
+    const lrows = (['react', 'native'] as const).map((panel) => {
+      const ph = `compare-${panel}`;
+      const ls = p.latencies.filter((l) => l.phase === ph && l.panel === panel);
+      const painted = ls.filter((l) => (num(l.paintMs) ?? -1) >= 0);
+      const sent = p.pings.filter((x) => x.phase === ph).length;
+      const st = (k: string) => fmt(summarize(painted.map((l) => num(l[k])).filter((x) => x !== null && x >= 0)).mean);
+      return [panel, `${painted.length}/${sent}`, ...stat(summarize(painted.map((l) => num(l.paintMs)))), fmt(summarize(painted.map((l) => num(l.paintMs))).max), st('stage1Ms'), st('stage2Ms'), panel === 'react' ? st('stage3Ms') : ''];
+    });
+    out.push(table(['panel', 'painted/sent', ...STAT_HEAD, 'max', 'stage 1 mean', 'stage 2 mean', 'stage 3 mean'], lrows));
+    out.push(
+      '',
+      `"Painted": ${d0.paintPointText ?? d0.paintPoint ?? '?'}. Stages: React 1 = the batch reached the page, 2 = React committed (layout effect), ` +
+        '3 = the page\'s second animation frame after the commit; native 1 = TAKX notified the listener, 2 = the batch flushed.',
+    );
   }
 
-  const t = doc.threading;
-  if (t) out.push('', `Threading: the EDT waited on JavaFX ${String(t.edtFxWaits ?? '?')} time(s).`);
+  for (const [i, d] of docs.entries()) {
+    const t = d.threading;
+    if (t) out.push('', `Threading (${names[i] ?? 'file'}): the EDT waited on JavaFX ${String(t.edtFxWaits ?? '?')} time(s).`);
+  }
   return out.join('\n');
 }
 
@@ -140,9 +208,7 @@ function main(files: string[]): number {
     console.error('usage: node --experimental-strip-types perf-table.ts <perf-run1.json> [...]');
     return 64;
   }
-  const parts: string[] = [];
-  for (const f of files) parts.push(tables(JSON.parse(readFileSync(f, 'utf-8')) as PerfDoc, f));
-  console.log(parts.join('\n\n'));
+  console.log(tables(files.map((f) => JSON.parse(readFileSync(f, 'utf-8')) as PerfDoc), files));
   return 0;
 }
 

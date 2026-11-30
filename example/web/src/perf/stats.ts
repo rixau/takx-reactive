@@ -10,6 +10,8 @@ export interface Summary {
   p95: number | null;
   max: number | null;
   min: number | null;
+  /** Sample standard deviation (n - 1); null below two samples. */
+  sd: number | null;
 }
 
 /** Nearest-rank percentile of an ascending, non-empty list: the sample at rank ceil(p/100 * n). */
@@ -23,9 +25,10 @@ export function percentile(ascending: readonly number[], p: number): number {
 /** n, mean, p50, p95, max and min of the finite samples (nulls for none). */
 export function summarize(samples: readonly (number | null | undefined)[]): Summary {
   const s = samples.filter((v): v is number => typeof v === 'number' && Number.isFinite(v)).sort((a, b) => a - b);
-  if (s.length === 0) return { n: 0, mean: null, p50: null, p95: null, max: null, min: null };
-  const sum = s.reduce((a, b) => a + b, 0);
-  return { n: s.length, mean: sum / s.length, p50: percentile(s, 50), p95: percentile(s, 95), max: s[s.length - 1]!, min: s[0]! };
+  if (s.length === 0) return { n: 0, mean: null, p50: null, p95: null, max: null, min: null, sd: null };
+  const mean = s.reduce((a, b) => a + b, 0) / s.length;
+  const sd = s.length < 2 ? null : Math.sqrt(s.reduce((a, v) => a + (v - mean) ** 2, 0) / (s.length - 1));
+  return { n: s.length, mean, p50: percentile(s, 50), p95: percentile(s, 95), max: s[s.length - 1]!, min: s[0]!, sd };
 }
 
 /** Rounds for display: one decimal, no trailing ".0"; '' for null. */

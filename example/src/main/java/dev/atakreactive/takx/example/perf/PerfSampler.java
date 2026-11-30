@@ -14,21 +14,28 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * Samples TAKX's own process from inside it while the Perf harness runs (#103): CPU (process CPU time over wall time,
  * 100 = one core), Java heap in use, resident set size ({@code /proc/self/status} VmRSS; null where there is no
- * {@code /proc}), and how late a task posted to the EDT runs (EDT lag). Each sample is tagged with the run and phase
- * current when it was taken ({@link #phase}).
+ * {@code /proc}), and how late a task posted to the EDT runs (EDT lag).
+ * <p>
+ * <b>Every sample lies wholly inside one phase</b> (review round 1 on PR #127): an interval starts when the previous
+ * one ends or when the phase changes, and {@link #phase} closes the open interval at the boundary, so the sample
+ * carries the phase that was current for all of it. The last sample of a phase is therefore shorter than
+ * {@code intervalMs}; its length is in {@link Sample#durMs}. Transitions (opening and closing a panel, a GC, a
+ * panel's setup) are phases of their own, named with a leading {@code ~}, which the tables leave out.
  * <p>
  * It also watches the threading rule (EDT never waits on the JavaFX thread): every {@link #WATCH_MS} it reads the
- * EDT's stack, and a stack that is parked or waiting with a JavaFX or WebKit frame on it counts as a violation
- * ({@link #fxWaits}, first stack kept). Never waits on the EDT or the JavaFX thread itself.
+ * EDT's stack ({@link #waitsOnFx}). Never waits on the EDT or the JavaFX thread itself. Samples are capped at
+ * {@link #MAX_SAMPLES}.
  */
 public final class PerfSampler
 {
-    /** One sample. {@code rssMb} is null without /proc. */
-    public record Sample(long tMs, int run, String phase, double cpuPct, double heapMb, Double rssMb, long edtLagMs)
+    /** One sample over [{@code tMs - durMs}, {@code tMs}]. {@code rssMb} is null without /proc. */
+    public record Sample(long tMs, long durMs, int run, String phase, double cpuPct, double heapMb, Double rssMb,
+            long edtLagMs)
     {
     }
 
     static final long WATCH_MS = 50;
+    static final int MAX_SAMPLES = 100_000;
     private static final double MB = 1024.0 * 1024.0;
 
     private final long intervalMs;
@@ -42,9 +49,13 @@ public final class PerfSampler
     private final AtomicLong fxInternal = new AtomicLong();
     private volatile String firstFxInternal;
     private volatile Thread edt;
-    private volatile int run;
-    private volatile String phase = "none";
-    private volatile boolean running;
+    private final Object lock = new Object();
+    // Guarded by lock: the open interval's phase, and when it and its CPU reading started.
+    private int run;
+    private String phase = "none";
+    private long intervalStartNanos;
+    private long intervalStartCpu;
+    private boolean running;
     private Thread thread;
     private Thread watcher;
 
@@ -59,42 +70,78 @@ public final class PerfSampler
         return b instanceof com.sun.management.OperatingSystemMXBean s ? s : null;
     }
 
-    /** Starts sampling (idempotent). */
-    public synchronized void start()
+    public long intervalMs()
     {
-        if (running) return;
-        running = true;
-        SwingUtilities.invokeLater(() -> edt = Thread.currentThread());
-        thread = new Thread(this::loop, "takx-reactive-example-perf-sampler");
-        thread.setDaemon(true);
-        thread.start();
-        watcher = new Thread(this::watch, "takx-reactive-example-perf-edt-watch");
-        watcher.setDaemon(true);
-        watcher.start();
+        return intervalMs;
     }
 
-    public synchronized void stop()
+    /** Starts sampling (idempotent; again after {@link #stop}). */
+    public void start()
     {
-        running = false;
-        if (thread != null) thread.interrupt();
-        if (watcher != null) watcher.interrupt();
+        synchronized (lock)
+        {
+            if (running) return;
+            running = true;
+            intervalStartNanos = System.nanoTime();
+            intervalStartCpu = cpuNanos();
+            SwingUtilities.invokeLater(() -> edt = Thread.currentThread());
+            thread = new Thread(this::loop, "takx-reactive-example-perf-sampler");
+            thread.setDaemon(true);
+            thread.start();
+            watcher = new Thread(this::watch, "takx-reactive-example-perf-edt-watch");
+            watcher.setDaemon(true);
+            watcher.start();
+        }
     }
 
-    /** Tags later samples with {@code run} and {@code phase}. Any thread. */
+    /** Closes the open interval and stops both threads. */
+    public void stop()
+    {
+        synchronized (lock)
+        {
+            if (!running) return;
+            closeInterval();
+            running = false;
+            lock.notifyAll();
+        }
+        final Thread w = watcher;
+        if (w != null) w.interrupt();
+    }
+
+    public boolean running()
+    {
+        synchronized (lock)
+        {
+            return running;
+        }
+    }
+
+    /** Closes the open interval (tagged with the phase so far) and starts one for {@code run}/{@code phase}. */
     public void phase(int run, String phase)
     {
-        this.run = run;
-        this.phase = phase == null ? "none" : phase;
+        synchronized (lock)
+        {
+            if (running) closeInterval();
+            this.run = run;
+            this.phase = phase == null ? "none" : phase;
+            lock.notifyAll();
+        }
     }
 
     public String currentPhase()
     {
-        return phase;
+        synchronized (lock)
+        {
+            return phase;
+        }
     }
 
     public int currentRun()
     {
-        return run;
+        synchronized (lock)
+        {
+            return run;
+        }
     }
 
     public List<Sample> samples()
@@ -107,6 +154,14 @@ public final class PerfSampler
     {
         final List<Sample> out = new ArrayList<>();
         for (Sample s : samples) if (s.run() == run && s.phase().equals(phase)) out.add(s);
+        return out;
+    }
+
+    /** Samples at least half an interval long: the ones a CPU or EDT-lag statistic should use. */
+    public List<Sample> fullSamples(int run, String phase)
+    {
+        final List<Sample> out = new ArrayList<>();
+        for (Sample s : samples(run, phase)) if (s.durMs() * 2 >= intervalMs) out.add(s);
         return out;
     }
 
@@ -131,7 +186,7 @@ public final class PerfSampler
         return firstFxInternal;
     }
 
-    /** Heap in use right after a full GC, in MB: the leak check's reading. Runs a GC on the calling thread. */
+    /** Heap in use right after a full GC, in MB. Runs a GC on the calling thread: call it in a {@code ~} phase. */
     public double heapAfterGcMb()
     {
         System.gc();
@@ -140,29 +195,47 @@ public final class PerfSampler
 
     private void loop()
     {
-        long lastCpu = cpuNanos();
-        long lastWall = System.nanoTime();
-        while (running)
+        while (true)
         {
             postEdtProbe();
-            try
+            synchronized (lock)
             {
-                Thread.sleep(intervalMs);
-            } catch (InterruptedException e)
-            {
-                return;
+                if (!running) return;
+                final long due = intervalStartNanos + intervalMs * 1_000_000;
+                final long waitMs = (due - System.nanoTime()) / 1_000_000;
+                if (waitMs > 0)
+                {
+                    try
+                    {
+                        lock.wait(waitMs);
+                    } catch (InterruptedException e)
+                    {
+                        return;
+                    }
+                    continue; // woken by a phase change (interval already closed) or early: recompute
+                }
+                closeInterval();
             }
-            final long cpu = cpuNanos();
-            final long wall = System.nanoTime();
-            final double cpuPct = cpu < 0 || lastCpu < 0 ? Double.NaN : 100.0 * (cpu - lastCpu) / Math.max(1, wall - lastWall);
-            lastCpu = cpu;
-            lastWall = wall;
+        }
+    }
+
+    /** Records the open interval as a sample of the current phase and opens the next. Caller holds the lock. */
+    private void closeInterval()
+    {
+        final long now = System.nanoTime();
+        final long cpu = cpuNanos();
+        final long durNanos = now - intervalStartNanos;
+        if (durNanos >= 1_000_000 && samples.size() < MAX_SAMPLES)
+        {
+            final double cpuPct = cpu < 0 || intervalStartCpu < 0 ? Double.NaN
+                    : 100.0 * (cpu - intervalStartCpu) / durNanos;
             final long posted = edtPostedAt.get();
-            // Still not run: it is at least this late.
-            final long lag = posted != 0 ? (System.nanoTime() - posted) / 1_000_000 : edtLastLag.get();
-            samples.add(new Sample(System.currentTimeMillis(), run, phase, cpuPct,
+            final long lag = posted != 0 ? (now - posted) / 1_000_000 : edtLastLag.get();
+            samples.add(new Sample(System.currentTimeMillis(), durNanos / 1_000_000, run, phase, cpuPct,
                     memory.getHeapMemoryUsage().getUsed() / MB, rssMb(), lag));
         }
+        intervalStartNanos = now;
+        intervalStartCpu = cpu;
     }
 
     private void postEdtProbe()
@@ -180,7 +253,7 @@ public final class PerfSampler
     }
 
     /** VmRSS in MB, or null where there is no /proc. */
-    static Double rssMb()
+    public static Double rssMb()
     {
         try
         {
@@ -199,7 +272,7 @@ public final class PerfSampler
 
     private void watch()
     {
-        while (running)
+        while (running())
         {
             try
             {

@@ -6,7 +6,11 @@
 //
 // The load is Java's (PerfLoad: CoT into TAKX's receive path, as in the field); the page only asks for it. Without
 // a load generator (an interactive run) the page drives a stand-in load itself with addMarker/updateMarker, and the
-// result says so (`load.driver`).
+// result says so (`load.driver`). The stand-in's markers are removed at cleanup, and also when the run is cut short
+// (the page unmounts or unloads: abortPageRun); Java deletes any left over when the panel goes away.
+//
+// Phases named "~..." are transitions (draining the last batch, unmounting the hook): Java tags them so no measured
+// phase carries them, and the tables leave them out.
 //
 // The pair that matters is `churn` vs `unsubscribed`: same load, but in the second no hook is mounted, so the bridge's
 // stream is detached and nothing crosses into the WebView. The page also counts mapItemsChanged batches itself in
@@ -29,11 +33,15 @@ export interface PerfConfig {
   sampleMs: number;
   runs: number;
   roundTrips: number;
+  compareReps: number;
+  settleMs: number;
+  leakRssMb: number;
 }
 
 /** PerfConfig.defaults() in Java; replaced by examplePerf.config() when the bridge is there. */
 export const DEFAULT_CONFIG: PerfConfig = {
-  items: 100, hz: 1, phaseMs: 5000, churnMs: 10000, compareMs: 15000, pingMs: 1000, sampleMs: 1000, runs: 2, roundTrips: 50,
+  items: 100, hz: 1, phaseMs: 5000, churnMs: 10000, compareMs: 15000, pingMs: 1000, sampleMs: 1000, runs: 3, roundTrips: 50,
+  compareReps: 2, settleMs: 2000, leakRssMb: 128,
 };
 
 /** The page's phases, in order (PerfChecks.PAGE_PHASES). */
@@ -91,7 +99,7 @@ export function setSeen(n: number): void {
 
 /** The list's latency probe reports a sample: to Java, and to the page's own display. */
 export function reportLatency(s: ReactLatency): void {
-  perfBridge()?.latency(String(s.sent), String(s.bridge), String(s.commit), String(s.paint), String(s.batches));
+  perfBridge()?.latency(String(s.sent), String(s.bridge), String(s.commit), String(s.frame), String(s.batches));
   set({ reactSamples: state.reactSamples + 1, lastSample: s });
 }
 
@@ -109,7 +117,21 @@ export function config(): PerfConfig {
   }
 }
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+/** Set by abortPageRun: the running scenario stops at its next wait. */
+let aborted = false;
+
+class Aborted extends Error {}
+
+const sleep = (ms: number) =>
+  new Promise<void>((resolve, reject) => {
+    const end = performance.now() + ms;
+    const tick = () => {
+      if (aborted) reject(new Aborted('the run was cut short'));
+      else if (performance.now() >= end) resolve();
+      else setTimeout(tick, Math.min(100, end - performance.now()));
+    };
+    tick();
+  });
 
 async function waitUntil(pred: () => boolean, ms: number): Promise<boolean> {
   const end = performance.now() + ms;
@@ -142,13 +164,30 @@ function load(op: 'create' | 'churn' | 'stop' | 'remove', arg: number, cfg: Perf
     if (standIn.timer) clearInterval(standIn.timer);
     standIn.timer = null;
   } else {
-    if (standIn.timer) clearInterval(standIn.timer);
-    for (const uid of standIn.uids) removeMarker(uid);
-    standIn = { uids: [], timer: null, step: 0 };
+    removeStandIn();
   }
   void cfg;
   return 'page';
 }
+
+/** Stops the stand-in load and removes every marker it added. */
+function removeStandIn(): void {
+  if (standIn.timer) clearInterval(standIn.timer);
+  for (const uid of standIn.uids) removeMarker(uid);
+  standIn = { uids: [], timer: null, step: 0 };
+}
+
+/**
+ * Cuts a page-started run short (the Perf page unmounted, or the page is unloading): the scenario stops at its next
+ * wait, and the stand-in's markers are removed now, so leaving mid-run leaves nothing on the user's map.
+ */
+export function abortPageRun(): void {
+  if (!state.running) return;
+  aborted = true;
+  removeStandIn();
+}
+
+if (typeof window !== 'undefined') window.addEventListener('pagehide', abortPageRun);
 
 // --- the scenario
 
@@ -188,6 +227,7 @@ export async function runScenario(runId: string, run: number, cfg: PerfConfig): 
     set({ phase: name });
     note(`run ${run}: ${name}`);
   };
+  aborted = false;
   set({ running: true, log: [] });
   let error: string | undefined;
   try {
@@ -216,6 +256,7 @@ export async function runScenario(runId: string, run: number, cfg: PerfConfig): 
     let count = countBatches();
     load('churn', cfg.hz, cfg);
     await sleep(cfg.churnMs);
+    enter('~drain-churn');
     load('stop', 0, cfg);
     await sleep(500); // the last debounce window drains
     let c = count.stop();
@@ -229,6 +270,7 @@ export async function runScenario(runId: string, run: number, cfg: PerfConfig): 
     count = countBatches();
     load('churn', cfg.hz, cfg);
     await sleep(cfg.churnMs);
+    enter('~drain-unsubscribed');
     load('stop', 0, cfg);
     await sleep(500);
     c = count.stop();
@@ -250,6 +292,7 @@ export async function runScenario(runId: string, run: number, cfg: PerfConfig): 
   } catch (e) {
     error = e instanceof Error ? e.message : String(e);
     note(`error: ${error}`);
+    removeStandIn();
   } finally {
     setSubscribed(false);
     set({ running: false, phase: 'done' });
@@ -263,7 +306,7 @@ export async function runScenario(runId: string, run: number, cfg: PerfConfig): 
 /** The page's Run button: one scenario run (no `closed` phases; those are Java's). */
 export function runFromPage(): void {
   if (state.running) return;
-  void runScenario(`page-${Date.now()}`, 0, config());
+  void runScenario(`page-${Date.now()}`, 0, config()).then(() => perfBridge()?.phase('0', 'done')); // stops Java's sampler
 }
 
 function reply(runId: string, value: unknown): void {

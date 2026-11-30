@@ -17,15 +17,19 @@ import java.util.Map;
  * @param sampleMs  sampler interval ({@code SAMPLE_MS})
  * @param runs      scenario runs in one TAKX process, for the leak check ({@code RUNS})
  * @param roundTrips iterations of each bridge round trip ({@code ROUND_TRIPS})
+ * @param compareReps repetitions of the React/native comparison, panel order alternating ({@code COMPARE_REPS})
+ * @param settleMs  quiet time after the GC before a measured comparison phase ({@code SETTLE_MS})
+ * @param leakRssMb RSS growth between the last two scenario runs that counts as a leak if it doesn't level off
+ *                  ({@code LEAK_RSS_MB})
  */
 public record PerfConfig(int items, double hz, long phaseMs, long churnMs, long compareMs, long pingMs, long sampleMs,
-        int runs, int roundTrips)
+        int runs, int roundTrips, int compareReps, long settleMs, double leakRssMb)
 {
     public static final String ENV_PREFIX = "TAKX_REACTIVE_PERF_";
 
     public static PerfConfig defaults()
     {
-        return new PerfConfig(100, 1, 5_000, 10_000, 15_000, 1_000, 1_000, 2, 50);
+        return new PerfConfig(100, 1, 5_000, 10_000, 15_000, 1_000, 1_000, 3, 50, 2, 2_000, 128);
     }
 
     public static PerfConfig from(Map<String, String> env)
@@ -40,7 +44,10 @@ public record PerfConfig(int items, double hz, long phaseMs, long churnMs, long 
                 (long) clamp(num(env, "PING_MS", d.pingMs), 0, 60_000),
                 (long) clamp(num(env, "SAMPLE_MS", d.sampleMs), 100, 60_000),
                 (int) clamp(num(env, "RUNS", d.runs), 1, 5),
-                (int) clamp(num(env, "ROUND_TRIPS", d.roundTrips), 1, 1_000));
+                (int) clamp(num(env, "ROUND_TRIPS", d.roundTrips), 1, 1_000),
+                (int) clamp(num(env, "COMPARE_REPS", d.compareReps), 1, 10),
+                (long) clamp(num(env, "SETTLE_MS", d.settleMs), 0, 60_000),
+                clamp(num(env, "LEAK_RSS_MB", d.leakRssMb), 1, 100_000));
     }
 
     private static double num(Map<String, String> env, String name, double dflt)
@@ -62,6 +69,15 @@ public record PerfConfig(int items, double hz, long phaseMs, long churnMs, long 
         return Math.max(lo, Math.min(hi, v));
     }
 
+    /**
+     * Panel order of comparison repetition {@code rep} (1-based), alternated (review round 1 on PR #127): odd reps go
+     * none, react, native; even reps native, react, none, so neither panel is always measured after the other.
+     */
+    public static java.util.List<String> compareOrder(int rep)
+    {
+        return rep % 2 == 1 ? java.util.List.of("none", "react", "native") : java.util.List.of("native", "react", "none");
+    }
+
     /** As a JSON-ready map, keys as the page and the results JSON name them. */
     public Map<String, Object> toMap()
     {
@@ -75,6 +91,9 @@ public record PerfConfig(int items, double hz, long phaseMs, long churnMs, long 
         m.put("sampleMs", sampleMs);
         m.put("runs", runs);
         m.put("roundTrips", roundTrips);
+        m.put("compareReps", compareReps);
+        m.put("settleMs", settleMs);
+        m.put("leakRssMb", leakRssMb);
         return m;
     }
 

@@ -1,4 +1,4 @@
-// The Perf page (#103): the harness's scenario (perf/scenario.ts), the bridge round trips (latencyProbe.ts) and the
+// The Perf page (#103), in perf builds only (`@perf`): the harness's scenario (perf/scenario.ts), the bridge round trips (latencyProbe.ts) and the
 // map item list the React panel is measured on. Headless sessions drive it from Java (PerfChecks.java,
 // `--checks perf`); the Run button runs the page's part of the scenario by hand. "Native panel" opens the Swing control
 // (NativePerfPanel.java), which lists the same fields under the same batching, for a side-by-side look.
@@ -6,11 +6,13 @@ import { useEffect, useSyncExternalStore } from 'react';
 import { useMapItems, type MapItemData } from '@takx-reactive/sdk';
 import { perfBridge } from '../exampleBridge';
 import { useLatencyProbe } from '../latencyProbe';
-import { PERF_UID_PREFIX, config, perfState, reportLatency, runFromPage, setSeen, subscribePerf } from '../perf/scenario';
+import { PERF_UID_PREFIX, abortPageRun, config, perfState, reportLatency, runFromPage, setSeen, subscribePerf } from '../perf/scenario';
 import { fmt, probeSent } from '../perf/stats';
 
 export function PerfPage() {
   const s = useSyncExternalStore(subscribePerf, perfState);
+  // Leaving the page mid-run stops it and removes the stand-in's markers.
+  useEffect(() => abortPageRun, []);
   const cfg = config();
   const busy = s.running;
   return (
@@ -37,7 +39,7 @@ export function PerfPage() {
         <span>{s.phase === 'ready' ? 'Ready' : s.phase === 'done' ? 'Complete' : `Phase: ${s.phase}`}</span>
         <span style={{ fontFamily: 'monospace', fontSize: 11, color: '#8d99ae' }}>
           {s.subscribed ? 'list mounted' : 'no hook'} · probe {s.reactSamples}
-          {s.lastSample ? ` · last ${s.lastSample.paint} ms` : ''}
+          {s.lastSample ? ` · last frame ${s.lastSample.frame} ms` : ''}
         </span>
       </div>
       {s.roundTrips && (

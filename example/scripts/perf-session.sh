@@ -5,8 +5,10 @@
 #   example/scripts/perf-session.sh [--checks perf|perf-scenario|perf-compare] [--out DIR] [-- extra takx-session args]
 #
 # Settings go in the environment, as TAKX_REACTIVE_PERF_<NAME> (PerfConfig.java): ITEMS, HZ, PHASE_MS, CHURN_MS,
-# COMPARE_MS, PING_MS, SAMPLE_MS, RUNS, ROUND_TRIPS. Build the jars first (./gradlew :runtime:jar :example:jar); for
-# release numbers use the release runtime jar (the default build). One session must stay within takx-session.sh's
+# COMPARE_MS, PING_MS, SAMPLE_MS, RUNS, ROUND_TRIPS, COMPARE_REPS, SETTLE_MS, LEAK_RSS_MB. Build the jars first, the
+# example with the harness in it: ./gradlew :runtime:jar :example:jar -PexamplePerf=true (a plain example jar has no
+# Perf page; its session fails perf-build). For release numbers use the release runtime jar (the default build).
+# Several sessions of one cell: pass all their perf-run*.json to example/web/scripts/perf-table.ts to pool them. One session must stay within takx-session.sh's
 # 10-minute cap: split long measurements into several sessions (for example perf-scenario, then perf-compare per load).
 set -euo pipefail
 
@@ -27,7 +29,7 @@ EXAMPLE_VERSION=$(tr -d '[:space:]' < "$ROOT/example/version.txt")
 RUNTIME_JAR="$ROOT/runtime/build/libs/plugin.takx-reactive-runtime-$VERSION.jar"
 EXAMPLE_JAR="$ROOT/example/build/libs/plugin.takx-reactive-example-$EXAMPLE_VERSION.jar"
 for j in "$RUNTIME_JAR" "$EXAMPLE_JAR"; do
-  [ -f "$j" ] || { echo "no $j: run ./gradlew :runtime:jar :example:jar" >&2; exit 64; }
+  [ -f "$j" ] || { echo "no $j: run ./gradlew :runtime:jar :example:jar -PexamplePerf=true" >&2; exit 64; }
 done
 [ -n "$OUT" ] || OUT="/tmp/takx-reactive-sessions/perf-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 

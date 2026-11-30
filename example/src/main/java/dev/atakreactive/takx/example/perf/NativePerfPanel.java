@@ -230,11 +230,15 @@ public final class NativePerfPanel extends JPanel
         final long sent = row.probeSent();
         if (sent <= 0 || sent <= lastPaintedSent) return;
         lastPaintedSent = sent;
-        final long now = System.currentTimeMillis();
         final Long seen = probeSeen.remove(sent);
-        if (probe != null)
+        final long flushed = sent == lastFlushedSent ? lastFlushAt : -1;
+        final long b = batches.get();
+        if (probe == null) return;
+        // "Painted": the end of this paint pass (PaintClock), the same point the React sample ends at; without the
+        // clock, now (the renderer runs inside the pass).
+        if (!PaintClock.afterThisPass(at -> probe.sample(sent, seen == null ? -1 : seen, flushed, at, b)))
         {
-            probe.sample(sent, seen == null ? -1 : seen, sent == lastFlushedSent ? lastFlushAt : -1, now, batches.get());
+            probe.sample(sent, seen == null ? -1 : seen, flushed, System.currentTimeMillis(), b);
         }
     }
 

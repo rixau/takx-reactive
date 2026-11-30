@@ -1,6 +1,7 @@
 package dev.atakreactive.takx.example;
 
 import dev.atakreactive.takx.example.perf.NativePerfPanel;
+import dev.atakreactive.takx.example.perf.PaintClock;
 import dev.atakreactive.takx.example.perf.PerfConfig;
 import dev.atakreactive.takx.example.perf.PerfJson;
 import dev.atakreactive.takx.example.perf.PerfLoad;
@@ -47,7 +48,7 @@ final class PerfChecks
     static final String SET_ALL = "perf";
     static final String SET_SCENARIO = "perf-scenario";
     static final String SET_COMPARE = "perf-compare";
-    static final String SCHEMA = "takx-reactive-perf/1";
+    static final String SCHEMA = "takx-reactive-perf/2";
     /** Phases the page must report for each scenario run, in order (scenario.ts SCENARIO_PHASES). */
     static final List<String> PAGE_PHASES = List.of("idle", "subscribed", "load", "loaded", "churn", "unsubscribed",
             "cleanup", "cleaned");
@@ -78,6 +79,12 @@ final class PerfChecks
 
     void run() throws Exception
     {
+        hc.check("perf-build", () -> {
+            expect(ExampleBuildInfo.PERF, "this example jar was built without the Perf harness: build it with "
+                    + "./gradlew :example:jar -PexamplePerf=true");
+            return "example built with -PexamplePerf=true (Perf page, window.examplePerf, the native panel)";
+        });
+        if (!ExampleBuildInfo.PERF) return;
         final ReactivePanel p = hc.waitForPanel();
         final ExampleBridge b = ExamplePlugin.currentBridge;
         waitFor("the page's takxready", () -> b.ready.isEmpty() ? null : true, HeadlessChecks.PAGE_DEADLINE_MS);
@@ -85,7 +92,8 @@ final class PerfChecks
         expect(s != null, "the panel has no Perf session");
         final PerfConfig cfg = s.config();
         s.load(new PerfLoad(cot::receive, PerfChecks::removeByPrefix, s::pingSent));
-        s.phase(0, "startup");
+        s.phase(0, "~startup");
+        paintClock = onEdt(() -> PaintClock.install(p));
         final boolean scenarioToo = !SET_COMPARE.equals(set);
         final boolean compareToo = !SET_SCENARIO.equals(set);
         try
@@ -94,7 +102,7 @@ final class PerfChecks
                 final String id = "show-" + System.nanoTime();
                 s.emit("perf-show", "{\"runId\":" + PerfJson.str(id) + "}");
                 final String r = waitFor("the Perf page", () -> s.result(id), 15_000);
-                return "the page switched to Perf: " + r;
+                return "the page switched to Perf: " + r + "; paint point: " + paintPoint();
             });
             if (scenarioToo)
             {
@@ -104,7 +112,7 @@ final class PerfChecks
                     final int r = run;
                     hc.check("perf-scenario-run" + r, () -> scenarioRun(p, s, cfg, r));
                 }
-                hc.check("perf-leak", () -> leakCheck(s, cfg));
+                hc.check("perf-leak", () -> leakCheck(cfg));
             }
             if (compareToo) hc.check("perf-compare", () -> compareRun(p, s, cfg));
             hc.check("perf-threading", () -> {
@@ -116,8 +124,7 @@ final class PerfChecks
             });
         } finally
         {
-            s.phase(0, "done");
-            s.sampler().stop();
+            s.phase(0, PerfSession.DONE);
             final Path out = write(s, cfg);
             hc.check("perf-results-written", () -> {
                 expect(out != null, "could not write the perf JSON");
@@ -127,6 +134,7 @@ final class PerfChecks
             final PerfLoad l = s.load();
             if (l != null) l.shutdown();
             onEdt(() -> {
+                PaintClock.uninstall();
                 s.closeNative();
                 plugin.ui().showComponent(p);
                 return null;
@@ -134,12 +142,20 @@ final class PerfChecks
         }
     }
 
+    private boolean paintClock;
+
+    private String paintPoint()
+    {
+        return paintClock ? "end of the EDT paint pass that drew it (React: the JFXPanel's paint after the page's frame)"
+                : "renderer call (native) / the page's second animation frame (React): no PaintClock";
+    }
+
     // --- round trips
 
     private String roundTrips(PerfSession s, PerfConfig cfg) throws Exception
     {
         final String id = "roundtrips-" + System.nanoTime();
-        s.phase(0, "round-trips");
+        s.phase(0, "~round-trips");
         s.emit("perf-roundtrips", "{\"runId\":" + PerfJson.str(id) + ",\"n\":" + cfg.roundTrips() + "}");
         final String json = waitFor("the page's round trips", () -> s.result(id), 120_000);
         roundTrips = new PerfJson.Raw(json);
@@ -150,14 +166,27 @@ final class PerfChecks
             final Object v = m.get(k);
             expect(v instanceof Map<?, ?>, "no " + k + " in " + json);
             final Map<?, ?> st = (Map<?, ?>) v;
-            expect(st.get("n") instanceof Number n && n.intValue() > 0, k + " has no samples: " + st);
-            parts.add(k + " mean " + PerfStats.fmt(((Number) st.get("mean")).doubleValue()) + " ms p95 "
-                    + PerfStats.fmt(((Number) st.get("p95")).doubleValue()) + " ms (n=" + ((Number) st.get("n")).intValue() + ")");
+            expect(st.get("samples") instanceof List<?> l && !l.isEmpty(), k + " has no samples: " + st);
+            final List<Number> xs = new ArrayList<>();
+            for (Object o : (List<?>) st.get("samples")) xs.add((Number) o);
+            parts.add(k + " ms " + PerfStats.summarize(xs).text());
         }
         return String.join("; ", parts);
     }
 
     // --- the scenario
+
+    /** GC, settle, then heap after the GC and RSS: in a {@code ~} phase, so no measured phase carries them. */
+    private Map<String, Object> settledMemory(PerfSession s, int run, String phase, long settleMs) throws Exception
+    {
+        s.phase(run, phase);
+        final double heap = s.sampler().heapAfterGcMb();
+        Thread.sleep(settleMs);
+        final Map<String, Object> m = new LinkedHashMap<>();
+        m.put("heapAfterGcMb", heap);
+        m.put("rssMb", PerfSampler.rssMb());
+        return m;
+    }
 
     private String scenarioRun(ReactivePanel p, PerfSession s, PerfConfig cfg, int run) throws Exception
     {
@@ -165,10 +194,12 @@ final class PerfChecks
         rec.put("run", run);
         scenario.add(rec);
         // closed: the docked panel collapsed to its button (paused, page kept).
+        s.phase(run, "~close");
         setShown(p, false);
+        rec.put("closedSettled", settledMemory(s, run, "~gc-closed", cfg.settleMs()));
         s.phase(run, "closed");
         Thread.sleep(cfg.phaseMs());
-        rec.put("closedHeapAfterGcMb", s.sampler().heapAfterGcMb());
+        s.phase(run, "~open");
         setShown(p, true);
         final String id = "scenario-" + run + "-" + System.nanoTime();
         rec.put("runId", id);
@@ -176,21 +207,24 @@ final class PerfChecks
         final long budget = 4 * cfg.phaseMs() + 2 * cfg.churnMs() + 90_000;
         final String json = waitFor("the page's scenario run " + run, () -> s.result(id), budget);
         rec.put("page", new PerfJson.Raw(json));
+        s.phase(run, "~close");
         setShown(p, false);
         s.phase(run, "closed-after");
         Thread.sleep(cfg.phaseMs());
-        rec.put("closedAfterHeapAfterGcMb", s.sampler().heapAfterGcMb());
+        // The leak check's reading: after closed-after, outside it.
+        rec.put("closedAfterSettled", settledMemory(s, run, "~gc-closed-after", cfg.settleMs()));
+        s.phase(run, "~open");
         setShown(p, true);
-        s.phase(run, "between-runs");
+        s.phase(run, "~between-runs");
 
         final Map<?, ?> m = (Map<?, ?>) Json.parse(json);
         expect(m.get("error") == null, "the page's scenario failed: " + m.get("error"));
         final List<String> seen = new ArrayList<>();
-        for (PerfSession.Phase ph : s.phases()) if (ph.run() == run) seen.add(ph.name());
+        for (PerfSession.Phase ph : s.phases()) if (ph.run() == run && !ph.name().startsWith("~")) seen.add(ph.name());
         final List<String> want = new ArrayList<>(List.of("closed"));
         want.addAll(PAGE_PHASES);
         want.add("closed-after");
-        expect(seen.subList(0, Math.min(seen.size(), want.size())).equals(want), "phases " + seen + ", expected " + want);
+        expect(seen.equals(want), "phases " + seen + ", expected " + want);
         final Map<?, ?> metrics = (Map<?, ?>) m.get("metrics");
         expect(metrics != null, "no metrics: " + json);
         expect(Boolean.TRUE.equals(metrics.get("load.consistent")), "the page never saw all " + cfg.items()
@@ -202,35 +236,55 @@ final class PerfChecks
         final Number churnEvents = (Number) metrics.get("churn.eventsReceived");
         if (cfg.items() > 0 && cfg.hz() > 0) expect(churnEvents != null && churnEvents.intValue() > 0, "no batches during churn");
         final List<String> phaseText = new ArrayList<>();
-        for (String ph : seen.subList(0, want.size()))
+        for (String ph : want)
         {
-            final PerfStats.Summary cpu = PerfStats.summarize(s.sampler().samples(run, ph).stream().map(PerfSampler.Sample::cpuPct).toList());
-            phaseText.add(ph + " cpu " + PerfStats.fmt(cpu.mean()) + "%");
+            final PerfStats.Summary cpu = PerfStats.summarize(s.sampler().fullSamples(run, ph).stream()
+                    .map(PerfSampler.Sample::cpuPct).toList());
+            phaseText.add(ph + " cpu " + (cpu.n() == 0 ? "n/a" : PerfStats.fmt(cpu.mean()) + "% (n=" + cpu.n() + ")"));
         }
         return "run " + run + ": " + String.join(", ", phaseText) + "; load " + intText(metrics.get("load.timeToConsistentMs"))
                 + " ms to all " + intText(metrics.get("load.seen")) + " items (" + metrics.get("load.driver") + "); churn "
                 + intText(churnEvents) + " batches; unsubscribed 0 batches";
     }
 
-    private String leakCheck(PerfSession s, PerfConfig cfg)
+    @SuppressWarnings("unchecked")
+    private String leakCheck(PerfConfig cfg)
     {
         expect(scenario.size() == cfg.runs(), "only " + scenario.size() + " of " + cfg.runs() + " scenario runs");
-        final List<Object> heaps = new ArrayList<>();
-        final List<Object> rss = new ArrayList<>();
+        final List<Double> heaps = new ArrayList<>();
+        final List<Double> rss = new ArrayList<>();
         for (Map<String, Object> r : scenario)
         {
-            expect(r.get("closedAfterHeapAfterGcMb") != null, "run " + r.get("run") + " never reached closed-after");
-            heaps.add(r.get("closedAfterHeapAfterGcMb"));
-            final int run = (Integer) r.get("run");
-            final List<Double> rs = new ArrayList<>();
-            for (PerfSampler.Sample x : s.sampler().samples(run, "closed-after")) if (x.rssMb() != null) rs.add(x.rssMb());
-            rss.add(rs.isEmpty() ? null : rs.get(rs.size() - 1));
+            final Map<String, Object> m = (Map<String, Object>) r.get("closedAfterSettled");
+            expect(m != null, "run " + r.get("run") + " never reached closed-after");
+            heaps.add((Double) m.get("heapAfterGcMb"));
+            rss.add((Double) m.get("rssMb"));
         }
         leak.put("closedAfterHeapAfterGcMb", heaps);
         leak.put("closedAfterRssMb", rss);
-        if (cfg.runs() < 2) return "one run only (TAKX_REACTIVE_PERF_RUNS=1): no leak comparison; heap after GC " + heaps;
-        return "closed-after per run (the same TAKX process): heap after GC " + fmt(heaps) + " MB, RSS " + fmt(rss)
-                + " MB. A leak grows again in run 2; one-time warm-up doesn't (numbers judged in #106)";
+        leak.put("rssThresholdMb", cfg.leakRssMb());
+        final boolean noRss = rss.stream().anyMatch(java.util.Objects::isNull);
+        final String rssLeak = PerfStats.rssLeak(rss, cfg.leakRssMb());
+        final String heapLeak = PerfStats.rssLeak(heaps, cfg.leakRssMb() / 4);
+        leak.put("rssVerdict", noRss ? "no RSS here" : rss.size() < 3 ? "inconclusive (fewer than 3 runs)"
+                : rssLeak == null ? "levels off" : "leak: " + rssLeak);
+        leak.put("heapVerdict", heaps.size() < 3 ? "inconclusive (fewer than 3 runs)" : heapLeak == null ? "levels off" : "leak: " + heapLeak);
+        final String text = "after closed-after, GC and " + cfg.settleMs() + " ms settle, per run in one TAKX process: Java heap "
+                + fmt(new ArrayList<>(heaps)) + " MB (" + leak.get("heapVerdict") + "), RSS (Java + WebKit + native) "
+                + fmt(new ArrayList<>(rss)) + " MB (" + leak.get("rssVerdict") + "; deltas " + deltas(rss) + ")";
+        expect(rssLeak == null && heapLeak == null, text);
+        return text;
+    }
+
+    private static String deltas(List<Double> v)
+    {
+        final List<String> out = new ArrayList<>();
+        for (int i = 1; i < v.size(); i++)
+        {
+            out.add(v.get(i) == null || v.get(i - 1) == null ? "n/a" : (v.get(i) >= v.get(i - 1) ? "+" : "")
+                    + PerfStats.fmt(v.get(i) - v.get(i - 1)));
+        }
+        return out.toString();
     }
 
     // --- React vs native
@@ -238,7 +292,7 @@ final class PerfChecks
     private String compareRun(ReactivePanel p, PerfSession s, PerfConfig cfg) throws Exception
     {
         final PerfLoad load = s.load();
-        s.phase(0, "compare-setup");
+        s.phase(0, "~compare-setup");
         final int accepted = load.create(cfg.items());
         expect(accepted == cfg.items() + 1, "TAKX took " + accepted + " of " + (cfg.items() + 1) + " CoT messages");
         final int onMap = waitFor("the load's items on TAKX's map", () -> {
@@ -246,40 +300,36 @@ final class PerfChecks
             return n >= cfg.items() + 1 ? n : null;
         }, 60_000);
         compare.put("itemsOnMap", onMap);
+        final List<Map<String, Object>> phases = new ArrayList<>();
+        compare.put("phases", phases);
         load.churn(cfg.hz(), cfg.pingMs());
         try
         {
-            // No panel showing: TAKX under the load on its own.
-            setShown(p, false);
-            s.phase(0, "compare-none");
-            Thread.sleep(cfg.compareMs());
-
-            // The React panel, subscribed.
-            setShown(p, true);
-            final String sub = "compare-sub-" + System.nanoTime();
-            s.emit("perf-compare", "{\"runId\":" + PerfJson.str(sub) + ",\"subscribe\":true}");
-            waitFor("the page's subscription", () -> s.result(sub), 15_000);
-            waitFor("the React list showing every item", () -> {
-                final String r = s.result(sub + "-ready");
-                return r != null ? r : null;
-            }, 60_000);
-            s.phase(0, "compare-react");
-            Thread.sleep(cfg.compareMs());
-            final String unsub = "compare-unsub-" + System.nanoTime();
-            s.emit("perf-compare", "{\"runId\":" + PerfJson.str(unsub) + ",\"subscribe\":false}");
-            waitFor("the page's unsubscription", () -> s.result(unsub), 15_000);
-
-            // The native panel, docked the same way; the React panel collapsed and unsubscribed.
-            setShown(p, false);
-            final NativePerfPanel np = onEdt(s::showNative);
-            waitFor("the native list showing every item", () -> onEdt(np::rowCount) >= cfg.items() + 1 ? true : null, 60_000);
-            s.phase(0, "compare-native");
-            Thread.sleep(cfg.compareMs());
-            onEdt(() -> {
-                s.hideNative();
-                return null;
-            });
-            s.phase(0, "compare-cleanup");
+            for (int rep = 1; rep <= cfg.compareReps(); rep++)
+            {
+                for (String panel : PerfConfig.compareOrder(rep))
+                {
+                    final String name = "compare-" + panel;
+                    s.phase(rep, "~setup-" + name);
+                    showOnly(p, s, cfg, panel);
+                    final Map<String, Object> rec = new LinkedHashMap<>();
+                    rec.put("rep", rep);
+                    rec.put("phase", name);
+                    rec.put("before", settledMemory(s, rep, "~settle-" + name, cfg.settleMs()));
+                    s.phase(rep, name);
+                    rec.put("startMs", System.currentTimeMillis());
+                    Thread.sleep(cfg.compareMs());
+                    rec.put("endMs", System.currentTimeMillis());
+                    // The last ping's paint, still credited to this phase (by its send time).
+                    s.phase(rep, "~drain-" + name);
+                    Thread.sleep(1_000);
+                    rec.put("after", settledMemory(s, rep, "~gc-" + name, 0));
+                    phases.add(rec);
+                    s.phase(rep, "~teardown-" + name);
+                    teardown(s, panel);
+                }
+            }
+            s.phase(0, "~compare-cleanup");
         } finally
         {
             load.stopChurn();
@@ -291,14 +341,54 @@ final class PerfChecks
         {
             final String phase = "compare-" + panel;
             final List<Long> paint = new ArrayList<>();
-            for (PerfSession.Latency l : s.latencies()) if (l.panel().equals(panel) && l.phase().equals(phase)) paint.add(l.paintMs());
+            for (PerfSession.Latency l : s.latencies())
+            {
+                if (l.panel().equals(panel) && l.phase().equals(phase) && l.paintMs() >= 0) paint.add(l.paintMs());
+            }
             final long sent = s.pings().stream().filter(x -> x.phase().equals(phase)).count();
             expect(cfg.pingMs() == 0 || !paint.isEmpty(), panel + " panel painted none of " + sent + " pings in " + phase);
-            parts.add(panel + ": " + paint.size() + "/" + sent + " pings painted, send->painted ms "
-                    + PerfStats.summarize(paint).text());
+            parts.add(panel + ": " + paint.size() + "/" + sent + " pings painted, send->painted ms " + PerfStats.summarize(paint).text());
         }
-        return cfg.items() + " items at " + cfg.hz() + " Hz by CoT, " + cfg.compareMs() / 1000 + " s per panel; "
-                + String.join("; ", parts);
+        return cfg.items() + " items at " + cfg.hz() + " Hz by CoT, " + cfg.compareReps() + " reps x " + cfg.compareMs() / 1000
+                + " s per panel, order alternated; paint point: " + paintPoint() + "; " + String.join("; ", parts);
+    }
+
+    /** Shows only {@code panel} ("none", "react" or "native") and waits until its list shows every item. */
+    private void showOnly(ReactivePanel p, PerfSession s, PerfConfig cfg, String panel) throws Exception
+    {
+        if (panel.equals("react"))
+        {
+            setShown(p, true);
+            final String sub = "compare-sub-" + System.nanoTime();
+            s.emit("perf-compare", "{\"runId\":" + PerfJson.str(sub) + ",\"subscribe\":true}");
+            waitFor("the page's subscription", () -> s.result(sub), 15_000);
+            final String ready = waitFor("the React list showing every item", () -> s.result(sub + "-ready"), 60_000);
+            expect(ready.contains("\"complete\":true"), "the React list never showed every item: " + ready);
+        } else
+        {
+            setShown(p, false);
+            if (panel.equals("native"))
+            {
+                final NativePerfPanel np = onEdt(s::showNative);
+                waitFor("the native list showing every item", () -> onEdt(np::rowCount) >= cfg.items() + 1 ? true : null, 60_000);
+            }
+        }
+    }
+
+    private void teardown(PerfSession s, String panel) throws Exception
+    {
+        if (panel.equals("react"))
+        {
+            final String unsub = "compare-unsub-" + System.nanoTime();
+            s.emit("perf-compare", "{\"runId\":" + PerfJson.str(unsub) + ",\"subscribe\":false}");
+            waitFor("the page's unsubscription", () -> s.result(unsub), 15_000);
+        } else if (panel.equals("native"))
+        {
+            onEdt(() -> {
+                s.hideNative();
+                return null;
+            });
+        }
     }
 
     /** Collapses the docked panel to its button (paused) or shows it again, and waits until it is so. */
@@ -316,20 +406,7 @@ final class PerfChecks
     /** Deletes every map item whose uid starts with {@code prefix}, through TAKX's map object manager, on the EDT. */
     static int removeByPrefix(String prefix) throws Exception
     {
-        return onEdt(() -> {
-            final IMapObjectManager m = HeadlessChecks.takxService(IMapObjectManager.class);
-            if (m == null) return 0;
-            int n = 0;
-            for (IMapObject o : new ArrayList<>(m.getMapObjects()))
-            {
-                if (o.getUid() != null && o.getUid().startsWith(prefix))
-                {
-                    m.deleteMapObject(o);
-                    n++;
-                }
-            }
-            return n;
-        });
+        return onEdt(() -> PerfSession.removeItems(HeadlessChecks.takxService(IMapObjectManager.class), prefix));
     }
 
     /** Map items whose uid starts with {@code prefix}. EDT. */
@@ -427,18 +504,23 @@ final class PerfChecks
         }
         d.put("phases", phases);
         // Raw rows, one array each, so tables can be regenerated from the file (#106).
-        d.put("sampleColumns", List.of("tMs", "run", "phase", "cpuPct", "heapMb", "rssMb", "edtLagMs"));
+        // Each sample lies wholly inside its phase (tMs is its end, durMs its length); phases named "~..." are
+        // transitions (panel open/close, GC and settle, a panel's setup) and are left out of every table.
+        d.put("sampleIntervalMs", s.sampler().intervalMs());
+        d.put("sampleColumns", List.of("tMs", "durMs", "run", "phase", "cpuPct", "heapMb", "rssMb", "edtLagMs"));
         final List<Object> samples = new ArrayList<>();
         for (PerfSampler.Sample x : s.sampler().samples())
         {
-            samples.add(row(x.tMs(), x.run(), x.phase(), x.cpuPct(), x.heapMb(), x.rssMb(), x.edtLagMs()));
+            samples.add(row(x.tMs(), x.durMs(), x.run(), x.phase(), x.cpuPct(), x.heapMb(), x.rssMb(), x.edtLagMs()));
         }
         d.put("samples", samples);
-        d.put("latencyColumns", List.of("run", "phase", "panel", "sentMs", "stage1Ms", "stage2Ms", "paintMs", "batches"));
+        d.put("paintPoint", paintClock ? "edt-paint-pass" : "fallback");
+        d.put("paintPointText", paintPoint());
+        d.put("latencyColumns", List.of("run", "phase", "panel", "sentMs", "stage1Ms", "stage2Ms", "stage3Ms", "paintMs", "batches"));
         final List<Object> lat = new ArrayList<>();
         for (PerfSession.Latency l : s.latencies())
         {
-            lat.add(row(l.run(), l.phase(), l.panel(), l.sentMs(), l.stage1Ms(), l.stage2Ms(), l.paintMs(), l.batches()));
+            lat.add(row(l.run(), l.phase(), l.panel(), l.sentMs(), l.stage1Ms(), l.stage2Ms(), l.stage3Ms(), l.paintMs(), l.batches()));
         }
         d.put("latencies", lat);
         d.put("pingColumns", List.of("run", "phase", "sentMs"));

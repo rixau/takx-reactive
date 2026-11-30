@@ -1,21 +1,27 @@
-// Page navigation: Home, Test and Perf, held in state (no router, so the bundle keeps working from the plugin's web/
-// folder with relative URLs and Vite `base: './'`).
-import { useEffect, useState, useSyncExternalStore } from 'react';
+// Page navigation: Home and Test, plus Perf in a perf build (#103, `@perf`), held in state (no router, so the bundle
+// keeps working from the plugin's web/ folder with relative URLs and Vite `base: './'`).
+import { useEffect, useState } from 'react';
+import { off, on } from '@takx-reactive/sdk';
+import { PERF_ENABLED, PerfPage } from '@perf';
 import { Home } from './pages/Home';
 import { TestPage } from './pages/TestPage';
-import { PerfPage } from './pages/PerfPage';
-import { perfState, subscribePerf } from './perf/scenario';
 
-const PAGES = { home: 'Home', test: 'Test', perf: 'Perf' } as const;
-type Page = keyof typeof PAGES;
+const ALL_PAGES = { home: 'Home', test: 'Test', perf: 'Perf' } as const;
+type Page = keyof typeof ALL_PAGES;
+const PAGES: Partial<Record<Page, string>> = PERF_ENABLED ? ALL_PAGES : { home: 'Home', test: 'Test' };
 
 export function App() {
   const [page, setPage] = useState<Page>('home');
   // The Perf harness (PerfChecks.java) asks for the Perf page before it drives it.
-  const showRequests = useSyncExternalStore(subscribePerf, () => perfState().showRequests);
   useEffect(() => {
-    if (showRequests > 0) setPage('perf');
-  }, [showRequests]);
+    if (!PERF_ENABLED) return;
+    const show = () => setPage('perf');
+    const events = ['perf-show', 'perf-run', 'perf-compare'];
+    for (const e of events) on(e, show);
+    return () => {
+      for (const e of events) off(e, show);
+    };
+  }, []);
 
   return (
     <main style={{ padding: 12 }}>
@@ -44,7 +50,7 @@ export function App() {
           ))}
         </nav>
       </header>
-      {page === 'home' ? <Home /> : page === 'test' ? <TestPage /> : <PerfPage />}
+      {page === 'home' ? <Home /> : page === 'test' ? <TestPage /> : PerfPage ? <PerfPage /> : <Home />}
     </main>
   );
 }
