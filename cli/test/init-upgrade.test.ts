@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -10,6 +11,10 @@ afterAll(cleanupAll);
 
 const ACME = ['--name', 'Acme Map', '--package', 'com.acme.map', '--yes'];
 const TEMPLATE_GRADLE = readFileSync(join(CLI_DIR, 'src/templates/plugin/takx-reactive.gradle'));
+const TAKX_JARS = 'gradle/takx-reactive/takx-jars-5.8.0.txt';
+// takx-reactive.gradle as init shipped it before the TAKX jar manifest (#88), byte for byte.
+const PRE_88_GRADLE = readFileSync(join(CLI_DIR, 'test/fixtures/takx-reactive.gradle.pre-88'));
+const PRE_88_GRADLE_SHA256 = 'e0fad90748911c1f3d19c59e32de68a017ff1d2a3b16f654df1077552d007735';
 
 function scaffold(extra: string[] = []): string {
   const cwd = tempDir('takx-cli-upgrade-');
@@ -69,6 +74,7 @@ describe('init re-run: fresh project', () => {
     for (const f of generated) expect(m.files[f]!.sha256, f).toBe(contentHash(readFileSync(join(dir, f))));
     expect(m.files['takx-reactive.gradle']).toMatchObject({ owner: 'cli', template: 'plugin/takx-reactive.gradle' });
     expect(m.files['gradlew']).toMatchObject({ owner: 'cli', template: 'wrapper/gradlew' });
+    expect(m.files[TAKX_JARS]).toMatchObject({ owner: 'cli', template: `plugin/${TAKX_JARS}` });
     expect(m.files['build.gradle']).toMatchObject({ owner: 'author' });
     expect(m.files['web/vite.config.ts']).toMatchObject({ owner: 'author' });
   });
@@ -129,6 +135,39 @@ describe('init re-run: template bump', () => {
     const second = rerun(dir);
     expect(second.stderr).toContain('Already up to date');
     expect(state(dir)).toEqual(after);
+  });
+
+  it('upgrades the takx-reactive.gradle init shipped before the TAKX jar manifest, and adds the manifest (#88)', () => {
+    expect(createHash('sha256').update(PRE_88_GRADLE).digest('hex')).toBe(PRE_88_GRADLE_SHA256);
+    const dir = scaffold();
+    // As a 0.1.0 init from before #88 left it: its takx-reactive.gradle, no TAKX jar manifest and no entry for one.
+    asIfOlderInitWrote(dir, 'takx-reactive.gradle', PRE_88_GRADLE.toString(), REPO_VERSION);
+    rmSync(join(dir, 'gradle/takx-reactive'), { recursive: true });
+    const m = JSON.parse(read(dir, MANIFEST_PATH));
+    delete m.files[TAKX_JARS];
+    writeFileSync(join(dir, MANIFEST_PATH), `${JSON.stringify(m, null, 2)}\n`);
+
+    const r = rerun(dir);
+    expect(r.status, r.stderr).toBe(0);
+    expect(reportLines(r.stderr)).toEqual([
+      `  create   ${TAKX_JARS} (missing)`,
+      `  upgrade  takx-reactive.gradle (unchanged since init wrote the ${REPO_VERSION} template)`,
+      `  update   ${MANIFEST_PATH}`,
+    ]);
+    expect(readFileSync(join(dir, 'takx-reactive.gradle'))).toEqual(TEMPLATE_GRADLE);
+    expect(readFileSync(join(dir, TAKX_JARS))).toEqual(readFileSync(join(CLI_DIR, 'src/templates/plugin', TAKX_JARS)));
+    expect(manifestOf(dir).files[TAKX_JARS]).toMatchObject({ owner: 'cli', template: `plugin/${TAKX_JARS}` });
+    expect(rerun(dir).stderr).toContain('Already up to date');
+  });
+
+  it('upgrades an unedited TAKX jar manifest; an edited one is kept with the template next to it', () => {
+    const dir = scaffold();
+    asIfOlderInitWrote(dir, TAKX_JARS, 'takx-version 5.8.0\njar old.jar\n old/\n');
+    expect(reportLines(rerun(dir).stderr)).toContain(`  upgrade  ${TAKX_JARS} (unchanged since init wrote the 0.0.9 template)`);
+    writeFileSync(join(dir, TAKX_JARS), `${read(dir, TAKX_JARS)} mine/\n`);
+    const r = rerun(dir);
+    expect(r.stderr).toContain(`⚠ keep     ${TAKX_JARS}: edited since init wrote it`);
+    expect(existsSync(join(dir, `${TAKX_JARS}${NEW_SUFFIX}`))).toBe(true);
   });
 
   it('keeps a customised web/vite.config.ts byte for byte (rixau/atak-reactive#5)', () => {

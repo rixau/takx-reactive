@@ -41,6 +41,11 @@ export const CLI_OWNED_PATHS: ReadonlySet<string> = new Set([
   'gradle/wrapper/gradle-wrapper.properties',
 ]);
 
+/** Folders whose files are all CLI-owned: the build logic's data (the TAKX jar manifest, docs/decisions/88-takx-jar-manifest.md). */
+export const CLI_OWNED_DIRS: readonly string[] = ['gradle/takx-reactive/'];
+
+export const isCliOwned = (path: string): boolean => CLI_OWNED_PATHS.has(path) || CLI_OWNED_DIRS.some((d) => path.startsWith(d));
+
 export interface PlannedFile {
   /** Relative path with `/` separators. */
   path: string;
@@ -138,7 +143,7 @@ export function planScaffold(v: TemplateVars, root = templatesRoot()): PlannedFi
         content,
         executable: layer === 'wrapper' && (path === 'gradlew' || (statSync(src).mode & 0o111) !== 0),
         template: `${layer}/${rel}`,
-        owner: CLI_OWNED_PATHS.has(path) ? 'cli' : 'author',
+        owner: isCliOwned(path) ? 'cli' : 'author',
       });
     }
   }
