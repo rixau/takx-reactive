@@ -5,6 +5,8 @@
 | `takx-session.sh` | The only way agents touch TAKX on this machine (runbook #2, "TAKX lock"). |
 | `takx-baseline.txt` | The stock plugins in `/opt/TAKX/plugins` (`sha256sum` format). Every session resets `plugins/` to exactly this set. |
 | `generate-takx-jar-manifest.sh` | Regenerates the TAKX jar manifest the scaffold's jar guard uses without a TAKX install (`cli/src/templates/plugin/gradle/takx-reactive/takx-jars-<version>.txt`, #88) from a real install, read-only. `--check` compares instead of writing. Run it after a TAKX upgrade. |
+| `build-example.sh <dir>` | Builds the example jar and the release runtime jar from the checkout, stages them with `SHA256SUMS` in `<dir>` and checks it (#105). `EXAMPLE_VERSION_SUFFIX` (e.g. `-pr12+0fd87e3`) goes into the example jar's manifest version. Used by `publish-example.yml`. |
+| `check-example-preview.sh <dir>` | The guard before anything goes public (#105): exactly the example jar, the release runtime jar and `SHA256SUMS`; no TAKX jar (by sha256, by nested jar name) and no entry in a directory a TAKX jar has (#88's jar manifest), nested jars included. `--names` checks a release's asset names only. |
 | `check-local-consumer.sh` | Builds a plugin outside the repo against the jars `./gradlew publishToMavenLocal` installed (#71); `--example` builds the example plugin that way. |
 | `probe/` | A tiny app plugin that implements the results channel, used to test `takx-session.sh` itself. `probe/build.sh` builds it with plain `javac`; `probe/selftest.sh` runs every scenario below against the real TAKX. |
 

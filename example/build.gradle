@@ -82,15 +82,23 @@ public final class ExampleBuildInfo
 }
 sourceSets.main.java.srcDir(generateBuildInfo)
 
+def exampleVersionSuffix = (findProperty('exampleVersionSuffix') ?: '').toString()
+if (exampleVersionSuffix && !(exampleVersionSuffix ==~ /-[0-9A-Za-z.-]+(\+[0-9A-Za-z.]+)?/)) {
+    throw new GradleException("exampleVersionSuffix '${exampleVersionSuffix}' is not a semver pre-release/build suffix")
+}
+
 jar {
+    inputs.property('exampleVersionSuffix', exampleVersionSuffix)
     dependsOn webBuild
     into('web') { from new File(webDir, 'dist') }
     // The bridge's classes, merged in: TAKX loads them from this plugin's own module.
     dependsOn ':lib:jar'
     from({ zipTree(project(':lib').tasks.named('jar').get().archiveFile) }) { exclude 'META-INF/**' }
     manifest {
+        // -PexampleVersionSuffix marks a preview build's manifest (publish-example.yml: "-pr12+0fd87e3"). The jar's
+        // name and @AppPlugin keep example/version.txt, so a preview installs over, and as, that version.
         attributes('Implementation-Title': 'takx-reactive example',
-                   'Implementation-Version': project.version)
+                   'Implementation-Version': project.version.toString() + exampleVersionSuffix)
     }
     // A jar without the page would install fine and show a blank panel.
     doLast { task ->
