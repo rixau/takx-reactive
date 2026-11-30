@@ -12,7 +12,7 @@
 #            handover-marked handover-install-edit handover-install-stuck handover-install-dir handover-after-blocked
 #            handover-leftovers handover-leftovers-takx cmd-leftovers
 #            private-display private-display-lost private-owner-wm private-owner-crash private-real private-usage
-#            private-group-kill private-leftover-mismatch
+#            private-group-kill private-leftover-mismatch private-startup-kill
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 S=${TAKX_SESSION_SCRIPT:-scripts/takx-session.sh}
@@ -887,7 +887,10 @@ scenario_private_group_kill() {
 scenario_private_leftover_mismatch() {
   note "private-leftover-mismatch: a leftover record naming reused pids (other start time / command line) signals nothing; a display number with a lock file is skipped"
   local d=$ROOT/private-leftover-mismatch st=${TAKX_STATE_DIR:-/tmp/takx-reactive.state} n fake_lock
-  sleep 600 & local s1=$!; sleep 601 & local s2=$!
+  # Stand-ins whose comm is python3, like the host-window keeper's: a check by process name alone would signal them
+  # (review round 2 on PR #130: with sleep, this check passed on the pre-fix script).
+  python3 -c 'import time; time.sleep(600)' & local s1=$!; python3 -c 'import time; time.sleep(601)' & local s2=$!
+  sleep 0.5
   local st1 cmd2; st1=$(sed 's/^.*) //' /proc/$s1/stat | cut -d' ' -f20); cmd2=$(tr '\0' ' ' </proc/$s2/cmdline | sed 's/ $//')
   n=100; while [ -e "/tmp/.X$n-lock" ] || [ -e "/tmp/.X11-unix/X$n" ]; do n=$((n + 1)); done
   fake_lock=/tmp/.X$n-lock
@@ -902,6 +905,61 @@ scenario_private_leftover_mismatch() {
     ok "private-leftover-mismatch: :$n (lock file) skipped, used $(jq -c .display.sessionDisplays "$d/summary.json")" || bad "private-leftover-mismatch: used :$n despite its lock file"
   rm -f "$fake_lock"; kill $s1 $s2
   private_common private-leftover-mismatch; baseline_ok private-leftover-mismatch
+}
+
+# private-startup-kill: a SIGKILL while the private display is starting: its server (and Xephyr's host-window keeper)
+# is forked, the session hasn't logged the display yet (review round 2 on PR #130). The watchdog, started before the
+# first fork, stops them; with the watchdog killed too, the next session reaps them from the record each child wrote
+# before it exec'd.
+startup_children() { # startup_children PID: the script's children that are its private X server or host-window keeper
+  local c; for c in $(pgrep -P "$1"); do case $(cat "/proc/$c/comm" 2>/dev/null) in Xvfb|Xephyr|python3) echo "$c" ;; esac; done
+}
+in_startup() { # in_startup PID LOG: wait (up to 600 s, the lock may be busy) until the private X server is forked and the display not yet logged
+  local t=0 c
+  while [ $t -lt 30000 ]; do
+    for c in $(startup_children "$1"); do
+      case $(cat "/proc/$c/comm" 2>/dev/null) in Xvfb|Xephyr) ! grep -q 'display backend:' "$2" 2>/dev/null && return 0 ;; esac
+    done
+    grep -q 'display backend:' "$2" 2>/dev/null && return 1
+    kill -0 "$1" 2>/dev/null || return 1
+    sleep 0.02; t=$((t + 1))
+  done
+  return 1
+}
+# ident PID: "PID START CMDLINE" now; sig_same SIG|-SIG IDENT: signal the pid (or, with -SIG, its process group) only if
+# its start time and command line still match IDENT, checked immediately before.
+ident() { echo "$1 $(sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20) $(tr '\0' ' ' <"/proc/$1/cmdline" 2>/dev/null)"; }
+sig_same() { local sig=$1 pid=${2%% *}; [ "$(ident "$pid")" = "$2" ] || return 1; case $sig in -*) kill "$sig" -- "-$pid" ;; *) kill "-$sig" "$pid" ;; esac; }
+startup_left() { local x left=""; for x in $1; do [ -n "$(tr -d '\0' <"/proc/$x/cmdline" 2>/dev/null)" ] && left="$left $x"; done; echo "$left"; }
+scenario_private_startup_kill() {
+  note "private-startup-kill: a SIGKILL while the private display starts: the watchdog stops the server and keeper; with the watchdog killed too, the next session reaps them"
+  local a=$ROOT/private-startup-kill-a b=$ROOT/private-startup-kill-b c=$ROOT/private-startup-kill-c p kids w n left
+  setsid "$S" "${PROBE[@]}" --restore never --out "$a" >"$a.out" 2>&1 & p=$!
+  if in_startup "$p" "$a/session.log"; then
+    kids=$(startup_children "$p" | tr '\n' ' '); sig_same KILL "$(ident "$p")"; wait $p 2>/dev/null
+    ! grep -q 'display backend:' "$a/session.log" && ok "private-startup-kill: SIGKILLed during startup, server forked ($kids), display not logged yet" ||
+      bad "private-startup-kill: the display was already logged (scenario didn't set up)"
+    sleep 12; left=$(startup_left "$kids")
+    [ -z "$left" ] && ok "private-startup-kill: the watchdog stopped the server and keeper ($kids)" || bad "private-startup-kill: still running:$left"
+    n=$(awk '$3 ~ /^[0-9]+$/ {n = $3} END {print n}' "$a"/private-display/processes.* 2>/dev/null)
+    [ -n "$n" ] && [ ! -e "/tmp/.X11-unix/X$n" ] && [ ! -e "/tmp/.X$n-lock" ] &&
+      ok "private-startup-kill: :$n's socket and lock file are gone" || bad "private-startup-kill: no record, or :$n's socket or lock file left behind"
+  else bad "private-startup-kill: first session never reached the private display's startup"; sig_same -KILL "$(ident "$p")"; fi
+  setsid "$S" "${PROBE[@]}" --restore never --out "$b" >"$b.out" 2>&1 & p=$!
+  if in_startup "$p" "$b/session.log"; then
+    kids=$(startup_children "$p" | tr '\n' ' ')
+    w=$(pgrep -P "$p" -f takx-session-watchdog)
+    [ -n "$w" ] && sig_same KILL "$(ident "$w")"; sig_same -KILL "$(ident "$p")"; wait $p 2>/dev/null
+    sleep 3; left=$(startup_left "$kids")
+    [ -n "$w" ] && [ -n "$left" ] && ok "private-startup-kill: watchdog ($w) and group SIGKILLed during startup, left over:$left" ||
+      bad "private-startup-kill: watchdog '$w', left over '$left' (scenario didn't set up, or no watchdog during startup)"
+    $S "${PROBE[@]}" --lock-wait 60 --out "$c"; expect_rc private-startup-kill-next $? 0
+    left=$(startup_left "$kids")
+    [ -n "$kids" ] && [ -z "$left" ] && [ "$(grep -c 'stopping a leftover private display process of an earlier session' "$c/session.log")" = "$(wc -w <<<"$kids")" ] &&
+      ok "private-startup-kill: the next session reaped the leftover server and keeper ($kids)" || bad "private-startup-kill: still running:$left; $(grep -c 'stopping a leftover' "$c/session.log") reaped"
+    private_common private-startup-kill-next private-startup-kill-c
+  else bad "private-startup-kill: second session never reached the private display's startup"; sig_same -KILL "$(ident "$p")"; fi
+  baseline_ok private-startup-kill; ensure_owner_takx
 }
 
 scenario_private_real() {

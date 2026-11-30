@@ -686,6 +686,8 @@ DISPLAY_BACKEND=""     # xvfb, xephyr or real: where the session's TAKX runs (em
 PRIV_PID=""            # the private X server
 PRIV_HOST_PID=""       # Xephyr's never-mapped host window keeper
 PRIV_WATCH_PID=""      # the watchdog that stops both if this script dies
+# Each one's start time and command line: no signal reaches its pid unless both still match (review round 2, PR #130).
+PRIV_PID_START="" PRIV_PID_CMD="" PRIV_HOST_START="" PRIV_HOST_CMD="" PRIV_WATCH_START="" PRIV_WATCH_CMD=""
 PRIV_STARTS=0
 PRIV_DISPLAYS=()       # every private display this session started (two after a lost-display retry)
 OWNER_FP=""            # the owner's display when the session started (or last changed)
@@ -698,10 +700,33 @@ PRIV_DISPLAY_MIN=100   # private displays are :100 and up (:100-:199)
 proc_start() { sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20; }
 # proc_cmd PID: its command line, arguments separated by spaces.
 proc_cmd() { tr '\0' ' ' <"/proc/$1/cmdline" 2>/dev/null | sed 's/ $//'; }
-# proc_record PID DISPLAY: a state-file line "PID START DISPLAY CMDLINE".
-proc_record() { printf '%s %s %s %s\n' "$1" "$(proc_start "$1")" "$2" "$(proc_cmd "$1")"; }
 # proc_matches PID START CMDLINE: the pid is still that process (not a reused pid).
-proc_matches() { [ -d "/proc/$1" ] && [ "$(proc_start "$1")" = "$2" ] && [ "$(proc_cmd "$1")" = "$3" ]; }
+proc_matches() { [ -n "$1" ] && [ -n "$2" ] && [ -d "/proc/$1" ] && [ "$(proc_start "$1")" = "$2" ] && [ "$(proc_cmd "$1")" = "$3" ]; }
+# cmd_line ARG...: the command line /proc/PID/cmdline will show once a process has exec'd ARG... (as proc_cmd prints it).
+cmd_line() { printf '%s\0' "$@" | tr '\0' ' ' | sed 's/ $//'; }
+# proc_running PID START: the process forked with that start time hasn't exited (it may not have exec'd yet). Only for
+# waiting; a signal always goes through proc_signal.
+proc_running() { [ -n "$1" ] && [ -n "$2" ] && [ "$(proc_start "$1")" = "$2" ] && [ "$(proc_cmd "$1")" != "" ]; }
+# proc_signal SIG PID START CMDLINE: send SIG only if the pid's start time and command line still match, checked
+# immediately before the signal, so a reused pid never gets it (review round 2 on PR #130).
+proc_signal() { proc_matches "$2" "$3" "$4" && kill "-$1" "$2" 2>/dev/null; }
+# proc_stop PID START CMDLINE: SIGTERM, then SIGKILL if it is still that process 5 s later. Returns 1 if it wasn't.
+proc_stop() {
+  local t0
+  proc_signal TERM "$@" || return 1
+  t0=$(now)
+  while proc_matches "$@" && [ $(($(now) - t0)) -lt 5 ]; do sleep 0.1; done
+  if proc_matches "$@"; then warn "private display: pid $1 still running 5s after SIGTERM; sending SIGKILL"; proc_signal KILL "$@"; fi
+  wait "$1" 2>/dev/null
+  return 0
+}
+# proc_self_record DISPLAY|- CMDLINE RECORD: run by a forked child just before it execs CMDLINE. Appends "PID START
+# DISPLAY CMDLINE" to the session's record (for the watchdog) and to the state file (for the next session), so a
+# process exists only once its record does: a SIGKILL of the script at any point of the startup can't orphan it.
+proc_self_record() {
+  local me=$BASHPID
+  printf '%s %s %s %s\n' "$me" "$(proc_start "$me")" "$1" "$2" | tee -a "$STATE_DIR/private-display" >>"$3"
+}
 # free_display_number: the first :N from PRIV_DISPLAY_MIN with no lock file and no socket.
 free_display_number() {
   local n
@@ -710,20 +735,22 @@ free_display_number() {
   done
   return 1
 }
-# The watchdog ($1 = this script's "pid:start", then "pid:start" of each process to stop once it is gone).
+# The watchdog ($1 = this script's "pid:start", $2 = the session's record of the processes it forked, one
+# "PID START DISPLAY CMDLINE" line each, written by each child before it execs). Once the script is gone it stops each
+# recorded process whose start time and command line still match, newest first: the server before its host-window
+# keeper (an Xephyr whose host window vanishes first exits without removing its socket).
 # shellcheck disable=SC2016 # expanded by the watchdog shell, not here
 readonly WATCHDOG_SH='
 trap "" INT HUP
 st() { sed "s/^.*) //" "/proc/$1/stat" 2>/dev/null | cut -d" " -f20; }
-alive() { [ "$(st "${1%%:*}")" = "${1#*:}" ]; }
-while alive "$1"; do sleep 2; done
-shift
-# One at a time, the server first: an Xephyr whose host window vanishes first exits without removing its socket.
-for x in "$@"; do
-  alive "$x" || continue
-  kill -TERM "${x%%:*}"
-  i=0; while alive "$x" && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
-  alive "$x" && kill -KILL "${x%%:*}"
+cmd() { tr "\0" " " <"/proc/$1/cmdline" 2>/dev/null | sed "s/ \$//"; }
+same() { [ -n "$2" ] && [ -d "/proc/$1" ] && [ "$(st "$1")" = "$2" ] && [ "$(cmd "$1")" = "$3" ]; }
+while [ "$(st "${1%%:*}")" = "${1#*:}" ]; do sleep 2; done
+sleep 1
+tac "$2" 2>/dev/null | while read -r pid start n c; do
+  same "$pid" "$start" "$c" && kill -TERM "$pid"
+  i=0; while same "$pid" "$start" "$c" && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+  same "$pid" "$start" "$c" && kill -KILL "$pid"
 done
 '
 
@@ -776,7 +803,7 @@ private_display_launch() {
   local kind=$1 dir=$OUT/private-display cookie n="" t0 win="" args=() try
   mkdir -p "$dir" || return 1
   PRIV_STARTS=$((PRIV_STARTS + 1))
-  local auth=$dir/xauthority fdfile=$dir/display-number.$PRIV_STARTS
+  local auth=$dir/xauthority fdfile=$dir/display-number.$PRIV_STARTS record=$dir/processes.$PRIV_STARTS
   cookie=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
   if ! command -v xauth >/dev/null 2>&1; then log "private display: xauth is missing"; return 1; fi
   if [ "$kind" = xvfb ]; then
@@ -787,10 +814,14 @@ private_display_launch() {
     # A host window that is never mapped: Xephyr draws into it, the window manager never manages it, nothing appears
     # on the owner's desktop and nothing takes focus. Without python3, Xephyr's own (mapped) window is used.
     if command -v python3 >/dev/null 2>&1; then
-      (owner_display_env; exec setsid python3 "$SCRIPT_DIR/x-host-window.py" "${PRIV_SCREEN%x*}" "${PRIV_SCREEN#*x}" </dev/null >"$dir/host-window.$PRIV_STARTS" 2>&1 9>&-) &
-      PRIV_HOST_PID=$!
+      local keeper=(python3 "$SCRIPT_DIR/x-host-window.py" "${PRIV_SCREEN%x*}" "${PRIV_SCREEN#*x}")
+      private_display_watchdog "$record"
+      PRIV_HOST_CMD=$(cmd_line "${keeper[@]}")
+      (proc_self_record - "$PRIV_HOST_CMD" "$record"; owner_display_env
+        exec setsid "${keeper[@]}" </dev/null >"$dir/host-window.$PRIV_STARTS" 2>&1 9>&-) &
+      PRIV_HOST_PID=$! PRIV_HOST_START=$(proc_start $!)
       t0=$(now)
-      while [ $(($(now) - t0)) -lt 10 ] && kill -0 "$PRIV_HOST_PID" 2>/dev/null; do
+      while [ $(($(now) - t0)) -lt 10 ] && proc_running "$PRIV_HOST_PID" "$PRIV_HOST_START"; do
         win=$(grep -m1 -o '^0x[0-9a-f]*$' "$dir/host-window.$PRIV_STARTS" 2>/dev/null) && break
         sleep 0.1
       done
@@ -800,7 +831,7 @@ private_display_launch() {
       args+=(-parent "$win" -screen "$PRIV_SCREEN")
     else
       args+=(-screen "$PRIV_SCREEN")
-      [ -n "$PRIV_HOST_PID" ] && kill -TERM "$PRIV_HOST_PID" 2>/dev/null; PRIV_HOST_PID=""
+      [ -n "$PRIV_HOST_PID" ] && proc_stop "$PRIV_HOST_PID" "$PRIV_HOST_START" "$PRIV_HOST_CMD"; PRIV_HOST_PID=""
       warn "private display: no never-mapped host window (python3 missing or failed: $(head -c 200 "$dir/host-window.$PRIV_STARTS" 2>/dev/null)); Xephyr's window appears on the owner's desktop"
     fi
   fi
@@ -812,17 +843,20 @@ private_display_launch() {
     rm -f "$auth" "$fdfile"
     xauth -q -f "$auth" add ":$n" . "$cookie" 2>/dev/null || { log "private display: xauth failed"; private_display_kill; return 1; }
     # Its own session, so a Ctrl-C in the terminal doesn't take the display down before cleanup has stopped TAKX.
-    (if [ "$kind" = xephyr ]; then owner_display_env; fi
-      exec setsid "${args[@]}" ":$n" -displayfd 3 -auth "$auth" -nolisten tcp -noreset </dev/null >>"$dir/server.log" 2>&1 3>"$fdfile" 9>&-) &
-    PRIV_PID=$!
+    local server=("${args[@]}" ":$n" -displayfd 3 -auth "$auth" -nolisten tcp -noreset)
+    private_display_watchdog "$record"
+    PRIV_PID_CMD=$(cmd_line "${server[@]}")
+    (proc_self_record "$n" "$PRIV_PID_CMD" "$record"; if [ "$kind" = xephyr ]; then owner_display_env; fi
+      exec setsid "${server[@]}" </dev/null >>"$dir/server.log" 2>&1 3>"$fdfile" 9>&-) &
+    PRIV_PID=$! PRIV_PID_START=$(proc_start $!)
     t0=$(now)
-    while [ $(($(now) - t0)) -lt 15 ] && kill -0 "$PRIV_PID" 2>/dev/null; do
+    while [ $(($(now) - t0)) -lt 15 ] && proc_running "$PRIV_PID" "$PRIV_PID_START"; do
       grep -q -x "$n" "$fdfile" 2>/dev/null && break
       sleep 0.1
     done
-    grep -q -x "$n" "$fdfile" 2>/dev/null && kill -0 "$PRIV_PID" 2>/dev/null && break
+    grep -q -x "$n" "$fdfile" 2>/dev/null && proc_running "$PRIV_PID" "$PRIV_PID_START" && break
     log "private display: $kind did not start on :$n (try $try): $(tail -n 2 "$dir/server.log" 2>/dev/null | tr '\n' ' ')"
-    kill -KILL "$PRIV_PID" 2>/dev/null; wait "$PRIV_PID" 2>/dev/null; PRIV_PID=""
+    proc_signal KILL "$PRIV_PID" "$PRIV_PID_START" "$PRIV_PID_CMD"; wait "$PRIV_PID" 2>/dev/null; PRIV_PID=""
   done
   [ -n "$PRIV_PID" ] || { private_display_kill; return 1; }
   export DISPLAY=:$n XAUTHORITY=$auth
@@ -830,36 +864,40 @@ private_display_launch() {
   PRIV_DISPLAYS+=(":$n")
   t0=$(now)
   until display_reachable; do
-    if [ $(($(now) - t0)) -ge 10 ] || ! kill -0 "$PRIV_PID" 2>/dev/null; then
+    if [ $(($(now) - t0)) -ge 10 ] || ! proc_running "$PRIV_PID" "$PRIV_PID_START"; then
       log "private display: $kind on :$n does not accept connections"; private_display_kill; owner_display_env; DISPLAY_BACKEND=""; return 1
     fi
     sleep 0.2
   done
-  # What the next session may reap if this one dies without cleanup and its watchdog dies too: pid, start time, display,
-  # command line. A process is only ever signalled if all of them still match (review round 1 on PR #130: pid reuse).
-  { proc_record "$PRIV_PID" "$n"; [ -n "$PRIV_HOST_PID" ] && proc_record "$PRIV_HOST_PID" "$n"; } >"$STATE_DIR/private-display"
-  # The watchdog: its own session (a SIGKILL of the script's process group doesn't reach it), no lock fd. When this
-  # script is gone it stops the server and the host-window keeper, if they are still the same processes. Cleanup
-  # SIGKILLs it before stopping the server itself.
-  setsid bash -c "$WATCHDOG_SH" takx-session-watchdog "$$:$(proc_start "$$")" \
-    "$PRIV_PID:$(proc_start "$PRIV_PID")" ${PRIV_HOST_PID:+"$PRIV_HOST_PID:$(proc_start "$PRIV_HOST_PID")"} </dev/null >/dev/null 2>&1 9>&- &
-  PRIV_WATCH_PID=$!
+  # Every signal checks the command line recorded before the fork; warn if the server's is not that one.
+  [ "$(proc_cmd "$PRIV_PID")" = "$PRIV_PID_CMD" ] || warn "private display: pid $PRIV_PID's command line is not the expected one; it will not be signalled ($(proc_cmd "$PRIV_PID" | cut -c1-120))"
   log "display backend: $kind, private display $DISPLAY (${PRIV_SCREEN}, pid $PRIV_PID$( [ -n "$PRIV_HOST_PID" ] && echo ", in never-mapped host window $win on $OWNER_DISPLAY, keeper pid $PRIV_HOST_PID"), watchdog pid $PRIV_WATCH_PID); the owner's display ${OWNER_DISPLAY:-<unset>} is not used by the session's TAKX"
   return 0
 }
 
-# private_display_kill: stop the private server and its host window (SIGTERM, SIGKILL after 5 s).
+# private_display_watchdog RECORD: start the watchdog, before the launch forks anything (review round 2 on PR #130: a
+# SIGKILL during startup orphaned the server). Its own session (a SIGKILL of the script's process group doesn't reach
+# it), no lock fd. When this script is gone it stops what RECORD lists, if still the same processes. Cleanup SIGKILLs it
+# before stopping the server itself.
+private_display_watchdog() {
+  [ -z "$PRIV_WATCH_PID" ] || return 0
+  : >"$1"
+  local me
+  me="$$:$(proc_start "$$")"
+  PRIV_WATCH_CMD=$(cmd_line bash -c "$WATCHDOG_SH" takx-session-watchdog "$me" "$1")
+  setsid bash -c "$WATCHDOG_SH" takx-session-watchdog "$me" "$1" </dev/null >/dev/null 2>&1 9>&- &
+  PRIV_WATCH_PID=$! PRIV_WATCH_START=$(proc_start $!)
+}
+
+# private_display_kill: stop the private server and its host window (SIGTERM, SIGKILL after 5 s). Each signal only if
+# the pid's start time and command line still match (the process may have died and its pid been reused).
 private_display_kill() {
-  local p t0
-  [ -n "$PRIV_WATCH_PID" ] && { kill -KILL "$PRIV_WATCH_PID" 2>/dev/null; wait "$PRIV_WATCH_PID" 2>/dev/null; }
+  if [ -n "$PRIV_WATCH_PID" ]; then
+    proc_signal KILL "$PRIV_WATCH_PID" "$PRIV_WATCH_START" "$PRIV_WATCH_CMD"; wait "$PRIV_WATCH_PID" 2>/dev/null
+  fi
   PRIV_WATCH_PID=""
-  for p in $PRIV_PID $PRIV_HOST_PID; do
-    kill -TERM "$p" 2>/dev/null
-    t0=$(now)
-    while kill -0 "$p" 2>/dev/null && [ $(($(now) - t0)) -lt 5 ]; do sleep 0.1; done
-    kill -0 "$p" 2>/dev/null && { warn "private display: pid $p still running 5s after SIGTERM; sending SIGKILL"; kill -KILL "$p" 2>/dev/null; }
-    wait "$p" 2>/dev/null
-  done
+  [ -n "$PRIV_PID" ] && proc_stop "$PRIV_PID" "$PRIV_PID_START" "$PRIV_PID_CMD"
+  [ -n "$PRIV_HOST_PID" ] && proc_stop "$PRIV_HOST_PID" "$PRIV_HOST_START" "$PRIV_HOST_CMD"
   PRIV_PID=""; PRIV_HOST_PID=""
   rm -f "$STATE_DIR/private-display"
 }
@@ -875,7 +913,7 @@ private_display_stop() {
 }
 
 # private_display_alive: the private server process is still running.
-private_display_alive() { [ -n "$PRIV_PID" ] && kill -0 "$PRIV_PID" 2>/dev/null; }
+private_display_alive() { proc_running "$PRIV_PID" "$PRIV_PID_START"; }
 
 # private_display_restart: after the private display was lost (#59 retry), a new server on a new display. Xephyr
 # needs the owner's display, so a lost owner display is waited for first (bounded like any lost display).
@@ -896,28 +934,28 @@ private_display_restart() {
 }
 
 # A leftover private server (and host-window keeper) from a session that died without cleanup and whose watchdog
-# died too (a SIGKILL of everything). Only a process whose pid, start time and command line all match the record is
-# stopped; anything else with that pid is a reused pid and is left alone (review round 1 on PR #130).
+# died too (a SIGKILL of everything), at any point after the fork (each child records itself before it execs). Newest
+# record first (the server before its keeper). Only a process whose pid, start time and command line all match the
+# record is signalled, checked again before each signal; anything else with that pid is a reused pid and is left alone
+# (review round 1 on PR #130).
 private_display_leftover() {
-  local pid st n cmd t0 lock
+  local pid st n cmd lock
   [ -f "$STATE_DIR/private-display" ] || return 0
   while read -r pid st n cmd; do
-    [[ $pid =~ ^[0-9]+$ && $n =~ ^[0-9]+$ ]] || continue
+    [[ $pid =~ ^[0-9]+$ && $n =~ ^([0-9]+|-)$ ]] || continue
     if proc_matches "$pid" "$st" "$cmd"; then
       log "stopping a leftover private display process of an earlier session (pid $pid, :$n: $cmd)"
-      kill -TERM "$pid" 2>/dev/null
-      t0=$(now); while [ -d "/proc/$pid" ] && [ $(($(now) - t0)) -lt 5 ]; do sleep 0.1; done
-      [ -d "/proc/$pid" ] && kill -KILL "$pid" 2>/dev/null
+      proc_stop "$pid" "$st" "$cmd"
       sleep 0.2
-    elif [ -d "/proc/$pid" ]; then
+    elif [ -d "/proc/$pid" ] && [ -n "$(proc_cmd "$pid")" ]; then
       log "pid $pid from the leftover private display record is now another process ($(proc_cmd "$pid" | cut -c1-80)); left alone"
     fi
     # A server that was SIGKILLed leaves its lock file and socket; only ones whose lock names that (dead) pid go.
     lock=/tmp/.X$n-lock
-    if [ -f "$lock" ] && [ "$(tr -d ' \n' <"$lock" 2>/dev/null)" = "$pid" ] && [ ! -d "/proc/$pid" ]; then
+    if [ "$n" != - ] && [ -f "$lock" ] && [ "$(tr -d ' \n' <"$lock" 2>/dev/null)" = "$pid" ] && [ ! -d "/proc/$pid" ]; then
       rm -f "$lock" "/tmp/.X11-unix/X$n" && log "removed the stale lock and socket of :$n"
     fi
-  done <"$STATE_DIR/private-display"
+  done < <(tac "$STATE_DIR/private-display")
   rm -f "$STATE_DIR/private-display"
 }
 
