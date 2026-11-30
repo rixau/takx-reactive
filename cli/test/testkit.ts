@@ -43,6 +43,7 @@ import { fileURLToPath } from 'node:url';
 import { PROJECT_MARKER, type ProjectConfig } from '../src/lib/project';
 import { FAKE_TAKX_MARKER, findTakxJvms, TEST_ROOT_ENV } from '../src/lib/takxHome';
 import { NO_UPDATE_CHECK_ENV } from '../src/lib/updateCheck';
+import { writeRuntimeJar, zipBytes } from './fixtures/runtimeJar';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const CLI_DIR = join(HERE, '..');
@@ -149,6 +150,11 @@ export interface FakeTakx {
   waitForEvent(match: RegExp, timeoutMs?: number): Promise<string>;
   /** Names in `plugins/`, sorted. */
   plugins(): string[];
+  /**
+   * Put a takx-reactive runtime jar into `plugins/` with the manifest the real one carries
+   * (`Implementation-Version`, `TAKX-Reactive-Build`). Default name `plugin.takx-reactive-runtime-<v>.jar`.
+   */
+  addRuntime(version: string, opts?: { build?: 'release' | 'dev'; name?: string }): string;
   /**
    * PIDs this install's JVMs logged at start (`start pid=<n>`), running or not. The only
    * PIDs the kit will ever signal, and only after `isOwnFakeJvm` confirms them.
@@ -355,6 +361,9 @@ export function makeFakeTakx(opts: FakeTakxOptions = {}): FakeTakx {
       return waitFor(() => events().find((l) => match.test(l)), timeoutMs, `an event matching ${match}`);
     },
     plugins: () => readdirSync(join(home, 'plugins')).sort(),
+    addRuntime(v, o = {}) {
+      return writeRuntimeJar(join(home, 'plugins'), { version: v, build: o.build ?? 'release', name: o.name });
+    },
     killAll() {
       // Discovery (code under test) only proposes candidates; safeSignal decides.
       const candidates = new Set([...jvmPids(), ...startedPids()]);
@@ -416,6 +425,8 @@ export function cleanEnv(opts: Pick<RunOptions, 'takx' | 'env'> = {}): NodeJS.Pr
     [NO_UPDATE_CHECK_ENV]: '1',
     TAKX_HOME: opts.takx?.home ?? join(home, 'no-takx-here'),
     [TEST_ROOT_ENV]: TEMP_ROOT,
+    // Never the loop's real session lock (/tmp/takx-reactive.lock): a test holds its own when it needs one.
+    TAKX_LOCK_FILE: join(home, 'takx-reactive.lock'),
     ...opts.env,
   };
   for (const k of Object.keys(env)) if (env[k] === undefined) delete env[k];
@@ -469,4 +480,93 @@ export function runCliAsync(args: string[], opts: RunOptions = {}): Promise<RunR
     });
     child.stdin.end(opts.input ?? '');
   });
+}
+
+// ---------------------------------------------------------------------------
+// Jars and buildable projects
+
+/** Write a jar with `entries`, plus a `META-INF/MANIFEST.MF` from `manifest` when given. */
+export function writeJar(path: string, entries: Record<string, string | Buffer>, manifest?: Record<string, string>): void {
+  const all: Record<string, string | Buffer> = {};
+  if (manifest) all['META-INF/MANIFEST.MF'] = ['Manifest-Version: 1.0', ...Object.entries(manifest).map(([k, v]) => `${k}: ${v}`), '', ''].join('\r\n');
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, zipBytes({ ...all, ...entries }));
+}
+
+/** A class file stand-in carrying the `@AppPlugin` descriptor in its "constant pool". */
+export const APP_PLUGIN_CLASS = Buffer.from('\xca\xfe\xba\xbe Lgov/takx/api/plugin/annotations/AppPlugin; ', 'latin1');
+
+/** The entries of a plugin jar that passes `build`'s jar check. Override or remove (`undefined`) entries to break it. */
+export function pluginJarEntries(over: Record<string, string | Buffer | undefined> = {}): Record<string, string | Buffer> {
+  const base: Record<string, string | Buffer | undefined> = {
+    'com/acme/map/MapPlugin.class': APP_PLUGIN_CLASS,
+    'com/acme/map/TakxReactiveBuildInfo.class': 'info',
+    'dev/atakreactive/takx/bridge/TakxBridge.class': 'bridge',
+    'icons/plugin.png': 'png',
+    'web/index.html': '<!doctype html><script type="module" src="./assets/index-abc.js"></script>',
+    'web/assets/index-abc.js': 'console.log(1)',
+    ...over,
+  };
+  const out: Record<string, string | Buffer> = {};
+  for (const [k, v] of Object.entries(base)) if (v !== undefined) out[k] = v;
+  return out;
+}
+
+export interface BuildableProjectOptions {
+  pluginId?: string;
+  /** The jar name the fake Gradle writes (default `plugin.<id>-0.1.0.jar`). */
+  jarName?: string;
+  /** Jar entries (default: `pluginJarEntries()`). */
+  entries?: Record<string, string | Buffer>;
+  /** Manifest (default: the takx-reactive.gradle attributes, TAKX-Reactive-Version = the repo version). */
+  manifest?: Record<string, string>;
+  /** `takxReactive.version` in gradle.properties (default the repo version). */
+  bridgeVersion?: string;
+  /** Exit code of the fake `./gradlew` (default 0). */
+  gradleExit?: number;
+}
+
+export interface BuildableProject {
+  root: string;
+  /** Lines the fake gradlew logged: `gradlew <args> TAKX_HOME=<v>`. */
+  gradleCalls(): string[];
+  /** Change what the next fake build writes. */
+  setJar(entries: Record<string, string | Buffer>, jarName?: string, manifest?: Record<string, string>): void;
+}
+
+/**
+ * A takx-reactive project whose `./gradlew` is a stub: it logs its arguments, prints to
+ * stdout (which the CLI must keep off its own stdout), and copies `.fake/plugin.jar` to
+ * `build/libs/<jar name>`.
+ */
+export function makeBuildableProject(opts: BuildableProjectOptions = {}): BuildableProject {
+  const id = opts.pluginId ?? 'com.acme.map';
+  const root = makeProject({ config: { pluginId: id }, files: { 'gradle.properties': `takxReactive.version=${opts.bridgeVersion ?? REPO_VERSION}\n` } });
+  const fake = join(root, '.fake');
+  mkdirSync(fake);
+  const gradlew = join(root, 'gradlew');
+  writeFileSync(
+    gradlew,
+    `#!/usr/bin/env bash
+D="$(cd "$(dirname "$0")" && pwd)"
+echo "gradlew $* TAKX_HOME=\${TAKX_HOME:-}" >> "$D/.fake/gradle.log"
+echo "> Task :jar (fake gradle on stdout)"
+code=$(cat "$D/.fake/exit")
+[ "$code" = 0 ] || { echo "FAILURE: fake build failed" >&2; exit "$code"; }
+mkdir -p "$D/build/libs"
+cp "$D/.fake/plugin.jar" "$D/build/libs/$(cat "$D/.fake/jar-name")"
+`,
+  );
+  chmodSync(gradlew, 0o755);
+  writeFileSync(join(fake, 'exit'), String(opts.gradleExit ?? 0));
+  const setJar: BuildableProject['setJar'] = (entries, jarName, manifest) => {
+    writeJar(join(fake, 'plugin.jar'), entries, manifest ?? opts.manifest ?? { 'Implementation-Title': id, 'Implementation-Version': '0.1.0', 'TAKX-Reactive-Version': REPO_VERSION });
+    writeFileSync(join(fake, 'jar-name'), jarName ?? opts.jarName ?? `plugin.${id}-0.1.0.jar`);
+  };
+  setJar(opts.entries ?? pluginJarEntries());
+  return {
+    root,
+    gradleCalls: () => (existsSync(join(fake, 'gradle.log')) ? readFileSync(join(fake, 'gradle.log'), 'utf-8').split('\n').filter(Boolean) : []),
+    setJar,
+  };
 }

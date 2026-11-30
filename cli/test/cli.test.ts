@@ -9,7 +9,7 @@ afterAll(cleanupAll);
 const BANNER = `takx-reactive v${REPO_VERSION}`;
 const COMMANDS = ['init', 'dev', 'build', 'preflight'];
 /** Commands whose tickets haven't landed yet. */
-const STUBS = ['dev', 'build'];
+const STUBS = ['dev'];
 
 describe('takx-reactive CLI', () => {
   it('reports the version from version.txt', () => {

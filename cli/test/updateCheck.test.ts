@@ -158,7 +158,7 @@ describe('update warning in the CLI', () => {
       const url = await registry(() => reply);
       const r = await runCliAsync(['build'], withRegistry(url));
       expect(r.stderr).not.toContain('Newer version');
-      expect(r.stderr).toContain('not implemented yet');
+      expect(r.stderr).toContain('Not in a takx-reactive project'); // build, outside a project: fails at once
       await new Promise<void>((res) => server!.close(() => res()));
       server = undefined;
     }
@@ -172,7 +172,7 @@ describe('update warning in the CLI', () => {
       const t0 = Date.now();
       const r = await runCliAsync(['build'], withRegistry(url));
       const took = Date.now() - t0;
-      expect(r.stderr).toContain('not implemented yet');
+      expect(r.stderr).toContain('Not in a takx-reactive project'); // build, outside a project: fails at once
       expect(took).toBeGreaterThanOrEqual(1400);
       expect(took, `exited after ${took} ms`).toBeLessThan(2600);
     }
@@ -189,7 +189,7 @@ describe('update warning in the CLI', () => {
       const t0 = Date.now();
       const r = await runCliAsync(['build'], withRegistry(`${scheme}://10.255.255.1/`));
       const took = Date.now() - t0;
-      expect(r.stderr).toContain('not implemented yet');
+      expect(r.stderr).toContain('Not in a takx-reactive project'); // build, outside a project: fails at once
       expect(r.stderr).not.toContain('Newer version');
       if (pending) expect(took, `${scheme}: the cap didn't fire`).toBeGreaterThanOrEqual(1400);
       expect(took, `${scheme}: exited after ${took} ms`).toBeLessThan(2600);
