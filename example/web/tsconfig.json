@@ -16,6 +16,7 @@
     "noFallthroughCasesInSwitch": true,
     "paths": {
       "@takx-reactive/sdk": ["../../sdk/src/index.ts"],
+      "@perf": ["./src/perf/enabled.ts"],
       "react": ["./node_modules/@types/react"],
       "react/*": ["./node_modules/@types/react/*"]
     }

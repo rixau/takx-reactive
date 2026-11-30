@@ -1,5 +1,8 @@
 package dev.atakreactive.takx.example;
 
+import dev.atakreactive.takx.example.perf.PerfBridge;
+import dev.atakreactive.takx.example.perf.PerfConfig;
+import dev.atakreactive.takx.example.perf.PerfSession;
 import dev.atakreactive.takx.runtime.HostEvents;
 import dev.atakreactive.takx.runtime.ReactiveDocking;
 import dev.atakreactive.takx.runtime.ReactivePanel;
@@ -62,6 +65,8 @@ public class ExamplePlugin extends AAppPlugin
     static volatile ReactivePanel currentPanel;
     static volatile ExampleBridge currentBridge;
     static volatile ExampleChecksBridge currentChecks;
+    /** The Perf harness of the docked panel (#103): its page's {@code window.examplePerf}. */
+    static volatile PerfSession currentPerf;
 
     private final IUISpaceManager uiSpaceManager;
     private final IProgramEnvironment programEnvironment;
@@ -100,17 +105,25 @@ public class ExamplePlugin extends AAppPlugin
         if (panel != null) return;
         final ExampleBridge bridge = new ExampleBridge(programEnvironment, HeadlessChecks.mainBridgeVersionOverride());
         final ExampleChecksBridge checksBridge = new ExampleChecksBridge();
+        // The Perf page's channel (#103), only in a perf build (-PexamplePerf=true). TAKX's map object manager is looked
+        // up only when it is needed (the native panel, removing the load's items).
+        final PerfSession perf = ExampleBuildInfo.PERF ? new PerfSession(PerfConfig.from(System.getenv()), uiSpaceManager,
+                () -> HeadlessChecks.takxService(gov.takx.api.mapobject.IMapObjectManager.class)) : null;
         // Custom bridges (#10): the page check channel, and one so the stop/start cycles show if destroyed panels
         // keep theirs.
-        panel = ReactivePanel.builder(OWNER, ExamplePlugin.class).bridge(bridge)
+        final ReactivePanel.Builder b = ReactivePanel.builder(OWNER, ExamplePlugin.class).bridge(bridge)
                 .addBridge(ExampleChecksBridge.NAME, checksBridge)
-                .addBridge(MAIN_CUSTOM_BRIDGE, new ExampleCustomBridge(MAIN_CUSTOM_BRIDGE)).build();
+                .addBridge(MAIN_CUSTOM_BRIDGE, new ExampleCustomBridge(MAIN_CUSTOM_BRIDGE));
+        if (perf != null) b.addBridge(PerfBridge.NAME, new PerfBridge(perf));
+        panel = b.build();
+        if (perf != null) perf.attach(panel);
         final URL icon = ExamplePlugin.class.getClassLoader().getResource("icons/example.png");
         // Where the panel goes when it is popped out (also what IUISpaceManager.showExternalizedComponent needs).
         ReactiveDocking.dock(uiSpaceManager, ReactiveDocking.descriptor(panel, TITLE, icon)
                 .setExternalizedRect(new Rectangle(120, 120, 480, 720)).build(), panel);
         currentBridge = bridge;
         currentChecks = checksBridge;
+        currentPerf = perf;
         currentPanel = panel;
     }
 
@@ -128,6 +141,9 @@ public class ExamplePlugin extends AAppPlugin
     private void hidePanel()
     {
         if (panel == null) return;
+        final PerfSession perf = currentPerf;
+        if (perf != null) perf.shutdown();
+        currentPerf = null;
         uiSpaceManager.removeComponent(panel);
         // Only the host destroys the panel; TAKX moving or hiding it just pauses it (#8).
         panel.destroy();

@@ -31,6 +31,11 @@ test {
 
 def webDir = file('web')
 
+// The Perf harness (#103) is in the example only when built with -PexamplePerf=true (or TAKX_REACTIVE_EXAMPLE_PERF=true):
+// the Perf page (VITE_PERF in the web app) and its Java side (ExampleBuildInfo.PERF: window.examplePerf, the native
+// panel, the perf check sets). A plain build, the one published, has none of it. See example/PERF.md.
+def perfBuild = (findProperty('examplePerf') ?: System.getenv('TAKX_REACTIVE_EXAMPLE_PERF') ?: 'false').toString() == 'true'
+
 // npm ci only when node_modules is missing, so local rebuilds stay fast.
 def webInstall = tasks.register('webInstall', Exec) {
     workingDir webDir
@@ -42,6 +47,8 @@ def webBuild = tasks.register('webBuild', Exec) {
     dependsOn webInstall
     workingDir webDir
     commandLine 'npm', 'run', 'build'
+    environment 'VITE_PERF', perfBuild ? 'true' : 'false'
+    inputs.property('perfBuild', perfBuild)
     inputs.dir(new File(webDir, 'src'))
     inputs.dir(new File(webDir, 'public'))
     // The web app builds the SDK from source and stamps version.txt into it.
@@ -52,6 +59,20 @@ def webBuild = tasks.register('webBuild', Exec) {
     outputs.dir(new File(webDir, 'dist'))
 }
 
+// The web app's own unit tests (#103: the Perf harness's maths and its JSON-to-table script), with node's test runner
+// on the TypeScript sources (node 22's --experimental-strip-types, as sdk/'s parity script). Part of `check`.
+def webTest = tasks.register('webTest', Exec) {
+    dependsOn webInstall
+    workingDir webDir
+    commandLine 'npm', 'test'
+    inputs.dir(new File(webDir, 'src'))
+    inputs.dir(new File(webDir, 'scripts'))
+    inputs.dir(new File(webDir, 'test'))
+    inputs.file(new File(webDir, 'package.json'))
+    outputs.upToDateWhen { false }
+}
+tasks.named('check') { dependsOn webTest }
+
 // example/version.txt as a compile-time constant, so the @AppPlugin annotation
 // carries it without a literal in the source.
 def genDir = layout.buildDirectory.dir('generated/sources/buildinfo/java')
@@ -60,6 +81,7 @@ def generateBuildInfo = tasks.register('generateBuildInfo') {
     def repo = rootProject.repoVersion.toString()
     inputs.property('version', v)
     inputs.property('repoVersion', repo)
+    inputs.property('perfBuild', perfBuild)
     outputs.dir(genDir)
     doLast {
         def f = genDir.get().file('dev/atakreactive/takx/example/ExampleBuildInfo.java').asFile
@@ -72,6 +94,8 @@ public final class ExampleBuildInfo
     public static final String VERSION = "${v}";
     /** The repo's version.txt (bridge, runtime and SDK), for the headless version checks. */
     public static final String TAKX_REACTIVE_VERSION = "${repo}";
+    /** Built with -PexamplePerf=true: the Perf harness (#103) is in this jar. */
+    public static final boolean PERF = ${perfBuild};
 
     private ExampleBuildInfo()
     {

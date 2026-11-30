@@ -158,7 +158,7 @@ class TakxTruthSourceGuardTest
             assertFalse(m.group(1).contains("public") || m.group(1).contains("protected"),
                     "ExamplePlugin." + m.group(2) + " must stay package-private");
         }
-        assertEquals(3, n, "ExamplePlugin's current* fields");
+        assertEquals(4, n, "ExamplePlugin's current* fields (panel, bridge, checks, perf)");
     }
 
     @Test
