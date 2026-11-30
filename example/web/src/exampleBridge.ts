@@ -1,6 +1,7 @@
 // The example plugin's bridges as the page sees them:
 // - window._takx (ExampleBridge.java): the core bridge plus the probe's report-back methods for the runtime checks;
-// - window.exampleChecks (ExampleChecksBridge.java): the page check channel, a custom bridge (#10).
+// - window.exampleChecks (ExampleChecksBridge.java): the page check channel, a custom bridge (#10);
+// - window.examplePerf (perf/PerfBridge.java): the Perf page's channel (#103).
 export interface ExampleBridge {
   getBridgeVersion(): string;
   pageReady(json: string): void;
@@ -32,8 +33,28 @@ export interface ChecksBridge {
   cotTrack?(uid: string): string;
 }
 
+/** The Perf page's channel (PerfBridge.java). Every argument and result is a string. */
+export interface PerfBridge {
+  /** The harness settings as JSON (PerfConfig). */
+  config(): string;
+  /** Scenario run `run` entered `phase`: Java tags its samples and pings with it. */
+  phase(run: string, phase: string): string;
+  /** The load generator: 'create' <n>, 'churn' <hz>, 'stop', 'remove'. 'false' when there is none (outside a headless perf session). */
+  load(op: string, arg: string): string;
+  /** Java emits `perf-echo {seq}` back. */
+  echo(seq: string): string;
+  /** A React panel latency sample: ms after the send. */
+  latency(sent: string, bridge: string, commit: string, paint: string, batches: string): string;
+  /** The page's result for a run Java asked for. */
+  result(runId: string, json: string): string;
+  /** Shows ('true') or closes the native Swing control panel. */
+  nativePanel(open: string): string;
+}
+
 declare global {
   interface Window {
+    /** The Perf page's channel (PerfBridge.NAME). */
+    examplePerf?: PerfBridge;
     /** The page check channel (ExampleChecksBridge.NAME). Not a reserved name (#10). */
     exampleChecks?: ChecksBridge;
     /** takxready events since the page started, counted by public/takxready-counter.js (runs before the bundle). */
@@ -47,4 +68,8 @@ export function exampleBridge(): ExampleBridge | undefined {
 
 export function checksBridge(): ChecksBridge | undefined {
   return window.exampleChecks;
+}
+
+export function perfBridge(): PerfBridge | undefined {
+  return window.examplePerf;
 }

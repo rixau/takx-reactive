@@ -19,6 +19,8 @@ import java.time.Instant;
 final class CotInjection
 {
     private final ICommonCommoManager commo;
+    /** TAKX's receive entry, looked up once. */
+    private volatile Method entry;
 
     CotInjection(ICommonCommoManager commo)
     {
@@ -31,15 +33,25 @@ final class CotInjection
      */
     boolean receive(String uid, String type, double lat, double lng)
     {
+        return receive(uid, type, lat, lng, uid, 60);
+    }
+
+    /**
+     * As {@link #receive(String, String, double, double)}, with the contact callsign (TAKX's title for the marker) and
+     * the stale time given: the Perf harness's load generator (#103, {@code PerfLoad}).
+     */
+    boolean receive(String uid, String type, double lat, double lng, String callsign, long staleSeconds)
+    {
         if (commo == null) return false;
         final Instant now = Instant.now();
         final String xml = "<event version=\"2.0\" uid=\"" + xmlAttr(uid) + "\" type=\"" + xmlAttr(type) + "\" how=\"m-g\" time=\""
-                + now + "\" start=\"" + now + "\" stale=\"" + now.plusSeconds(60) + "\"><point lat=\"" + lat + "\" lon=\"" + lng
-                + "\" hae=\"9999999.0\" ce=\"9999999.0\" le=\"9999999.0\"/><detail><contact callsign=\"" + xmlAttr(uid)
+                + now + "\" start=\"" + now + "\" stale=\"" + now.plusSeconds(staleSeconds) + "\"><point lat=\"" + lat + "\" lon=\"" + lng
+                + "\" hae=\"9999999.0\" ce=\"9999999.0\" le=\"9999999.0\"/><detail><contact callsign=\"" + xmlAttr(callsign)
                 + "\"/></detail></event>";
         try
         {
-            final Method m = commo.getClass().getMethod("cotMessageReceived", String.class, String.class);
+            Method m = entry;
+            if (m == null) entry = m = commo.getClass().getMethod("cotMessageReceived", String.class, String.class);
             m.invoke(commo, xml, "takx-reactive-test");
             return true;
         } catch (ReflectiveOperationException | RuntimeException e)

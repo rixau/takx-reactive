@@ -58,6 +58,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * {@code lifecycle} skips the single restart; {@code no-restart} skips both;
  * {@code popout} only runs the pop-out diagnosis; {@code bridges} only runs {@link BridgeChecks};
  * {@code dropdown} only runs the {@code closeDropdown} checks ({@link LifecycleChecks#closeDropdownChecks}, #52).</li>
+ * <li>{@code perf}, {@code perf-scenario}, {@code perf-compare}: the Perf harness ({@link PerfChecks}, #103).</li>
  * <li>{@code test-page}: only the Test page's checks (#32, {@code example/web/src/checks/testPage.ts}), each
  * reported as {@code test-page:<id>} (pass, or skip with its reason until Phase 3 adds the bridge method), plus
  * {@code test-page-ran} ({@link TestPageVerdict}).</li>
@@ -178,6 +179,11 @@ final class HeadlessChecks
                 // Pop-out diagnosis only (#8): docs/decisions/8-popout-snap-back.md.
                 waitForPanel();
                 new LifecycleChecks(this, plugin).popoutDiagnosis();
+            } else if (PerfChecks.isPerfSet(set))
+            {
+                // The Perf harness (#103): round trips, the scenario and the React/native comparison; raw numbers in
+                // <session dir>/perf/, not in the results file.
+                new PerfChecks(this, plugin, cotInjection, set).run();
             } else if (SET_TEST_PAGE.equals(set))
             {
                 final ReactivePanel p = waitForPanel();
@@ -1005,7 +1011,7 @@ final class HeadlessChecks
 
     // --- TAKX restart (takx-session.sh --runs, #17)
 
-    private static final int RUN = envInt("TAKX_REACTIVE_RUN");
+    static final int RUN = envInt("TAKX_REACTIVE_RUN");
     private static final int RUNS = envInt("TAKX_REACTIVE_RUNS");
     static final String RESTART_KEY = "takx-reactive-takx-restart";
 

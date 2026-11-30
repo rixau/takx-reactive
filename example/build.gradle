@@ -52,6 +52,20 @@ def webBuild = tasks.register('webBuild', Exec) {
     outputs.dir(new File(webDir, 'dist'))
 }
 
+// The web app's own unit tests (#103: the Perf harness's maths and its JSON-to-table script), with node's test runner
+// on the TypeScript sources (node 22's --experimental-strip-types, as sdk/'s parity script). Part of `check`.
+def webTest = tasks.register('webTest', Exec) {
+    dependsOn webInstall
+    workingDir webDir
+    commandLine 'npm', 'test'
+    inputs.dir(new File(webDir, 'src'))
+    inputs.dir(new File(webDir, 'scripts'))
+    inputs.dir(new File(webDir, 'test'))
+    inputs.file(new File(webDir, 'package.json'))
+    outputs.upToDateWhen { false }
+}
+tasks.named('check') { dependsOn webTest }
+
 // example/version.txt as a compile-time constant, so the @AppPlugin annotation
 // carries it without a literal in the source.
 def genDir = layout.buildDirectory.dir('generated/sources/buildinfo/java')

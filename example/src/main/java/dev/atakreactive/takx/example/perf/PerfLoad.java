@@ -1,0 +1,168 @@
+package dev.atakreactive.takx.example.perf;
+
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
+import java.util.function.LongConsumer;
+
+/**
+ * The Perf harness's load generator (#103): map items created and moved at a set rate by CoT handed to TAKX's own
+ * commo receive entry ({@link CotFeed}, the example's {@code CotInjection}), which is how items arrive in the field.
+ * TAKX parses each message and its importer creates or moves the marker on its CoT thread, so both panels' listeners
+ * fire on TAKX's own threads, as for network CoT. Nothing is sent to the network.
+ * <ul>
+ * <li>{@link #create}: {@code n} friendly ground markers {@code takx-reactive-perf-<i>} titled {@code PERF <i>}, plus the
+ * latency probe {@link #PROBE_UID}.</li>
+ * <li>{@link #churn}: every item moved {@code hz} times a second (a small circle, so every update is a real change),
+ * and the probe re-sent every {@code pingMs} with the title {@code LAT-<send ms>} ({@link LatencyTitle}). Either rate
+ * may be 0. Each ping's send time goes to the ping listener.</li>
+ * <li>{@link #remove}: stops the churn and deletes every {@code takx-reactive-perf-} item through TAKX
+ * ({@link Remover}).</li>
+ * </ul>
+ * One thread of its own; never the EDT or the JavaFX thread.
+ */
+public final class PerfLoad
+{
+    public static final String UID_PREFIX = "takx-reactive-perf-";
+    public static final String PROBE_UID = UID_PREFIX + "probe";
+    static final String TYPE = "a-f-G";
+    /** Stale time of every message: longer than any session, so TAKX never marks an item stale mid-run. */
+    static final long STALE_SECONDS = 3_600;
+    static final double BASE_LAT = 38.8977;
+    static final double BASE_LNG = -77.0365;
+
+    /** CoT into TAKX's receive path. */
+    public interface CotFeed
+    {
+        boolean receive(String uid, String type, double lat, double lng, String callsign, long staleSeconds);
+    }
+
+    /** Deletes every map item whose uid starts with the prefix, through TAKX; returns how many. */
+    public interface Remover
+    {
+        int remove(String uidPrefix) throws Exception;
+    }
+
+    private final CotFeed feed;
+    private final Remover remover;
+    private final LongConsumer pingSent;
+    private final ScheduledExecutorService exec = Executors.newSingleThreadScheduledExecutor(new Daemon());
+    private volatile int items;
+    private volatile long step;
+    private ScheduledFuture<?> mover; // guarded by this
+    private ScheduledFuture<?> pinger; // guarded by this
+
+    public PerfLoad(CotFeed feed, Remover remover, LongConsumer pingSent)
+    {
+        this.feed = feed;
+        this.remover = remover;
+        this.pingSent = pingSent;
+    }
+
+    /** A named thread factory (Jandex). */
+    static final class Daemon implements ThreadFactory
+    {
+        @Override
+        public Thread newThread(Runnable r)
+        {
+            final Thread t = new Thread(r, "takx-reactive-example-perf-load");
+            t.setDaemon(true);
+            return t;
+        }
+    }
+
+    public static String uid(int i)
+    {
+        return UID_PREFIX + i;
+    }
+
+    public int items()
+    {
+        return items;
+    }
+
+    /** Sends {@code n} items and the probe; returns how many TAKX accepted. Blocks until sent (on the load thread). */
+    public int create(int n) throws Exception
+    {
+        return exec.submit(() -> {
+            items = Math.max(0, n);
+            int ok = feed.receive(PROBE_UID, TYPE, BASE_LAT, BASE_LNG, LatencyTitle.PREFIX + "0", STALE_SECONDS) ? 1 : 0;
+            for (int i = 0; i < items; i++)
+            {
+                final double[] p = position(i, 0);
+                if (feed.receive(uid(i), TYPE, p[0], p[1], "PERF " + i, STALE_SECONDS)) ok++;
+            }
+            return ok;
+        }).get(60, TimeUnit.SECONDS);
+    }
+
+    /** Where item {@code i} is at step {@code s}: a circle of 100-300 m around its own spot. */
+    static double[] position(int i, long s)
+    {
+        final double angle = (s / 20.0) * Math.PI * 2 + i;
+        final double r = 0.001 + (i % 10) * 0.0002;
+        final double lat = BASE_LAT + ((i % 40) - 20) * 0.002 + Math.sin(angle) * r;
+        final double lng = BASE_LNG + ((i / 40) - 6) * 0.002 + Math.cos(angle) * r;
+        return new double[] {lat, lng};
+    }
+
+    /** Starts moving every item {@code hz} times a second and pinging every {@code pingMs} (0 = off). */
+    public synchronized void churn(double hz, long pingMs)
+    {
+        stopChurn();
+        if (hz > 0)
+        {
+            final long period = Math.max(1, Math.round(1000 / hz));
+            mover = exec.scheduleAtFixedRate(this::moveAll, period, period, TimeUnit.MILLISECONDS);
+        }
+        if (pingMs > 0) pinger = exec.scheduleAtFixedRate(this::ping, pingMs / 2, pingMs, TimeUnit.MILLISECONDS);
+    }
+
+    public synchronized void stopChurn()
+    {
+        if (mover != null) mover.cancel(false);
+        if (pinger != null) pinger.cancel(false);
+        mover = null;
+        pinger = null;
+    }
+
+    /** Waits until everything queued on the load thread so far has run. */
+    public void drain() throws Exception
+    {
+        exec.submit(() -> null).get(60, TimeUnit.SECONDS);
+    }
+
+    private void moveAll()
+    {
+        final long s = ++step;
+        final int n = items;
+        for (int i = 0; i < n; i++)
+        {
+            final double[] p = position(i, s);
+            feed.receive(uid(i), TYPE, p[0], p[1], "PERF " + i, STALE_SECONDS);
+        }
+    }
+
+    private void ping()
+    {
+        final long sent = System.currentTimeMillis();
+        if (feed.receive(PROBE_UID, TYPE, BASE_LAT, BASE_LNG, LatencyTitle.of(sent), STALE_SECONDS)) pingSent.accept(sent);
+    }
+
+    /** Stops the churn and deletes every perf item; returns how many TAKX deleted. */
+    public int remove() throws Exception
+    {
+        stopChurn();
+        drain();
+        items = 0;
+        return remover.remove(UID_PREFIX);
+    }
+
+    public void shutdown()
+    {
+        stopChurn();
+        exec.shutdownNow();
+    }
+}
