@@ -1,0 +1,529 @@
+import { chmodSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:net';
+import { delimiter, join } from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+import { runPreflight, type CheckResult, type PreflightOptions, type PreflightResult } from '../src/preflight';
+import { classFileStrings, parseManifest, withJar } from '../src/preflight/jar';
+import { resolveViteBase, rootAbsoluteUrls } from '../src/preflight/project';
+import { checkCompatibility, readRuntimeJar } from '../src/preflight/runtime';
+import { parseJavaVersion } from '../src/preflight/toolchain';
+import { TEST_ROOT_ENV } from '../src/lib/takxHome';
+import { classWithStrings, writePluginJar, writeRuntimeJar, zipBytes } from './fixtures/runtimeJar';
+import { emptyBin, makeFakeJdk, makeFakeNodeBin, makeJavaLinkBin, makeMixedLinkBin } from './fixtures/toolchain';
+import { cleanupAll, makeFakeTakx, makeProject, randomPort, runCli, TEMP_ROOT, tempDir, type FakeTakx } from './testkit';
+
+afterAll(cleanupAll);
+
+const SCAFFOLD_VITE = `import { defineConfig } from 'vite';
+export default defineConfig({
+  // root-absolute URLs ("/assets/...") get 403
+  base: './',
+  server: { host: '127.0.0.1' },
+});
+`;
+
+interface Machine {
+  takx: FakeTakx;
+  jdk: string;
+  nodeBin: string;
+  env: NodeJS.ProcessEnv;
+}
+
+/** A healthy machine: fake TAKX 5.8.0 with a release runtime 0.1.0, JDK 17 via JAVA_HOME, Node 22 on PATH. */
+function machine(o: { runtime?: boolean; jdk?: string; nodeBin?: string; env?: NodeJS.ProcessEnv } = {}): Machine {
+  const takx = makeFakeTakx();
+  if (o.runtime !== false) writeRuntimeJar(takx.pluginsDir);
+  writePluginJar(takx.pluginsDir, 'plugin.other-1.0.0.jar');
+  const jdk = o.jdk ?? makeFakeJdk();
+  const nodeBin = o.nodeBin ?? makeFakeNodeBin();
+  const env: NodeJS.ProcessEnv = { PATH: nodeBin, JAVA_HOME: jdk, TAKX_HOME: takx.home, [TEST_ROOT_ENV]: TEMP_ROOT, ...o.env };
+  for (const k of Object.keys(env)) if (env[k] === undefined) delete env[k];
+  return { takx, jdk, nodeBin, env };
+}
+
+/** A scaffold-like project: marker, gradle.properties, web/ with base './' and node_modules. */
+function project(o: { version?: string; files?: Record<string, string>; devPort?: number; config?: string } = {}): string {
+  return makeProject({
+    config: o.config ?? { devPort: o.devPort ?? randomPort() },
+    files: {
+      'gradle.properties': `takxReactive.version=${o.version ?? '0.1.0'}\ntakxReactive.buildWeb=true\n`,
+      'web/package.json': '{"scripts":{"build":"vite build"}}',
+      'web/node_modules/.keep': '',
+      'web/vite.config.ts': SCAFFOLD_VITE,
+      ...o.files,
+    },
+  });
+}
+
+async function pf(m: Machine, opts: PreflightOptions = {}): Promise<PreflightResult> {
+  return runPreflight({ cwd: tempDir(), env: m.env, platform: 'linux', ...opts });
+}
+
+function check(r: PreflightResult, id: string): CheckResult {
+  const c = r.checks.find((x) => x.id === id);
+  if (!c) throw new Error(`no check ${id} in ${r.checks.map((x) => x.id).join(', ')}`);
+  return c;
+}
+
+const has = (r: PreflightResult, id: string) => r.checks.some((c) => c.id === id);
+
+describe('a healthy machine', () => {
+  it('outside a project: machine checks only, all ok', async () => {
+    const r = await pf(machine());
+    expect(r.project).toBeNull();
+    expect(r.checks.filter((c) => c.status !== 'ok')).toEqual([]);
+    expect(r.checks.map((c) => c.id)).toEqual([
+      'takx.install',
+      'takx.version',
+      'takx.plugins',
+      'java',
+      'node',
+      'runtime.present',
+      'runtime.compatible',
+      'runtime.build',
+      'plugins.javafx',
+    ]);
+    expect(r.ok).toBe(true);
+    expect(r.runtime).toMatchObject({ version: '0.1.0', build: 'release', versionFrom: 'manifest' });
+    expect(check(r, 'runtime.compatible').message).toContain('not in a project');
+  });
+
+  it('in a project (from a nested dir): project checks too, all ok', async () => {
+    const m = machine();
+    const root = project();
+    mkdirSync(join(root, 'web', 'src'), { recursive: true });
+    const r = await pf(m, { cwd: join(root, 'web', 'src') });
+    expect(r.project).toEqual({ root, pluginId: 'test.plugin', bridgeVersion: '0.1.0' });
+    expect(r.checks.filter((c) => c.status !== 'ok')).toEqual([]);
+    for (const id of ['project.marker', 'project.node-modules', 'project.vite-base', 'project.dev-port']) expect(has(r, id)).toBe(true);
+    expect(has(r, 'project.dist')).toBe(false); // no web/dist yet
+    expect(r.ok).toBe(true);
+  });
+});
+
+describe('TAKX install', () => {
+  it('missing install fails, naming where it looked, and skips the TAKX-dependent checks', async () => {
+    const m = machine();
+    const r = await pf(m, { env: { ...m.env, TAKX_HOME: join(tempDir(), 'nope') } });
+    const c = check(r, 'takx.install');
+    expect(c.status).toBe('fail');
+    expect(c.message).toContain('(from TAKX_HOME)');
+    expect(c.fix).toContain('--takx');
+    expect(has(r, 'runtime.present')).toBe(false);
+    expect(r.ok).toBe(false);
+    expect(r.takx).toBeNull();
+  });
+
+  it('--takx beats TAKX_HOME', async () => {
+    const m = machine();
+    const other = makeFakeTakx({ version: '5.7.1' });
+    const r = await pf(m, { takx: other.home });
+    expect(check(r, 'takx.install').message).toContain('(from --takx)');
+    expect(check(r, 'takx.version').status).toBe('fail');
+  });
+
+  it('no launcher fails', async () => {
+    const m = machine();
+    rmSync(m.takx.launcher);
+    expect(check(await pf(m), 'takx.install').status).toBe('fail');
+  });
+
+  it('a TAKX version other than 5.8.x fails; 5.8.x of any patch is ok', async () => {
+    for (const [v, status] of [['5.7.0', 'fail'], ['5.9.0', 'fail'], ['6.0.0', 'fail'], ['5.8.3', 'ok'], ['5.8.0', 'ok']] as const) {
+      const takx = makeFakeTakx({ version: v });
+      const m = machine({ env: { TAKX_HOME: takx.home } });
+      writeRuntimeJar(takx.pluginsDir);
+      const c = check(await pf(m), 'takx.version');
+      expect(c.status, v).toBe(status);
+      if (status === 'fail') expect(c.message).toContain(`TAKX ${v}`);
+    }
+  });
+
+  it('no platform jar fails the version check', async () => {
+    const takx = makeFakeTakx({ platformJar: false });
+    const m = machine({ env: { TAKX_HOME: takx.home } });
+    expect(check(await pf(m), 'takx.version').status).toBe('fail');
+  });
+
+  it.skipIf(process.getuid?.() === 0)('a read-only plugins/ fails', async () => {
+    const m = machine();
+    chmodSync(m.takx.pluginsDir, 0o555);
+    try {
+      const c = check(await pf(m), 'takx.plugins');
+      expect(c.status).toBe('fail');
+      expect(c.message).toContain("isn't writable");
+    } finally {
+      chmodSync(m.takx.pluginsDir, 0o755);
+    }
+  });
+
+  it('a missing plugins/ fails', async () => {
+    const m = machine();
+    rmSync(m.takx.pluginsDir, { recursive: true });
+    expect(check(await pf(m), 'takx.plugins').status).toBe('fail');
+  });
+});
+
+describe('Java', () => {
+  it('JDK 17 and 21 are ok; a JRE (no javac) fails with a message', async () => {
+    expect(check(await pf(machine()), 'java')).toMatchObject({ status: 'ok', message: expect.stringContaining('JDK 17') });
+    expect(check(await pf(machine({ jdk: makeFakeJdk({ version: '21.0.13.1' }) })), 'java').status).toBe('ok');
+    const jre = check(await pf(machine({ jdk: makeFakeJdk({ javac: false }) })), 'java');
+    expect(jre.status).toBe('fail');
+    expect(jre.message).toContain('is a JRE');
+    expect(jre.fix).toContain('JDK');
+  });
+
+  it('Java older than 17 fails, including 1.8-style versions', async () => {
+    for (const v of ['11.0.2', '1.8.0_292']) {
+      const c = check(await pf(machine({ jdk: makeFakeJdk({ version: v }) })), 'java');
+      expect(c.status, v).toBe('fail');
+      expect(c.message).toMatch(/Java (11|8) /);
+    }
+  });
+
+  it("a JRE on PATH fails even when PATH's javac links into another JDK (Debian alternatives)", async () => {
+    const jre21 = makeFakeJdk({ version: '21.0.5', javac: false });
+    const jdk17 = makeFakeJdk({ version: '17.0.2' });
+    const m = machine({ env: { JAVA_HOME: undefined } });
+    m.env.PATH = [makeMixedLinkBin(jre21, jdk17), m.nodeBin].join(delimiter);
+    const c = check(await pf(m), 'java');
+    expect(c.status).toBe('fail');
+    expect(c.message).toContain('Java 21');
+    expect(c.message).toContain('is a JRE');
+  });
+
+  it('a JDK newer than Gradle 8.14 supports warns', async () => {
+    expect(check(await pf(machine({ jdk: makeFakeJdk({ version: '25' }) })), 'java').status).toBe('warn');
+  });
+
+  it('JAVA_HOME without bin/java fails; with no JAVA_HOME, java on PATH is used (through a symlink, javac next to the target)', async () => {
+    const bad = check(await pf(machine({ env: { JAVA_HOME: tempDir() } })), 'java');
+    expect(bad.status).toBe('fail');
+    expect(bad.message).toContain('JAVA_HOME');
+
+    const jdk = makeFakeJdk();
+    const m = machine({ env: { JAVA_HOME: undefined } });
+    m.env.PATH = [makeJavaLinkBin(jdk), m.nodeBin].join(delimiter);
+    expect(check(await pf(m), 'java').status).toBe('ok');
+
+    m.env.PATH = m.nodeBin;
+    expect(check(await pf(m), 'java')).toMatchObject({ status: 'fail', message: expect.stringContaining('No java on PATH') });
+  });
+
+  it('parses java -version output', () => {
+    expect(parseJavaVersion('openjdk version "21.0.13.1" 2026-11-17')).toBe(21);
+    expect(parseJavaVersion('java version "1.8.0_292"')).toBe(8);
+    expect(parseJavaVersion('openjdk version "17" 2021-09-14')).toBe(17);
+    expect(parseJavaVersion('garbage')).toBeNull();
+  });
+});
+
+describe('Node', () => {
+  it('22+ ok, older or missing fails', async () => {
+    expect(check(await pf(machine()), 'node').status).toBe('ok');
+    expect(check(await pf(machine({ nodeBin: makeFakeNodeBin('24.1.0') })), 'node').status).toBe('ok');
+    const old = check(await pf(machine({ nodeBin: makeFakeNodeBin('20.18.0') })), 'node');
+    expect(old.status).toBe('fail');
+    expect(old.message).toContain('v20.18.0');
+    expect(check(await pf(machine({ nodeBin: emptyBin() })), 'node').status).toBe('fail');
+  });
+
+  it('missing node only warns in a project with takxReactive.buildWeb=false (not for --dev)', async () => {
+    const m = machine({ nodeBin: emptyBin() });
+    const root = project({ files: { 'gradle.properties': 'takxReactive.version=0.1.0\ntakxReactive.buildWeb=false\n' } });
+    expect(check(await pf(m, { cwd: root }), 'node').status).toBe('warn');
+    expect(check(await pf(m, { cwd: root, dev: true }), 'node').status).toBe('fail');
+  });
+
+  it('missing web/node_modules warns', async () => {
+    const root = project();
+    rmSync(join(root, 'web', 'node_modules'), { recursive: true });
+    const r = await pf(machine(), { cwd: root });
+    expect(check(r, 'project.node-modules')).toMatchObject({ status: 'warn', fix: expect.stringContaining('npm') });
+    expect(r.ok).toBe(true);
+  });
+});
+
+describe('runtime plugin', () => {
+  it('none fails (none with --dev warns: dev installs one)', async () => {
+    const m = machine({ runtime: false });
+    const c = check(await pf(m), 'runtime.present');
+    expect(c.status).toBe('fail');
+    expect(c.fix).toContain('plugin.takx-reactive-runtime-');
+    expect(check(await pf(m, { dev: true }), 'runtime.present').status).toBe('warn');
+  });
+
+  it('two runtime jars fail, release + dev names included (#71: one install name)', async () => {
+    const m = machine();
+    writeRuntimeJar(m.takx.pluginsDir, { name: 'plugin.takx-reactive-runtime-0.1.0-dev.jar', build: 'dev' });
+    for (const dev of [false, true]) {
+      const r = await pf(m, { dev });
+      const c = check(r, 'runtime.present');
+      expect(c.status).toBe('fail');
+      expect(c.message).toContain('plugin.takx-reactive-runtime-0.1.0-dev.jar');
+      expect(c.message).toContain('plugin.takx-reactive-runtime-0.1.0.jar');
+      expect(has(r, 'runtime.compatible')).toBe(false);
+    }
+  });
+
+  it('a runtime file that is not a jar fails', async () => {
+    const m = machine({ runtime: false });
+    writeFileSync(join(m.takx.pluginsDir, 'plugin.takx-reactive-runtime-0.1.0.jar'), 'not a jar');
+    expect(check(await pf(m), 'runtime.present')).toMatchObject({ status: 'fail', message: expect.stringContaining("isn't a readable jar") });
+  });
+
+  it('reads the version from RuntimeBuildInfo when the manifest has none', async () => {
+    const dir = tempDir();
+    const p = writeRuntimeJar(dir, { version: null, buildInfoVersion: '0.1.4', name: 'r.jar' });
+    expect(readRuntimeJar(p)).toMatchObject({ version: '0.1.4', versionFrom: 'RuntimeBuildInfo', build: 'release' });
+    const q = writeRuntimeJar(dir, { version: null, build: null, name: 'q.jar' });
+    expect(readRuntimeJar(q)).toMatchObject({ version: 'unknown', versionFrom: 'none', build: 'unknown' });
+  });
+});
+
+describe('runtime compatibility with the project bridge', () => {
+  async function compat(runtime: Parameters<typeof writeRuntimeJar>[1], bridge: string, dev = false) {
+    const m = machine({ runtime: false });
+    writeRuntimeJar(m.takx.pluginsDir, { name: 'plugin.takx-reactive-runtime-x.jar', ...runtime });
+    return check(await pf(m, { cwd: project({ version: bridge }), dev }), 'runtime.compatible');
+  }
+
+  it('same major.minor is ok, whatever the patch', async () => {
+    expect((await compat({ version: '0.1.0' }, '0.1.0')).status).toBe('ok');
+    expect((await compat({ version: '0.1.7' }, '0.1.0')).status).toBe('ok');
+    expect((await compat({ version: '0.1.0' }, '0.1.3')).status).toBe('ok');
+  });
+
+  it('a minor mismatch fails, naming both versions and the fix; with --dev it warns (dev installs a matching one)', async () => {
+    const c = await compat({ version: '0.1.4' }, '0.2.0');
+    expect(c.status).toBe('fail');
+    expect(c.message).toContain('0.2.0');
+    expect(c.message).toContain('0.1.4');
+    expect(c.fix).toContain('plugin.takx-reactive-runtime 0.2.x');
+    expect((await compat({ version: '0.1.4' }, '0.2.0', true)).status).toBe('warn');
+  });
+
+  it('unknown on either side warns', async () => {
+    expect((await compat({ version: null, build: 'release' }, '0.1.0')).status).toBe('warn');
+    expect((await compat({ version: 'unknown' }, '0.1.0')).status).toBe('warn');
+    const m = machine();
+    const root = project();
+    writeFileSync(join(root, 'gradle.properties'), 'takxReactive.buildWeb=true\n');
+    const c = check(await pf(m, { cwd: root }), 'runtime.compatible');
+    expect(c).toMatchObject({ status: 'warn', fix: expect.stringContaining('takxReactive.version') });
+  });
+
+  it('mirrors RuntimeCompatibility.check', () => {
+    expect(checkCompatibility('0.1.0-rc.1', '0.1.0').status).toBe('compatible');
+    expect(checkCompatibility('1.2', '1.2.9').status).toBe('compatible');
+    expect(checkCompatibility('0.10.0', '0.1.0').status).toBe('incompatible');
+    expect(checkCompatibility('1.1.0', '0.1.0').status).toBe('incompatible');
+    expect(checkCompatibility('mock', '0.1.0').status).toBe('incompatible');
+    expect(checkCompatibility('1', '0.1.0').status).toBe('incompatible');
+    expect(checkCompatibility(null, '0.1.0').status).toBe('skipped');
+    expect(checkCompatibility('0.1.0', 'unknown').status).toBe('skipped');
+  });
+});
+
+describe('runtime build (release or dev)', () => {
+  async function build(stamp: string | null, dev: boolean) {
+    const m = machine({ runtime: false });
+    writeRuntimeJar(m.takx.pluginsDir, { build: stamp });
+    return check(await pf(m, { dev }), 'runtime.build');
+  }
+
+  it('release: ok, but --dev warns that dev will install the dev runtime', async () => {
+    expect((await build('release', false)).status).toBe('ok');
+    expect(await build('release', true)).toMatchObject({ status: 'warn', fix: expect.stringContaining('takx-reactive dev') });
+  });
+
+  it('dev: warns (never field it), ok with --dev', async () => {
+    expect((await build('dev', false)).status).toBe('warn');
+    expect((await build('dev', true)).status).toBe('ok');
+  });
+
+  it('no stamp warns', async () => {
+    expect((await build(null, false)).status).toBe('warn');
+  });
+});
+
+describe('other plugins bundling JavaFX', () => {
+  it("warns for a plugin with javafx classes or a nested javafx jar, not for the runtime's own copy", async () => {
+    const m = machine();
+    expect(check(await pf(m), 'plugins.javafx').status).toBe('ok'); // the runtime fixture bundles lib/javafx-*.jar
+    writePluginJar(m.takx.pluginsDir, 'plugin.fxy-1.0.0.jar', ['javafx/scene/Node.class', 'com/sun/javafx/Foo.class']);
+    writePluginJar(m.takx.pluginsDir, 'plugin.nested-1.0.0.jar', ['lib/javafx-base-21.jar']);
+    const c = check(await pf(m), 'plugins.javafx');
+    expect(c.status).toBe('warn');
+    expect(c.message).toContain('plugin.fxy-1.0.0.jar (javafx/scene/Node.class, +1 more)');
+    expect(c.message).toContain('plugin.nested-1.0.0.jar');
+    expect(c.message).not.toContain('takx-reactive-runtime');
+  });
+
+  it('a .jar that is not a zip warns', async () => {
+    const m = machine();
+    writeFileSync(join(m.takx.pluginsDir, 'plugin.broken-1.jar'), 'nope');
+    expect(check(await pf(m), 'plugins.javafx')).toMatchObject({ status: 'warn', message: expect.stringContaining('plugin.broken-1.jar') });
+  });
+});
+
+describe('project', () => {
+  it('an invalid marker fails', async () => {
+    const root = project({ config: '{"schemaVersion":1,"pluginId":"Bad Id","devPort":5180}' });
+    const r = await pf(machine(), { cwd: root });
+    expect(check(r, 'project.marker')).toMatchObject({ status: 'fail', message: expect.stringContaining('pluginId') });
+    expect(r.ok).toBe(false);
+  });
+
+  it("vite base: './' ok; '/' fails; no base fails; a non-literal warns; --base ./ in the build script ok", async () => {
+    const m = machine();
+    const base = async (vite: string, pkg?: string) => {
+      const files: Record<string, string> = { 'web/vite.config.ts': vite };
+      if (pkg) files['web/package.json'] = pkg;
+      return check(await pf(m, { cwd: project({ files }) }), 'project.vite-base');
+    };
+    expect((await base(SCAFFOLD_VITE)).status).toBe('ok');
+    const slash = await base(`export default { base: '/', plugins: [] };`);
+    expect(slash).toMatchObject({ status: 'fail', fix: expect.stringContaining("base: './'") });
+    expect(slash.message).toContain("'/'");
+    expect((await base(`export default { base: "/app/" };`)).status).toBe('fail');
+    expect((await base(`export default {\n  // base: './',\n  plugins: [],\n};`)).status).toBe('fail');
+    expect((await base(`export default { base: process.env.BASE };`)).status).toBe('warn');
+    expect((await base(`export default {};`, '{"scripts":{"build":"tsc && vite build --base ./"}}')).status).toBe('ok');
+    expect((await base(`export default {};`, '{"scripts":{"build":"vite build --base=/x/"}}')).status).toBe('fail');
+  });
+
+  it('no vite config fails', async () => {
+    const root = project();
+    rmSync(join(root, 'web', 'vite.config.ts'));
+    expect(check(await pf(machine(), { cwd: root }), 'project.vite-base').status).toBe('fail');
+    expect(resolveViteBase(join(root, 'web'))).toEqual({ kind: 'no-config' });
+  });
+
+  it('web/dist/index.html with root-absolute URLs fails; relative ones pass', async () => {
+    const m = machine();
+    const bad = project({ files: { 'web/dist/index.html': '<script type="module" src="/assets/index-abc.js"></script><link href="./a.css">' } });
+    const c = check(await pf(m, { cwd: bad }), 'project.dist');
+    expect(c.status).toBe('fail');
+    expect(c.message).toContain('/assets/index-abc.js');
+    const good = project({ files: { 'web/dist/index.html': '<script type="module" src="./assets/index-abc.js"></script><a href="https://x/">x</a>' } });
+    expect(check(await pf(m, { cwd: good }), 'project.dist').status).toBe('ok');
+    expect(rootAbsoluteUrls(`<img src=/x.png><a href='//cdn/x'>`)).toEqual(['/x.png', '//cdn/x']);
+  });
+
+  it('a taken dev port warns (fails with --dev); --port overrides the marker', async () => {
+    const m = machine();
+    const server: Server = createServer();
+    const port = await new Promise<number>((res) => server.listen(0, '127.0.0.1', () => res((server.address() as { port: number }).port)));
+    try {
+      if (port < 1024) return;
+      const root = project({ devPort: port });
+      const c = check(await pf(m, { cwd: root }), 'project.dev-port');
+      expect(c).toMatchObject({ status: 'warn', message: expect.stringContaining(`Port ${port} is in use`) });
+      expect(check(await pf(m, { cwd: root, dev: true }), 'project.dev-port').status).toBe('fail');
+      const free = randomPort();
+      expect(check(await pf(m, { cwd: root, dev: true, port: free }), 'project.dev-port')).toMatchObject({ status: 'ok', message: expect.stringContaining(String(free)) });
+    } finally {
+      await new Promise((r) => server.close(r));
+    }
+  });
+});
+
+describe('read-only', () => {
+  /** Every path under `dir` with its size and mtime. */
+  function snapshot(dir: string): string[] {
+    const out: string[] = [];
+    const walk = (d: string) => {
+      for (const e of readdirSync(d, { withFileTypes: true })) {
+        const p = join(d, e.name);
+        const s = statSync(p);
+        out.push(`${p} ${s.size} ${s.mtimeMs} ${s.mode}`);
+        if (e.isDirectory()) walk(p);
+      }
+    };
+    walk(dir);
+    return out.sort();
+  }
+
+  it('changes nothing in TAKX or the project, even with failures', async () => {
+    const m = machine();
+    writeRuntimeJar(m.takx.pluginsDir, { name: 'plugin.takx-reactive-runtime-0.1.0-dev.jar', build: 'dev' });
+    const root = project({ files: { 'web/dist/index.html': '<script src="/a.js"></script>' } });
+    const before = [snapshot(m.takx.home), snapshot(root)];
+    const r = await pf(m, { cwd: root, dev: true });
+    expect(r.ok).toBe(false);
+    expect([snapshot(m.takx.home), snapshot(root)]).toEqual(before);
+  });
+});
+
+describe('jar reader', () => {
+  it('reads stored and deflated entries and a manifest with continuation lines', () => {
+    const dir = tempDir();
+    for (const store of [false, true]) {
+      const p = join(dir, `t-${store}.jar`);
+      writeFileSync(p, zipBytes({ 'META-INF/MANIFEST.MF': 'Manifest-Version: 1.0\r\nImplementation-Vers\r\n ion-Long: 0.1.0\r\n\r\nName: x\r\nA: b\r\n', 'a/b.txt': 'hello' }, { store }));
+      withJar(p, (jar) => {
+        expect(jar.entries.map((e) => e.name)).toEqual(['META-INF/MANIFEST.MF', 'a/b.txt']);
+        expect(jar.read('a/b.txt')?.toString()).toBe('hello');
+        expect(jar.read('missing')).toBeNull();
+      });
+    }
+    expect(parseManifest('A: 1\r\nB: lo\r\n ng\r\n\r\nC: 3')).toEqual({ A: '1', B: 'long' });
+    expect(classFileStrings(classWithStrings(['0.1.0']))).toContain('0.1.0');
+  });
+});
+
+describe('takx-reactive preflight (the built CLI)', () => {
+  function cliEnv(m: Machine) {
+    return { PATH: [m.nodeBin, process.env.PATH].join(delimiter), JAVA_HOME: m.jdk };
+  }
+
+  it('exit 0 when nothing fails; --json prints the results on stdout only', () => {
+    const m = machine();
+    const r = runCli(['preflight', '--json'], { takx: m.takx, env: cliEnv(m) });
+    expect(r.stderr).toMatch(/^takx-reactive v/);
+    expect(r.status, r.stderr).toBe(0);
+    const json = JSON.parse(r.stdout) as PreflightResult;
+    expect(json.ok).toBe(true);
+    expect(json.takx?.version).toBe('5.8.0');
+    expect(json.checks.find((c) => c.id === 'runtime.present')?.status).toBe('ok');
+    expect(r.stderr).toContain('Not in a takx-reactive project: machine checks only.');
+    expect(r.stderr).toContain('Preflight passed (0 failed, 0 warnings).');
+  });
+
+  it('exit 1 on a failure, with the fix printed; warnings alone exit 0', () => {
+    const m = machine({ runtime: false });
+    const r = runCli(['preflight'], { takx: m.takx, env: cliEnv(m) });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toBe('');
+    expect(r.stderr).toContain('✗ Runtime plugin: No plugin.takx-reactive-runtime-*.jar');
+    expect(r.stderr).toContain('  Fix: Install plugin.takx-reactive-runtime-');
+    expect(r.stderr).toContain('Preflight failed (1 failed');
+
+    const w = runCli(['preflight', '--dev'], { takx: m.takx, env: cliEnv(m) });
+    expect(w.status, w.stderr).toBe(0);
+    expect(w.stderr).toContain('⚠ Runtime plugin');
+  });
+
+  it('a missing TAKX fails (the kit points TAKX_HOME at a missing temp path)', () => {
+    const m = machine();
+    const r = runCli(['preflight', '--json'], { env: cliEnv(m) });
+    expect(r.status).toBe(1);
+    expect(JSON.parse(r.stdout).checks[0]).toMatchObject({ id: 'takx.install', status: 'fail' });
+  });
+
+  it('the test guard still refuses /opt/TAKX', () => {
+    const r = runCli(['preflight', '--takx', '/opt/TAKX']);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('Test guard');
+  });
+
+  it('runs project checks from inside a project', () => {
+    const m = machine();
+    const root = project();
+    const r = runCli(['preflight', '--json'], { takx: m.takx, cwd: join(root, 'web'), env: cliEnv(m) });
+    expect(r.status, r.stderr).toBe(0);
+    expect(JSON.parse(r.stdout).project.root).toBe(root);
+  });
+});

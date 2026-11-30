@@ -9,7 +9,7 @@ afterAll(cleanupAll);
 const BANNER = `takx-reactive v${REPO_VERSION}`;
 const COMMANDS = ['init', 'dev', 'build', 'preflight'];
 /** Commands whose tickets haven't landed yet. */
-const STUBS = ['dev', 'build', 'preflight'];
+const STUBS = ['dev', 'build'];
 
 describe('takx-reactive CLI', () => {
   it('reports the version from version.txt', () => {
@@ -87,10 +87,10 @@ describe('flags', () => {
     expect(r.stderr).not.toContain('not implemented');
   });
 
-  it('rejects a flag another command takes (preflight has no --port)', () => {
-    const r = runCli(['preflight', '--port', '5180']);
+  it('rejects a flag another command takes (preflight has no --yes)', () => {
+    const r = runCli(['preflight', '--yes']);
     expect(r.status).toBe(1);
-    expect(r.stderr).toContain('Unknown option --port.');
+    expect(r.stderr).toContain('Unknown option --yes.');
     expect(r.stderr).toContain('Usage: takx-reactive preflight');
   });
 
