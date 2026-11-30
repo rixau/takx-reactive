@@ -1,0 +1,391 @@
+/**
+ * Test kit for CLI tests. Later tickets build on it; extend it rather than copying it.
+ *
+ * - Temp dirs (`tempDir`) and takx-reactive projects (`makeProject`), removed by `cleanupAll`.
+ * - A **fake TAKX install** (`makeFakeTakx`) laid out like /opt/TAKX: an executable `TAKX`
+ *   launcher, `load/platform-5.8.0.jar`, `plugins/`, `common.vmoptions` pointing
+ *   ProjectData into the fake dir. Its launcher runs a dummy "JVM" that records start,
+ *   SIGTERM and stop in an event log. The JVM's argv[0] is `<home>/jre/bin/java` and it
+ *   carries `FAKE_TAKX_MARKER`, so under the test guard `findTakxJvms(home)` finds it and
+ *   outside tests nothing in the CLI treats it as TAKX. The home path also contains a
+ *   space, which keeps the unscoped `TAKX_PATTERN` in scripts/takx-session.sh (whose
+ *   first token must end in /java) from matching it until that script excludes the
+ *   marker itself (docs/decisions/70-cli-conventions.md §7).
+ * - Running the **built** CLI (`dist/index.cjs`, what npm publishes) with a clean
+ *   environment: no update check, HOME in a temp dir, TAKX_HOME at the fake install (or
+ *   at a missing temp path), and a guard that makes any TAKX home outside the temp
+ *   directory an error. No test can reach the machine's real /opt/TAKX.
+ *
+ * Call `cleanupAll()` in `afterAll`/`afterEach`; it also kills fake TAKX processes.
+ */
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { PROJECT_MARKER, type ProjectConfig } from '../src/lib/project';
+import { FAKE_TAKX_MARKER, findTakxJvms, TEST_ROOT_ENV } from '../src/lib/takxHome';
+import { NO_UPDATE_CHECK_ENV } from '../src/lib/updateCheck';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+export const CLI_DIR = join(HERE, '..');
+export const CLI_ENTRY = join(CLI_DIR, 'dist', 'index.cjs');
+export const REPO_VERSION = readFileSync(join(CLI_DIR, '..', 'version.txt'), 'utf-8').trim();
+
+/** Real path of the OS temp dir. Every kit dir lives under it, and the TAKX guard allows only it. */
+export const TEMP_ROOT = realpathSync(tmpdir());
+
+const created: string[] = [];
+const fakes: FakeTakx[] = [];
+
+/** A fresh temp dir, removed by `cleanupAll`. */
+export function tempDir(prefix = 'takx-cli-test-'): string {
+  const d = mkdtempSync(join(TEMP_ROOT, prefix));
+  created.push(d);
+  return d;
+}
+
+/** Kill every fake TAKX process and remove every temp dir the kit made. */
+export function cleanupAll(): void {
+  for (const f of fakes.splice(0)) f.killAll();
+  for (const d of created.splice(0)) rmSync(d, { recursive: true, force: true });
+}
+
+/** Write `files` (relative path → content) under `root`, creating parent dirs. */
+export function writeTree(root: string, files: Record<string, string>): void {
+  for (const [rel, content] of Object.entries(files)) {
+    const p = join(root, rel);
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, content);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Projects
+
+export interface ProjectOptions {
+  /** Marker contents merged over the defaults; `null` writes no marker. Pass a string to write it verbatim. */
+  config?: Partial<ProjectConfig> | string | null;
+  /** Extra files, relative path → content. */
+  files?: Record<string, string>;
+}
+
+/** A random high port, so tests never depend on whether a common port is free. */
+export function randomPort(): number {
+  return 41000 + Math.floor(Math.random() * 8000);
+}
+
+/** A temp project dir with a `takx-reactive.json` marker (unless `config: null`). */
+export function makeProject(opts: ProjectOptions = {}): string {
+  const root = tempDir('takx-cli-project-');
+  if (opts.config !== null) {
+    const text =
+      typeof opts.config === 'string'
+        ? opts.config
+        : `${JSON.stringify({ schemaVersion: 1, pluginId: 'test.plugin', devPort: randomPort(), ...opts.config }, null, 2)}\n`;
+    writeFileSync(join(root, PROJECT_MARKER), text);
+  }
+  if (opts.files) writeTree(root, opts.files);
+  return root;
+}
+
+// ---------------------------------------------------------------------------
+// Fake TAKX install
+
+export interface FakeTakxOptions {
+  /** TAKX version in `load/platform-<v>.jar`. Default 5.8.0. */
+  version?: string;
+  /** Write the `TAKX` launcher (default true). */
+  launcher?: boolean;
+  /** Write `load/platform-<v>.jar` (default true). */
+  platformJar?: boolean;
+  /**
+   * `-Dprojectdata.dir` written into `common.vmoptions`. Default: `<home>/data`, so
+   * ProjectData is `<home>/data/ProjectData` (created). `null` points it at a temp path
+   * that doesn't exist. Never TAKX's real default.
+   */
+  projectDataParent?: string | null;
+  /** Jars (or any files) to put in `plugins/`, name → content. */
+  plugins?: Record<string, string>;
+}
+
+export interface FakeTakx {
+  home: string;
+  launcher: string;
+  pluginsDir: string;
+  platformJar: string;
+  /** `<projectDataParent>/ProjectData`. */
+  projectDataDir: string;
+  /** The path the fake JVM's argv[0] carries, as a real install's JRE would. */
+  javaPath: string;
+  /** Lines from the event log, oldest first: `launch <args>`, `start pid=<n> <jvm args>`, `sigterm pid=<n>`, `stop pid=<n>`, `sigterm-ignored pid=<n>`. */
+  events(): string[];
+  /** Make the fake JVM ignore SIGTERM (like a hung TAKX); SIGKILL still works. Applies to JVMs started afterwards. */
+  setIgnoreSigterm(on: boolean): void;
+  /** Exit code the launcher uses when it fails to start (simulates a broken install); null to start normally. */
+  setLaunchFailure(code: number | null): void;
+  /** Start TAKX the way a user would (the launcher, detached). Resolves once the JVM has logged `start`. */
+  start(args?: string[]): Promise<number>;
+  /** PIDs of running fake JVMs of this install, matched like `pgrep -f` with TAKX's pattern. */
+  jvmPids(): number[];
+  /** Wait until an event line matches, or reject after `timeoutMs`. */
+  waitForEvent(match: RegExp, timeoutMs?: number): Promise<string>;
+  /** Names in `plugins/`, sorted. */
+  plugins(): string[];
+  /** SIGKILL every fake JVM of this install. */
+  killAll(): void;
+}
+
+const LAUNCHER = `#!/usr/bin/env bash
+# Fake TAKX launcher (cli/test/testkit.ts). Like install4j's launcher it turns -J<opt>
+# into a JVM option and runs the JVM in the foreground.
+D="$(cd "$(dirname "$0")" && pwd)"
+LOG="$D/.fake/events.log"
+echo "launch $*" >> "$LOG"
+if [ -f "$D/.fake/launch-failure" ]; then exit "$(cat "$D/.fake/launch-failure")"; fi
+jvm=()
+app=()
+for a in "$@"; do
+  case "$a" in
+    -J*) jvm+=("\${a#-J}") ;;
+    *) app+=("$a") ;;
+  esac
+done
+exec -a "$D/jre/bin/java" bash "$D/.fake/jvm.sh" ${FAKE_TAKX_MARKER} "\${jvm[@]}" -classpath "$D/load" install4j.org.jboss.modules.Main_TAKX "\${app[@]}"
+`;
+
+const JVM = `# Fake TAKX JVM (cli/test/testkit.ts). argv[0] is <home>/jre/bin/java, so its command
+# line matches TAKX's process pattern. Logs start and SIGTERM; exits 0 on SIGTERM (a
+# clean TAKX shutdown) unless .fake/ignore-sigterm exists.
+D="$(cd "$(dirname "$0")/.." && pwd)"
+LOG="$D/.fake/events.log"
+echo "start pid=$$ $*" >> "$LOG"
+if [ -f "$D/.fake/ignore-sigterm" ]; then
+  trap 'echo "sigterm-ignored pid=$$" >> "$LOG"' TERM
+else
+  trap 'echo "sigterm pid=$$" >> "$LOG"; echo "stop pid=$$" >> "$LOG"; exit 0' TERM
+fi
+while :; do sleep 0.1 & wait $!; done
+`;
+
+/** Every process's command line (NULs joined with spaces), from /proc. Empty off Linux. */
+export function procCmdlines(): Array<{ pid: number; cmdline: string }> {
+  const out: Array<{ pid: number; cmdline: string }> = [];
+  let entries: string[];
+  try {
+    entries = readdirSync('/proc');
+  } catch {
+    return out;
+  }
+  for (const e of entries) {
+    if (!/^\d+$/.test(e)) continue;
+    try {
+      const raw = readFileSync(`/proc/${e}/cmdline`, 'utf-8');
+      if (raw) out.push({ pid: Number(e), cmdline: raw.replace(/\0+$/, '').split('\0').join(' ') });
+    } catch {
+      /* gone */
+    }
+  }
+  return out;
+}
+
+export function makeFakeTakx(opts: FakeTakxOptions = {}): FakeTakx {
+  const version = opts.version ?? '5.8.0';
+  // The space is deliberate: see the header comment.
+  const home = join(tempDir('takx-cli-faketakx-'), 'TAKX install');
+  mkdirSync(home);
+  const fakeDir = join(home, '.fake');
+  const eventLog = join(fakeDir, 'events.log');
+  mkdirSync(fakeDir);
+  mkdirSync(join(home, 'plugins'));
+  mkdirSync(join(home, 'load'));
+  mkdirSync(join(home, 'jre', 'bin'), { recursive: true });
+  writeFileSync(eventLog, '');
+  writeFileSync(join(fakeDir, 'jvm.sh'), JVM);
+
+  const launcher = join(home, 'TAKX');
+  if (opts.launcher !== false) {
+    writeFileSync(launcher, LAUNCHER);
+    chmodSync(launcher, 0o755);
+  }
+  const platformJar = join(home, 'load', `platform-${version}.jar`);
+  if (opts.platformJar !== false) writeFileSync(platformJar, 'not a real jar');
+  for (const other of ['bootstrap', 'client']) writeFileSync(join(home, 'load', `${other}-${version}.jar`), 'stub');
+
+  const pdParent =
+    opts.projectDataParent === undefined ? join(home, 'data') : opts.projectDataParent ?? join(home, 'missing-data');
+  const vm = ['-ea', '-Dawt.useSystemAAFontSettings=lcd', `-Dprojectdata.dir=${pdParent}`];
+  writeFileSync(join(home, 'common.vmoptions'), `${vm.join('\n')}\n`);
+  writeFileSync(join(home, 'TAKX.vmoptions'), '-Xmx4g\n');
+  const projectDataDir = join(pdParent, 'ProjectData');
+  if (opts.projectDataParent === undefined) mkdirSync(projectDataDir, { recursive: true });
+
+  if (opts.plugins) writeTree(join(home, 'plugins'), opts.plugins);
+
+  const javaPath = join(home, 'jre', 'bin', 'java');
+  const events = () => readFileSync(eventLog, 'utf-8').split('\n').filter(Boolean);
+  const jvmPids = () => findTakxJvms(home, { [TEST_ROOT_ENV]: TEMP_ROOT });
+
+  const fake: FakeTakx = {
+    home,
+    launcher,
+    pluginsDir: join(home, 'plugins'),
+    platformJar,
+    projectDataDir,
+    javaPath,
+    events,
+    setIgnoreSigterm(on) {
+      const f = join(fakeDir, 'ignore-sigterm');
+      if (on) writeFileSync(f, '');
+      else rmSync(f, { force: true });
+    },
+    setLaunchFailure(code) {
+      const f = join(fakeDir, 'launch-failure');
+      if (code === null) rmSync(f, { force: true });
+      else writeFileSync(f, String(code));
+    },
+    async start(args = []) {
+      const before = events().length;
+      const child: ChildProcess = spawn(launcher, args, { detached: true, stdio: 'ignore', cwd: home });
+      child.unref();
+      const line = await waitFor(
+        () => events().slice(before).find((l) => l.startsWith('start pid=')),
+        5000,
+        'the fake TAKX JVM to start',
+      );
+      return Number(/pid=(\d+)/.exec(line)![1]);
+    },
+    jvmPids,
+    waitForEvent(match, timeoutMs = 5000) {
+      return waitFor(() => events().find((l) => match.test(l)), timeoutMs, `an event matching ${match}`);
+    },
+    plugins: () => readdirSync(join(home, 'plugins')).sort(),
+    killAll() {
+      for (const pid of jvmPids()) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {
+          /* gone */
+        }
+      }
+    },
+  };
+  fakes.push(fake);
+  return fake;
+}
+
+/** Poll `probe` every 25 ms until it returns a value, or reject after `timeoutMs`. */
+export async function waitFor<T>(probe: () => T | undefined | null | false, timeoutMs: number, what: string): Promise<T> {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    const v = probe();
+    if (v) return v;
+    if (Date.now() > end) throw new Error(`Timed out after ${timeoutMs} ms waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Running the CLI
+
+export interface RunOptions {
+  /** Working directory (default: a fresh empty temp dir). */
+  cwd?: string;
+  /** The fake TAKX that TAKX_HOME points at. Without one, TAKX_HOME is a missing temp path. */
+  takx?: FakeTakx;
+  /** Extra environment; `undefined` removes a variable from the clean env. */
+  env?: Record<string, string | undefined>;
+  /** Text for the CLI's stdin. */
+  input?: string;
+  timeoutMs?: number;
+}
+
+export interface RunResult {
+  status: number;
+  stdout: string;
+  stderr: string;
+  /** Lines of stderr, then stdout. Handy for "the banner comes first" checks. */
+  stderrLines: string[];
+}
+
+/**
+ * The environment the CLI runs with: nothing from the developer's shell except PATH,
+ * so a developer's own TAKX_HOME, npm registry or HOME can't change what tests see.
+ */
+export function cleanEnv(opts: Pick<RunOptions, 'takx' | 'env'> = {}): NodeJS.ProcessEnv {
+  const home = tempDir('takx-cli-home-');
+  const env: Record<string, string | undefined> = {
+    PATH: process.env.PATH,
+    HOME: home,
+    XDG_STATE_HOME: join(home, '.local', 'state'),
+    XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_CACHE_HOME: join(home, '.cache'),
+    LANG: 'C.UTF-8',
+    NO_COLOR: '1',
+    [NO_UPDATE_CHECK_ENV]: '1',
+    TAKX_HOME: opts.takx?.home ?? join(home, 'no-takx-here'),
+    [TEST_ROOT_ENV]: TEMP_ROOT,
+    ...opts.env,
+  };
+  for (const k of Object.keys(env)) if (env[k] === undefined) delete env[k];
+  return env as NodeJS.ProcessEnv;
+}
+
+function ensureBuilt(): void {
+  if (!existsSync(CLI_ENTRY)) throw new Error(`CLI not built at ${CLI_ENTRY}: run "npm run build" (npm test does).`);
+}
+
+function result(status: number | null, signal: string | null, stdout: string, stderr: string): RunResult {
+  return {
+    status: status ?? (signal ? 128 : -1),
+    stdout,
+    stderr,
+    stderrLines: stderr.split('\n').filter((l) => l !== ''),
+  };
+}
+
+/** Run the built CLI synchronously. Don't use it while the test process must serve something (use `runCliAsync`). */
+export function runCli(args: string[], opts: RunOptions = {}): RunResult {
+  ensureBuilt();
+  const r = spawnSync(process.execPath, [CLI_ENTRY, ...args], {
+    cwd: opts.cwd ?? tempDir('takx-cli-cwd-'),
+    env: cleanEnv(opts),
+    input: opts.input,
+    encoding: 'utf-8',
+    timeout: opts.timeoutMs ?? 30_000,
+  });
+  return result(r.status, r.signal, r.stdout ?? '', r.stderr ?? '');
+}
+
+/** Run the built CLI without blocking the test's event loop (e.g. while a local HTTP server answers it). */
+export function runCliAsync(args: string[], opts: RunOptions = {}): Promise<RunResult> {
+  ensureBuilt();
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI_ENTRY, ...args], {
+      cwd: opts.cwd ?? tempDir('takx-cli-cwd-'),
+      env: cleanEnv(opts),
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf-8').on('data', (d: string) => (stdout += d));
+    child.stderr.setEncoding('utf-8').on('data', (d: string) => (stderr += d));
+    const timer = setTimeout(() => child.kill('SIGKILL'), opts.timeoutMs ?? 30_000);
+    child.on('error', reject);
+    child.on('close', (code, signal) => {
+      clearTimeout(timer);
+      resolve(result(code, signal, stdout, stderr));
+    });
+    child.stdin.end(opts.input ?? '');
+  });
+}

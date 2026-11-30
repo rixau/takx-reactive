@@ -1,0 +1,8 @@
+import { type Command } from '../lib/command';
+import { build } from './build';
+import { dev } from './dev';
+import { init } from './init';
+import { preflight } from './preflight';
+
+/** Every command, in help order. A command ticket edits only its own file, not this list. */
+export const COMMANDS: readonly Command<any>[] = [init, dev, build, preflight];
