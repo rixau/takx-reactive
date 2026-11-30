@@ -24,6 +24,23 @@ describe('SDK version', () => {
     const pkg = JSON.parse(readFileSync(join(sdkDir, 'package.json'), 'utf-8'));
     expect(pkg.version, 'update sdk/package.json to match version.txt').toBe(repoVersion);
   });
+
+  // license.txt is the single license value (docs/decisions/100-license-source.md); npm needs it in package.json.
+  it('package.json license matches license.txt', () => {
+    const license = readFileSync(join(sdkDir, '..', 'license.txt'), 'utf-8').trim();
+    const pkg = JSON.parse(readFileSync(join(sdkDir, 'package.json'), 'utf-8'));
+    const lock = JSON.parse(readFileSync(join(sdkDir, 'package-lock.json'), 'utf-8'));
+    expect(pkg.license, 'run scripts/set-license.sh: sdk/package.json must match license.txt').toBe(license);
+    expect(lock.packages[''].license, 'run scripts/set-license.sh: sdk/package-lock.json must match').toBe(license);
+  });
+
+  // npm and pnpm refuse to publish a private package whatever the flags, so it stays private until a license is set.
+  it('package.json is private exactly while license.txt is PENDING', () => {
+    const license = readFileSync(join(sdkDir, '..', 'license.txt'), 'utf-8').trim();
+    const pkg = JSON.parse(readFileSync(join(sdkDir, 'package.json'), 'utf-8'));
+    if (license === 'PENDING') expect(pkg.private, 'run scripts/set-license.sh PENDING').toBe(true);
+    else expect(pkg, 'run scripts/set-license.sh: no "private" once a license is set').not.toHaveProperty('private');
+  });
 });
 
 /**

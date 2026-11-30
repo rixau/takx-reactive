@@ -19,3 +19,7 @@ Thumbs.db
 
 # Python wheels (e.g. from `pip download`) never belong in the repo
 *.whl
+
+# Copied from the root LICENSE at npm prepack (scripts/license-pack.mjs)
+/sdk/LICENSE
+/cli/LICENSE

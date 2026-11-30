@@ -17,6 +17,27 @@ def takxShippedDeps = [
 // version.txt drives lib and runtime (and sdk/cli, which read it in tsup).
 def repoVersion = file('version.txt').text.trim()
 
+// license.txt is the one place the release's license lives (docs/decisions/100-license-source.md): `PENDING` until the
+// owner picks one (#109), then an SPDX id from takxLicenses. The POMs below, the jars' META-INF/LICENSE,
+// sdk/ and cli/ package.json (their tests compare) and scripts/check-license.sh all follow it.
+def takxLicensePending = 'PENDING'
+// The ids we might pick, with the URL the POM carries: scripts/license-ids.json, the one list every check uses
+// (scripts/license-pack.mjs, set-license.sh, check-license.sh). A value is valid when it is PENDING or exactly one of
+// its keys; SPDX expressions (`A OR B`) aren't supported. The POM's <name> is the SPDX id itself, as the Maven POM
+// reference recommends. Add an entry there to allow another id.
+def takxLicenses = new groovy.json.JsonSlurper().parse(file('scripts/license-ids.json')) as Map
+def takxLicense = file('license.txt').text.trim()
+if (takxLicense != takxLicensePending && !takxLicenses.containsKey(takxLicense)) {
+    throw new GradleException("license.txt says '${takxLicense}', which is neither ${takxLicensePending} nor a " +
+        "known SPDX id (${takxLicenses.keySet().join(', ')}). Add it to scripts/license-ids.json.")
+}
+// Once a real id is set the LICENSE text must exist: it goes into every published jar's META-INF/.
+def takxLicenseFile = file('LICENSE')
+if (takxLicense != takxLicensePending && !(takxLicenseFile.isFile() && takxLicenseFile.length() > 0)) {
+    throw new GradleException("license.txt says ${takxLicense} but there is no LICENSE file at the repo root. " +
+        "Add the license text as LICENSE.")
+}
+
 // The TAKX jars we compile against. Keep in step with scripts/download-takx-jar.sh.
 // Each: file name, the env var that can point at it, and its path in a TAKX install.
 def kernelDir = '/opt/TAKX/modules/gov/tak/kernel/main'
@@ -66,6 +87,8 @@ ext.openjfxModules = ['base', 'graphics', 'controls', 'media', 'web', 'swing']
 ext.openjfxVersion = openjfxVersion
 ext.repoVersion = repoVersion
 ext.takxVersion = takxVersion
+ext.takxLicense = takxLicense
+ext.takxLicensePending = takxLicense == takxLicensePending
 
 // Maven publishing shared by lib/ and runtime/ (docs/decisions/71-local-publishing.md). Coordinates are final;
 // nothing is published to a remote repository yet (Phase 5 adds Central, with signing). Locally:
@@ -76,11 +99,17 @@ ext.takxPom = { pom, String title, String desc ->
     pom.description = desc
     pom.url = 'https://github.com/rixau/takx-reactive'
     pom.licenses {
-        // Placeholder until the owner chooses a license. Central requires a real one, so Phase 5 must replace this
-        // before anything is published; a POM that still says PENDING must not leave this machine.
+        // From license.txt. While it is PENDING the POM keeps the placeholder; Central requires a real license, and
+        // a POM that still says PENDING must not leave this machine (configureTakxPublishing refuses to publish it).
         license {
-            name = 'PENDING: license not chosen yet'
-            url = 'https://github.com/rixau/takx-reactive'
+            if (takxLicense == takxLicensePending) {
+                name = 'PENDING: license not chosen yet'
+                url = 'https://github.com/rixau/takx-reactive'
+            } else {
+                name = takxLicense
+                url = takxLicenses[takxLicense]
+                distribution = 'repo'
+            }
         }
     }
     pom.developers {
@@ -107,6 +136,24 @@ ext.configureTakxPublishing = { Project p ->
         options.encoding = 'UTF-8'
     }
     // No remote repository on purpose: publishing to Central is an owner step (Phase 5).
+
+    // Every jar carries the LICENSE text once there is a real license (none while license.txt is PENDING).
+    if (takxLicense != takxLicensePending) {
+        p.tasks.withType(Jar).configureEach { metaInf { from(takxLicenseFile) } }
+    }
+
+    // A POM that says PENDING must not leave this machine: publishing to any repository other than Maven local fails
+    // while license.txt is PENDING. publishToMavenLocal keeps working (docs/decisions/71-local-publishing.md).
+    // Checked when the task graph is ready, so nothing is built or uploaded first.
+    p.gradle.taskGraph.whenReady { graph ->
+        if (takxLicense != takxLicensePending) return
+        def remote = graph.allTasks.findAll { it instanceof PublishToMavenRepository && it.project == p }
+        if (remote) {
+            throw new GradleException("Refusing to publish ${remote*.path.join(', ')}: license.txt is " +
+                "${takxLicensePending}, so the POM has no real license (#109). Only publishToMavenLocal works " +
+                "until the owner picks one; scripts/check-license.sh lists what else is missing.")
+        }
+    }
 }
 
 subprojects {
