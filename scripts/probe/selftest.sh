@@ -11,6 +11,8 @@
 #            handover handover-crash handover-left-running handover-owner-data handover-session-killed handover-usage fake-takx
 #            handover-marked handover-install-edit handover-install-stuck handover-install-dir handover-after-blocked
 #            handover-leftovers handover-leftovers-takx cmd-leftovers
+#            private-display private-display-lost private-owner-wm private-owner-crash private-real private-usage
+#            private-group-kill private-leftover-mismatch
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 S=${TAKX_SESSION_SCRIPT:-scripts/takx-session.sh}
@@ -58,6 +60,7 @@ scenario_pass() {
   done
   grep -q '\[takx-probe\] started' "$ROOT/pass/takx.log" && ok "pass: probe auto-started (log line in collected takx.log)" || bad "pass: probe start not in takx.log"
   baseline_ok pass; no_session_takx pass
+  private_common pass
 }
 
 scenario_fail() {
@@ -74,7 +77,7 @@ scenario_cap() {
   expect_rc cap $? 2
   [ $((SECONDS - t0)) -lt 100 ] && ok "cap: session ended after $((SECONDS - t0))s" || bad "cap: took $((SECONDS - t0))s"
   grep -q 'hit; results missing: takx-probe' "$ROOT/cap/session.log" && ok "cap: cap hit while waiting for results" || bad "cap: cap not hit in the results wait"
-  baseline_ok cap; no_session_takx cap
+  baseline_ok cap; no_session_takx cap; private_common cap
 }
 
 scenario_concurrent() {
@@ -120,9 +123,10 @@ scenario_crash() {
   if flock -w 2 "$LOCK" true; then ok "crash: lock free within 2 s of SIGKILL"; else bad "crash: lock still held 2 s after SIGKILL"; fi
   $S "${PROBE[@]}" --lock-wait 5 --out "$ROOT/crash-b"
   expect_rc crash-next $? 0
-  grep -q 'leftover TAKX from an earlier, crashed session' "$ROOT/crash-b/session.log" && ok "crash: next session stopped the leftover TAKX" || bad "crash: leftover TAKX not reported"
+  leftover_handled crash crash-a crash-b
   grep -q 'removed jar under test' "$ROOT/crash-b/session.log" && ok "crash: next session removed the leftover jar" || bad "crash: leftover jar not removed"
-  baseline_ok crash
+  private_gone crash-a 5 # SIGKILLed: its watchdog stops the private X server
+  baseline_ok crash; private_common crash-next crash-b
 }
 
 scenario_interrupt() {
@@ -131,7 +135,7 @@ scenario_interrupt() {
   wait_for "$ROOT/interrupt/session.log" 'waiting for results' 120 || bad "interrupt: session never got to the results wait"
   kill -INT -- "-$p"
   wait $p; expect_rc interrupt $? 130
-  baseline_ok interrupt; no_session_takx interrupt
+  baseline_ok interrupt; no_session_takx interrupt; private_common interrupt
 }
 
 scenario_hold() {
@@ -420,14 +424,20 @@ scenario_log_rotation() {
 # sessions use --restore never, so the owner's TAKX isn't started on the throw-away display; ensure_owner_takx puts
 # it back on the real one afterwards.
 XSERVER=${SELFTEST_XSERVER:-$(command -v Xvfb || command -v Xephyr || true)}
-XNUM="" XPID="" XAUTH=""
+XNUM="" XPID="" XAUTH="" XHOST_PID="" XHOST_WIN=""
 x_start() { # start (or restart) the throw-away X server on :$XNUM
   if [ -z "$XNUM" ]; then
     XNUM=90; while [ -e "/tmp/.X11-unix/X$XNUM" ] || [ -e "/tmp/.X$XNUM-lock" ]; do XNUM=$((XNUM + 1)); done
     XAUTH=$ROOT/xauth-$XNUM; xauth -f "$XAUTH" add ":$XNUM" . "$(mcookie)" 2>/dev/null
   fi
+  # Xephyr draws into a window on the desktop that is never mapped (as the session's private Xephyr does, #126), so
+  # nothing appears there and nothing takes focus. One for the whole selftest; it outlives server restarts.
+  if [ "$(basename "$XSERVER")" = Xephyr ] && [ -z "$XHOST_WIN" ]; then
+    python3 scripts/x-host-window.py 1280 800 >"$ROOT/x-host-window.out" 2>&1 & XHOST_PID=$!
+    local i=0; until XHOST_WIN=$(grep -m1 -o '^0x[0-9a-f]*$' "$ROOT/x-host-window.out" 2>/dev/null); do sleep 0.1; i=$((i + 1)); [ $i -ge 50 ] && break; done
+  fi
   case $(basename "$XSERVER") in
-    Xephyr) "$XSERVER" ":$XNUM" -auth "$XAUTH" -nolisten tcp -screen 1280x800 >>"$ROOT/x-$XNUM.log" 2>&1 & ;;
+    Xephyr) "$XSERVER" ":$XNUM" -auth "$XAUTH" -nolisten tcp -no-host-grab ${XHOST_WIN:+-parent "$XHOST_WIN"} -screen 1280x800 >>"$ROOT/x-$XNUM.log" 2>&1 & ;;
     *) "$XSERVER" ":$XNUM" -auth "$XAUTH" -nolisten tcp -screen 0 1280x800x24 >>"$ROOT/x-$XNUM.log" 2>&1 & ;;
   esac
   XPID=$!; echo "$XPID" >"$ROOT/x-$XNUM.pid"
@@ -484,8 +494,10 @@ crash_x_restart() { echo "selftest: killing X :$XNUM (TAKX $1) and starting a ne
 crash_x() { echo "selftest: killing X :$XNUM (TAKX $1) for good"; x_kill; }
 kill_takx() { echo "selftest: SIGKILL TAKX $1 during startup (display left alone)"; kill -KILL "$1"; }
 x_session() { # x_session NAME [session options...]: a probe session on the throw-away display
+  # TAKX_SESSION_DISPLAY=real: the #59 scenarios kill the display the session's TAKX runs on (#126 runs it on a
+  # private one by default; private-display-lost covers that).
   local name=$1; shift
-  DISPLAY=:$XNUM XAUTHORITY=$XAUTH $S "${PROBE[@]}" --restore never --out "$ROOT/$name" "$@"
+  DISPLAY=:$XNUM XAUTHORITY=$XAUTH TAKX_SESSION_DISPLAY=real $S "${PROBE[@]}" --restore never --out "$ROOT/$name" "$@"
 }
 display_common() { # display_common NAME: what must hold after every display scenario
   # plugins/ as the session left it (plugins-after.txt): other agents' sessions may have taken the lock since.
@@ -601,7 +613,7 @@ owner_scenario() { # owner_scenario NAME ACTION WANT [env...]
     x_start || { bad "$name: throw-away X server didn't start"; return; }
     d=$ROOT/$name-$try
     on_session_start "$d/session.log" 2 "$action" >"$ROOT/$name-$try.killer" 2>&1 & local k=$!
-    env "$@" DISPLAY=":$XNUM" XAUTHORITY="$XAUTH" "$S" "${PROBE[@]}" --restore always --out "$d"; local rc=$?
+    env "$@" DISPLAY=":$XNUM" XAUTHORITY="$XAUTH" TAKX_SESSION_DISPLAY=real "$S" "${PROBE[@]}" --restore always --out "$d"; local rc=$?
     wait $k
     got=$(jq -r .ownerRestart "$d/summary.json" 2>/dev/null)
     if [ "$got" = left-to-waiter ]; then
@@ -686,6 +698,237 @@ scenario_display_stall() {
   x_kill; display_common display-stall
 }
 
+# Private display (#126): the session's TAKX, --cmd and hand-over command run on an X server the session owns (Xvfb,
+# else Xephyr in a never-mapped window on the desktop), never on the owner's desktop; the owner's TAKX stays there.
+session_private() { # session_private NAME: "PID :N" for every private X server (and Xephyr host-window keeper) the session started
+  grep -o 'private display :[0-9]* ([0-9x]*, pid [0-9]*[^)]*' "$ROOT/$1/session.log" 2>/dev/null |
+    sed -E 's/^private display (:[0-9]+) \([0-9x]+, pid ([0-9]+)(.*keeper pid ([0-9]+))?.*/\2 \1\n\4 \1/' | grep -E '^[0-9]+ '
+}
+private_gone() { # private_gone NAME [WAIT]: every private X server the session started has exited (within WAIT s)
+  local name=$1 t=${2:-0} pid n left="" lines i
+  lines=$(session_private "$name")
+  [ -n "$lines" ] || { bad "$name: no private display in session.log"; return; }
+  while read -r pid n; do
+    i=0; while kill -0 "$pid" 2>/dev/null && [ $i -lt $((t * 5)) ]; do sleep 0.2; i=$((i + 1)); done
+    kill -0 "$pid" 2>/dev/null && left="$left $pid($n)"
+  done <<<"$lines"
+  [ -z "$left" ] && ok "$name: private X server(s) and host-window keepers stopped ($(paste -sd' ' <<<"$lines"))" || bad "$name: still running:$left"
+}
+private_common() { # private_common NAME [DIR]: the session ran its TAKX on a private display only, and stopped it
+  local name=$1 dir=${2:-$1} d b n bad_n=""
+  d=$ROOT/$dir
+  b=$(jq -r '.display.backend' "$d/summary.json" 2>/dev/null)
+  case $b in xvfb|xephyr) ok "$name: display backend $b" ;; *) bad "$name: display backend '$b', wanted xvfb or xephyr (is Xvfb or Xephyr installed?)"; return ;; esac
+  # Every TAKX start's display fingerprint names one of the session's private displays, never the desktop.
+  for n in $(grep -o 'display :[0-9]*: x=' "$d/session.log" | grep -o '[0-9]*' | sed 's/^/:/'); do
+    jq -e --arg n "$n" '.display.sessionDisplays | index($n)' "$d/summary.json" >/dev/null || bad_n="$bad_n $n"
+  done
+  [ -z "$bad_n" ] && ! jq -e --arg o "$DISPLAY" '.display.sessionDisplays | index($o)' "$d/summary.json" >/dev/null &&
+    ok "$name: TAKX started only on the private display(s) $(jq -c .display.sessionDisplays "$d/summary.json")" || bad "$name: TAKX on$bad_n (desktop $DISPLAY)"
+  grep -q "private display :[0-9]* ($b) stopped" "$d/session.log" && ok "$name: private display stopped in cleanup" || bad "$name: no 'private display stopped' line"
+  jq -e '[.display.sessionDisplays[] | ltrimstr(":") | tonumber] | all(. >= 100)' "$d/summary.json" >/dev/null &&
+    ok "$name: private display number(s) from :100 up, never a desktop number" || bad "$name: display $(jq -c .display.sessionDisplays "$d/summary.json")"
+  private_gone "$dir"
+}
+# leftover_handled NAME A B: session A was SIGKILLed with its TAKX up. Either the next session B stopped that TAKX as a
+# leftover session one, or it had already exited with A's private display (stopped by A's watchdog, #126). Never taken
+# for the owner's, and not running now.
+leftover_handled() {
+  local name=$1 a=$ROOT/$2 b=$ROOT/$3 pid pids
+  pids=$(grep -o -E '(TAKX started \(pid|the hand-over command started TAKX \(pid) [0-9]+' "$a/session.log" | grep -o '[0-9]*$')
+  for pid in $pids; do
+    if kill -0 "$pid" 2>/dev/null; then bad "$name: A's TAKX $pid still running"; return; fi
+    if grep -q "stopping a TAKX this session did not start (pid $pid," "$b/session.log"; then bad "$name: A's TAKX $pid taken for the owner's"; return; fi
+  done
+  if grep -q 'leftover TAKX from an earlier, crashed session' "$b/session.log"; then ok "$name: next session stopped the leftover TAKX"
+  elif [ -n "$pids" ]; then ok "$name: the leftover TAKX ($pids) had exited with the killed session's private display"
+  else bad "$name: no TAKX recorded for the killed session"; fi
+}
+owner_on_real_display() { # the owner's TAKX runs on the selftest's (real) DISPLAY
+  local p
+  for p in $(pgrep -f -- "$PATTERN"); do
+    tr '\0' ' ' </proc/"$p"/cmdline 2>/dev/null | grep -q -- '-Dprojectdata.dir=/usr/local/TAKX -classpath' || continue
+    tr '\0' '\n' </proc/"$p"/environ 2>/dev/null | grep -qx "DISPLAY=$DISPLAY" && return 0
+  done
+  return 1
+}
+
+scenario_private_display() {
+  note "private-display: TAKX and --cmd run on the private X server; nothing of it is mapped on the desktop and the desktop keeps its focus; the server is stopped and the owner's TAKX is back on the real display"
+  ensure_owner_takx
+  local d=$ROOT/private-display pd
+  ( wait_for "$d/session.log" 'apps to start' 120 && xprop -root _NET_ACTIVE_WINDOW >"$ROOT/private-display.focus0"
+    wait_for "$d/session.log" 'running test command' 180 && sleep 2 && {
+      xprop -root _NET_ACTIVE_WINDOW >"$ROOT/private-display.focus1"
+      xwininfo -root -tree >"$ROOT/private-display.tree"
+      for w in $(grep -i -E 'xephyr|takx-session private' "$ROOT/private-display.tree" | awk '{print $1}'); do
+        xwininfo -id "$w" | grep -q IsViewable && echo "VIEWABLE $w"
+      done >"$ROOT/private-display.viewable"; } ) & local w=$!
+  $S "${PROBE[@]}" --cmd 'echo "cmd DISPLAY=$DISPLAY"; tr "\0" "\n" </proc/$TAKX_PID/environ | grep "^DISPLAY=" | sed "s/^/takx /"; xdpyinfo | grep "number of screens"; sleep 3' --out "$d"
+  expect_rc private-display $? 0
+  wait $w
+  pd=$(jq -r '.display.sessionDisplays[0]' "$d/summary.json")
+  grep -qx "cmd DISPLAY=$pd" "$d/cmd.out" && grep -qx "takx DISPLAY=$pd" "$d/cmd.out" && [ "$pd" != "$DISPLAY" ] &&
+    ok "private-display: TAKX and --cmd had DISPLAY=$pd (desktop $DISPLAY)" || bad "private-display: $(tr '\n' ' ' <"$d/cmd.out")"
+  grep -q 'number of screens: *1$' "$d/cmd.out" && ok "private-display: one screen" || bad "private-display: $(grep screens "$d/cmd.out")"
+  [ -s "$ROOT/private-display.tree" ] && ! grep -q 'Main_TAKX' "$ROOT/private-display.tree" &&
+    ok "private-display: no TAKX window on the desktop while the session's TAKX ran" || bad "private-display: TAKX window on the desktop (or no tree taken)"
+  [ -f "$ROOT/private-display.viewable" ] && [ ! -s "$ROOT/private-display.viewable" ] &&
+    ok "private-display: no Xephyr window mapped on the desktop" || bad "private-display: $(cat "$ROOT/private-display.viewable" 2>/dev/null)"
+  [ -s "$ROOT/private-display.focus0" ] && cmp -s "$ROOT/private-display.focus0" "$ROOT/private-display.focus1" &&
+    ok "private-display: desktop focus unchanged by the session's X server and TAKX ($(cat "$ROOT/private-display.focus1"))" ||
+    bad "private-display: desktop focus changed: $(cat "$ROOT/private-display.focus0" "$ROOT/private-display.focus1" 2>/dev/null | tr '\n' ' ')"
+  jq -e '.display.ownerDisplay == "'"$DISPLAY"'" and .display.ownerDesktopChanges == 0' "$d/summary.json" >/dev/null &&
+    grep -q " backend=$(jq -r .display.backend "$d/summary.json") " "$d/session.log" && ok "private-display: summary.json display and summary line" || bad "private-display: summary $(jq -c .display "$d/summary.json")"
+  private_common private-display; baseline_ok private-display
+  if [ "$(jq -r .ownerRestart "$d/summary.json")" = left-to-waiter ]; then
+    ok "private-display: the owner's TAKX restart was left to a session waiting for the lock (not checked here)"
+  else
+    sleep 2; owner_on_real_display && ok "private-display: owner's TAKX restarted on the real display $DISPLAY" || bad "private-display: owner's TAKX not on $DISPLAY"
+  fi
+}
+
+crash_private() { # kill the session's (latest) private X server, as a crash would
+  local p; p=$(grep -o 'private display :[0-9]* ([0-9x]*, pid [0-9]*' "$PRIVATE_LOG" | tail -n1 | grep -o '[0-9]*$')
+  echo "selftest: SIGKILL the private X server (pid $p; TAKX $1)"; kill -KILL "$p"
+}
+scenario_private_display_lost() {
+  note "private-display-lost: the private X server dies during TAKX's startup; a lost display (#59): a new private server, one retry, PASS; both servers stopped"
+  local d=$ROOT/private-display-lost; PRIVATE_LOG=$d/session.log
+  on_session_start "$d/session.log" 1 crash_private >"$ROOT/private-display-lost.killer" 2>&1 & local k=$!
+  $S "${PROBE[@]}" --restore never --out "$d"; expect_rc private-display-lost $? 0
+  wait $k
+  grep -q 'DISPLAY LOST (TAKX not started, attempt 1/2' "$d/session.log" && grep -q 'the private display :[0-9]* is gone; starting a new' "$d/session.log" &&
+    ok "private-display-lost: lost display reported, new private display for the retry" || bad "private-display-lost: no lost display / restart in session.log"
+  jq -e '.verdict == "PASS" and .displayLost == 1 and .attempts == 2 and (.display.sessionDisplays | length) == 2' "$d/summary.json" >/dev/null &&
+    ok "private-display-lost: PASS on attempt 2, two private displays" || bad "private-display-lost: summary $(jq -c '{verdict, displayLost, attempts, display}' "$d/summary.json")"
+  private_common private-display-lost; baseline_ok private-display-lost
+  ensure_owner_takx
+}
+
+# private-owner-*: the throw-away X server stands in for the owner's desktop (DISPLAY=:$XNUM), and the session runs on
+# its own private display. --restore never, so the owner's TAKX isn't started on the throw-away display.
+p_session() { # p_session NAME [session options...]
+  local name=$1; shift
+  DISPLAY=:$XNUM XAUTHORITY=$XAUTH $S "${PROBE[@]}" --restore never --out "$ROOT/$name" "$@"
+}
+wm_restart_x() { echo "selftest: a new window manager on :$XNUM (TAKX $1)"; DISPLAY=:$XNUM XAUTHORITY=$XAUTH xprop -root -f _NET_SUPPORTING_WM_CHECK 32c -set _NET_SUPPORTING_WM_CHECK "$RANDOM"; }
+scenario_private_owner_wm() {
+  note "private-owner-wm: the window manager on the owner's display restarts during --cmd; logged, not a failure, TAKX unaffected (PASS)"
+  need_xserver private-owner-wm || return; x_start || { bad "private-owner-wm: throw-away X server didn't start"; return; }
+  local d=$ROOT/private-owner-wm
+  on_log_line "$d/session.log" 'running test command' 1 wm_restart_x 1 >"$ROOT/private-owner-wm.killer" 2>&1 & local k=$!
+  p_session private-owner-wm --cmd 'sleep 10'; expect_rc private-owner-wm $? 0
+  wait $k
+  grep -q "the owner's desktop display :$XNUM changed during the session (wm " "$d/session.log" && [ -s "$d/owner-display.txt" ] &&
+    ok "private-owner-wm: the owner's desktop change logged (owner-display.txt)" || bad "private-owner-wm: no owner desktop change logged"
+  jq -e '.verdict == "PASS" and .displayLost == 0 and .attempts == 1 and .display.ownerDesktopChanges >= 1 and .display.ownerDisplay == ":'"$XNUM"'"' "$d/summary.json" >/dev/null &&
+    grep -q 'owner-desktop-changed=' "$d/session.log" && ok "private-owner-wm: PASS, no lost display, ownerDesktopChanges counted" || bad "private-owner-wm: summary $(jq -c '{verdict, displayLost, attempts, display}' "$d/summary.json")"
+  DISPLAY=:$XNUM XAUTHORITY=$XAUTH xprop -root -remove _NET_SUPPORTING_WM_CHECK
+  private_common private-owner-wm; x_kill
+}
+scenario_private_owner_crash() {
+  note "private-owner-crash: the owner's X server dies during --cmd and comes back; the session still passes (Xvfb: unaffected; Xephyr: its private display goes with it and is retried)"
+  need_xserver private-owner-crash || return; x_start || { bad "private-owner-crash: throw-away X server didn't start"; return; }
+  local d=$ROOT/private-owner-crash b
+  on_log_line "$d/session.log" 'running test command' 1 crash_x_restart 1 >"$ROOT/private-owner-crash.killer" 2>&1 & local k=$!
+  p_session private-owner-crash --cmd 'sleep 12'; expect_rc private-owner-crash $? 0
+  wait $k
+  b=$(jq -r .display.backend "$d/summary.json")
+  grep -q "the owner's desktop display :$XNUM changed during the session (sock " "$d/session.log" &&
+    ok "private-owner-crash: the owner's X server going away was logged ($b)" || bad "private-owner-crash: owner change not logged"
+  if [ "$b" = xvfb ]; then
+    jq -e '.verdict == "PASS" and .displayLost == 0 and .attempts == 1' "$d/summary.json" >/dev/null &&
+      ok "private-owner-crash: Xvfb unaffected, PASS in one attempt" || bad "private-owner-crash: summary $(jq -c '{verdict, displayLost, attempts}' "$d/summary.json")"
+  else
+    jq -e '.verdict == "PASS" and .display.ownerDesktopChanges >= 1' "$d/summary.json" >/dev/null &&
+      ok "private-owner-crash: PASS ($b; attempts $(jq .attempts "$d/summary.json"), displayLost $(jq .displayLost "$d/summary.json"))" || bad "private-owner-crash: summary $(jq -c '{verdict, displayLost, attempts, display}' "$d/summary.json")"
+  fi
+  private_common private-owner-crash; x_kill
+}
+
+# private-group-kill: SIGKILL of the session's whole process group (timeout -s KILL, a tool killing the job). The
+# watchdog has its own session, survives and stops the private server. Then the same with the watchdog SIGKILLed too:
+# the next session reaps the leftover server and keeper from the record (pid, start time, command line).
+private_pid_list() { session_private "$1" | cut -d' ' -f1 | tr '\n' ' '; }
+scenario_private_group_kill() {
+  note "private-group-kill: a process-group SIGKILL of the session: the watchdog stops the private server; with the watchdog killed too, the next session reaps it"
+  local a=$ROOT/private-group-kill-a b=$ROOT/private-group-kill-b c=$ROOT/private-group-kill-c p pids w left
+  setsid "$S" "${PROBE[@]}" --checks hang --restore never --out "$a" >"$a.out" 2>&1 & p=$!
+  if wait_for "$a/session.log" 'TAKX ready' 180; then
+    kill -KILL -- "-$p"; wait $p 2>/dev/null
+    pids=$(private_pid_list private-group-kill-a)
+    w=$(grep -o 'watchdog pid [0-9]*' "$a/session.log" | grep -o '[0-9]*$')
+    sleep 8; left=""; for x in $pids; do kill -0 "$x" 2>/dev/null && left="$left $x"; done
+    [ -n "$pids" ] && [ -z "$left" ] && ! kill -0 "$w" 2>/dev/null &&
+      ok "private-group-kill: the watchdog (pid $w) survived the group kill and stopped the private server ($pids)" || bad "private-group-kill: still running:$left (watchdog $w)"
+    local an; an=$(jq -rn --arg l "$(grep -o 'private display :[0-9]*' "$a/session.log" | head -n1)" '$l | ltrimstr("private display :")')
+    [ -n "$an" ] && [ ! -e "/tmp/.X11-unix/X$an" ] && [ ! -e "/tmp/.X$an-lock" ] &&
+      ok "private-group-kill: :$an's socket and lock file are gone" || bad "private-group-kill: :$an's socket or lock file left behind"
+  else bad "private-group-kill: first session never got ready"; kill -KILL -- "-$p" 2>/dev/null; fi
+  setsid "$S" "${PROBE[@]}" --checks hang --restore never --out "$b" >"$b.out" 2>&1 & p=$!
+  if wait_for "$b/session.log" 'TAKX ready' 180; then
+    w=$(grep -o 'watchdog pid [0-9]*' "$b/session.log" | grep -o '[0-9]*$')
+    kill -KILL "$w"; kill -KILL -- "-$p"; wait $p 2>/dev/null
+    pids=$(private_pid_list private-group-kill-b)
+    sleep 3; left=""; for x in $pids; do kill -0 "$x" 2>/dev/null && left="$left $x"; done
+    [ -n "$left" ] && ok "private-group-kill: with the watchdog killed too, the private server is left over ($left)" || bad "private-group-kill: nothing left over (scenario didn't set up)"
+    $S "${PROBE[@]}" --lock-wait 30 --out "$c"; expect_rc private-group-kill-next $? 0
+    left=""; for x in $pids; do kill -0 "$x" 2>/dev/null && left="$left $x"; done
+    [ -z "$left" ] && [ "$(grep -c 'stopping a leftover private display process of an earlier session' "$c/session.log")" = "$(wc -w <<<"$pids")" ] &&
+      ok "private-group-kill: the next session reaped the leftover server and keeper ($pids)" || bad "private-group-kill: still running:$left"
+    private_common private-group-kill-next private-group-kill-c
+  else bad "private-group-kill: second session never got ready"; kill -KILL -- "-$p" 2>/dev/null; fi
+  baseline_ok private-group-kill; ensure_owner_takx
+}
+
+# private-leftover-mismatch: a leftover record whose pids are now other processes (pid reuse) is never acted on, and a
+# display number with a lock file (or socket) is skipped; private displays never use the desktop's numbers.
+scenario_private_leftover_mismatch() {
+  note "private-leftover-mismatch: a leftover record naming reused pids (other start time / command line) signals nothing; a display number with a lock file is skipped"
+  local d=$ROOT/private-leftover-mismatch st=${TAKX_STATE_DIR:-/tmp/takx-reactive.state} n fake_lock
+  sleep 600 & local s1=$!; sleep 601 & local s2=$!
+  local st1 cmd2; st1=$(sed 's/^.*) //' /proc/$s1/stat | cut -d' ' -f20); cmd2=$(tr '\0' ' ' </proc/$s2/cmdline | sed 's/ $//')
+  n=100; while [ -e "/tmp/.X$n-lock" ] || [ -e "/tmp/.X11-unix/X$n" ]; do n=$((n + 1)); done
+  fake_lock=/tmp/.X$n-lock
+  # Written under the lock, so no session reads it half-written.
+  flock "$LOCK" bash -c "printf '%s %s 150 Xvfb :150 -displayfd 3 -auth /nowhere\n%s %s 150 %s\n' $s1 $st1 $s2 999 '$cmd2' >'$st/private-display'; echo 99999 >'$fake_lock'"
+  $S "${PROBE[@]}" --out "$d"; expect_rc private-leftover-mismatch $? 0
+  kill -0 $s1 && kill -0 $s2 && ok "private-leftover-mismatch: neither reused pid was signalled" || bad "private-leftover-mismatch: a reused pid was killed"
+  [ "$(grep -c 'from the leftover private display record is now another process' "$d/session.log")" = 2 ] &&
+    ok "private-leftover-mismatch: both logged as another process, left alone" || bad "private-leftover-mismatch: not logged"
+  [ ! -e "$st/private-display" ] || grep -q "^[0-9]* [0-9]* [0-9]* " "$st/private-display" && ok "private-leftover-mismatch: stale record dropped" || bad "private-leftover-mismatch: stale record kept"
+  jq -e --arg n ":$n" '.display.sessionDisplays | index($n) | not' "$d/summary.json" >/dev/null &&
+    ok "private-leftover-mismatch: :$n (lock file) skipped, used $(jq -c .display.sessionDisplays "$d/summary.json")" || bad "private-leftover-mismatch: used :$n despite its lock file"
+  rm -f "$fake_lock"; kill $s1 $s2
+  private_common private-leftover-mismatch; baseline_ok private-leftover-mismatch
+}
+
+scenario_private_real() {
+  note "private-real: TAKX_SESSION_DISPLAY=real runs the session on the desktop as before (debugging opt-out); no private server; and a backend that isn't installed falls back to the desktop with a loud warning"
+  local d=$ROOT/private-real
+  TAKX_SESSION_DISPLAY=real $S "${PROBE[@]}" --cmd 'echo "cmd DISPLAY=$DISPLAY"' --out "$d"; expect_rc private-real $? 0
+  grep -qx "cmd DISPLAY=$DISPLAY" "$d/cmd.out" && grep -q 'display backend: real (TAKX_SESSION_DISPLAY=real)' "$d/session.log" && ! grep -q 'private display :' "$d/session.log" &&
+    jq -e '.display.backend == "real" and .display.sessionDisplays == ["'"$DISPLAY"'"]' "$d/summary.json" >/dev/null &&
+    ok "private-real: on the desktop $DISPLAY, backend real" || bad "private-real: $(jq -c .display "$d/summary.json")"
+  ! grep -q 'NO PRIVATE DISPLAY' "$d/session.log" && ok "private-real: no warning for the opt-out" || bad "private-real: warned"
+  local missing=""
+  command -v Xvfb >/dev/null || missing=xvfb
+  [ -z "$missing" ] && ! command -v Xephyr >/dev/null && missing=xephyr
+  if [ -n "$missing" ]; then
+    d=$ROOT/private-fallback
+    TAKX_SESSION_DISPLAY=$missing $S "${PROBE[@]}" --out "$d"; expect_rc private-fallback $? 0
+    grep -q "WARNING: NO PRIVATE DISPLAY" "$d/session.log" && grep -q 'sudo apt install xvfb' "$d/session.log" &&
+      grep -q 'backend=real(NO-PRIVATE-DISPLAY)' "$d/session.log" && ok "private-fallback: $missing not installed: loud warning, real display" || bad "private-fallback: no warning"
+  else ok "private-fallback: Xvfb and Xephyr both installed; fallback not exercised"; fi
+  baseline_ok private-real
+}
+
+scenario_private_usage() {
+  note "private-usage: TAKX_SESSION_DISPLAY must be auto, xvfb, xephyr or real"
+  TAKX_SESSION_DISPLAY=bogus $S "${PROBE[@]}" --out "$ROOT/private-usage"; expect_rc private-usage $? 64
+}
+
 # Hand-over (#78): a stand-in for the CLI's `build --install`/`dev`, following the contract in scripts/README.md
 # ("Handing TAKX to a command"): it installs the probe jar into $TAKX_HOME/plugins (backing up into
 # $XDG_STATE_HOME, and, as a careless CLI might, into backup folders inside the install), writes the probe's
@@ -703,7 +946,7 @@ fake_cli() {
 set -u
 mode=\$1 jar=\$2 owner_pd=\$3
 : "\${TAKX_HOME:?}" "\${TAKX_PROJECTDATA_DIR:?}" "\${XDG_STATE_HOME:?}"
-echo "fake-cli \$mode: TAKX_HOME=\$TAKX_HOME TAKX_PROJECTDATA_DIR=\$TAKX_PROJECTDATA_DIR XDG_STATE_HOME=\$XDG_STATE_HOME"
+echo "fake-cli \$mode: TAKX_HOME=\$TAKX_HOME TAKX_PROJECTDATA_DIR=\$TAKX_PROJECTDATA_DIR XDG_STATE_HOME=\$XDG_STATE_HOME DISPLAY=\${DISPLAY:-}"
 plugins=\$TAKX_HOME/plugins name=\$(basename "\$jar")
 mkdir -p "\$XDG_STATE_HOME/takx-reactive/replaced/selftest" && echo "replaced jars go here" >"\$XDG_STATE_HOME/takx-reactive/replaced/selftest/README"
 mkdir -p "\$TAKX_HOME/$HANDOVER_MARK-backup" && echo backup >"\$TAKX_HOME/$HANDOVER_MARK-backup/README"
@@ -770,6 +1013,10 @@ scenario_handover() {
     jq -e '.handover.takxStarts == 1 and .handover.takxLeftRunning == false and .handover.commandExit == 0 and .handover.ownerProjectData == "identical" and .handover.violations == []' "$d/summary.json" >/dev/null &&
     ok "handover: one TAKX on the throw-away ProjectData, owner's ProjectData identical, no violations" || bad "handover: summary $(jq -c .handover "$d/summary.json")"
   grep -q "TAKX_PROJECTDATA_DIR=$d/takx-data " "$d/handover.out" && ok "handover: the command got TAKX_PROJECTDATA_DIR" || bad "handover: TAKX_PROJECTDATA_DIR not passed"
+  local hd; hd=$(jq -r '.display.sessionDisplays[0]' "$d/summary.json")
+  [ "$(jq -r .display.backend "$d/summary.json")" != real ] && grep -q "DISPLAY=$hd\$" "$d/handover.out" && [ "$hd" != "$DISPLAY" ] &&
+    ok "handover: the command got the private DISPLAY $hd" || bad "handover: the command's DISPLAY: $(grep -o 'DISPLAY=.*' "$d/handover.out" | head -n1), session display $hd"
+  private_common handover
   jq -e '.checks[] | select(.id == "map-starts-clean" and .status == "pass")' "$d/results/takx-probe.json" >/dev/null &&
     ok "handover: the probe auto-started from the command's entry and passed on a clean map" || bad "handover: no passing probe results"
   [ -s "$d/handover/state/takx-reactive/replaced/selftest/README" ] && ok "handover: the command's own backups went to XDG_STATE_HOME in the session dir" || bad "handover: XDG_STATE_HOME not used"
@@ -778,6 +1025,7 @@ scenario_handover() {
     bad "handover: removed $(jq -c .handover.removed "$d/summary.json")"
   grep -q 'owner.s ProjectData .* is byte-identical to before' "$d/session.log" && ok "handover: owner's ProjectData checked byte-identical" || bad "handover: no owner ProjectData check"
   handover_common handover; owner_back handover
+  owner_on_real_display && ok "handover: owner's TAKX on the real display $DISPLAY" || bad "handover: owner's TAKX not on $DISPLAY ($(jq -r .ownerRestart "$d/summary.json"))"
 }
 
 scenario_handover_crash() {
@@ -836,8 +1084,8 @@ scenario_handover_session_killed() {
   [ -e "${TAKX_STATE_DIR:-/tmp/takx-reactive.state}/handover" ] && ok "handover-session-killed: marker left by the killed session" || bad "handover-session-killed: no marker after SIGKILL"
   $S "${PROBE[@]}" --lock-wait 10 --out "$b"
   expect_rc handover-session-killed-next $? 0
-  grep -q 'an earlier hand-over did not finish' "$b/session.log" && grep -q 'leftover TAKX from an earlier, crashed session' "$b/session.log" &&
-    ok "handover-session-killed: next session stopped the leftover TAKX (as a session one) and undid the hand-over" || bad "handover-session-killed: no recovery in the next session"
+  grep -q 'an earlier hand-over did not finish' "$b/session.log" && ok "handover-session-killed: next session undid the hand-over" || bad "handover-session-killed: no recovery in the next session"
+  leftover_handled handover-session-killed handover-session-killed-a handover-session-killed-b
   grep -q "the owner's ProjectData was put back from the snapshot" "$b/session.log" && ok "handover-session-killed: the owner's ProjectData was put back" || bad "handover-session-killed: owner's ProjectData not put back"
   handover_common handover-session-killed-b; owner_back handover-session-killed-b
 }
@@ -1080,10 +1328,13 @@ SCENARIOS=("$@")
   runs runs-fail runs-cap runs-interrupt runs-usage runs-sigkill-first runs-takx-dies dump dump-sigquit external-term log-rotation
   display-retry display-twice display-not-back display-absent start-fail-display-ok display-stall display-owner-restart display-owner-pending
   display-frozen display-frozen-cap handover handover-crash handover-left-running handover-owner-data handover-session-killed handover-usage fake-takx handover-marked handover-install-edit handover-install-stuck handover-install-dir handover-after-blocked
-  handover-leftovers handover-leftovers-takx cmd-leftovers)
+  handover-leftovers handover-leftovers-takx cmd-leftovers
+  private-display private-display-lost private-owner-wm private-owner-crash private-real private-usage
+  private-group-kill private-leftover-mismatch)
 for s in "${SCENARIOS[@]}"; do "scenario_${s//-/_}"; done
 # The display scenarios run with --restore never; put the owner's TAKX back on the real display.
-case " ${SCENARIOS[*]} " in *" display-"*|*" start-fail-display-ok "*) owner_back_to_desktop; x_kill; ensure_owner_takx ;; esac
+case " ${SCENARIOS[*]} " in *" display-"*|*" start-fail-display-ok "*|*" private-owner-"*) owner_back_to_desktop; x_kill; ensure_owner_takx ;; esac
+[ -n "$XHOST_PID" ] && kill "$XHOST_PID" 2>/dev/null
 # runs-sigkill-first SIGKILLs a stopped TAKX on purpose; a TAKX on a frozen X server (display-frozen*) can't stop cleanly.
 if grep -l 'sending SIGKILL' "$ROOT"/*/session.log 2>/dev/null | grep -v '/runs-sigkill-first-\|/display-frozen'; then bad "some session had to SIGKILL TAKX (see files above)"
 else ok "no session needed SIGKILL to stop TAKX"; fi

@@ -46,6 +46,10 @@ Then:
 
 Jars land in `lib/build/libs/`, `runtime/build/libs/` and `example/build/libs/`. The TAKX jars are compile-only and never bundled; the build fails if one ends up in a jar.
 
+### Testing in TAKX
+
+`scripts/takx-session.sh` is the only way to run TAKX for tests on a machine with a TAKX install (one session at a time, under a lock; `scripts/README.md`). It runs the session's TAKX on a private X server, not on your desktop (#126). **Install Xvfb there: `sudo apt install xvfb`.** Without it, sessions fall back to Xephyr in a never-mapped window, and without that to your desktop, with a loud warning. `TAKX_SESSION_DISPLAY=real` runs a session on your desktop on purpose, for debugging.
+
 ## Using the runtime from an app plugin
 
 The runtime (`plugin.takx-reactive-runtime-<version>.jar`) is installed once in TAKX's `plugins/`, next to the app plugins that use it. An app plugin bundles no JavaFX; it depends on the runtime and creates a `ReactivePanel` on the EDT (see `example/`):

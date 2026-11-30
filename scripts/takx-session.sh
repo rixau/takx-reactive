@@ -155,6 +155,7 @@ for v in DISPLAY_WAIT DISPLAY_SETTLE DISPLAY_FROZEN RETRY_MIN OWNER_DISPLAY_WAIT
 is_int "$RUNS" && [ "$RUNS" -ge 1 ] && [ "$RUNS" -le "$MAX_RUNS" ] || usage_error "--runs must be 1 to $MAX_RUNS"
 case $APP_MODE in start|background) ;; *) usage_error "--app-mode must be start or background" ;; esac
 case $RESTORE in auto|always|never) ;; *) usage_error "--restore must be auto, always or never" ;; esac
+case ${TAKX_SESSION_DISPLAY:-auto} in auto|xvfb|xephyr|real) ;; *) usage_error "TAKX_SESSION_DISPLAY must be auto, xvfb, xephyr or real" ;; esac
 for a in "${APPS[@]+"${APPS[@]}"}"; do [[ $a == */* ]] || usage_error "--app '$a' is not <family>/<type>"; done
 for e in "${EXPECTS[@]+"${EXPECTS[@]}"}"; do [[ $e =~ ^[A-Za-z0-9._-]+$ ]] || usage_error "--expect '$e' must match [A-Za-z0-9._-]+"; done
 for j in "${JARS[@]+"${JARS[@]}"}"; do
@@ -281,6 +282,8 @@ stop_takx() {
 # TAKX must never load a jar under test, and never runs on the owner's ProjectData with one.
 launch_takx() {
   local kind=$1 t0 pid
+  # The owner's TAKX always runs on the owner's display with the owner's environment, never on the private one (#126).
+  [ "$kind" = owner ] && owner_display_env
   if [ -z "${DISPLAY:-}" ]; then log "DISPLAY is not set; TAKX needs an X display"; return 1; fi
   if [ "$(display_state)" = no ]; then log "refusing to start TAKX ($kind): the X display $DISPLAY does not accept connections"; return 1; fi
   if [ -n "$(takx_pids)" ]; then log "refusing to start TAKX ($kind): a TAKX is already running"; return 1; fi
@@ -503,7 +506,8 @@ display_server() {
 }
 display_wm() {
   command -v xprop >/dev/null 2>&1 || { echo -; return; }
-  timeout 5 xprop -display "$DISPLAY" -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -o '0x[0-9a-f]*' | head -n1 | grep . || echo none
+  # A window id (a WINDOW property), or a plain number (the selftest's stand-in for a window manager restart).
+  timeout 5 xprop -display "$DISPLAY" -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -o -E '0x[0-9a-f]+|[0-9]+$' | head -n1 | grep . || echo none
 }
 display_procs() {
   local p out=""
@@ -553,6 +557,7 @@ display_changed() {
 # returns 1. A failing or slow connection probe is logged (once per run) and otherwise ignored: TAKX either rides
 # out a stall or exits, and an exit is classified by display_lost_check.
 display_check_server() {
+  owner_display_check
   [ -n "$DISPLAY_TOOL" ] && [ -n "$DISPLAY_FP" ] || return 0
   [ $(($(now) - DISPLAY_LAST_CHECK)) -ge 2 ] || return 0
   DISPLAY_LAST_CHECK=$(now)
@@ -655,6 +660,296 @@ wait_for_display() {
   done
   log "display $DISPLAY did not come back within ${limit}s"
   return 1
+}
+
+# ------------------------------------------------------------------------------- private display (#126)
+
+# The session's TAKX (every run, --cmd, the hand-over command and the TAKX it starts) runs on a private X server that
+# the session starts, owns and stops, not on the owner's desktop: the owner's gnome-shell crashed twice during
+# sessions (a mutter assertion when a focused window was unmanaged), and sessions map and destroy TAKX windows on it
+# many times an hour. Backends, by TAKX_SESSION_DISPLAY:
+#   auto (default)  Xvfb if it is installed (no window anywhere); else Xephyr, nested in the owner's display but
+#                   inside a host window that is never mapped (-parent), so mutter never manages, shows or focuses
+#                   it; else the owner's display, with a loud warning.
+#   xvfb, xephyr    that backend (the real display, with a warning, if it can't be started).
+#   real            the owner's display, as before #126 (for debugging).
+# The owner's TAKX (restart after a session, --hold, a waiter giving up) always runs on the owner's display
+# (OWNER_DISPLAY) with the owner's environment. Lost-display detection (#59) watches the session's display; the
+# owner's display is only watched for changes (a desktop crash or restart), which are logged and never fail the
+# session. A watchdog stops the private server if this script dies without its cleanup (SIGKILL).
+SESSION_DISPLAY_MODE=${TAKX_SESSION_DISPLAY:-auto}
+readonly PRIV_SCREEN=1920x1080
+OWNER_DISPLAY=${DISPLAY:-}
+OWNER_XAUTH_SET=${XAUTHORITY+1}
+OWNER_XAUTH=${XAUTHORITY:-}
+DISPLAY_BACKEND=""     # xvfb, xephyr or real: where the session's TAKX runs (empty until chosen)
+PRIV_PID=""            # the private X server
+PRIV_HOST_PID=""       # Xephyr's never-mapped host window keeper
+PRIV_WATCH_PID=""      # the watchdog that stops both if this script dies
+PRIV_STARTS=0
+PRIV_DISPLAYS=()       # every private display this session started (two after a lost-display retry)
+OWNER_FP=""            # the owner's display when the session started (or last changed)
+OWNER_CHANGES=0        # changes of the owner's display seen during the session
+OWNER_LAST_CHECK=0
+OWNER_LOST=0           # Xephyr's host (the owner's display) was gone when the private display had to be restarted
+
+PRIV_DISPLAY_MIN=100   # private displays are :100 and up (:100-:199)
+# proc_start PID: the process's start time (clock ticks since boot, /proc/PID/stat field 22), or nothing.
+proc_start() { sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20; }
+# proc_cmd PID: its command line, arguments separated by spaces.
+proc_cmd() { tr '\0' ' ' <"/proc/$1/cmdline" 2>/dev/null | sed 's/ $//'; }
+# proc_record PID DISPLAY: a state-file line "PID START DISPLAY CMDLINE".
+proc_record() { printf '%s %s %s %s\n' "$1" "$(proc_start "$1")" "$2" "$(proc_cmd "$1")"; }
+# proc_matches PID START CMDLINE: the pid is still that process (not a reused pid).
+proc_matches() { [ -d "/proc/$1" ] && [ "$(proc_start "$1")" = "$2" ] && [ "$(proc_cmd "$1")" = "$3" ]; }
+# free_display_number: the first :N from PRIV_DISPLAY_MIN with no lock file and no socket.
+free_display_number() {
+  local n
+  for ((n = PRIV_DISPLAY_MIN; n < PRIV_DISPLAY_MIN + 100; n++)); do
+    [ -e "/tmp/.X$n-lock" ] || [ -e "/tmp/.X11-unix/X$n" ] || { echo "$n"; return 0; }
+  done
+  return 1
+}
+# The watchdog ($1 = this script's "pid:start", then "pid:start" of each process to stop once it is gone).
+# shellcheck disable=SC2016 # expanded by the watchdog shell, not here
+readonly WATCHDOG_SH='
+trap "" INT HUP
+st() { sed "s/^.*) //" "/proc/$1/stat" 2>/dev/null | cut -d" " -f20; }
+alive() { [ "$(st "${1%%:*}")" = "${1#*:}" ]; }
+while alive "$1"; do sleep 2; done
+shift
+# One at a time, the server first: an Xephyr whose host window vanishes first exits without removing its socket.
+for x in "$@"; do
+  alive "$x" || continue
+  kill -TERM "${x%%:*}"
+  i=0; while alive "$x" && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+  alive "$x" && kill -KILL "${x%%:*}"
+done
+'
+
+# display_backend_choice: the backend TAKX_SESSION_DISPLAY asks for and this machine has: xvfb, xephyr or real.
+display_backend_choice() {
+  case $SESSION_DISPLAY_MODE in
+    real) echo real ;;
+    xvfb) command -v Xvfb >/dev/null 2>&1 && echo xvfb || echo real ;;
+    xephyr) command -v Xephyr >/dev/null 2>&1 && [ -n "$OWNER_DISPLAY" ] && echo xephyr || echo real ;;
+    *) if command -v Xvfb >/dev/null 2>&1; then echo xvfb
+       elif command -v Xephyr >/dev/null 2>&1 && [ -n "$OWNER_DISPLAY" ]; then echo xephyr
+       else echo real; fi ;;
+  esac
+}
+
+# owner_display_env: DISPLAY and XAUTHORITY back to the owner's (the owner's TAKX never starts on the private display).
+owner_display_env() {
+  if [ -n "$OWNER_DISPLAY" ]; then export DISPLAY=$OWNER_DISPLAY; else unset DISPLAY; fi
+  if [ -n "$OWNER_XAUTH_SET" ]; then export XAUTHORITY=$OWNER_XAUTH; else unset XAUTHORITY; fi
+}
+
+# private_display_start: choose the backend and start the private X server (DISPLAY/XAUTHORITY then point at it), or
+# fall back to the owner's display with a loud warning.
+private_display_start() {
+  local want
+  want=$(display_backend_choice)
+  if [ "$want" = real ]; then
+    DISPLAY_BACKEND=real
+    if [ "$SESSION_DISPLAY_MODE" = real ]; then
+      log "display backend: real (TAKX_SESSION_DISPLAY=real): the session's TAKX runs on the owner's display ${OWNER_DISPLAY:-<unset>}"
+    else
+      private_display_warn "no Xvfb$( [ "$SESSION_DISPLAY_MODE" = auto ] && echo " or Xephyr") on PATH (TAKX_SESSION_DISPLAY=$SESSION_DISPLAY_MODE)"
+    fi
+    return 0
+  fi
+  if private_display_launch "$want"; then return 0; fi
+  DISPLAY_BACKEND=real
+  private_display_warn "the private $want server did not start (see $OUT/private-display/)"
+}
+private_display_warn() {
+  warn "**************************************************************************************************"
+  warn "NO PRIVATE DISPLAY: $1. The session's TAKX runs on the owner's desktop (${OWNER_DISPLAY:-<unset>}),"
+  warn "where starting and stopping TAKX windows has coincided with gnome-shell crashes (#126). Install Xvfb:"
+  warn "  sudo apt install xvfb"
+  warn "**************************************************************************************************"
+}
+
+# private_display_launch xvfb|xephyr: start the server on a free display number (-displayfd) with its own cookie.
+private_display_launch() {
+  local kind=$1 dir=$OUT/private-display cookie n="" t0 win="" args=() try
+  mkdir -p "$dir" || return 1
+  PRIV_STARTS=$((PRIV_STARTS + 1))
+  local auth=$dir/xauthority fdfile=$dir/display-number.$PRIV_STARTS
+  cookie=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  if ! command -v xauth >/dev/null 2>&1; then log "private display: xauth is missing"; return 1; fi
+  if [ "$kind" = xvfb ]; then
+    args=(Xvfb -screen 0 "${PRIV_SCREEN}x24")
+  else
+    if [ "$(owner_display_state)" != yes ]; then log "private display: Xephyr needs the owner's display ${OWNER_DISPLAY:-<unset>}, which is not answering"; return 1; fi
+    args=(Xephyr -no-host-grab -title "takx-session private display")
+    # A host window that is never mapped: Xephyr draws into it, the window manager never manages it, nothing appears
+    # on the owner's desktop and nothing takes focus. Without python3, Xephyr's own (mapped) window is used.
+    if command -v python3 >/dev/null 2>&1; then
+      (owner_display_env; exec setsid python3 "$SCRIPT_DIR/x-host-window.py" "${PRIV_SCREEN%x*}" "${PRIV_SCREEN#*x}" </dev/null >"$dir/host-window.$PRIV_STARTS" 2>&1 9>&-) &
+      PRIV_HOST_PID=$!
+      t0=$(now)
+      while [ $(($(now) - t0)) -lt 10 ] && kill -0 "$PRIV_HOST_PID" 2>/dev/null; do
+        win=$(grep -m1 -o '^0x[0-9a-f]*$' "$dir/host-window.$PRIV_STARTS" 2>/dev/null) && break
+        sleep 0.1
+      done
+    fi
+    # -parent applies to the -screen after it; after it, it would add a second (mapped) screen.
+    if [ -n "$win" ]; then
+      args+=(-parent "$win" -screen "$PRIV_SCREEN")
+    else
+      args+=(-screen "$PRIV_SCREEN")
+      [ -n "$PRIV_HOST_PID" ] && kill -TERM "$PRIV_HOST_PID" 2>/dev/null; PRIV_HOST_PID=""
+      warn "private display: no never-mapped host window (python3 missing or failed: $(head -c 200 "$dir/host-window.$PRIV_STARTS" 2>/dev/null)); Xephyr's window appears on the owner's desktop"
+    fi
+  fi
+  # A display number from PRIV_DISPLAY_MIN up, never one the desktop uses (:0, :1, ... while it is down, review round
+  # 1 on PR #130): the first with neither a lock file nor a socket. -displayfd only says when the server is ready. If
+  # another server takes the number first, the next free one is tried.
+  for try in 1 2 3; do
+    n=$(free_display_number) || { log "private display: no free display number in :$PRIV_DISPLAY_MIN-:$((PRIV_DISPLAY_MIN + 99))"; private_display_kill; return 1; }
+    rm -f "$auth" "$fdfile"
+    xauth -q -f "$auth" add ":$n" . "$cookie" 2>/dev/null || { log "private display: xauth failed"; private_display_kill; return 1; }
+    # Its own session, so a Ctrl-C in the terminal doesn't take the display down before cleanup has stopped TAKX.
+    (if [ "$kind" = xephyr ]; then owner_display_env; fi
+      exec setsid "${args[@]}" ":$n" -displayfd 3 -auth "$auth" -nolisten tcp -noreset </dev/null >>"$dir/server.log" 2>&1 3>"$fdfile" 9>&-) &
+    PRIV_PID=$!
+    t0=$(now)
+    while [ $(($(now) - t0)) -lt 15 ] && kill -0 "$PRIV_PID" 2>/dev/null; do
+      grep -q -x "$n" "$fdfile" 2>/dev/null && break
+      sleep 0.1
+    done
+    grep -q -x "$n" "$fdfile" 2>/dev/null && kill -0 "$PRIV_PID" 2>/dev/null && break
+    log "private display: $kind did not start on :$n (try $try): $(tail -n 2 "$dir/server.log" 2>/dev/null | tr '\n' ' ')"
+    kill -KILL "$PRIV_PID" 2>/dev/null; wait "$PRIV_PID" 2>/dev/null; PRIV_PID=""
+  done
+  [ -n "$PRIV_PID" ] || { private_display_kill; return 1; }
+  export DISPLAY=:$n XAUTHORITY=$auth
+  DISPLAY_BACKEND=$kind
+  PRIV_DISPLAYS+=(":$n")
+  t0=$(now)
+  until display_reachable; do
+    if [ $(($(now) - t0)) -ge 10 ] || ! kill -0 "$PRIV_PID" 2>/dev/null; then
+      log "private display: $kind on :$n does not accept connections"; private_display_kill; owner_display_env; DISPLAY_BACKEND=""; return 1
+    fi
+    sleep 0.2
+  done
+  # What the next session may reap if this one dies without cleanup and its watchdog dies too: pid, start time, display,
+  # command line. A process is only ever signalled if all of them still match (review round 1 on PR #130: pid reuse).
+  { proc_record "$PRIV_PID" "$n"; [ -n "$PRIV_HOST_PID" ] && proc_record "$PRIV_HOST_PID" "$n"; } >"$STATE_DIR/private-display"
+  # The watchdog: its own session (a SIGKILL of the script's process group doesn't reach it), no lock fd. When this
+  # script is gone it stops the server and the host-window keeper, if they are still the same processes. Cleanup
+  # SIGKILLs it before stopping the server itself.
+  setsid bash -c "$WATCHDOG_SH" takx-session-watchdog "$$:$(proc_start "$$")" \
+    "$PRIV_PID:$(proc_start "$PRIV_PID")" ${PRIV_HOST_PID:+"$PRIV_HOST_PID:$(proc_start "$PRIV_HOST_PID")"} </dev/null >/dev/null 2>&1 9>&- &
+  PRIV_WATCH_PID=$!
+  log "display backend: $kind, private display $DISPLAY (${PRIV_SCREEN}, pid $PRIV_PID$( [ -n "$PRIV_HOST_PID" ] && echo ", in never-mapped host window $win on $OWNER_DISPLAY, keeper pid $PRIV_HOST_PID"), watchdog pid $PRIV_WATCH_PID); the owner's display ${OWNER_DISPLAY:-<unset>} is not used by the session's TAKX"
+  return 0
+}
+
+# private_display_kill: stop the private server and its host window (SIGTERM, SIGKILL after 5 s).
+private_display_kill() {
+  local p t0
+  [ -n "$PRIV_WATCH_PID" ] && { kill -KILL "$PRIV_WATCH_PID" 2>/dev/null; wait "$PRIV_WATCH_PID" 2>/dev/null; }
+  PRIV_WATCH_PID=""
+  for p in $PRIV_PID $PRIV_HOST_PID; do
+    kill -TERM "$p" 2>/dev/null
+    t0=$(now)
+    while kill -0 "$p" 2>/dev/null && [ $(($(now) - t0)) -lt 5 ]; do sleep 0.1; done
+    kill -0 "$p" 2>/dev/null && { warn "private display: pid $p still running 5s after SIGTERM; sending SIGKILL"; kill -KILL "$p" 2>/dev/null; }
+    wait "$p" 2>/dev/null
+  done
+  PRIV_PID=""; PRIV_HOST_PID=""
+  rm -f "$STATE_DIR/private-display"
+}
+
+# private_display_stop: at the end of the session (every exit path) or before a restart; DISPLAY goes back to the owner's.
+private_display_stop() {
+  [ -n "$PRIV_PID" ] || return 0
+  owner_display_check force
+  local d=$DISPLAY
+  private_display_kill
+  owner_display_env
+  log "private display $d ($DISPLAY_BACKEND) stopped"
+}
+
+# private_display_alive: the private server process is still running.
+private_display_alive() { [ -n "$PRIV_PID" ] && kill -0 "$PRIV_PID" 2>/dev/null; }
+
+# private_display_restart: after the private display was lost (#59 retry), a new server on a new display. Xephyr
+# needs the owner's display, so a lost owner display is waited for first (bounded like any lost display).
+private_display_restart() {
+  local kind=$DISPLAY_BACKEND
+  log "the private display $DISPLAY is gone; starting a new $kind server for the retry"
+  owner_display_check force
+  private_display_kill
+  owner_display_env
+  if [ "$kind" = xephyr ] && [ "$(owner_display_state)" != yes ]; then
+    # The Xephyr limit (#126): its host, the owner's desktop, went away. Unless the desktop comes back in time this ends
+    # as DISPLAY-LOST (exit 6), an environment failure, not one of the code under test. Xvfb doesn't have this limit.
+    OWNER_LOST=1
+    warn "the owner's display $OWNER_DISPLAY is gone, and Xephyr needs it: waiting for the desktop, else DISPLAY-LOST (an environment failure, not the code under test). Install Xvfb (sudo apt install xvfb) so sessions don't depend on the desktop"
+    wait_for_display || return 1
+  fi
+  private_display_launch "$kind"
+}
+
+# A leftover private server (and host-window keeper) from a session that died without cleanup and whose watchdog
+# died too (a SIGKILL of everything). Only a process whose pid, start time and command line all match the record is
+# stopped; anything else with that pid is a reused pid and is left alone (review round 1 on PR #130).
+private_display_leftover() {
+  local pid st n cmd t0 lock
+  [ -f "$STATE_DIR/private-display" ] || return 0
+  while read -r pid st n cmd; do
+    [[ $pid =~ ^[0-9]+$ && $n =~ ^[0-9]+$ ]] || continue
+    if proc_matches "$pid" "$st" "$cmd"; then
+      log "stopping a leftover private display process of an earlier session (pid $pid, :$n: $cmd)"
+      kill -TERM "$pid" 2>/dev/null
+      t0=$(now); while [ -d "/proc/$pid" ] && [ $(($(now) - t0)) -lt 5 ]; do sleep 0.1; done
+      [ -d "/proc/$pid" ] && kill -KILL "$pid" 2>/dev/null
+      sleep 0.2
+    elif [ -d "/proc/$pid" ]; then
+      log "pid $pid from the leftover private display record is now another process ($(proc_cmd "$pid" | cut -c1-80)); left alone"
+    fi
+    # A server that was SIGKILLed leaves its lock file and socket; only ones whose lock names that (dead) pid go.
+    lock=/tmp/.X$n-lock
+    if [ -f "$lock" ] && [ "$(tr -d ' \n' <"$lock" 2>/dev/null)" = "$pid" ] && [ ! -d "/proc/$pid" ]; then
+      rm -f "$lock" "/tmp/.X11-unix/X$n" && log "removed the stale lock and socket of :$n"
+    fi
+  done <"$STATE_DIR/private-display"
+  rm -f "$STATE_DIR/private-display"
+}
+
+# owner_display_state / owner_display_fp: the owner's display, whatever DISPLAY is now.
+owner_display_state() { (owner_display_env; display_state); }
+owner_display_fp() {
+  [ -n "$OWNER_DISPLAY" ] || { echo "-"; return; }
+  (owner_display_env; echo "sock=$(display_sock) wm=$(display_wm) procs=$(display_procs)")
+}
+# owner_display_check [force]: at most every 5 s while the session waits (or now with force), with a private display:
+# did the owner's desktop change (X server replaced, window manager or gnome-shell restarted)? Logged once per change,
+# never a failure: the session's TAKX doesn't depend on it (with Xephyr, a lost owner X server takes the private
+# display with it, and that is handled as a lost display of the session).
+owner_display_check() {
+  [ -n "$PRIV_PID" ] && [ -n "$OWNER_FP" ] && [ "$OWNER_FP" != - ] || return 0
+  [ "${1:-}" = force ] || [ $(($(now) - OWNER_LAST_CHECK)) -ge 5 ] || return 0
+  OWNER_LAST_CHECK=$(now)
+  local fp why="" f
+  fp=$(owner_display_fp)
+  for f in sock wm procs; do
+    [ "$(fp_field "$OWNER_FP" $f)" != "$(fp_field "$fp" $f)" ] && why="$why; $f $(fp_field "$OWNER_FP" $f) -> $(fp_field "$fp" $f)"
+  done
+  [ -n "$why" ] || return 0
+  OWNER_CHANGES=$((OWNER_CHANGES + 1))
+  warn "the owner's desktop display $OWNER_DISPLAY changed during the session (${why#; }): a desktop crash or restart. The session's TAKX runs on the private display $DISPLAY ($DISPLAY_BACKEND) and carries on; not a session failure"
+  {
+    printf '# %s owner display %s changed: %s\nbefore: %s\nafter:  %s\n' "$(date -u +%FT%TZ)" "$OWNER_DISPLAY" "${why#; }" "$OWNER_FP" "$fp"
+    timeout 10 journalctl --no-pager -o short-iso --since "@$START_TS" 2>/dev/null |
+      grep -E 'GNOME Shell crashed|libmutter:ERROR|Bail out|org\.gnome\.Shell@.*(exited|Failed|Starting)|gnome-session-failed' | tail -n 20 || true
+    echo
+  } >>"$OUT/owner-display.txt" 2>&1
+  OWNER_FP=$fp
 }
 
 # ---------------------------------------------------------------------------------------- plugins
@@ -1311,13 +1606,16 @@ summary() {
     --argjson partial "$PARTIAL_FILES" --argjson dumps "$DUMPS" --argjson externalStop "$EXTERNAL_STOP" \
     --argjson displayLost "$DISPLAY_LOST" --argjson attempts "$ATTEMPT" --arg ownerRestart "$OWNER_RESTART" --arg displayAtCap "$DISPLAY_AT_CAP" \
     --argjson displayEvidence "$(printf '%s\n' "${DISPLAY_EVIDENCE[@]+"${DISPLAY_EVIDENCE[@]}"}" | jq -R . | jq -s 'map(select(. != ""))')" \
-    --argjson handover "$handover" \
+    --argjson handover "$handover" --arg backend "$DISPLAY_BACKEND" --arg ownerDisplay "$OWNER_DISPLAY" --argjson ownerChanges "$OWNER_CHANGES" --argjson ownerLost "$OWNER_LOST" \
+    --argjson sessionDisplays "$(printf '%s\n' "${PRIV_DISPLAYS[@]+"${PRIV_DISPLAYS[@]}"}" | jq -R . | jq -s 'map(select(. != ""))')" \
     '{verdict: $verdict, exit: $exit, out: $out, seconds: $secs, checks: {pass: $pass, fail: $fail, skip: $skip},
       results: {missing: $missing, invalid: $invalid, partial: $partial}, capHit: ($capHit == 1),
       cmdExit: (if $cmdRc == "" then null else ($cmdRc | tonumber) end), baselineRestored: ($baselineRestored == 1),
       runs: $runs, runsCompleted: $runsDone, threadDumps: $dumps, externalStop: ($externalStop == 1),
       displayLost: $displayLost, attempts: $attempts, displayEvidence: $displayEvidence, ownerRestart: $ownerRestart,
-      displayAtCap: (if $displayAtCap == "" then null else $displayAtCap end), handover: $handover}' \
+      displayAtCap: (if $displayAtCap == "" then null else $displayAtCap end), handover: $handover,
+      display: {backend: (if $backend == "" then null else $backend end), sessionDisplays: (if $backend == "real" then [$ownerDisplay] else $sessionDisplays end),
+                ownerDisplay: $ownerDisplay, ownerDesktopChanges: $ownerChanges, ownerDisplayLost: ($ownerLost == 1)}}' \
     >"$OUT/summary.json" 2>/dev/null
   local line="takx-session: $verdict (exit $FINAL_RC) checks pass=$CHECK_PASS fail=$CHECK_FAIL skip=$CHECK_SKIP missing=$RES_MISSING"
   [ -n "${CMD_RC:-}" ] && line="$line cmd=$CMD_RC"
@@ -1328,6 +1626,9 @@ summary() {
   [ "$DUMPS" -gt 0 ] && line="$line thread-dumps=$DUMPS"
   [ "$EXTERNAL_STOP" = 1 ] && line="$line takx-stopped-externally"
   [ "$DISPLAY_LOST" -gt 0 ] && line="$line display-lost=$DISPLAY_LOST attempts=$ATTEMPT"
+  [ -n "$DISPLAY_BACKEND" ] && line="$line backend=$DISPLAY_BACKEND$( [ "$DISPLAY_BACKEND" = real ] && [ "$MODE" != hold ] && [ "$SESSION_DISPLAY_MODE" != real ] && echo "(NO-PRIVATE-DISPLAY)")"
+  [ "$OWNER_CHANGES" -gt 0 ] && line="$line owner-desktop-changed=$OWNER_CHANGES"
+  [ "$OWNER_LOST" = 1 ] && line="$line owner-display-lost(xephyr-host)"
   if [ "$MODE" = handover ]; then
     line="$line owner-data=$HANDOVER_OWNER_DATA takx-starts=$HANDOVER_STARTS"
     [ "$HANDOVER_LEFT" = 1 ] && line="$line takx-left-running"
@@ -1366,10 +1667,12 @@ cleanup() {
     [ "$(display_sock)" != "$(fp_field "$DISPLAY_FP" sock)" ] && DISPLAY_AT_CAP=gone
     log "display $DISPLAY at the cap: $DISPLAY_AT_CAP"
   fi
-  if [ "$TOUCHED" = 0 ]; then rm -f "$STATE_DIR/holder"; summary; exit "$FINAL_RC"; fi
+  if [ "$TOUCHED" = 0 ]; then private_display_stop; rm -f "$STATE_DIR/holder"; summary; exit "$FINAL_RC"; fi
   # Hand-over: a TAKX on another ProjectData is SIGKILLed, not stopped cleanly (it would save into that data).
   if [ "$MODE" = handover ] && [ "$HANDOVER_SNAPPED" = 1 ]; then handover_watch; fi
   if [ -n "$TAKX_PID" ] || [ -n "$(takx_pids)" ]; then stop_takx; fi
+  # Only once the session's TAKX has stopped cleanly: the private X server goes, DISPLAY is the owner's again (#126).
+  private_display_stop
   if [ "$MODE" = handover ] && [ "$HANDOVER_SNAPPED" = 1 ]; then
     STAGE="hand-over restore"
     handover_restore "$OUT/handover"
@@ -1477,6 +1780,7 @@ trap 'on_signal HUP' HUP
 # ------------------------------------------------------------------------------------------- hold
 
 if [ "$MODE" = hold ]; then
+  DISPLAY_BACKEND=real # the owner uses TAKX on the real display (#126)
   STAGE=stop; stop_takx || exit "$EXIT_ENV"
   handover_recover || exit "$EXIT_ENV"
   STAGE=reset; reset_plugins || exit "$EXIT_ENV"
@@ -1506,13 +1810,21 @@ fi
 
 # ---------------------------------------------------------------------------------------- session
 
-# A display that is already gone: wait for it (bounded) before touching TAKX at all (#59).
-if [ -n "${DISPLAY:-}" ] && [ "$(display_state)" = no ]; then
+# A display that is already gone: wait for it (bounded) before touching TAKX at all (#59). With Xvfb the session
+# doesn't need the owner's display (#126); Xephyr and the real backend do.
+private_display_leftover
+if [ "$(display_backend_choice)" != xvfb ] && [ -n "${DISPLAY:-}" ] && [ "$(display_state)" = no ]; then
   STAGE="wait for display"
   DISPLAY_LOST=1
   log "the X display $DISPLAY does not accept connections; TAKX is not touched until it does"
   wait_for_display || exit "$EXIT_DISPLAY"
 fi
+# The session's own X server (#126): DISPLAY and XAUTHORITY point at it from here on, for TAKX, --cmd and the
+# hand-over command. Stopped in cleanup, on every exit path.
+STAGE="private display"
+OWNER_FP=$(owner_display_fp)
+private_display_start
+[ "$DISPLAY_BACKEND" = real ] || log "owner's display ${OWNER_DISPLAY:-<unset>}: $OWNER_FP"
 
 STAGE=stop
 TOUCHED=1
@@ -1645,6 +1957,10 @@ while [ "$MODE" = session ]; do
   fi
   if [ -n "$(takx_pids)" ]; then STAGE="retry"; stop_takx || exit "$EXIT_ENV"; TAKX_PID=""; fi
   STAGE="wait for display"
+  # A private display that died is not coming back: the retry gets a new one (#126).
+  if [ "$DISPLAY_BACKEND" != real ] && ! private_display_alive; then
+    if ! private_display_restart; then log "could not start a new private display for the retry"; ABORT_RC=$EXIT_DISPLAY; break; fi
+  fi
   if ! wait_for_display; then ABORT_RC=$EXIT_DISPLAY; break; fi
   if [ "$(time_left)" -lt "$RETRY_MIN" ]; then
     log "only $(time_left)s of the ${CAP}s cap left (< ${RETRY_MIN}s); not retrying"; ABORT_RC=$EXIT_DISPLAY; break
