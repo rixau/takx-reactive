@@ -1394,7 +1394,7 @@ SCENARIOS=("$@")
   display-frozen display-frozen-cap handover handover-crash handover-left-running handover-owner-data handover-session-killed handover-usage fake-takx handover-marked handover-install-edit handover-install-stuck handover-install-dir handover-after-blocked
   handover-leftovers handover-leftovers-takx cmd-leftovers
   private-display private-display-lost private-owner-wm private-owner-crash private-real private-usage
-  private-group-kill private-leftover-mismatch)
+  private-group-kill private-leftover-mismatch private-startup-kill)
 for s in "${SCENARIOS[@]}"; do "scenario_${s//-/_}"; done
 # The display scenarios run with --restore never; put the owner's TAKX back on the real display.
 case " ${SCENARIOS[*]} " in *" display-"*|*" start-fail-display-ok "*|*" private-owner-"*) owner_back_to_desktop; x_kill; ensure_owner_takx ;; esac
