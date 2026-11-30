@@ -4,6 +4,7 @@
 |---|---|
 | `takx-session.sh` | The only way agents touch TAKX on this machine (runbook #2, "TAKX lock"). |
 | `takx-baseline.txt` | The stock plugins in `/opt/TAKX/plugins` (`sha256sum` format). Every session resets `plugins/` to exactly this set. |
+| `generate-takx-jar-manifest.sh` | Regenerates the TAKX jar manifest the scaffold's jar guard uses without a TAKX install (`cli/src/templates/plugin/gradle/takx-reactive/takx-jars-<version>.txt`, #88) from a real install, read-only. `--check` compares instead of writing. Run it after a TAKX upgrade. |
 | `check-local-consumer.sh` | Builds a plugin outside the repo against the jars `./gradlew publishToMavenLocal` installed (#71); `--example` builds the example plugin that way. |
 | `probe/` | A tiny app plugin that implements the results channel, used to test `takx-session.sh` itself. `probe/build.sh` builds it with plain `javac`; `probe/selftest.sh` runs every scenario below against the real TAKX. |
 

@@ -35,7 +35,8 @@ function tree(root: string): string[] {
   return out;
 }
 
-const BINARY = /\.(png|jar|tgz)$/;
+// Hashed too: the TAKX jar manifest (5,000+ generated lines; takx-jars.test.ts checks its content).
+const BINARY = /\.(png|jar|tgz)$|^gradle\/takx-reactive\//;
 
 /** Every generated file: text as is (the version replaced, so a version bump doesn't churn the snapshot), binaries hashed. */
 function snapshotOf(root: string): Record<string, string> {
@@ -43,7 +44,7 @@ function snapshotOf(root: string): Record<string, string> {
   for (const f of tree(root)) {
     const buf = readFileSync(join(root, f));
     out[f] = BINARY.test(f)
-      ? `<binary ${buf.length} bytes, sha256 ${createHash('sha256').update(buf).digest('hex').slice(0, 16)}>`
+      ? `<${f.endsWith('.txt') ? 'generated' : 'binary'} ${buf.length} bytes, sha256 ${createHash('sha256').update(buf).digest('hex').slice(0, 16)}>`
       : buf.toString('utf-8').replaceAll(REPO_VERSION, '<version>');
     // The manifest's hashes cover files with the version in them; the hashes themselves are tested in init-upgrade.
     if (f === '.takx-reactive/manifest.json') out[f] = out[f]!.replace(/"[0-9a-f]{64}"/g, '"<sha256>"');

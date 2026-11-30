@@ -1,0 +1,297 @@
+// takx-reactive.gradle: the takx-reactive build logic for this plugin.
+//
+// OWNED BY THE takx-reactive CLI. `takx-reactive init` wrote it and upgrades it in place, so don't edit it: your
+// build logic goes in build.gradle, and the settings below in gradle.properties (takxReactive.*). It holds no
+// per-project values; it reads them from takx-reactive.json and gradle.properties.
+//
+// - Compiles against TAKX's jars (never bundled), the takx-reactive runtime (compileOnly: TAKX loads it from its own
+//   plugin jar) and the bridge (implementation: merged into this jar).
+// - Builds web/ with npm into web/dist and bundles it under web/ in the jar. takxReactive.buildWeb=false skips the
+//   web build, for builds without Node: the committed web/dist is used.
+// - Fails the jar without web/dist/index.html, or when index.html loads root-absolute URLs ("/assets/..."), which
+//   the runtime's asset server refuses behind its session token. Only a dev jar (-PtakxReactiveDevJar=true, used by
+//   `takx-reactive dev`, whose page comes from Vite) skips that check and the web build.
+// - Fails the jar if it bundles JavaFX, the runtime, or any jar TAKX ships (load/, modules/), whole or unpacked.
+import groovy.json.JsonSlurper
+
+apply plugin: 'java'
+
+// ---------------------------------------------------------------------------------------------------------------
+// Settings
+
+def markerFile = file('takx-reactive.json')
+if (!markerFile.isFile()) {
+    throw new GradleException("takx-reactive.json not found in ${projectDir}. It is written by `takx-reactive init`.")
+}
+def marker = new JsonSlurper().parse(markerFile)
+def pluginId = marker.pluginId
+if (!(pluginId instanceof String) || !(pluginId ==~ /[a-z0-9._-]{1,64}/)) {
+    throw new GradleException("takx-reactive.json: \"pluginId\" must match [a-z0-9._-]{1,64}, got ${pluginId}")
+}
+
+def setting = { String key, String fallback ->
+    def v = project.findProperty(key)
+    v == null ? fallback : v.toString().trim()
+}
+def takxReactiveVersion = setting('takxReactive.version', null)
+if (!takxReactiveVersion) {
+    throw new GradleException('takxReactive.version is not set in gradle.properties (the takx-reactive line to build against).')
+}
+def buildInfoPackage = setting('takxReactive.javaPackage', null)
+if (!buildInfoPackage) {
+    throw new GradleException('takxReactive.javaPackage is not set in gradle.properties (the package of TakxReactiveBuildInfo).')
+}
+// The committed web-build switch.
+def buildWeb = setting('takxReactive.buildWeb', 'true') != 'false'
+// A dev jar's page comes from the dev server, so it needs no bundle.
+def devJar = setting('takxReactiveDevJar', 'false') == 'true'
+// `init --local`: dev.atakreactive from ~/.m2 (publishToMavenLocal in a takx-reactive checkout).
+def useMavenLocal = setting('takxReactive.mavenLocal', 'false') == 'true'
+
+// ---------------------------------------------------------------------------------------------------------------
+// TAKX jars: compile-only, supplied by TAKX at runtime, never bundled. Each is found from its env var, then in
+// $TAKX_HOME, then in /opt/TAKX.
+
+def takxVersion = '5.8.0'
+def takxJarSpecs = [
+    [env: 'TAKX_PLATFORM_JAR', path: "load/platform-${takxVersion}.jar"],
+    [env: 'TAKX_KERNEL_ENGINE_JAR', path: 'modules/gov/tak/kernel/main/takkernel-engine-9.11.5.jar'],
+    [env: 'TAKX_KERNEL_SHARED_JAR', path: 'modules/gov/tak/kernel/main/takkernel-shared-9.11.5.jar'],
+]
+def findTakxJar = { Map spec ->
+    def fromEnv = System.getenv(spec.env)
+    if (fromEnv) {
+        def f = new File(fromEnv)
+        if (!f.isFile()) throw new GradleException("${spec.env}=${fromEnv} does not point at a file")
+        return f
+    }
+    def homes = [System.getenv('TAKX_HOME'), '/opt/TAKX'].findAll { it }.unique()
+    def candidates = homes.collect { new File(it, spec.path) }
+    def found = candidates.find { it.isFile() }
+    if (found == null) {
+        throw new GradleException("TAKX ${takxVersion} jar ${spec.path} not found. Looked in \$${spec.env}, " +
+            candidates.join(', ') + '. Install TAKX, set TAKX_HOME to its folder, or point ' + spec.env + ' at the jar.')
+    }
+    return found
+}
+def resolvedTakxJars = null
+def takxJars = files({
+    if (resolvedTakxJars == null) resolvedTakxJars = takxJarSpecs.collect { findTakxJar(it) }
+    resolvedTakxJars
+})
+
+// ---------------------------------------------------------------------------------------------------------------
+// Dependencies
+
+repositories {
+    if (useMavenLocal) {
+        mavenLocal { content { includeGroup 'dev.atakreactive' } }
+        mavenCentral { content { excludeGroup 'dev.atakreactive' } }
+    } else {
+        mavenCentral()
+    }
+}
+
+dependencies {
+    implementation "dev.atakreactive:takx-bridge:${takxReactiveVersion}"
+    compileOnly "dev.atakreactive:takx-runtime:${takxReactiveVersion}"
+    compileOnly takxJars
+    // What TAKX 5.8.0 ships under its modules/ folder.
+    compileOnly 'jakarta.inject:jakarta.inject-api:2.0.1'
+    compileOnly 'jakarta.enterprise:jakarta.enterprise.cdi-api:4.0.1'
+    compileOnly 'org.slf4j:slf4j-api:2.0.17'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    // TAKX 5.8 runs on Java 17.
+    options.release = 17
+    // Annotation processors on the TAKX classpath break javac; TAKX indexes plugins with Jandex at runtime.
+    options.compilerArgs += ['-proc:none']
+    options.encoding = 'UTF-8'
+}
+
+// TakxReactiveBuildInfo: the plugin's version and id as compile-time constants, for @AppPlugin and the panel.
+def buildInfoDir = layout.buildDirectory.dir('generated/sources/takx-reactive/java')
+def generateBuildInfo = tasks.register('generateTakxReactiveBuildInfo') {
+    group = 'takx-reactive'
+    description = 'Generates TakxReactiveBuildInfo (plugin version and id).'
+    def versionProvider = provider { project.version.toString() }
+    inputs.property('version', versionProvider)
+    inputs.property('pluginId', pluginId)
+    inputs.property('takxReactiveVersion', takxReactiveVersion)
+    inputs.property('package', buildInfoPackage)
+    outputs.dir(buildInfoDir)
+    doLast {
+        def dir = buildInfoDir.get().asFile
+        dir.deleteDir()
+        def f = new File(dir, buildInfoPackage.replace('.', '/') + '/TakxReactiveBuildInfo.java')
+        f.parentFile.mkdirs()
+        f.setText("""package ${buildInfoPackage};
+
+/** Generated by takx-reactive.gradle from build.gradle's version, takx-reactive.json and gradle.properties. */
+public final class TakxReactiveBuildInfo
+{
+    /** The plugin's version (build.gradle). */
+    public static final String VERSION = "${versionProvider.get()}";
+    /** The plugin id (takx-reactive.json): the panel's asset-server owner id. */
+    public static final String PLUGIN_ID = "${pluginId}";
+    /** The takx-reactive line this plugin was built against (gradle.properties). */
+    public static final String TAKX_REACTIVE_VERSION = "${takxReactiveVersion}";
+
+    private TakxReactiveBuildInfo()
+    {
+    }
+}
+""", 'UTF-8')
+    }
+}
+sourceSets.main.java.srcDir(generateBuildInfo)
+
+// ---------------------------------------------------------------------------------------------------------------
+// The web build
+
+def webDir = file('web')
+def webDist = new File(webDir, 'dist')
+def runWebBuild = buildWeb && !devJar
+def npm = System.getProperty('os.name').toLowerCase().contains('windows') ? 'npm.cmd' : 'npm'
+
+// npm ci (npm install without a lockfile) only when node_modules is missing, so rebuilds stay fast.
+def webInstall = tasks.register('webInstall', Exec) {
+    group = 'takx-reactive'
+    description = 'Installs web/ dependencies when web/node_modules is missing.'
+    workingDir webDir
+    commandLine npm, new File(webDir, 'package-lock.json').isFile() ? 'ci' : 'install', '--no-audit', '--no-fund'
+    onlyIf('takxReactive.buildWeb is not false') { runWebBuild }
+    onlyIf('web/node_modules is missing') { !new File(webDir, 'node_modules').isDirectory() }
+}
+
+def webBuild = tasks.register('webBuild', Exec) {
+    group = 'takx-reactive'
+    description = 'Builds web/ into web/dist (npm run build).'
+    dependsOn webInstall
+    workingDir webDir
+    commandLine npm, 'run', 'build'
+    onlyIf('takxReactive.buildWeb is not false') { runWebBuild }
+    // Declared inputs and outputs: an unchanged web/ is up to date.
+    inputs.files(fileTree(webDir) { exclude 'node_modules/**', 'dist/**' })
+        .withPropertyName('web').withPathSensitivity(PathSensitivity.RELATIVE)
+    outputs.dir(webDist)
+}
+
+// The release bundle check: a jar without the page installs fine and shows a blank panel.
+def checkWebBundle = tasks.register('checkWebBundle') {
+    group = 'takx-reactive'
+    description = 'Fails without web/dist/index.html, or when it loads root-absolute URLs.'
+    dependsOn webBuild
+    onlyIf('not a dev jar (-PtakxReactiveDevJar=true)') { !devJar }
+    doLast {
+        def index = new File(webDist, 'index.html')
+        if (!index.isFile()) {
+            throw new GradleException(buildWeb
+                ? 'web/dist/index.html is missing: the web build produced no bundle. Check the webBuild output ' +
+                  '(npm run build in web/) and that web/vite.config.ts writes to dist/.'
+                : 'web/dist/index.html is missing, and takxReactive.buildWeb=false skips the web build: build web/ ' +
+                  '(cd web && npm ci && npm run build) and commit web/dist, or set takxReactive.buildWeb=true.')
+        }
+        def html = index.getText('UTF-8')
+        def bad = (html =~ /(?i)\b(?:src|href)\s*=\s*["']?(\/[^"'\s>]*)/).collect { it[1] }
+        if (bad) {
+            throw new GradleException("web/dist/index.html loads root-absolute URLs ${bad.take(5)}: the runtime " +
+                "serves the page under a session-token path, so they would get 403. Set base: './' in " +
+                'web/vite.config.ts and rebuild web/.')
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The plugin jar: plugin.<id>-<version>.jar
+
+base {
+    archivesName = "plugin.${pluginId}"
+}
+
+// Every jar TAKX itself ships: everything under load/ and modules/ of each TAKX install found ($TAKX_HOME, /opt/TAKX),
+// plus the jars compiled against (which may sit elsewhere, e.g. in CI). The jar task refuses any of them, and any of
+// their entries, inside the plugin jar: TAKX already loads them, and a second copy in the plugin's module clashes
+// (LinkageError, ClassCastException, natives loaded twice). Derived from the install, not a list of package names.
+def takxShippedJars = {
+    def out = new LinkedHashSet<File>()
+    [System.getenv('TAKX_HOME'), '/opt/TAKX'].findAll { it }.unique().each { home ->
+        ['load', 'modules'].each { sub ->
+            def d = new File(home, sub)
+            if (d.isDirectory()) d.eachFileRecurse(groovy.io.FileType.FILES) { if (it.name.endsWith('.jar')) out << it.canonicalFile }
+        }
+    }
+    takxJars.files.each { out << it.canonicalFile }
+    out
+}
+// Entries that may legitimately share a name with something in a TAKX jar: the plugin's own classes and resources, its
+// web/ bundle, and the bridge's classes.
+def ownOutput = sourceSets.main.output
+def bridgeJars = configurations.runtimeClasspath.incoming.artifactView {
+    componentFilter { it instanceof ModuleComponentIdentifier && it.group == 'dev.atakreactive' && it.module == 'takx-bridge' }
+}.files
+def zipEntries = { File f ->
+    new java.util.zip.ZipFile(f).withCloseable { z -> z.entries().toList().findAll { !it.directory }*.name }
+}
+
+tasks.named('jar', Jar) {
+    dependsOn checkWebBundle
+    // The bridge (and any `implementation` dependency of yours), merged in: TAKX loads them from this plugin's module.
+    from({ configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) } }) {
+        exclude 'META-INF/**'
+    }
+    into('web') { from webDist }
+    manifest {
+        attributes('Implementation-Title': pluginId,
+                   'Implementation-Version': project.version,
+                   'TAKX-Reactive-Version': takxReactiveVersion)
+    }
+    def runtimeClasspath = configurations.runtimeClasspath
+    // Before packing: a TAKX jar as a dependency is named directly.
+    doFirst {
+        def shipped = takxShippedJars()
+        def shippedNames = shipped*.name as Set
+        def bad = runtimeClasspath.files.findAll { it.isFile() && (it.canonicalFile in shipped || it.name in shippedNames) }
+        if (bad) {
+            throw new GradleException("TAKX's own jars are on the runtime classpath, so they would be merged into the " +
+                "plugin jar: ${bad*.name}. TAKX provides them; depend on them with compileOnly.")
+        }
+    }
+    doLast { task ->
+        def jarFile = task.archiveFile.get().asFile
+        def names = zipEntries(jarFile)
+        def problems = []
+        if (!names.contains('dev/atakreactive/takx/bridge/TakxBridge.class')) problems << 'the bridge is not merged in'
+        // Explicit: JavaFX (the runtime owns the one copy) and the runtime itself, whole or unpacked.
+        def bundled = names.findAll {
+            it ==~ /(javafx|com\/sun\/javafx|com\/sun\/(glass|prism|webkit|scenario|marlin|pisces|openpisces|media)|dev\/atakreactive\/takx\/runtime)\/.*/ ||
+                it ==~ /(.*\/)?javafx-[^\/]*\.jar/
+        }
+        // Derived from the TAKX install: its jars, nested whole, and their entries, unpacked.
+        def shipped = takxShippedJars()
+        def shippedNames = shipped*.name as Set
+        def own = new HashSet<String>()
+        ownOutput.files.findAll { it.isDirectory() }.each { dir ->
+            dir.eachFileRecurse(groovy.io.FileType.FILES) { own << dir.toPath().relativize(it.toPath()).toString().replace('\\', '/') }
+        }
+        bridgeJars.files.each { own.addAll(zipEntries(it)) }
+        def candidates = names.findAll { !(it in own) && !it.startsWith('web/') }
+        // A nested TAKX jar counts wherever it came from, the plugin's own resources included.
+        bundled += names.findAll { it.endsWith('.jar') && it.tokenize('/').last() in shippedNames }
+        def pending = candidates as Set
+        for (File j : shipped) {
+            if (pending.isEmpty()) break
+            def hit = zipEntries(j).findAll { !it.startsWith('META-INF/') && it != 'module-info.class' && it in pending }
+            if (hit) {
+                bundled += hit
+                pending.removeAll(hit)
+            }
+        }
+        if (bundled) problems << "it bundles JavaFX, the runtime or TAKX jars or classes (${bundled.size()} entries): ${bundled.take(5)}"
+        if (problems) {
+            jarFile.delete()
+            throw new GradleException("${jarFile.name}: ${problems.join('; ')}")
+        }
+    }
+}

@@ -8,9 +8,12 @@
 #   5. buildWeb=true and a web build that produces no bundle: fails with the "produced no bundle" message.
 #   6. index.html with a root-absolute asset URL: fails; a dev jar (-PtakxReactiveDevJar=true) skips the check.
 #   7. The runtime as an `implementation` dependency: the jar task fails (it would bundle the runtime).
-#   8. TAKX's own jars (derived from the install's load/ and modules/, plus the jars compiled against): as an
-#      `implementation` dependency, renamed (so only the entry check sees it), whole under resources, and the kernel
-#      module's android-port when a TAKX install is present: the jar task fails every time.
+#   8. TAKX's own jars, with each of the jar guard's sources (docs/decisions/88-takx-jar-manifest.md): the TAKX install
+#      (load/, modules/; only where one is present, else every case reports "skip") and the committed TAKX jar
+#      manifest (always, as in CI). Each time: a compile jar as an `implementation` dependency, renamed (so only the
+#      entry check sees it) and whole under resources; android-port as is and renamed; gdaldata (data files only)
+#      renamed; client as is. The jar task fails every time. Without the install, the non-compile jars are made from
+#      the manifest's entries. Then: with neither an install nor a manifest, the jar fails and says why.
 #
 # Usage: cli/test/scaffold-build.sh [--self-check] [--out DIR]
 #   --self-check  scaffold with the headless self-check overlay (as the TAKX session does).
@@ -131,41 +134,107 @@ grep -q 'it bundles JavaFX, the runtime or TAKX jars' "$OUT/build7.log" || { tai
 cp "$OUT/build.gradle.saved" "$P/build.gradle"
 ok "a jar bundling the runtime fails and is removed"
 
-# 8. TAKX's own jars, from the TAKX install (load/, modules/) and the jars compiled against.
+# 8. TAKX's own jars, with each of the guard's sources.
 SHARED=${TAKX_KERNEL_SHARED_JAR:-${TAKX_HOME:-/opt/TAKX}/modules/gov/tak/kernel/main/takkernel-shared-9.11.5.jar}
 [ -f "$SHARED" ] || fail "no TAKX kernel jar at $SHARED for step 8"
+# Every entry of it is TAKX's, and each is refused (the guard ignores META-INF/** and module-info.class).
+SHARED_ENTRIES=$(unzip -Z1 "$SHARED" | grep -v '/$' | grep -v '^META-INF/' | grep -cvx 'module-info.class')
+MANIFEST=$P/gradle/takx-reactive/takx-jars-5.8.0.txt
+[ -f "$MANIFEST" ] || fail "the scaffold has no TAKX jar manifest at $MANIFEST"
+TAKX_INSTALL=""
+for h in "${TAKX_HOME:-}" /opt/TAKX; do
+  if [ -n "$h" ] && [ -f "$h/load/platform-5.8.0.jar" ]; then TAKX_INSTALL=$h; break; fi
+done
+skip() { echo "skip: $*"; }
 add_impl() { cp "$OUT/build.gradle.saved" "$P/build.gradle"; printf '\ndependencies { implementation files("%s") }\n' "$1" >> "$P/build.gradle"; }
+GUARD=()
 expect_refused() { # log name, what, pattern the message must contain
-  if gradle jar > "$OUT/$1.log" 2>&1; then fail "$2 built a jar"; fi
+  if gradle jar "${GUARD[@]}" > "$OUT/$1.log" 2>&1; then fail "$2 built a jar"; fi
   grep -qE "$3" "$OUT/$1.log" || { tail -30 "$OUT/$1.log"; fail "$2: no message matching $3"; }
+  grep -qF "TAKX jar guard: $GUARD_SOURCE" "$OUT/$1.log" || { grep 'TAKX jar guard' "$OUT/$1.log"; fail "$2: the guard did not use $GUARD_SOURCE"; }
   [ ! -f "$JAR" ] || fail "$2: the bad jar was left in build/libs"
 }
-# 8a. A TAKX jar as an `implementation` dependency: named before anything is packed.
-add_impl "$SHARED"
-expect_refused build8a "takkernel-shared as implementation" "TAKX's own jars are on the runtime classpath.*takkernel-shared-9.11.5.jar"
-# 8b. The same jar under another name: its entries, unpacked into the plugin jar, are matched against TAKX's.
-cp "$SHARED" "$OUT/renamed-library.jar"
-add_impl "$OUT/renamed-library.jar"
-expect_refused build8b "a renamed TAKX jar" 'bundles JavaFX, the runtime or TAKX jars or classes \([0-9]+ entries\): \[(gov/tak|com/atakmap)'
-cp "$OUT/build.gradle.saved" "$P/build.gradle"
-# 8c. A whole TAKX jar among the resources.
-mkdir -p "$P/src/main/resources/lib"
-cp "$SHARED" "$P/src/main/resources/lib/"
-expect_refused build8c "a whole TAKX jar in resources" 'lib/takkernel-shared-9.11.5.jar'
-rm -rf "$P/src/main/resources/lib"
-# 8d. A third-party jar TAKX ships in its kernel module (android.*), renamed so only the entry check can see it.
-ANDROID=$(ls "${TAKX_HOME:-/opt/TAKX}"/modules/gov/tak/kernel/main/android-port-*.jar 2>/dev/null | head -1 || true)
-if [ -n "$ANDROID" ]; then
-  cp "$ANDROID" "$OUT/my-android.jar"
+# A stand-in for a TAKX jar the build machine doesn't have, made from the manifest: a class in each of its package
+# directories and each of its other files. TAKX's bytes never leave the install; the guard sees the same names.
+from_manifest() { # jar name in the manifest, output jar
+  local d=$OUT/from-manifest/$1 list=$OUT/from-manifest/$1.list e f
+  rm -rf "$d" && mkdir -p "$d"
+  awk -v j="$1" '/^jar /{n=$2; sub(/.*\//,"",n); on=(n==j); next} /^ / && on {print substr($0,2)}' "$MANIFEST" > "$list"
+  [ -s "$list" ] || fail "$1 is not in $MANIFEST"
+  while IFS= read -r e; do
+    case $e in */) f=$d/${e}TakxGuardProbe.class ;; *) f=$d/$e ;; esac
+    mkdir -p "$(dirname "$f")" && printf 'not TAKX code\n' > "$f"
+  done < "$list"
+  rm -f "$2" && (cd "$d" && jar --create --file "$2" .)
+}
+takx_jar() { # source, jar name, path under the install: prints a jar to use
+  if [ "$1" = install ]; then echo "$TAKX_INSTALL/$3"; return; fi
+  mkdir -p "$OUT/from-manifest/jars"
+  from_manifest "$2" "$OUT/from-manifest/jars/$2" && echo "$OUT/from-manifest/jars/$2"
+}
+guard_cases() { # install | manifest
+  local src=$1 android gdaldata client
+  GUARD=(-PtakxReactive.takxJarGuard="$src")
+  if [ "$src" = install ]; then GUARD_SOURCE="the TAKX 5.8.0 install at"; else GUARD_SOURCE="the TAKX 5.8.0 jar manifest gradle/takx-reactive/takx-jars-5.8.0.txt"; fi
+  # 8a. A compile jar as an `implementation` dependency: named before anything is packed.
+  add_impl "$SHARED"
+  expect_refused "build8a-$src" "[$src] takkernel-shared as implementation" "TAKX's own jars are on the runtime classpath.*takkernel-shared-9.11.5.jar"
+  # 8b. The same jar under another name: its entries, unpacked into the plugin jar, are matched against TAKX's.
+  cp "$SHARED" "$OUT/renamed-library.jar"
+  add_impl "$OUT/renamed-library.jar"
+  expect_refused "build8b-$src" "[$src] a renamed TAKX jar" "bundles JavaFX, the runtime or TAKX jars or classes \\($SHARED_ENTRIES entries\\)"
+  cp "$OUT/build.gradle.saved" "$P/build.gradle"
+  # 8c. A whole TAKX jar among the resources.
+  mkdir -p "$P/src/main/resources/lib"
+  cp "$SHARED" "$P/src/main/resources/lib/"
+  expect_refused "build8c-$src" "[$src] a whole TAKX jar in resources" 'lib/takkernel-shared-9.11.5.jar'
+  rm -rf "$P/src/main/resources/lib"
+  # 8d/8e. A third-party jar of the kernel module (android.*), renamed (only the entry check can see it) and as is.
+  android=$(takx_jar "$src" android-port-7.0.1.jar modules/gov/tak/kernel/main/android-port-7.0.1.jar)
+  cp "$android" "$OUT/my-android.jar"
   add_impl "$OUT/my-android.jar"
-  expect_refused build8d "android-port (renamed) as implementation" 'TAKX jars or classes \([0-9]+ entries\): \[android/'
-  add_impl "$ANDROID"
-  expect_refused build8e "android-port as implementation" "TAKX's own jars are on the runtime classpath.*android-port"
-  ok "TAKX's own jars fail the jar: as a dependency, renamed (entries), whole in resources, and android-port"
+  expect_refused "build8d-$src" "[$src] android-port (renamed) as implementation" 'TAKX jars or classes \([0-9]+ entries\): \[android/'
+  add_impl "$android"
+  expect_refused "build8e-$src" "[$src] android-port as implementation" "TAKX's own jars are on the runtime classpath.*android-port-7.0.1.jar"
+  # 8f. A jar of data files only (no classes): matched by exact path.
+  gdaldata=$(takx_jar "$src" gdaldata-5.2.0.jar modules/gov/tak/kernel/main/gdaldata-5.2.0.jar)
+  cp "$gdaldata" "$OUT/my-gdal-data.jar"
+  add_impl "$OUT/my-gdal-data.jar"
+  expect_refused "build8f-$src" "[$src] gdaldata (renamed) as implementation" 'TAKX jars or classes \([0-9]+ entries\): \[gdal/data/'
+  # 8g. TAKX's client jar, as is.
+  client=$(takx_jar "$src" client-5.8.0.jar load/client-5.8.0.jar)
+  add_impl "$client"
+  expect_refused "build8g-$src" "[$src] client as implementation" "TAKX's own jars are on the runtime classpath.*client-5.8.0.jar"
+  cp "$OUT/build.gradle.saved" "$P/build.gradle"
+  ok "[$src] TAKX's own jars fail the jar: takkernel-shared as a dependency, renamed and in resources; android-port as is and renamed; gdaldata renamed; client"
+}
+if [ -n "$TAKX_INSTALL" ]; then
+  guard_cases install
+  # The manifest against TAKX's real jars, too: renamed, android-port's and gdaldata's real entries are refused.
+  GUARD=(-PtakxReactive.takxJarGuard=manifest)
+  GUARD_SOURCE="the TAKX 5.8.0 jar manifest"
+  for j in modules/gov/tak/kernel/main/android-port-7.0.1.jar modules/gov/tak/kernel/main/gdaldata-5.2.0.jar modules/gov/tak/kernel/main/jassimp-5.2.0-tak.jar; do
+    cp "$TAKX_INSTALL/$j" "$OUT/renamed-real.jar"
+    add_impl "$OUT/renamed-real.jar"
+    expect_refused build8-real "[manifest] $(basename "$j") (real, renamed)" 'TAKX jars or classes \([0-9]+ entries\)'
+  done
+  cp "$OUT/build.gradle.saved" "$P/build.gradle"
+  ok "[manifest] TAKX's real android-port, gdaldata and jassimp, renamed, fail the jar"
 else
-  ok "TAKX's own jars fail the jar: as a dependency, renamed (entries), whole in resources (android-port: no TAKX install here, skipped)"
+  skip "[install] TAKX's own jars from the TAKX install: no TAKX 5.8.0 install here (\$TAKX_HOME, /opt/TAKX)"
+  skip "[manifest] the manifest against TAKX's real jars: no TAKX 5.8.0 install here"
 fi
-cp "$OUT/build.gradle.saved" "$P/build.gradle"
+guard_cases manifest
+# 8h. Neither an install (or not used) nor a manifest: the jar fails and says why, before anything is packed.
+mv "$MANIFEST" "$OUT/takx-jars.saved"
+GUARD=(-PtakxReactive.takxJarGuard=manifest)
+[ -n "$TAKX_INSTALL" ] || GUARD=() # no install here: the default (auto) has nothing but the missing manifest
+if gradle jar "${GUARD[@]}" > "$OUT/build8h.log" 2>&1; then fail "a jar built with no install and no TAKX jar manifest"; fi
+grep -q "Can't tell which jars TAKX 5.8.0 ships.*gradle/takx-reactive/takx-jars-5.8.0.txt is missing" "$OUT/build8h.log" \
+  || { tail -30 "$OUT/build8h.log"; fail "no missing-manifest message"; }
+[ ! -f "$JAR" ] || fail "a jar was left in build/libs without a guard"
+mv "$OUT/takx-jars.saved" "$MANIFEST"
+ok "with no TAKX install${TAKX_INSTALL:+ used} and no TAKX jar manifest, the jar fails and says why"
 
 # Back to the scaffold as generated, rebuilt, for the caller (e.g. a TAKX session).
 sed -i 's/^takxReactive.buildWeb=false$/takxReactive.buildWeb=true/' "$P/gradle.properties"
