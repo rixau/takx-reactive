@@ -117,9 +117,18 @@ throw-away ProjectData), `-Checks all` (every check set, not just the Test page)
   what it set aside is copied back. Files Windows still holds open are retried for 30 s. The last line says
   `plugins=restored`, or `NOT-RESTORED` with the backup's path. Your other plugins stay in place for the run and are
   listed in `session.log`.
+- **Ctrl-C** stops the run cleanly: TAKX is stopped, `plugins\` put back, and the run ends with `INTERRUPTED (exit
+  130)` and a `summary.json` that says so.
 - **If the window is closed or the script is killed** half way, it leaves `pending.json` in
-  `%LOCALAPPDATA%\takx-reactive\windows-smoke`. The next run undoes it first: it kills that run's TAKX and restores
-  `plugins\`. To only undo it: `powershell -ExecutionPolicy Bypass -File scripts\windows-smoke.ps1 -Restore`.
+  `%LOCALAPPDATA%\takx-reactive\windows-smoke`. The next run undoes it first. To only undo it:
+  `powershell -ExecutionPolicy Bypass -File scripts\windows-smoke.ps1 -Restore`.
+  - **Stopping TAKX.** It stops only that run's own TAKX, recognised by its process id, creation time and command line
+    together. If any other TAKX is running (yours, for example), it stops nothing and asks you to close TAKX.
+  - **Restoring `plugins\`.** It undoes only what that run changed. It removes the jars it installed, only if they
+    are still the run's bytes, and puts back the jars it set aside, only where nothing has taken their place. Jars you
+    added or replaced since are left, and reported.
+  - **Your preference files** are never overwritten at this point, because they may hold settings you made since. A
+    difference from the copy taken before the run is reported, with the copy's path.
 - **Your ProjectData is never used.** As in a Linux session (`docs/decisions/4-takx-session-throwaway-projectdata.md`),
   TAKX starts with `-J-Dprojectdata.dir=<out>\takx-data`, a fresh ProjectData that the script seeds with
   `LocalProgramProperties.xml` and the example's auto-start entry, and deletes at the end. Your `ProgramProperties.xml`
@@ -128,7 +137,9 @@ throw-away ProjectData), `-Checks all` (every check set, not just the Test page)
   If TAKX logs any ProjectData other than the throw-away one, or your ProjectData changes before TAKX has shown it uses
   the throw-away one, TAKX is killed at once, without saving.
 - **TAKX is started once and stopped once.** The script asks its window to close, then kills it after `-StopSeconds`. A
-  "save the project?" prompt would be killed, which is fine: that project is the throw-away one.
+  "save the project?" prompt would be killed, which is fine: that project is the throw-away one. The script only ever
+  stops a process that matches the one it started: the same process id, creation time and command line. A process
+  that TAKX itself started counts too, and is recorded the same way.
 - **Nothing else is written** outside `<out>` and the state folder, apart from what TAKX itself writes: its log, its
   temp folder and the JavaFX cache.
 
@@ -224,6 +235,9 @@ The `windows-smoke-kit` job (`.github/workflows/test.yml`) runs on `windows-late
   - a TAKX that writes into your ProjectData;
   - TAKX already running;
   - a run killed half way, then `-Restore`;
+  - `-Restore` after you added or replaced jars and changed settings since the run;
+  - a reused process id now belonging to your own TAKX, which is refused and never killed;
+  - Ctrl-C (exit 130, `INTERRUPTED`);
   - the lock, a dry run, bad jars, a `SHA256SUMS` mismatch, and the artifact zip as downloaded.
 
   After every outcome, `plugins\` is byte-identical to before, your ProjectData is unchanged or reported, and no TAKX

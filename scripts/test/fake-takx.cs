@@ -78,6 +78,8 @@ static class FakeTakx
     static int Main(string[] args)
     {
         home = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
+        // A real TAKX.exe is a GUI program and gets no Ctrl-C from the console the script runs in; neither does this.
+        Console.CancelKeyPress += (s, e) => { e.Cancel = true; };
         if (args.Length > 0 && args[0] == "--idle") { Thread.Sleep(Timeout.Infinite); return 0; }
         if (args.Length > 0 && args[0] == "--child") { Thread.Sleep(Timeout.Infinite); return 0; }
         var scenario = Environment.GetEnvironmentVariable("FAKE_TAKX_SCENARIO") ?? "pass";

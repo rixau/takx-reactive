@@ -610,7 +610,7 @@ jobs:
         run: |
           FILES=$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" \
             --paginate --jq '.[].filename')
-          if echo "$FILES" | grep -qE '^(lib|runtime|example|cli/src/templates)/|^cli/test/scaffold-build\.sh$|^scripts/check-release\.sh$|^scripts/(windows-smoke\.ps1|test/windows-smoke\.test\.ps1|test/fake-takx\.cs)$|^(build|settings)\.gradle$|^gradle/|^version\.txt$'; then
+          if echo "$FILES" | grep -qE '^(lib|runtime|example|cli/src/templates)/|^cli/test/scaffold-build\.sh$|^scripts/check-release\.sh$|^scripts/(windows-smoke\.ps1|test/windows-smoke\.test\.ps1|test/fake-takx\.cs|test/send-ctrl-c\.cs)$|^(build|settings)\.gradle$|^gradle/|^version\.txt$'; then
             echo "::warning title=TAKX jar jobs deferred::This fork PR changes lib/, runtime/, example/, init's templates or the Gradle build, but lib-compile, runtime-compile, runtime-windows, windows-smoke-kit and example-build did not run (they need the private TAKX jars). Re-push the branch to this repo to verify before merge."
           else
             echo "::notice title=TAKX jar jobs skipped::Fork PR does not touch the Java builds; lib-compile, runtime-compile, runtime-windows, windows-smoke-kit and example-build run on the branch after merge."

@@ -332,32 +332,46 @@ function Get-TakxProcesses([string]$takxDir, [string]$launcherPath) {
         })
 }
 
-# The processes this run started, given $run = @{ dir; launcher; pid; started; data }: the launcher's pid and its
-# descendants, created since the start, plus anything whose command line names the throw-away ProjectData. Only
-# processes whose executable is inside the TAKX folder ever count, so a reused pid can never make another program
-# "ours".
+# A process is this run's only if it matches a recorded identity exactly: the same pid, a creation time within 1 s
+# and the same command line (review round 1 on PR #132: Windows reuses pids quickly, so a pid alone could name the
+# owner's own TAKX). The launcher is recorded when it starts; a process it starts is recorded while its parent still
+# matches (so its parent's pid can't have been reused). Nothing else is ever stopped.
+function New-Identity($proc) {
+    return @{ pid = [int]$proc.ProcessId; created = $proc.CreationDate.ToUniversalTime().Ticks; cmd = [string]$proc.CommandLine }
+}
+function Test-Identity($proc, $known) {
+    if (-not $proc.CreationDate -or -not $proc.CommandLine) { return $false }
+    $created = $proc.CreationDate.ToUniversalTime().Ticks
+    foreach ($k in @($known)) {
+        if ([int]$k.pid -eq [int]$proc.ProcessId -and [Math]::Abs([long]$k.created - $created) -le 10000000 -and
+            [string]$k.cmd -ceq [string]$proc.CommandLine) { return $true }
+    }
+    return $false
+}
+
+# This run's live processes, given $run = @{ dir; known = identities }; records the children of matching ones.
 function Get-OwnProcesses($run) {
     $all = @(Get-CimInstance Win32_Process -OperationTimeoutSec 15 | Where-Object { $_.ExecutablePath -and (Is-Under $_.ExecutablePath $run.dir) })
-    $since = ([DateTime]$run.started).AddSeconds(-2)
     $mine = @{}
-    foreach ($p in $all) {
-        $new = $p.CreationDate -and $p.CreationDate -ge $since
-        if (($run.pid -and [int]$p.ProcessId -eq [int]$run.pid -and $new) -or
-            ($p.CommandLine -and $p.CommandLine.IndexOf([string]$run.data, [StringComparison]::OrdinalIgnoreCase) -ge 0)) { $mine[[int]$p.ProcessId] = $true }
-    }
+    foreach ($p in $all) { if (Test-Identity $p $run.known) { $mine[[int]$p.ProcessId] = $p } }
     $grew = $true
     while ($grew) {
         $grew = $false
         foreach ($p in $all) {
-            if ($mine.ContainsKey([int]$p.ParentProcessId) -and -not $mine.ContainsKey([int]$p.ProcessId) -and $p.CreationDate -ge $since) {
-                $mine[[int]$p.ProcessId] = $true; $grew = $true
+            $parent = $mine[[int]$p.ParentProcessId]
+            if ($parent -and -not $mine.ContainsKey([int]$p.ProcessId) -and $p.CreationDate -and $p.CommandLine -and
+                $p.CreationDate -ge $parent.CreationDate) {
+                $mine[[int]$p.ProcessId] = $p; $grew = $true
+                $run.known = @($run.known) + @(New-Identity $p)
+                if ($script:Pending -and $script:Run -eq $run) { $script:Pending.known = $run.known; Write-Pending $script:Pending }
             }
         }
     }
-    return @($all | Where-Object { $mine.ContainsKey([int]$_.ProcessId) })
+    return @($mine.Values)
 }
 
-# Stops this run's TAKX: asks its window to close (unless $force), then kills it. True when none is left.
+# Stops this run's TAKX: asks its window to close (unless $force), then kills what still matches. True when none is
+# left.
 function Stop-Own($run, [string]$why, [bool]$force) {
     $own = @(Get-OwnProcesses $run)
     if ($own.Count -eq 0) { return $true }
@@ -371,6 +385,7 @@ function Stop-Own($run, [string]$why, [bool]$force) {
         }
         Log "TAKX did not close within ${StopSeconds}s; killing it (its ProjectData is the throw-away one)"
     }
+    # Matched again right before the kill: only a process with this run's pid, creation time and command line.
     foreach ($p in @(Get-OwnProcesses $run)) { try { Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop } catch { } }
     $t0 = Now
     while ((Now) - $t0 -lt 30) {
@@ -422,67 +437,84 @@ function Load-Map([string]$path) {
     return $m
 }
 
-# Puts plugins\ back exactly as the backup and its manifest say: what this run added is removed, what it replaced or
-# removed is copied back. Retries for 30 s while Windows still holds a jar open. True when plugins\ matches.
-function Restore-Plugins([string]$plugins, [string]$backup, [hashtable]$manifest) {
+# Undoes exactly what the run changed in plugins\ (review round 1 on PR #132): the jars it installed are removed only
+# while they still hold the run's bytes, and the jars it set aside are copied back only where nothing is in their
+# place. Anything else (a jar added since, an installed jar replaced since) is left and reported. Retries for 30 s
+# while Windows still holds a jar open. $installed and $setAside map a file name to "length|sha256".
+function File-Sig([string]$path) {
+    $f = Get-Item -LiteralPath $path -Force
+    return '{0}|{1}' -f $f.Length, (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+}
+function Undo-RunChanges([string]$plugins, [string]$backup, $installed, $setAside) {
     $t0 = Now
     while ($true) {
-        $problems = @()
-        $root = (Full $plugins) + '\'
-        foreach ($f in @(Get-ChildItem -LiteralPath $plugins -Recurse -Force -File -ErrorAction SilentlyContinue)) {
-            $rel = $f.FullName.Substring($root.Length)
-            if (-not $manifest.ContainsKey($rel)) {
-                try { Remove-Item -LiteralPath $f.FullName -Force; Log "removed from plugins: $rel" } catch { $problems += "can't remove ${rel}: $($_.Exception.Message)" }
-            }
+        $problems = @(); $left = @()
+        foreach ($n in @($installed.Keys)) {
+            $f = Join-Path $plugins $n
+            if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { continue }
+            if ((File-Sig $f) -ne $installed[$n]) { $left += "$n is not the jar this run installed (changed since); left in place"; continue }
+            try { Remove-Item -LiteralPath $f -Force; Log "removed from plugins: $n (installed by this run)" } catch { $problems += "can't remove ${n}: $($_.Exception.Message)" }
         }
-        foreach ($rel in $manifest.Keys) {
-            $dst = Join-Path $plugins $rel
-            $ok = $false
-            if (Test-Path -LiteralPath $dst -PathType Leaf) {
-                $f = Get-Item -LiteralPath $dst -Force
-                $ok = ('{0}|{1}' -f $f.Length, (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash) -eq $manifest[$rel]
+        foreach ($n in @($setAside.Keys)) {
+            $f = Join-Path $plugins $n
+            if (Test-Path -LiteralPath $f -PathType Leaf) {
+                if ((File-Sig $f) -ne $setAside[$n]) { $left += "$n was set aside by this run, but another file with its name is there now; left in place (the original is in $backup)" }
+                continue
             }
-            if (-not $ok) {
-                try {
-                    $parent = Split-Path -Parent $dst
-                    if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
-                    Copy-Item -LiteralPath (Join-Path $backup $rel) -Destination $dst -Force
-                    Log "put back in plugins: $rel"
-                } catch { $problems += "can't put back ${rel}: $($_.Exception.Message)" }
-            }
+            try {
+                Copy-Item -LiteralPath (Join-Path $backup $n) -Destination $f
+                if ((File-Sig $f) -ne $setAside[$n]) { $problems += "$n put back, but it doesn't match the backup" } else { Log "put back in plugins: $n (set aside by this run)" }
+            } catch { $problems += "can't put back ${n}: $($_.Exception.Message)" }
         }
-        # Folders this run created (none normally): remove the empty ones.
-        foreach ($d in @(Get-ChildItem -LiteralPath $plugins -Recurse -Force -Directory -ErrorAction SilentlyContinue | Sort-Object { $_.FullName.Length } -Descending)) {
-            $rel = $d.FullName.Substring($root.Length) + '\'
-            if (-not ($manifest.Keys | Where-Object { $_.StartsWith($rel, [StringComparison]::OrdinalIgnoreCase) }) -and
-                @(Get-ChildItem -LiteralPath $d.FullName -Force).Count -eq 0) { try { Remove-Item -LiteralPath $d.FullName -Force } catch { } }
-        }
-        if ($problems.Count -eq 0 -and @(Compare-Maps $manifest (Get-Manifest $plugins)).Count -eq 0) { return $true }
-        if ((Now) - $t0 -ge 30) { foreach ($p in $problems) { Warn $p }; return $false }
+        if ($problems.Count -eq 0) { return @{ ok = $true; left = $left } }
+        if ((Now) - $t0 -ge 30) { foreach ($p in $problems) { Warn $p }; return @{ ok = $false; left = $left } }
         Start-Sleep -Seconds 1
     }
+}
+function To-Map($o) {
+    # A JSON object read back from pending.json (or a hashtable) as a hashtable.
+    $m = @{}
+    if ($null -eq $o) { return $m }
+    if ($o -is [hashtable]) { return $o }
+    foreach ($pr in $o.PSObject.Properties) { $m[$pr.Name] = [string]$pr.Value }
+    return $m
 }
 
 # The marker an interrupted run leaves: what to restore, from where.
 function Pending-File { Join-Path $script:State 'pending.json' }
-function Write-Pending([hashtable]$p) { Write-Utf8 (Pending-File) ($p | ConvertTo-Json -Depth 4) }
+function Write-Pending([hashtable]$p) { Write-Utf8 (Pending-File) ($p | ConvertTo-Json -Depth 5) }
 
+# Undoes an interrupted run. Refuses, killing nothing, while any TAKX of the install runs that isn't that run's own
+# (matched by pid, creation time and command line); kills only that run's own TAKX; undoes only that run's changes;
+# never overwrites your preference files (they may hold settings made since): a difference is reported.
 function Undo-Pending {
     $pf = Pending-File
     if (-not (Test-Path -LiteralPath $pf)) { return $true }
     $p = Get-Content -LiteralPath $pf -Raw | ConvertFrom-Json
-    Warn "an earlier run did not finish ($($p.out)); restoring $($p.plugins) from $($p.backup) first"
-    # Its TAKX, if still running (it is on that run's throw-away ProjectData), is killed: nothing of it is kept.
-    $run = @{ dir = $p.home; launcher = $p.launcher; pid = [int]$p.pid; started = [DateTime]$p.started; data = $p.data }
-    if (-not (Stop-Own $run 'left over from the interrupted run' $true)) { return $false }
-    $others = @(Get-TakxProcesses $p.home $p.launcher)
-    if ($others.Count -gt 0) { Warn "a TAKX is running ($(($others | ForEach-Object { $_.ProcessId }) -join ', ')); close it, then run again"; return $false }
-    if (-not (Restore-Plugins $p.plugins $p.backup (Load-Map $p.manifest))) {
-        Warn "plugins\ still differs from the backup in $($p.backup); it is kept there"; return $false
+    Warn "an earlier run did not finish ($($p.out)); undoing its changes to $($p.plugins) first"
+    $known = @(@($p.known) | Where-Object { $_ } | ForEach-Object { @{ pid = [int]$_.pid; created = [long]$_.created; cmd = [string]$_.cmd } })
+    $run = @{ dir = $p.home; known = $known }
+    $own = @(Get-OwnProcesses $run)
+    $ownPids = @($own | ForEach-Object { [int]$_.ProcessId })
+    $others = @(Get-TakxProcesses $p.home $p.launcher | Where-Object { $ownPids -notcontains [int]$_.ProcessId })
+    if ($others.Count -gt 0) {
+        Warn "a TAKX is running that this script didn't start (pids $(($others | ForEach-Object { $_.ProcessId }) -join ', ')). Nothing was stopped or changed. Close TAKX (save your work), then run this again."
+        return $false
     }
-    if ($p.ownerPrefs) { Restore-OwnerPrefs $p.ownerData $p.ownerPrefs | Out-Null }
+    if ($own.Count) { if (-not (Stop-Own $run 'left over from the interrupted run' $true)) { return $false } }
+    $u = Undo-RunChanges $p.plugins $p.backup (To-Map $p.installed) (To-Map $p.setAside)
+    foreach ($l in $u.left) { Warn $l }
+    if (-not $u.ok) { Warn "the interrupted run's changes to plugins\ could not all be undone; the marker is kept: $pf"; return $false }
+    if ($p.ownerPrefs) {
+        foreach ($f in $OWNER_PREFS) {
+            $b = Join-Path $p.ownerPrefs $f; $o = Join-Path $p.ownerData $f
+            if ((Test-Path -LiteralPath $b -PathType Leaf) -and -not ((Test-Path -LiteralPath $o -PathType Leaf) -and (File-Sig $b) -eq (File-Sig $o))) {
+                Warn "your $f differs from its copy taken before the interrupted run. It may hold settings made since, so it is left as it is; the copy is $b"
+            }
+        }
+    }
     Remove-Item -LiteralPath $pf -Force
-    Log "plugins\ restored from the interrupted run's backup"
+    Log "the interrupted run's changes to plugins\ are undone"
     return $true
 }
 
@@ -653,16 +685,21 @@ function Invoke-Smoke {
         Log "your ProjectData: $($script:OwnerStampsBefore.Count) entries recorded"
     }
     $script:Pending = @{ out = $script:Out; home = $script:TakxDir; launcher = $script:LauncherPath; plugins = $plugins; backup = $backup;
-        manifest = $manifestFile; data = $script:DataDir; pid = 0; started = [DateTime]::Now.ToString('o'); ownerData = $script:OwnerData
-        ownerPrefs = $ownerPrefsBackup
+        manifest = $manifestFile; data = $script:DataDir; known = @(); ownerData = $script:OwnerData; ownerPrefs = $ownerPrefsBackup
+        installed = @{}; setAside = @{}
     }
+    # What the run will change, recorded before it changes anything: the jars it sets aside (in the backup) and the
+    # jars it installs, each with its length and sha256. Only these are ever undone.
+    $setAside = @(Get-ChildItem -LiteralPath $plugins -File -Filter 'plugin.takx-reactive-*.jar' | Where-Object { $_.Name -match '^plugin\.takx-reactive-(runtime|example)-' })
+    foreach ($f in $setAside) { $script:Pending.setAside[$f.Name] = $manifest[$f.Name] }
+    foreach ($j in @($jars.runtime, $jars.example)) { $script:Pending.installed[(Split-Path -Leaf $j)] = File-Sig $j }
     Write-Pending $script:Pending
-    $script:Restorable = @{ plugins = $plugins; backup = $backup; manifest = $manifest; ownerPrefs = $ownerPrefsBackup }
+    $script:Restorable = @{ plugins = $plugins; backup = $backup; manifest = $manifest; ownerPrefs = $ownerPrefsBackup
+        installed = $script:Pending.installed; setAside = $script:Pending.setAside
+    }
 
     # Install: the runtime and example jars replace any takx-reactive runtime or example there (all in the backup).
-    foreach ($f in @(Get-ChildItem -LiteralPath $plugins -File -Filter 'plugin.takx-reactive-*.jar' | Where-Object { $_.Name -match '^plugin\.takx-reactive-(runtime|example)-' })) {
-        Remove-Item -LiteralPath $f.FullName -Force; Log "set aside (in the backup): $($f.Name)"
-    }
+    foreach ($f in $setAside) { Remove-Item -LiteralPath $f.FullName -Force; Log "set aside (in the backup): $($f.Name)" }
     foreach ($j in @($jars.runtime, $jars.example)) { Copy-Item -LiteralPath $j -Destination $plugins; Log "installed $(Split-Path -Leaf $j)" }
 
     Seed-Data $script:TakxDir $script:DataDir
@@ -690,9 +727,20 @@ function Invoke-Smoke {
         foreach ($n in $SESSION_ENV) { [Environment]::SetEnvironmentVariable($n, $saved[$n], 'Process') }
     }
     $script:TakxPid = $p.Id
-    $script:Pending.pid = $p.Id; Write-Pending $script:Pending
-    $script:Run = @{ dir = $script:TakxDir; launcher = $script:LauncherPath; pid = $p.Id; started = [DateTime]$script:Pending.started; data = $script:DataDir }
-    Log "TAKX started (pid $($p.Id))"
+    # Its identity: pid, creation time and command line, read while $p's handle keeps the pid from being reused.
+    $script:Run = @{ dir = $script:TakxDir; known = @() }
+    $t0 = Now
+    while ((Now) - $t0 -lt 10 -and -not $p.HasExited) {
+        $cim = Get-CimInstance Win32_Process -Filter "ProcessId = $($p.Id)" -OperationTimeoutSec 15 -ErrorAction SilentlyContinue
+        if ($cim -and $cim.CreationDate -and $cim.CommandLine) {
+            if ($cim.CommandLine.IndexOf($script:DataDir, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $script:Run.known = @(New-Identity $cim) }
+            break
+        }
+        Start-Sleep -Milliseconds 200
+    }
+    $script:Pending.known = $script:Run.known; Write-Pending $script:Pending
+    if ($script:Run.known.Count) { Log "TAKX started (pid $($p.Id))" }
+    elseif (-not $p.HasExited) { Warn "TAKX started (pid $($p.Id)), but its identity could not be read; it won't be stopped by this script: close it yourself" }
 
     # Wait: for TAKX to show it runs on the throw-away ProjectData, then for the results; the cap covers both.
     $ourPd = Join-Path $script:DataDir 'ProjectData'
@@ -762,9 +810,14 @@ function Finish-Smoke {
             Warn "TAKX could not be stopped; plugins\ is NOT restored yet. Close TAKX, then run with -Restore (backup: $($script:Restorable.backup))"
             $restoredOk = $false
         } else {
-            $restoredOk = Restore-Plugins $script:Restorable.plugins $script:Restorable.backup $script:Restorable.manifest
+            $u = Undo-RunChanges $script:Restorable.plugins $script:Restorable.backup $script:Restorable.installed $script:Restorable.setAside
+            foreach ($l in $u.left) { Warn $l }
+            $diff = @(Compare-Maps $script:Restorable.manifest (Get-Manifest $script:Restorable.plugins))
+            $restoredOk = $u.ok -and $diff.Count -eq 0
             if ($restoredOk) {
                 Log "plugins\ restored: identical to before the run ($($script:Restorable.manifest.Count) files)"
+            } elseif ($u.ok) {
+                Warn "this run's changes to plugins\ are undone, but plugins\ differs from before the run in files it didn't change (left as they are): $($diff -join '; ')"
             } else {
                 Warn "plugins\ still differs from before the run. The backup is in $($script:Restorable.backup); run with -Restore to try again."
             }
@@ -780,7 +833,7 @@ function Finish-Smoke {
                     $script:Violations += "your ProjectData changed during the run: $($diff.Count) entries (owner-projectdata-diff.txt)"
                 } else { Log 'your ProjectData: unchanged' }
             }
-            if ($restoredOk) { Remove-Item -LiteralPath (Pending-File) -Force -ErrorAction SilentlyContinue }
+            if ($u.ok) { Remove-Item -LiteralPath (Pending-File) -Force -ErrorAction SilentlyContinue }
         }
     }
     if ($script:DataDir -and (Test-Path -LiteralPath $script:DataDir) -and -not $KeepData -and -not $script:StopFailed) {
@@ -797,6 +850,7 @@ function Main {
     $script:OwnerData = $null; $script:OwnerStampsBefore = $null; $script:Rc = $null; $script:Lock = $null; $script:Run = $null
     $script:LogOffset = 0; $script:StopCode = $EXIT_ENV
     $script:RestoreOnly = $false; $script:DryRunDone = $false
+    $script:StartTs = Now
     $setupRc = $null; $interrupted = $true; $restoredOk = $null
     try {
         Invoke-Smoke
@@ -810,10 +864,19 @@ function Main {
         # Also on Ctrl-C: $interrupted stays true.
         try { $restoredOk = Finish-Smoke } catch { Warn "cleanup error: $($_.Exception.Message)"; $restoredOk = $false }
         if ($script:Lock) { $script:Lock.Dispose() }
-        if ($interrupted) { $setupRc = $EXIT_INTERRUPTED }
+        if ($interrupted) {
+            # Ctrl-C: nothing after this finally block runs (review round 1 on PR #132), so the verdict, summary.json
+            # and exit code are written here, and the process ends with 130, never 0.
+            try { [void](Complete-Smoke $EXIT_INTERRUPTED $restoredOk) } catch { Write-Host "windows-smoke: INTERRUPTED (exit $EXIT_INTERRUPTED)" }
+            [Environment]::Exit($EXIT_INTERRUPTED)
+        }
     }
     if ($script:RestoreOnly -or $script:DryRunDone) { return $script:Rc }
+    return (Complete-Smoke $setupRc $restoredOk)
+}
 
+# The verdict: evaluates the results, writes summary.json and prints the last line. Returns the exit code.
+function Complete-Smoke($setupRc, $restoredOk) {
     $expect = @($RESULTS_ID)
     $v = $null
     if ($script:Out -and $script:TakxPid) {

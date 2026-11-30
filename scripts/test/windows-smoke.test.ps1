@@ -79,6 +79,44 @@ Check ((Get-ExitCode $v 1 $true 0 0) -eq 2) 'cap hit -> exit 2'
 Check ((Get-ExitCode $v 1 $false 3 0) -eq 3) 'start failure -> exit 3'
 Check ((Get-ExitCode $v 1 $false 3 1) -eq 1) 'a violation wins -> exit 1'
 
+Write-Host '== process identity (review round 1 on PR #132)'
+$t0 = Get-Date '2026-11-30T12:00:00Z'
+$cmd = '"C:\TAKX\TAKX.exe" -J-Dprojectdata.dir=C:\takx-reactive-smoke\1\takx-data'
+function Proc($id, $created, $cl) { [pscustomobject]@{ ProcessId = $id; CreationDate = $created; CommandLine = $cl } }
+$known = @(New-Identity (Proc 4242 $t0 $cmd))
+Check (Test-Identity (Proc 4242 $t0.AddMilliseconds(400) $cmd) $known) 'identity: same pid, creation time within 1 s and command line -> ours'
+Check (-not (Test-Identity (Proc 4242 $t0.AddMinutes(5) $cmd) $known)) 'identity: a reused pid (created later) -> not ours'
+Check (-not (Test-Identity (Proc 4242 $t0 '"C:\TAKX\TAKX.exe"') $known)) 'identity: same pid and time, another command line -> not ours'
+Check (-not (Test-Identity (Proc 4243 $t0 $cmd) $known)) 'identity: another pid -> not ours'
+Check (-not (Test-Identity (Proc 4242 $t0 $null) $known)) 'identity: command line unreadable -> not ours'
+Check (-not (Test-Identity (Proc 4242 $t0 $cmd) @())) 'identity: nothing recorded -> not ours'
+
+Write-Host '== undoing only what the run changed (review round 1 on PR #132)'
+function Sig([string]$text) { $p = Join-Path (NewTemp 'sig') 'f'; [IO.File]::WriteAllText($p, $text); File-Sig $p }
+function UndoCase([string]$name, [hashtable]$plugins, [hashtable]$backup, [hashtable]$installed, [hashtable]$setAside, [hashtable]$want, [int]$leftCount) {
+    $pl = NewTemp "undo-$name-plugins"; $bk = NewTemp "undo-$name-backup"
+    foreach ($k in $plugins.Keys) { [IO.File]::WriteAllText((Join-Path $pl $k), $plugins[$k]) }
+    foreach ($k in $backup.Keys) { [IO.File]::WriteAllText((Join-Path $bk $k), $backup[$k]) }
+    $u = Undo-RunChanges $pl $bk $installed $setAside
+    $got = @{}; foreach ($f in @(Get-ChildItem -LiteralPath $pl -File)) { $got[$f.Name] = [IO.File]::ReadAllText($f.FullName) }
+    $same = $got.Count -eq $want.Count; foreach ($k in $want.Keys) { if ($got[$k] -ne $want[$k]) { $same = $false } }
+    Check ($u.ok -and $same -and @($u.left).Count -eq $leftCount) "undo $name (left: $(@($u.left) -join ' / '))"
+}
+$inst = @{ 'plugin.takx-reactive-runtime-0.1.0.jar' = (Sig 'RT'); 'plugin.takx-reactive-example-0.1.0.jar' = (Sig 'EX') }
+$aside = @{ 'plugin.takx-reactive-runtime-0.0.9.jar' = (Sig 'OLD') }
+UndoCase 'as-left-by-the-run' @{ 'plugin.takx-reactive-runtime-0.1.0.jar' = 'RT'; 'plugin.takx-reactive-example-0.1.0.jar' = 'EX'; 'plugin.stock.jar' = 'S' } `
+    @{ 'plugin.takx-reactive-runtime-0.0.9.jar' = 'OLD'; 'plugin.stock.jar' = 'S' } $inst $aside `
+    @{ 'plugin.takx-reactive-runtime-0.0.9.jar' = 'OLD'; 'plugin.stock.jar' = 'S' } 0
+UndoCase 'a-jar-added-since-is-kept' @{ 'plugin.takx-reactive-runtime-0.1.0.jar' = 'RT'; 'plugin.takx-reactive-example-0.1.0.jar' = 'EX'; 'plugin.new.jar' = 'N' } `
+    @{ 'plugin.takx-reactive-runtime-0.0.9.jar' = 'OLD' } $inst $aside `
+    @{ 'plugin.takx-reactive-runtime-0.0.9.jar' = 'OLD'; 'plugin.new.jar' = 'N' } 0
+UndoCase 'an-installed-jar-replaced-since-is-kept' @{ 'plugin.takx-reactive-runtime-0.1.0.jar' = 'RT'; 'plugin.takx-reactive-example-0.1.0.jar' = 'EX v2' } `
+    @{ 'plugin.takx-reactive-runtime-0.0.9.jar' = 'OLD' } $inst $aside `
+    @{ 'plugin.takx-reactive-runtime-0.0.9.jar' = 'OLD'; 'plugin.takx-reactive-example-0.1.0.jar' = 'EX v2' } 1
+UndoCase 'a-newer-file-in-the-set-aside-place-is-kept' @{ 'plugin.takx-reactive-runtime-0.1.0.jar' = 'RT'; 'plugin.takx-reactive-runtime-0.0.9.jar' = 'NEWER' } `
+    @{ 'plugin.takx-reactive-runtime-0.0.9.jar' = 'OLD' } $inst $aside `
+    @{ 'plugin.takx-reactive-runtime-0.0.9.jar' = 'NEWER' } 1
+
 if ($VerdictOnly -or -not ($env:OS -eq 'Windows_NT')) {
     if (-not ($env:OS -eq 'Windows_NT')) { Write-Host '(not Windows: the end-to-end part needs Windows)' }
     if ($failures.Count) { Write-Host "$($failures.Count) FAILED:"; $failures | ForEach-Object { Write-Host "  $_" }; exit 1 }
@@ -228,27 +266,114 @@ try {
     Check (-not $idle.HasExited) "running: the owner's TAKX is left alone"
 } finally { Stop-Process -Id $idle.Id -Force -ErrorAction SilentlyContinue }
 
+# Starts a run in its own console (hang: never writes results) and waits until its TAKX is up and recorded.
+function Start-Background($t, [string[]]$extra = @()) {
+    $env:FAKE_TAKX_SCENARIO = 'hang'
+    $out = Join-Path $t.base 'out'
+    $bg = Start-Process -FilePath $ps -PassThru -WindowStyle Hidden -ArgumentList (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$script`"",
+        '-TakxHome', "`"$($t.home)`"", '-OutDir', $out, '-StateDir', "`"$($t.state)`"", '-JarDir', "`"$fakeJars`"", '-CapSeconds', '120') + $extra)
+    [void]$bg.Handle  # keeps the exit code readable (Windows PowerShell)
+    Remove-Item Env:\FAKE_TAKX_SCENARIO
+    $pf = Join-Path $t.state 'pending.json'
+    $t0 = Get-Date
+    while (((Get-Date) - $t0).TotalSeconds -lt 60) {
+        if ((Test-Path -LiteralPath (Join-Path $out 'takx-data\ProjectData\Projects')) -and (Test-Path -LiteralPath $pf) -and
+            @((Get-Content -LiteralPath $pf -Raw | ConvertFrom-Json).known).Count -gt 0) { break }
+        Start-Sleep -Milliseconds 300
+    }
+    Start-Sleep -Seconds 1
+    return @{ proc = $bg; out = $out; pending = $pf }
+}
+function Restore-Run($t) {
+    $o = & $ps -NoProfile -ExecutionPolicy Bypass -File $script -TakxHome $t.home -StateDir $t.state -Restore 2>&1 | Out-String
+    return @{ rc = $LASTEXITCODE; text = $o }
+}
+
 Write-Host '-- a run killed halfway, then -Restore'
 $t = New-FakeTakx 'killed'
 $plugins0 = Tree (Join-Path $t.home 'plugins')
-$env:FAKE_TAKX_SCENARIO = 'hang'
-$out = Join-Path $t.base 'out'
-$bg = Start-Process -FilePath $ps -PassThru -WindowStyle Hidden -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$script`"",
-    '-TakxHome', "`"$($t.home)`"", '-OutDir', $out, '-StateDir', "`"$($t.state)`"", '-JarDir', "`"$fakeJars`"", '-CapSeconds', '120')
-Remove-Item Env:\FAKE_TAKX_SCENARIO
-$t0 = Get-Date
-while (-not (Test-Path -LiteralPath (Join-Path $out 'takx-data\ProjectData\Projects')) -and ((Get-Date) - $t0).TotalSeconds -lt 60) { Start-Sleep -Milliseconds 300 }
-Start-Sleep -Seconds 1
-Stop-Process -Id $bg.Id -Force
+$b = Start-Background $t
+Stop-Process -Id $b.proc.Id -Force
 Start-Sleep -Seconds 1
 Check ((Tree (Join-Path $t.home 'plugins')) -ne $plugins0) 'killed: plugins\ is left changed by the killed run'
 Check (@(Fake-Procs $t.home).Count -gt 0) "killed: the killed run's TAKX is still running"
-Check (Test-Path -LiteralPath (Join-Path $t.state 'pending.json')) 'killed: the restore marker is there'
-$r = & $ps -NoProfile -ExecutionPolicy Bypass -File $script -TakxHome $t.home -StateDir $t.state -Restore 2>&1 | Out-String
-Check ($LASTEXITCODE -eq 0) "restore: exit 0 ($LASTEXITCODE)"
+Check (Test-Path -LiteralPath $b.pending) 'killed: the restore marker is there'
+$r = Restore-Run $t
+Check ($r.rc -eq 0) "restore: exit 0 ($($r.rc))"
 Check ((Tree (Join-Path $t.home 'plugins')) -eq $plugins0) 'restore: plugins\ is byte-identical to before'
-Check (@(Fake-Procs $t.home).Count -eq 0) "restore: the killed run's TAKX is stopped"
-Check (-not (Test-Path -LiteralPath (Join-Path $t.state 'pending.json'))) 'restore: the marker is gone'
+Check (@(Fake-Procs $t.home).Count -eq 0) "restore: the killed run's TAKX (pid, creation time and command line match) is stopped"
+Check (-not (Test-Path -LiteralPath $b.pending)) 'restore: the marker is gone'
+
+Write-Host '-- -Restore after the owner changed things since the interrupted run'
+$t = New-FakeTakx 'killed-then-changed'
+$b = Start-Background $t
+Stop-Process -Id $b.proc.Id -Force
+Start-Sleep -Seconds 1
+foreach ($p in @(Fake-Procs $t.home)) { Stop-Process -Id $p.ProcessId -Force }  # the owner closes the leftover TAKX
+Start-Sleep -Seconds 1
+$pl = Join-Path $t.home 'plugins'
+[IO.File]::WriteAllText((Join-Path $pl 'plugin.owner-added-1.0.jar'), 'added by the owner since')
+[IO.File]::WriteAllText((Join-Path $pl 'plugin.takx-reactive-example-0.1.0.jar'), 'an example jar the owner put there since')
+[IO.File]::WriteAllText((Join-Path $t.owner 'ProgramProperties.xml'), '<owner-prefs changed="since"/>')
+$r = Restore-Run $t
+Check ($r.rc -eq 0) "changed: -Restore exit 0 ($($r.rc))"
+Check ((Get-Content -LiteralPath (Join-Path $pl 'plugin.owner-added-1.0.jar') -Raw) -eq 'added by the owner since') 'changed: a jar added since the run is kept'
+Check ((Get-Content -LiteralPath (Join-Path $pl 'plugin.takx-reactive-example-0.1.0.jar') -Raw) -eq 'an example jar the owner put there since') 'changed: an installed jar replaced since is kept'
+Check ($r.text -match 'plugin\.takx-reactive-example-0\.1\.0\.jar is not the jar this run installed') 'changed: ... and reported'
+Check (-not (Test-Path -LiteralPath (Join-Path $pl 'plugin.takx-reactive-runtime-0.1.0.jar'))) "changed: the run's own unchanged runtime jar is removed"
+Check ((Get-Content -LiteralPath (Join-Path $pl 'plugin.takx-reactive-runtime-0.0.9.jar') -Raw) -eq 'an older runtime the owner had') 'changed: the jar the run set aside is back'
+Check ((Get-Content -LiteralPath (Join-Path $t.owner 'ProgramProperties.xml') -Raw) -eq '<owner-prefs changed="since"/>') 'changed: the newer ProgramProperties.xml is not overwritten'
+Check ($r.text -match 'your ProgramProperties\.xml differs from its copy .* left as it is') 'changed: ... and reported'
+
+Write-Host '-- -Restore when the pid is reused by the owner''s own TAKX'
+$t = New-FakeTakx 'reused-pid'
+$b = Start-Background $t
+Stop-Process -Id $b.proc.Id -Force
+Start-Sleep -Seconds 1
+foreach ($p in @(Fake-Procs $t.home)) { Stop-Process -Id $p.ProcessId -Force }  # the owner closes the leftover TAKX
+Start-Sleep -Seconds 1
+$pluginsHalf = Tree (Join-Path $t.home 'plugins')
+$owners = Start-Process -FilePath (Join-Path $t.home 'TAKX.exe') -ArgumentList '--idle' -PassThru -WindowStyle Hidden
+Start-Sleep -Seconds 1
+$ownerCim = Get-CimInstance Win32_Process -Filter "ProcessId = $($owners.Id)"
+try {
+    # Windows can hand the interrupted run's pid to the owner's TAKX; the test makes it so by editing the marker.
+    $pj = Get-Content -LiteralPath $b.pending -Raw | ConvertFrom-Json
+    $pj.known[0].pid = $owners.Id
+    [IO.File]::WriteAllText($b.pending, ($pj | ConvertTo-Json -Depth 5), $Utf8)
+    $r = Restore-Run $t
+    Check ($r.rc -eq 5 -and $r.text -match "a TAKX is running that this script didn't start .*Nothing was stopped or changed") "reused pid: -Restore refuses, exit 5 ($($r.rc))"
+    Check (-not $owners.HasExited) "reused pid: the owner's TAKX is not killed"
+    # Same pid and the same creation time too: the command line still differs.
+    $pj.known[0].created = $ownerCim.CreationDate.ToUniversalTime().Ticks
+    [IO.File]::WriteAllText($b.pending, ($pj | ConvertTo-Json -Depth 5), $Utf8)
+    $r = Restore-Run $t
+    Check ($r.rc -eq 5 -and -not $owners.HasExited) "reused pid and creation time, other command line: refused, owner's TAKX alive ($($r.rc))"
+    $o = & $ps -NoProfile -ExecutionPolicy Bypass -File $script -TakxHome $t.home -StateDir $t.state -JarDir $fakeJars -OutDir (Join-Path $t.base 'out2') 2>&1 | Out-String
+    Check ($LASTEXITCODE -eq 5 -and -not $owners.HasExited) "reused pid: a new run refuses too and kills nothing ($LASTEXITCODE)"
+    Check ((Tree (Join-Path $t.home 'plugins')) -eq $pluginsHalf -and (Test-Path -LiteralPath $b.pending)) 'reused pid: plugins\ and the marker are left for later'
+} finally { Stop-Process -Id $owners.Id -Force -ErrorAction SilentlyContinue }
+Start-Sleep -Seconds 1
+$r = Restore-Run $t
+Check ($r.rc -eq 0 -and -not (Test-Path -LiteralPath $b.pending)) "reused pid: once the owner closes TAKX, -Restore undoes the run ($($r.rc))"
+
+Write-Host '-- Ctrl-C'
+$sendCtrlC = Join-Path $root 'send-ctrl-c.exe'
+& $csc /nologo /target:exe "/out:$sendCtrlC" (Join-Path $here 'send-ctrl-c.cs') | Write-Host
+$t = New-FakeTakx 'ctrl-c'
+$plugins0 = Tree (Join-Path $t.home 'plugins')
+$b = Start-Background $t @('-StopSeconds', '2')
+& $sendCtrlC $b.proc.Id
+Check ($LASTEXITCODE -eq 0) "ctrl-c: sent to the run's console ($LASTEXITCODE)"
+Check ($b.proc.WaitForExit(90000)) 'ctrl-c: the run ends within 90 s'
+Check ($b.proc.ExitCode -eq 130) "ctrl-c: exit 130, not 0 ($($b.proc.ExitCode))"
+$sum = $null
+if (Test-Path -LiteralPath (Join-Path $b.out 'summary.json')) { $sum = Get-Content -LiteralPath (Join-Path $b.out 'summary.json') -Raw | ConvertFrom-Json }
+Check ($null -ne $sum -and $sum.verdict -eq 'INTERRUPTED' -and $sum.exit -eq 130) 'ctrl-c: summary.json says INTERRUPTED, exit 130'
+Check ((Get-Content -LiteralPath (Join-Path $b.out 'session.log') -Raw) -match 'windows-smoke: INTERRUPTED \(exit 130\)') 'ctrl-c: the verdict line is printed'
+Check ((Tree (Join-Path $t.home 'plugins')) -eq $plugins0) 'ctrl-c: plugins\ is byte-identical to before'
+Check (@(Fake-Procs $t.home).Count -eq 0) "ctrl-c: the run's TAKX is stopped"
+Check (-not (Test-Path -LiteralPath $b.pending)) 'ctrl-c: no restore marker is left'
 
 Write-Host '-- the lock'
 $t = New-FakeTakx 'lock'
