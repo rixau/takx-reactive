@@ -8,6 +8,6 @@
 - Dropping `javafx-media` (1.5 MB). Untested whether `javafx-web` runs without it, so it stays until someone tests it in TAKX.
 - Leaving packaging to #6. Packaging now lets CI check the jar layout from the first PR.
 
-**Consequences:** the runtime jar is about 51 MB. It is Linux-only: the Windows smoke test (Phase 5) needs `win` classifier jars, either a second runtime jar per OS or both sets in one jar.
+**Consequences:** the runtime jar is about 51 MB. It is Linux-only: the Windows smoke test (Phase 5) needs `win` classifier jars, either a second runtime jar per OS or both sets in one jar. **Amended by `102-one-runtime-jar-for-linux-and-windows.md`:** one jar for both, `lib/` adding Windows overlays of `graphics`, `media` and `web` next to the unchanged `linux` jars (about 86 MB).
 
 **Made by:** implementer agent, #5.
