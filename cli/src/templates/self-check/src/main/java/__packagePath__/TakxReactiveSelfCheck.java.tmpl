@@ -1,0 +1,228 @@
+package {{package}};
+
+import dev.atakreactive.takx.runtime.ReactivePanel;
+import dev.atakreactive.takx.runtime.ReactiveRuntime;
+import dev.atakreactive.takx.runtime.RuntimeCompatibility;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import javax.swing.SwingUtilities;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
+
+/**
+ * Headless self-check, added by {@code takx-reactive init --self-check} for takx-reactive's own CI and TAKX sessions.
+ * A normal scaffold doesn't have it: before shipping, delete this class, {@link TakxReactiveSelfCheckBridge},
+ * {@code web/src/selfCheck.ts} and the lines that use them.
+ *
+ * <p>Inert unless {@code TAKX_REACTIVE_RESULTS_DIR} is set (a session of scripts/takx-session.sh). Then it writes
+ * {@code <results dir>/<plugin id>.json} (the "Headless results channel" in takx-reactive's scripts/README.md) with:
+ * the panel docked, the page loaded from the plugin's asset origin (or the dev server, with a dev runtime),
+ * {@code takxready} received by the page, and the SDK, bridge and runtime versions compatible.
+ */
+public final class TakxReactiveSelfCheck
+{
+    static final String RESULTS_DIR_ENV = "TAKX_REACTIVE_RESULTS_DIR";
+    /** The page's handle on the self-check: {@code window.takxReactiveSelfCheck}. */
+    static final String BRIDGE_NAME = "takxReactiveSelfCheck";
+    static final long DOCK_DEADLINE_MS = 30_000;
+    static final long PAGE_DEADLINE_MS = 90_000;
+
+    private static final Logger log = LoggerFactory.getLogger(TakxReactiveBuildInfo.PLUGIN_ID);
+    private static final AtomicBoolean started = new AtomicBoolean();
+
+    private final Path dir;
+    private final TakxReactiveSelfCheckBridge pageBridge = new TakxReactiveSelfCheckBridge();
+    private final List<String> checks = new ArrayList<>();
+    private final String startedAt = Instant.now().toString();
+
+    private TakxReactiveSelfCheck(Path dir)
+    {
+        this.dir = dir;
+    }
+
+    /** EDT, before {@code build()}. Gives the page its handle when a session is running; otherwise does nothing. */
+    static TakxReactiveSelfCheck attach(ReactivePanel.Builder builder)
+    {
+        final String d = System.getenv(RESULTS_DIR_ENV);
+        if (d == null || d.isEmpty() || started.get()) return new TakxReactiveSelfCheck(null);
+        final TakxReactiveSelfCheck c = new TakxReactiveSelfCheck(Paths.get(d));
+        builder.addBridge(BRIDGE_NAME, c.pageBridge);
+        return c;
+    }
+
+    /** EDT, after docking. Runs the checks once per TAKX run, on a thread of their own (the EDT never waits). */
+    void start(ReactivePanel panel)
+    {
+        if (dir == null || !started.compareAndSet(false, true)) return;
+        final Thread t = new Thread(() -> run(panel), "takx-reactive-self-check");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void run(ReactivePanel panel)
+    {
+        check("panel-docked", () -> {
+            final boolean showing = waitFor(() -> onEdt(panel::isShowing), DOCK_DEADLINE_MS);
+            expect(showing, "the docked panel is not showing after " + DOCK_DEADLINE_MS + " ms");
+            return "showing, " + onEdt(() -> panel.getWidth() + "x" + panel.getHeight());
+        });
+        final boolean ready = waitFor(() -> pageBridge.report() != null, PAGE_DEADLINE_MS);
+        check("takxready-received", () -> {
+            expect(ready, "the page reported no takxready within " + PAGE_DEADLINE_MS + " ms (page url "
+                    + redact(panel.pageUrl()) + ")");
+            return "takxready x" + pageBridge.report()[6] + ", window._takx injected " + panel.injections() + "x";
+        });
+        check("page-origin", () -> {
+            expect(ready, "no report from the page");
+            final String url = panel.pageUrl();
+            final String href = pageBridge.report()[0];
+            expect(href.startsWith(url), "the page is at " + redact(href) + ", the panel loaded " + redact(url));
+            if (url.matches("http://127\\.0\\.0\\.1:\\d+/[A-Za-z0-9_-]{43}/"))
+            {
+                return "asset origin " + panel.origin() + "/<session token>/";
+            }
+            expect(!ReactiveRuntime.isReleaseBuild() && url.matches("http://(127\\.0\\.0\\.1|localhost):\\d+/.*"),
+                    "not the asset origin's token form, and not a dev server with a dev runtime: " + redact(url));
+            return "dev server " + url;
+        });
+        check("versions-compatible", () -> {
+            expect(ready, "no report from the page");
+            final String[] r = pageBridge.report();
+            final String sdk = r[1], bridge = r[2], runtime = r[3], nativeBridge = r[4], mismatch = r[5];
+            final String expected = TakxReactiveBuildInfo.TAKX_REACTIVE_VERSION;
+            final String seen = "sdk " + sdk + ", bridge " + bridge + ", runtime " + runtime;
+            expect("true".equals(nativeBridge), "the page has no native bridge: " + seen);
+            expect(mismatch.isEmpty(), "the SDK reports a mismatch: " + mismatch);
+            expect(bridge.equals(expected) && sdk.equals(expected), seen + "; built against " + expected);
+            expect(runtime.equals(ReactiveRuntime.version()), "the page sees runtime " + runtime + ", Java sees "
+                    + ReactiveRuntime.version());
+            final RuntimeCompatibility.Result c = panel.compatibility();
+            expect(c.status() == RuntimeCompatibility.Status.COMPATIBLE, "runtime check: " + c);
+            return seen + ": " + c.status();
+        });
+        write();
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+
+    private void check(String id, CheckBody body)
+    {
+        final long t0 = System.nanoTime();
+        String status;
+        String detail;
+        try
+        {
+            detail = body.run();
+            status = "pass";
+        } catch (Throwable e)
+        {
+            detail = e instanceof AssertionError ? e.getMessage() : e.toString();
+            status = "fail";
+        }
+        final long ms = (System.nanoTime() - t0) / 1_000_000;
+        log.info("[{}] self-check {}: {} ({})", TakxReactiveBuildInfo.PLUGIN_ID, id, status, detail);
+        checks.add("    { \"id\": " + str(id) + ", \"status\": " + str(status) + ", \"detail\": " + str(detail)
+                + ", \"ms\": " + ms + " }");
+    }
+
+    /** A check's body: returns the detail on a pass, throws on a failure. */
+    @FunctionalInterface
+    interface CheckBody
+    {
+        String run() throws Exception;
+    }
+
+    private static void expect(boolean ok, String why)
+    {
+        if (!ok) throw new AssertionError(why);
+    }
+
+    private static boolean waitFor(Supplier<Boolean> probe, long timeoutMs)
+    {
+        final long end = System.currentTimeMillis() + timeoutMs;
+        while (true)
+        {
+            try
+            {
+                if (Boolean.TRUE.equals(probe.get())) return true;
+            } catch (RuntimeException e)
+            {
+                // not yet
+            }
+            if (System.currentTimeMillis() > end) return false;
+            try
+            {
+                Thread.sleep(100);
+            } catch (InterruptedException e)
+            {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+    }
+
+    private static <T> T onEdt(Supplier<T> s)
+    {
+        final AtomicReference<T> out = new AtomicReference<>();
+        try
+        {
+            SwingUtilities.invokeAndWait(() -> out.set(s.get()));
+        } catch (Exception e)
+        {
+            throw new IllegalStateException(e);
+        }
+        return out.get();
+    }
+
+    private static String redact(String url)
+    {
+        return url == null ? "null" : url.replaceAll("/[A-Za-z0-9_-]{43}/", "/<session token>/");
+    }
+
+    /** Writes the results through a temp file and a rename, so the session never reads a partial file. */
+    private void write()
+    {
+        final String json = "{\n  \"plugin\": " + str(TakxReactiveBuildInfo.PLUGIN_ID)
+                + ",\n  \"version\": " + str(TakxReactiveBuildInfo.VERSION)
+                + ",\n  \"runtimeVersion\": " + str(ReactiveRuntime.version())
+                + ",\n  \"startedAt\": " + str(startedAt)
+                + ",\n  \"finishedAt\": " + str(Instant.now().toString())
+                + ",\n  \"checks\": [\n" + String.join(",\n", checks) + "\n  ]\n}\n";
+        try
+        {
+            Files.createDirectories(dir);
+            final Path tmp = Files.createTempFile(dir, "." + TakxReactiveBuildInfo.PLUGIN_ID, ".tmp");
+            Files.writeString(tmp, json, StandardCharsets.UTF_8);
+            Files.move(tmp, dir.resolve(TakxReactiveBuildInfo.PLUGIN_ID + ".json"), StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING);
+            log.info("[{}] self-check results written to {}", TakxReactiveBuildInfo.PLUGIN_ID, dir);
+        } catch (IOException e)
+        {
+            log.error("[{}] could not write the self-check results", TakxReactiveBuildInfo.PLUGIN_ID, e);
+        }
+    }
+
+    private static String str(String s)
+    {
+        if (s == null) return "null";
+        final StringBuilder b = new StringBuilder("\"");
+        for (char ch : s.toCharArray())
+        {
+            if (ch == '"' || ch == '\\') b.append('\\').append(ch);
+            else if (ch < 0x20) b.append(String.format("\\u%04x", (int) ch));
+            else b.append(ch);
+        }
+        return b.append('"').toString();
+    }
+}

@@ -1,0 +1,110 @@
+package {{package}};
+
+import dev.atakreactive.takx.bridge.TakxBridge;
+import dev.atakreactive.takx.runtime.ReactiveDocking;
+import dev.atakreactive.takx.runtime.ReactivePanel;
+import gov.takx.api.configuration.IProgramEnvironment;
+import gov.takx.api.plugin.annotations.AppPlugin;
+import gov.takx.api.plugin.annotations.PluginDependency;
+import gov.takx.api.plugin.annotations.PluginDescriptor;
+import gov.takx.api.plugin.annotations.PluginSpecification;
+import gov.takx.api.plugin.app.AAppPlugin;
+import gov.takx.api.plugin.support.SupportedPlatformVersion;
+import gov.takx.api.ui.IUISpaceManager;
+import jakarta.inject.Inject;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import javax.swing.SwingUtilities;
+import java.net.URL;
+
+/**
+ * {{name}}: a TAKX app plugin that docks a {@link ReactivePanel} showing the React page bundled from {@code web/}.
+ * The takx-reactive runtime plugin ({@code plugin.takx-reactive-runtime}, installed in TAKX next to this one)
+ * provides the panel, the WebView and the page's asset server; this jar carries no JavaFX of its own.
+ *
+ * <p>Two rules from TAKX's plugin indexer (Jandex): objects you hand to the page ({@code bridge(...)},
+ * {@code addBridge(...)}) must be named public classes, never anonymous classes or lambdas, and don't declare an enum
+ * with constructor arguments.
+ */
+@AppPlugin(
+        spec = @PluginSpecification(
+                family = {{className}}.FAMILY,
+                type = {{className}}.TYPE,
+                version = TakxReactiveBuildInfo.VERSION,
+                iconPath = "icons/plugin.png",
+                minimumSupportedVersion = SupportedPlatformVersion.V5_8),
+        descriptor = @PluginDescriptor(
+                name = {{className}}.TYPE,
+                description = "{{name}}",
+                longDescription = "{{name}}: a React UI in a docked TAKX panel."))
+@PluginDependency("plugin.takx-reactive-runtime")
+public class {{className}} extends AAppPlugin
+{
+    /** TAKX tells apps apart by family and type: keep both unique to this plugin. */
+    static final String FAMILY = "{{package}}";
+    static final String TYPE = "{{name}}";
+    /** The panel's title in TAKX. */
+    static final String TITLE = "{{name}}";
+    /** The plugin id (takx-reactive.json): the page's origin and storage are keyed by it, so don't change it lightly. */
+    static final String PLUGIN_ID = TakxReactiveBuildInfo.PLUGIN_ID;
+
+    private static final Logger log = LoggerFactory.getLogger(PLUGIN_ID);
+
+    private final IUISpaceManager uiSpaceManager;
+    private final IProgramEnvironment programEnvironment;
+    private ReactivePanel panel; // EDT only
+
+    @Inject
+    public {{className}}(IUISpaceManager uiSpaceManager, IProgramEnvironment programEnvironment)
+    {
+        this.uiSpaceManager = uiSpaceManager;
+        this.programEnvironment = programEnvironment;
+    }
+
+    @Override
+    public void start()
+    {
+        log.info("[{}] {} start()", PLUGIN_ID, TakxReactiveBuildInfo.VERSION);
+        SwingUtilities.invokeLater(this::showPanel);
+    }
+
+    /** EDT. */
+    private void showPanel()
+    {
+        if (panel != null) return;
+        // window._takx: the takx-reactive bridge (what @takx-reactive/sdk calls). To give the page Java methods of
+        // your own, subclass TakxBridge in a named public class, or add one with builder.addBridge(name, object).
+        final ReactivePanel.Builder builder = ReactivePanel.builder(PLUGIN_ID, {{className}}.class)
+                .bridge(new TakxBridge(programEnvironment));
+        final TakxReactiveSelfCheck selfCheck = TakxReactiveSelfCheck.attach(builder); // @if:selfCheck
+        panel = builder.build();
+        final URL icon = {{className}}.class.getClassLoader().getResource("icons/plugin.png");
+        // Pinned, docked on the right (the runtime's default; flap mode collapses around clicks in the WebView).
+        ReactiveDocking.dock(uiSpaceManager, panel, TITLE, icon);
+        selfCheck.start(panel); // @if:selfCheck
+    }
+
+    @Override
+    public void stop()
+    {
+        log.info("[{}] stop()", PLUGIN_ID);
+        SwingUtilities.invokeLater(this::hidePanel);
+    }
+
+    /** EDT. */
+    private void hidePanel()
+    {
+        if (panel == null) return;
+        uiSpaceManager.removeComponent(panel);
+        // Only the plugin destroys its panel; TAKX moving or hiding it just pauses it.
+        panel.destroy();
+        panel = null;
+    }
+
+    @Override
+    public void shutdown()
+    {
+        log.info("[{}] shutdown()", PLUGIN_ID);
+    }
+}

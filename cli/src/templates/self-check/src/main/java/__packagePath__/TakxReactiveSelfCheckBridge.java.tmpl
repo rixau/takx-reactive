@@ -1,0 +1,29 @@
+package {{package}};
+
+/**
+ * The page's side of {@link TakxReactiveSelfCheck} ({@code window.takxReactiveSelfCheck}, called by
+ * {@code web/src/selfCheck.ts} on each {@code takxready}). Added by {@code takx-reactive init --self-check}; delete it
+ * before shipping. A named public class: WebKit calls its methods, and TAKX's indexer refuses anonymous ones.
+ */
+public final class TakxReactiveSelfCheckBridge
+{
+    private volatile String[] report;
+
+    /** JavaFX thread. The page's location, what {@code getVersionInfo()} says, and how many takxready it has seen. */
+    public void pageReady(String href, String sdk, String bridge, String runtime, String nativeBridge, String mismatch,
+            String readyEvents)
+    {
+        report = new String[] { s(href), s(sdk), s(bridge), s(runtime), s(nativeBridge), s(mismatch), s(readyEvents) };
+    }
+
+    /** The latest report, or null before the first. */
+    String[] report()
+    {
+        return report;
+    }
+
+    private static String s(String v)
+    {
+        return v == null ? "" : v;
+    }
+}

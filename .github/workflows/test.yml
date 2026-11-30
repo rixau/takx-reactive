@@ -209,6 +209,15 @@ jobs:
       # and a web app with the SDK as a `file:` dependency on its `npm pack` tarball.
       - name: Scratch plugin builds against the installed artifacts and the packed SDK
         run: ./scripts/check-local-consumer.sh
+      # `takx-reactive init --local` (#72): a scaffold built with its own Gradle wrapper against the installed artifacts
+      # and the packed SDK. The script checks the jar, an up-to-date rebuild, takxReactive.buildWeb=false with failing
+      # node/npm stubs, the missing-bundle and root-absolute-URL failures, and a jar that bundles the runtime. Once as
+      # authors get it, once with the headless self-check overlay that TAKX sessions use.
+      - name: Scaffolded plugin builds (init --local), with the web-build switch and the bundle checks
+        run: |
+          (cd cli && npm ci && npm run build)
+          cli/test/scaffold-build.sh
+          cli/test/scaffold-build.sh --self-check
 
   # Builds the example TAKX plugin jar, web bundle included, so a break in the
   # example shows up on the PR that caused it. atak-reactive went months with
@@ -279,8 +288,8 @@ jobs:
         run: |
           FILES=$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" \
             --paginate --jq '.[].filename')
-          if echo "$FILES" | grep -qE '^(lib|runtime|example)/|^(build|settings)\.gradle$|^gradle/|^version\.txt$'; then
-            echo "::warning title=TAKX jar jobs deferred::This fork PR changes lib/, runtime/, example/ or the Gradle build, but lib-compile, runtime-compile and example-build did not run (they need the private TAKX jars). Re-push the branch to this repo to verify before merge."
+          if echo "$FILES" | grep -qE '^(lib|runtime|example|cli/src/templates)/|^cli/test/scaffold-build\.sh$|^(build|settings)\.gradle$|^gradle/|^version\.txt$'; then
+            echo "::warning title=TAKX jar jobs deferred::This fork PR changes lib/, runtime/, example/, init's templates or the Gradle build, but lib-compile, runtime-compile and example-build did not run (they need the private TAKX jars). Re-push the branch to this repo to verify before merge."
           else
             echo "::notice title=TAKX jar jobs skipped::Fork PR does not touch the Java builds; lib-compile, runtime-compile and example-build run on the branch after merge."
           fi

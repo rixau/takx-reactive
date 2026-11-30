@@ -10,5 +10,7 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["src", "test", "version.ts", "tsup.config.ts", "vitest.config.ts"]
+  "include": ["src", "test", "version.ts", "tsup.config.ts", "vitest.config.ts"],
+  // init's templates are a plugin's web app, typechecked when a scaffold builds (CI), not with the CLI.
+  "exclude": ["src/templates"]
 }

@@ -1,14 +1,180 @@
+import { existsSync, readdirSync, statSync } from 'node:fs';
+import { createInterface } from 'node:readline/promises';
+import { basename, relative, resolve } from 'node:path';
 import { pick } from '../lib/args';
-import { defineCommand, notImplemented } from '../lib/command';
+import { defineCommand } from '../lib/command';
+import { CliError, UsageError } from '../lib/errors';
+import { PROJECT_MARKER } from '../lib/project';
+import { CLI_VERSION } from '../lib/version';
+import { LOCAL_CHECKOUT_ENV, mavenLocalProblems, packSdk, readLocalCheckout, sdkTarballName, VENDOR_DIR } from '../init/local';
+import {
+  classNameFor,
+  defaultId,
+  defaultName,
+  defaultPackage,
+  devPortFor,
+  type PluginNames,
+  validateId,
+  validateName,
+  validatePackage,
+} from '../init/names';
+import { planScaffold, writeScaffold } from '../init/scaffold';
 
-// Stub: #72 (scaffold) and #73 (in-place upgrade) implement it.
+/** Entries that don't make a directory "non-empty" for init. */
+const IGNORED_ENTRIES = new Set(['.git']);
+
 export const init = defineCommand({
   name: 'init',
-  summary: 'Scaffold a TAKX plugin with a React UI, or upgrade one in place',
-  usage: ['init [dir] [--dry-run] [--yes]'],
-  flags: { ...pick('dry-run', 'yes') },
+  summary: 'Scaffold a TAKX plugin with a React UI',
+  usage: ['init [dir] [--name <name>] [--package <pkg>] [--id <id>] [--port <n>] [--local <checkout>] [--force] [--dry-run] [--yes]'],
+  flags: {
+    name: { type: 'string', value: '<name>', description: "Display name: the panel title and TAKX's app type (default: from dir)" },
+    package: { type: 'string', value: '<pkg>', description: "Java package: TAKX's app family (e.g. com.acme.map)" },
+    id: { type: 'string', value: '<id>', description: 'Plugin id, [a-z0-9._-]{1,64} (default: the package)' },
+    ...pick('port'),
+    local: {
+      type: 'path',
+      value: '<checkout>',
+      description: `Build against a takx-reactive checkout (~/.m2 jars, packed SDK); or $${LOCAL_CHECKOUT_ENV}`,
+    },
+    'self-check': {
+      type: 'boolean',
+      description: "Add the headless self-check (takx-reactive's own CI and TAKX sessions; don't ship it)",
+    },
+    force: { type: 'boolean', description: 'Scaffold into a non-empty directory (existing files are never replaced)' },
+    ...pick('dry-run', 'yes'),
+  },
+  details: [
+    'Creates a Gradle project for a TAKX app plugin: a plugin class docking a ReactivePanel,',
+    "a React + Vite app in web/ using @takx-reactive/sdk, and takx-reactive.gradle (the CLI's",
+    'build logic). Then: cd <dir> && ./gradlew jar.',
+    '',
+    "Without --name/--package/--id, init asks (on a terminal) or derives them from the directory's",
+    'name (--yes, or no terminal). --port sets the dev port (default: derived from the id).',
+  ],
   maxPositionals: 1,
-  run() {
-    notImplemented('init');
+  async run({ flags, positionals, cwd, env, log }) {
+    const dir = resolve(cwd, positionals[0] ?? '.');
+    if (existsSync(dir) && !statSync(dir).isDirectory()) throw new CliError(`${dir} exists and is not a directory.`);
+    if (existsSync(resolve(dir, PROJECT_MARKER))) {
+      throw new CliError(
+        `${dir} is already a takx-reactive project (it has ${PROJECT_MARKER}).`,
+        1,
+        'Re-running init to upgrade a project in place is not supported yet; nothing was changed.',
+      );
+    }
+    const entries = existsSync(dir) ? readdirSync(dir).filter((e) => !IGNORED_ENTRIES.has(e)) : [];
+    if (entries.length > 0 && !flags.force) {
+      throw new CliError(
+        `${dir} is not empty (${entries.slice(0, 5).join(', ')}${entries.length > 5 ? ', …' : ''}).`,
+        1,
+        'Pick an empty or new directory, or pass --force to add the scaffold next to what is there (no file is replaced).',
+      );
+    }
+
+    const names = await resolveNames(flags, basename(dir), !flags.yes && Boolean(process.stdin.isTTY));
+    const devPort = flags.port ?? devPortFor(names.id);
+    if (names.package.startsWith('com.example.')) {
+      log.warn(`Using the placeholder package ${names.package}: TAKX tells apps apart by it, so pass --package with your own.`);
+    }
+
+    const localRoot = flags.local ?? (env[LOCAL_CHECKOUT_ENV] ? resolve(cwd, env[LOCAL_CHECKOUT_ENV]!) : undefined);
+    const checkout = localRoot ? readLocalCheckout(localRoot) : undefined;
+    const takxReactiveVersion = checkout?.version ?? CLI_VERSION;
+    if (checkout && checkout.version !== CLI_VERSION) {
+      log.warn(`The checkout is ${checkout.version}, this CLI ${CLI_VERSION}: the scaffold builds against ${checkout.version}.`);
+    }
+    const tarball = sdkTarballName(takxReactiveVersion);
+    const sdkDependency = checkout ? `file:${VENDOR_DIR}/${tarball}` : takxReactiveVersion;
+
+    const files = planScaffold({
+      names,
+      takxReactiveVersion,
+      devPort,
+      sdkDependency,
+      local: Boolean(checkout),
+      selfCheck: flags['self-check'],
+    });
+
+    const shown = relative(cwd, dir) || '.';
+    if (flags['dry-run']) {
+      log.step(`Would scaffold ${names.name} in ${shown} (nothing written):`);
+      for (const f of files) log.detail(`${existsSync(resolve(dir, f.path)) ? 'keep  ' : 'create'} ${f.path}`);
+      if (checkout) log.detail(`create web/${VENDOR_DIR}/${tarball} (npm pack in ${checkout.root}/sdk)`);
+      printNames(log, names, devPort);
+      return;
+    }
+
+    if (checkout) {
+      log.step(`Packing the SDK from ${checkout.root}/sdk`);
+      const content = await packSdk(checkout, env);
+      files.push({ path: `web/${VENDOR_DIR}/${tarball}`, content, executable: false });
+    }
+
+    log.step(`Scaffolding ${names.name} in ${shown}`);
+    const { written, kept } = writeScaffold(dir, files);
+    log.done(`Wrote ${written.length} files`);
+    if (kept.length) {
+      log.warn(`Kept ${kept.length} existing file${kept.length > 1 ? 's' : ''} as they were (not replaced):`);
+      for (const k of kept) log.detail(k);
+    }
+    printNames(log, names, devPort);
+    if (checkout) {
+      log.info(`Local mode: dev.atakreactive:*:${takxReactiveVersion} from ~/.m2, the SDK from web/${VENDOR_DIR}/${tarball}.`);
+      for (const p of mavenLocalProblems(takxReactiveVersion, env)) {
+        log.warn(`${p}: run ./gradlew publishToMavenLocal in ${checkout.root} before building.`);
+      }
+    }
+    if (flags['self-check']) {
+      log.warn("Added the headless self-check (TakxReactiveSelfCheck*, web/src/selfCheck.ts): for takx-reactive's own tests, don't ship it.");
+    }
+    log.info('');
+    log.info('Next:');
+    log.info(`  cd ${shown} && ./gradlew jar`);
+    log.info(`  -> build/libs/plugin.${names.id}-0.1.0.jar; install it in TAKX's plugins/ next to the takx-reactive runtime.`);
   },
 });
+
+function printNames(log: { detail(m: string): void; info(m: string): void }, n: PluginNames, devPort: number): void {
+  log.info(`  App (family/type): ${n.package}/${n.name}`);
+  log.info(`  Plugin id:         ${n.id}`);
+  log.info(`  Plugin class:      ${n.package}.${n.className}`);
+  log.info(`  Dev port:          ${devPort}`);
+}
+
+interface NameFlags {
+  name?: string;
+  package?: string;
+  id?: string;
+}
+
+/** Flags first; then a prompt (on a terminal) or the derived default. Every value is validated. */
+async function resolveNames(flags: NameFlags, dirName: string, interactive: boolean): Promise<PluginNames> {
+  const rl = interactive ? createInterface({ input: process.stdin, output: process.stderr }) : undefined;
+  try {
+    const ask = async (label: string, given: string | undefined, fallback: string, validate: (v: string) => string | null) => {
+      if (given !== undefined) {
+        const problem = validate(given);
+        if (problem) throw new UsageError(problem);
+        return given;
+      }
+      if (!rl) {
+        const problem = validate(fallback);
+        if (problem) throw new UsageError(`${problem} (derived; pass it explicitly)`);
+        return fallback;
+      }
+      for (;;) {
+        const answer = (await rl.question(`${label} (${fallback}): `)).trim() || fallback;
+        const problem = validate(answer);
+        if (!problem) return answer;
+        process.stderr.write(`${problem}\n`);
+      }
+    };
+    const name = await ask('Name', flags.name, defaultName(dirName), validateName);
+    const pkg = await ask('Java package (TAKX app family)', flags.package, defaultPackage(name), validatePackage);
+    const id = await ask('Plugin id', flags.id, defaultId(pkg), validateId);
+    return { name, package: pkg, id, className: classNameFor(name) };
+  } finally {
+    rl?.close();
+  }
+}
