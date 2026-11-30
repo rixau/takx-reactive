@@ -261,10 +261,10 @@ export function Markers() {
 
 | Function | Description |
 |----------|-------------|
-| `addMarker(opts)` | Create a marker. Returns its uid, or `null` when TAKX refuses it (uid taken, invalid position). Options: `lat`, `lng`, `title`, `type?`, `uid?`, `iconUri?`, `iconColor?`, `group?`. |
+| `addMarker(opts)` | Create a marker. Returns its uid, or `null` when TAKX refuses it (uid taken, invalid position). Options: `lat`, `lng`, `title`, `type?`, `uid?`, `iconUri?`. `iconColor?` and `group?` are accepted for API compatibility and ignored on TAKX (no icon tint; the group comes from the CoT type). |
 | `updateMarker(uid, opts)` | Update title, type, position or icon. |
 | `removeMarker(uid)` | Remove a marker. |
-| `setMarkerIcon(uid, opts)` | Set a marker's icon. `asset://<path>` is a resource in your plugin jar. |
+| `setMarkerIcon(uid, opts)` | Set a marker's icon. `asset://<path>` is a resource in your plugin jar. `iconColor` is ignored on TAKX. |
 | `getMapItemsSnapshot()` / `getMapItem(uid)` / `getPluginMarkers()` | One-shot reads of map items. |
 | `getManagedUids()` | Uids of markers this page added with `addMarker` and hasn't removed. |
 | `setItemMeta(uid, key, value)` / `setItemMetaDouble` / `setItemMetaBool` | Write metadata on a map item. Keys starting `takx-reactive.` are reserved. |
@@ -628,6 +628,11 @@ The harness is in `example/` ([example/PERF.md](example/PERF.md)).
 - **OpenJFX internals.** The navigation lock uses a private WebKit hook (a test fails if an OpenJFX upgrade changes
   it; release builds refuse to show the page without it), and the runtime works around an OpenJFX 21.0.5 crash on
   destroy ([`119-webkit-deferred-open-crash.md`](docs/decisions/119-webkit-deferred-open-crash.md)).
+- **Pop-out snaps back.** The scaffold docks panels pinned (flap mode collapsed around clicks in the WebView). A
+  pinned panel that is popped out goes back into the dock on the first click that moves focus to it, about 100 ms
+  later. The cause is TAKX's handling of every pinned panel, not JavaFX
+  ([`8-popout-snap-back.md`](docs/decisions/8-popout-snap-back.md)); 0.1.0 doesn't work around it. Unpin the panel
+  first to pop it out.
 - **Writes are "accepted", not "applied"**, as on ATAK. A page that reads right after writing may see the old value.
 - **`localStorage` written in roughly the last second before TAKX exits can be lost**: WebKit flushes it on a timer.
 - **CPU under load** (above): at 500 moving items the React panel costs TAKX about 64 points of one core, against
