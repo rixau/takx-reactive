@@ -20,4 +20,13 @@ public class TestBridge
     {
         events.add(event + " " + data);
     }
+
+    /**
+     * The events from {@code index} on, as a snapshot. Never {@code events.subList(...)}: a sublist of a
+     * CopyOnWriteArrayList throws ConcurrentModificationException once the JavaFX thread adds an event (#95).
+     */
+    List<String> eventsSince(int index)
+    {
+        return events.stream().skip(index).toList();
+    }
 }

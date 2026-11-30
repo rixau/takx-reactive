@@ -795,7 +795,7 @@ final class HeadlessChecks
                     }, 10_000);
                     if (how.equals("open"))
                     {
-                        waitFor("window.open's result", () -> bridge.events.subList(events, bridge.events.size()).stream()
+                        waitFor("window.open's result", () -> bridge.events.stream().skip(events)
                                 .anyMatch(e -> e.contains("\"how\":\"open\",\"result\":\"null\"")) ? true : null, 10_000);
                     }
                     stillOnItsPage(panel, bridge, how);
