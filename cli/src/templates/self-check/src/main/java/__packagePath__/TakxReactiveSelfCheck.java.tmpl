@@ -33,6 +33,11 @@ import java.util.function.Supplier;
 public final class TakxReactiveSelfCheck
 {
     static final String RESULTS_DIR_ENV = "TAKX_REACTIVE_RESULTS_DIR";
+    /** The session's check set ({@code --checks}); {@code dev-hmr} adds the hot-reload checks for takx-reactive dev. */
+    static final String CHECKS_ENV = "TAKX_REACTIVE_CHECKS";
+    static final long VITE_DEADLINE_MS = 30_000;
+    /** How long to wait for the session's edit to arrive as a hot update. */
+    static final long HMR_DEADLINE_MS = 240_000;
     /** The page's handle on the self-check: {@code window.takxReactiveSelfCheck}. */
     static final String BRIDGE_NAME = "takxReactiveSelfCheck";
     static final long DOCK_DEADLINE_MS = 30_000;
@@ -111,7 +116,65 @@ public final class TakxReactiveSelfCheck
             expect(c.status() == RuntimeCompatibility.Status.COMPATIBLE, "runtime check: " + c);
             return seen + ": " + c.status();
         });
+        final String set = System.getenv(CHECKS_ENV);
+        if (set != null && java.util.Arrays.asList(set.split(",")).contains("dev-hmr")) devChecks(ready);
         write();
+    }
+
+    /**
+     * {@code --checks dev-hmr} (takx-reactive dev): Vite's client connected over the CLI's long-poll channel
+     * ({@code [vite] connected}), then the session's edit of the page's heading arrived as a hot update: the heading
+     * changed with the same page load (no full reload) and the App's React state kept.
+     */
+    private void devChecks(boolean ready)
+    {
+        check("vite-connected", () -> {
+            expect(ready, "no report from the page");
+            final boolean connected = waitFor(() -> count(pageBridge.devStatus(), "connected") > 0, VITE_DEADLINE_MS);
+            expect(connected, "Vite's client got no 'connected' over the long-poll channel within " + VITE_DEADLINE_MS
+                    + " ms (HMR stats " + hmr(pageBridge.devStatus()) + ")");
+            return "[vite] connected over long-polling, HMR stats " + hmr(pageBridge.devStatus());
+        });
+        // The session's --cmd edits App.tsx once it sees this line in takx.log.
+        log.info("[{}] self-check: waiting for a hot update", TakxReactiveBuildInfo.PLUGIN_ID);
+        check("hmr-update", () -> {
+            final String[] first = pageBridge.firstDevStatus();
+            expect(first != null, "the page reported no dev status");
+            final long deadline = Math.min(HMR_DEADLINE_MS, sessionTimeLeftMs() - 20_000);
+            final boolean changed = waitFor(() -> !pageBridge.devStatus()[2].equals(first[2]), Math.max(0, deadline));
+            final String[] now = pageBridge.devStatus();
+            expect(changed, "the heading is still '" + first[2] + "' after " + deadline + " ms (HMR stats " + hmr(now)
+                    + ")");
+            expect(now[0].equals(first[0]), "the page reloaded (load " + first[0] + " -> " + now[0]
+                    + "): a full reload, not a hot update");
+            expect(now[1].equals(first[1]), "the App's React state was lost (mount " + first[1] + " -> " + now[1] + ")");
+            expect(count(now, "updates") > 0, "no update message came over the long-poll channel: " + hmr(now));
+            return "heading '" + first[2] + "' -> '" + now[2] + "' by a hot update (same page load " + now[0]
+                    + ", React state kept: mount " + now[1] + ", HMR stats " + hmr(now) + ")";
+        });
+    }
+
+    private static long sessionTimeLeftMs()
+    {
+        try
+        {
+            return Long.parseLong(System.getenv("TAKX_SESSION_DEADLINE")) * 1000 - System.currentTimeMillis();
+        } catch (RuntimeException e)
+        {
+            return HMR_DEADLINE_MS + 20_000;
+        }
+    }
+
+    private static String hmr(String[] status)
+    {
+        return status == null || status[3].isEmpty() ? "none" : status[3];
+    }
+
+    private static int count(String[] status, String key)
+    {
+        if (status == null) return 0;
+        final java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"" + key + "\":(\\d+)").matcher(status[3]);
+        return m.find() ? Integer.parseInt(m.group(1)) : 0;
     }
 
     // ------------------------------------------------------------------------------------------------------------

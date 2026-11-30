@@ -220,7 +220,7 @@ export async function runPreflight(opts: PreflightOptions = {}): Promise<Preflig
       else add('runtime.build', t, 'ok', 'release build');
     } else if (runtime.build === 'dev') {
       if (dev) add('runtime.build', t, 'ok', 'dev build');
-      else add('runtime.build', t, 'warn', 'Dev build installed: fine for development, never for a fielded TAKX.', 'Install the release runtime (dev.atakreactive:takx-runtime) before shipping this TAKX.');
+      else add('runtime.build', t, 'warn', 'Dev build installed: fine for development, never for a fielded TAKX.', 'Put the release runtime back before shipping this TAKX: `takx-reactive dev --restore-runtime`, or install dev.atakreactive:takx-runtime by hand.');
     } else {
       add('runtime.build', t, 'warn', `${basename(runtime.file)} has no TAKX-Reactive-Build stamp, so release or dev is unknown.`, 'Install a runtime jar built by takx-reactive 0.1.0 or later.');
     }

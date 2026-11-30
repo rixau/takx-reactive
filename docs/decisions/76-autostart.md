@@ -1,0 +1,26 @@
+# `dev` makes the plugin start with TAKX only with the author's agreement: one entry in their ProgramProperties.xml, written while TAKX is stopped, after a backup
+
+**Decision:** option (a) of #76, opt-in, with (c) as what happens without agreement. (b) is not built.
+
+- **What is written.** One entry, for this plugin only: `<family>/<type>` = `start` under `rx/program_user_changes/apps/configuration` in `<ProjectData>/ProgramProperties.xml`, the format `scripts/takx-session.sh` `seed_data` writes and TAKX 5.8's `CoreAppManager` reads at startup. Missing nodes on that path are added; an existing entry set to `start` or `background` is left alone; one set to anything else (`install`) has only its value replaced. The edit is a splice into the file's text (`cli/src/dev/autostart.ts` reads the preferences XML only to find byte ranges), so every other byte of the file stays as it was, including comments, line ends and other apps' entries. A file it can't follow is left alone with an error.
+- **Only with agreement, remembered per project.** On a terminal, `dev` asks once ("Add one auto-start entry for it … to <file>? The file is backed up first, written only while TAKX is stopped, and nothing else in it changes."). `--autostart` / `--no-autostart` answer without asking. The answer is kept in `${XDG_STATE_HOME:-~/.local/state}/takx-reactive/dev/consent/<project>.json` with the app key, so a new key asks again. With no terminal and no remembered answer the answer is no, and nothing is remembered. `--yes` (stop TAKX without asking) is **not** agreement: changing ProjectData always needs its own yes.
+- **Only while TAKX is stopped.** The question is asked only when `dev` is about to (re)start TAKX, and the write happens between the stop and the start. `ensureAutostart` re-checks that no TAKX of the install runs right before writing and refuses otherwise (TAKX rewrites its preferences on exit and reads them at start). `dev` never restarts TAKX just to add the entry.
+- **Backed up first.** The file is copied to `${XDG_STATE_HOME:-~/.local/state}/takx-reactive/prefs-backup/<UTC time>/ProgramProperties.xml` (with a `backup.json` naming the file), then the new text is written to a temporary file in ProjectData and renamed over it, keeping the file's mode. `dev` prints the backup's path and the `cp` that undoes it.
+- **Which file.** `$TAKX_PROJECTDATA_DIR/ProjectData` when that is set (the #78 hand-over contract), else the install's `-Dprojectdata.dir` (`common.vmoptions`/`TAKX.vmoptions`), else TAKX's default. A ProjectData without `ProgramProperties.xml` but with `LocalProgramProperties.xml` gets a fresh file holding just the entry. Without `LocalProgramProperties.xml` (TAKX never ran on it) nothing is written: when TAKX creates that file it deletes every `ProgramProperties*` file.
+- **The app key** is `<package>/<name>` from `.takx-reactive/manifest.json` (#73: TAKX's family is the plugin class's package and its type the name, `72-init-scaffold.md` §5), or `--app <family>/<type>`. Without either, `dev` can't name the entry and says so.
+- **Without agreement (c):** after every restart `dev` says `TAKX doesn't auto-start app plugins: start "<type>" in TAKX's Plugins panel` and how to opt in.
+
+**Context:** #76 (the ticket lists (a), (b) and (c) and requires that `dev` never changes the author's ProjectData silently); spike FINDINGS gotcha 10; `scripts/README.md` "Starting app plugins without clicking"; `78-takx-session-hand-over.md` (the contract for ProjectData during a hand-over).
+
+**Options considered:**
+- **(b) `dev --fresh-data`**, a separate dev ProjectData seeded like `takx-session.sh` (`-J-Dprojectdata.dir`). Not built. It never touches the author's data, but the author then develops in a TAKX without their project, layers, layout and settings, and the data is lost or diverges between runs. It can be added later as a flag without changing (a). The hand-over session already gives the loop exactly this.
+- **(c) instructions only.** Kept as the default without agreement, but alone it means clicking Start after every Java change, which is most of a dev loop.
+- **Writing `LocalProgramProperties.xml`** (the `rx/program` node). Rejected: TAKX copies it from `conf/DefaultProgramProperties.xml` and marks it "do not edit"; `ProgramProperties.xml` is the user-changes file TAKX itself writes.
+- **Parsing and re-serialising the XML.** Rejected: any serialiser changes whitespace, attribute quoting or order somewhere, which is a change the author didn't agree to.
+- **`--yes` implying agreement.** Rejected: scripts pass `--yes` to allow the TAKX restart; that shouldn't also allow edits to ProjectData.
+
+**Consequences:**
+- The entry stays after `dev` (TAKX starts the plugin on every start, dev or not), which is what the author agreed to. Removing it means editing the file or restoring the backup; `dev` doesn't remove it.
+- Verified against the fake TAKX in `cli/test/dev.test.ts` and `dev-autostart.test.ts` (consent and memory, backup, only-added lines, never while running, the hand-over's ProjectData). In the real TAKX only through the hand-over session's throw-away ProjectData; the session checks that the owner's ProjectData stays byte-identical.
+
+**Made by:** implementer agent, #76.

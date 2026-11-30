@@ -1,6 +1,8 @@
 import { Home } from './pages/Home';
+import { useSelfCheckMount } from './selfCheck'; // @if:selfCheck
 
 export function App() {
+  useSelfCheckMount(); // @if:selfCheck
   return (
     <main style={{ padding: 12 }}>
       <h1 style={{ fontSize: 16, margin: '0 0 12px' }}>{{name}}</h1>

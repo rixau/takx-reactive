@@ -37,6 +37,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -88,9 +89,33 @@ export interface ProjectOptions {
   files?: Record<string, string>;
 }
 
-/** A random high port, so tests never depend on whether a common port is free. */
-export function randomPort(): number {
-  return 41000 + Math.floor(Math.random() * 8000);
+/**
+ * A port that was free a moment ago: bound on 127.0.0.1 as port 0 (the kernel picks an unused
+ * ephemeral port), then closed. Unlike a random pick it can't collide with a dev server or
+ * another test that holds its port, and ephemeral ports are reused last. Synchronous (a tiny
+ * child process), so it fits the kit's sync helpers; see `ephemeralPort` for the async form.
+ */
+export function freePort(): number {
+  const r = spawnSync(
+    process.execPath,
+    ['-e', "const s=require('net').createServer();s.listen(0,'127.0.0.1',()=>{process.stdout.write(String(s.address().port));s.close()})"],
+    { encoding: 'utf-8' },
+  );
+  const port = Number(r.stdout);
+  if (!Number.isInteger(port) || port < 1024) throw new Error(`no free port: ${r.stdout} ${r.stderr}`);
+  return port;
+}
+
+/** `freePort`, without a child process. */
+export function ephemeralPort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const s = createNetServer();
+    s.once('error', reject);
+    s.listen(0, '127.0.0.1', () => {
+      const port = (s.address() as { port: number }).port;
+      s.close(() => resolve(port));
+    });
+  });
 }
 
 /** A temp project dir with a `takx-reactive.json` marker (unless `config: null`). */
@@ -100,7 +125,7 @@ export function makeProject(opts: ProjectOptions = {}): string {
     const text =
       typeof opts.config === 'string'
         ? opts.config
-        : `${JSON.stringify({ schemaVersion: 1, pluginId: 'test.plugin', devPort: randomPort(), ...opts.config }, null, 2)}\n`;
+        : `${JSON.stringify({ schemaVersion: 1, pluginId: 'test.plugin', devPort: freePort(), ...opts.config }, null, 2)}\n`;
     writeFileSync(join(root, PROJECT_MARKER), text);
   }
   if (opts.files) writeTree(root, opts.files);
@@ -553,10 +578,21 @@ echo "gradlew $* TAKX_HOME=\${TAKX_HOME:-}" >> "$D/.fake/gradle.log"
 echo "> Task :jar (fake gradle on stdout)"
 code=$(cat "$D/.fake/exit")
 [ "$code" = 0 ] || { echo "FAILURE: fake build failed" >&2; exit "$code"; }
-mkdir -p "$D/build/libs"
-cp "$D/.fake/plugin.jar" "$D/build/libs/$(cat "$D/.fake/jar-name")"
-# What build's init script does with real Gradle: report the jar task's output.
-[ -z "\${TAKX_REACTIVE_JAR_REPORT:-}" ] || echo "$D/build/libs/$(cat "$D/.fake/jar-name")" > "$TAKX_REACTIVE_JAR_REPORT"
+for a in "$@"; do
+  case "$a" in
+    jar)
+      mkdir -p "$D/build/libs"
+      cp "$D/.fake/plugin.jar" "$D/build/libs/$(cat "$D/.fake/jar-name")"
+      # What build's init script does with real Gradle: report the jar task's output.
+      [ -z "\${TAKX_REACTIVE_JAR_REPORT:-}" ] || echo "$D/build/libs/$(cat "$D/.fake/jar-name")" > "$TAKX_REACTIVE_JAR_REPORT"
+      ;;
+    takxReactiveDevRuntime)
+      # What dev's init script does with real Gradle: report the resolved takx-runtime-dev jar.
+      [ -f "$D/.fake/dev-runtime.jar" ] || { echo "FAILURE: Could not resolve dev.atakreactive:takx-runtime-dev" >&2; exit 1; }
+      [ -z "\${TAKX_REACTIVE_DEV_RUNTIME_REPORT:-}" ] || echo "$D/.fake/dev-runtime.jar" > "$TAKX_REACTIVE_DEV_RUNTIME_REPORT"
+      ;;
+  esac
+done
 `,
   );
   chmodSync(gradlew, 0o755);

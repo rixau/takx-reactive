@@ -187,6 +187,9 @@ describe('init --self-check', () => {
     expect(plugin).toContain('final TakxReactiveSelfCheck selfCheck = TakxReactiveSelfCheck.attach(builder);');
     expect(plugin).toContain('selfCheck.start(panel);');
     expect(read(dir, 'web/src/main.tsx')).toContain("import './selfCheck';");
+    // #76: App reports its React state, so a dev session can tell a hot update from a reload.
+    expect(read(dir, 'web/src/App.tsx')).toContain('  useSelfCheckMount();\n');
+    expect(read(dir, 'src/main/java/com/acme/map/TakxReactiveSelfCheck.java')).toContain('"dev-hmr"');
     expect(read(dir, 'src/main/java/com/acme/map/TakxReactiveSelfCheck.java')).toContain('"TAKX_REACTIVE_RESULTS_DIR"');
     // Apart from those lines, the plugin class is the normal scaffold's.
     const plain = scaffold().dir;
