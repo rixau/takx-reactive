@@ -38,14 +38,19 @@
 #         in a group.
 #
 # --root DIR checks another tree (the tests use a fixture copy); the default is this checkout.
+# --semver VALUE only checks VALUE against the version rule (publish.yml's `version` input) and exits.
 
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CHECKS=()
+SEMVER_ONLY=''
 while [ $# -gt 0 ]; do
   case "$1" in
     --root) ROOT="$(cd "$2" && pwd)" || exit 2; shift 2 ;;
+    # --semver VALUE: only apply the version rule below to VALUE (exit 1 with the problem). publish.yml validates its
+    # `version` input with it, so the input and version.txt follow one rule.
+    --semver) [ $# -ge 2 ] || exit 2; SEMVER_ONLY=$2; shift 2; [ -n "$SEMVER_ONLY" ] || { echo "is empty" >&2; exit 1; } ;;
     -h|--help) sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; exit 0 ;;
     -*) echo "check-release: unknown option $1" >&2; exit 2 ;;
     *) CHECKS+=("$1"); shift ;;
@@ -99,6 +104,10 @@ semver_problem() { # <value> -> prints the problem, or nothing
     done
   fi
 }
+
+if [ -n "$SEMVER_ONLY" ]; then
+  p=$(semver_problem "$SEMVER_ONLY"); [ -z "$p" ] || { echo "$p" >&2; exit 1; }; exit 0
+fi
 
 json() { # <file> <js expression on `j`> -> prints the value ('' when undefined)
   node -e 'const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));

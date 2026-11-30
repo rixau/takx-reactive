@@ -15,6 +15,9 @@
 | `license-pack.mjs` | `valid [ID]`: the one license rule (`PENDING` or a key of `license-ids.json`). Also the npm `prepack`/`prepublishOnly` hook for `sdk/` and `cli/`: copies the root `LICENSE` into the package, refuses `npm publish` unless the license is real and valid. |
 | `license-ids.json` | The SPDX ids the release may use, with the URL the POM carries; read by `build.gradle` and `license-pack.mjs`. |
 | `check-release.sh` | The release-readiness check (#101): `version.txt` against both packages and lockfiles, the built SDK/CLI/bridge/runtime/example stamps, a non-local `init` scaffold's coordinates against what the build publishes, and the npm tarballs' contents. See below. `test/check-release.test.sh` makes every check fail on a fixture. |
+| `publish-maven.sh` | The Maven Central half of `publish.yml` (#104): `stage` (publishToMavenLocal into `build/staging-deploy`, POMs carrying the commit), `sign` (gpg, `.asc`/`.md5`/`.sha1`; `--throwaway` for dry runs), `verify` (Central's offline rules), `upload --dry-run|--publish` (Central Portal API), `wait-central`, `published-commit` (for resuming). See `docs/releasing.md`. |
+| `publish-plan.sh` | `publish.yml`'s run plan (#104): `plan` validates every dispatch input and writes only safe outputs; `check` re-derives the plan in every later job and refuses outputs that differ. `test/publish-plan.test.sh` feeds it injection payloads. |
+| `publish-npm.sh` | The npm half of `publish.yml` (#104): `pack` both packages into `build/npm/`, `publish --dry-run|--publish` those tarballs (SDK first; refuses PENDING/`private`/a reused version, skips a version npm already has from the same tarball). `test/publish.test.sh` tests both scripts against fixtures and a local fake registry (`test/fake-registry.mjs`). |
 | `probe/` | A tiny app plugin that implements the results channel, used to test `takx-session.sh` itself. `probe/build.sh` builds it with plain `javac`; `probe/selftest.sh` runs every scenario below against the real TAKX. |
 
 ## takx-session.sh
@@ -319,7 +322,8 @@ Each problem is one line (an `::error::` annotation in GitHub Actions), and the 
 
 ### How publish.yml (#104) calls it
 
-Maven Central goes first, npm only after it (rixau/atak-reactive PR #42: npm must never advertise coordinates that aren't published).
+Maven Central goes first, npm only after it (rixau/atak-reactive PR #42: npm must never advertise coordinates that aren't published). The owner's steps are in `docs/releasing.md`; the reasoning in `docs/decisions/104-publish-workflow.md`.
 
-- **Fresh release:** `scripts/check-release.sh all unpublished` before anything is published.
-- **Finishing a half-done release** (the jars reached Central and the npm half failed): don't run the Maven job again. Run `scripts/check-release.sh all published-maven unpublished-npm`, then publish npm only. `published-maven` makes sure every jar really is on Central first. If only some jars reached Central, Central needs a new version: there is no partial-Maven resume.
+- **Fresh release:** the `gates` job runs `scripts/check-release.sh versions example-version unpublished` before anything is built, and `build` runs `scripts/check-release.sh all` on what it built; `npm-publish` runs `published-maven` again right before npm.
+- **Finishing a half-done release** (the jars reached Central and the npm half failed): don't run the Maven job again. Dispatch `mode: resume-npm`: it checks out **the commit the jars were built from** (read from their POMs' `<scm><tag>` on Central by `publish-maven.sh published-commit`), `gates` runs `versions example-version published-maven unpublished-npm` and `build` runs `all` on that commit, then npm only is published. `published-maven` makes sure every jar really is on Central first. If only some jars reached Central, Central needs a new version: there is no partial-Maven resume. Within 30 days, "Re-run failed jobs" on the original run is simpler: same commit, same tarballs.
+- **Dry runs** (PRs, pushes, dispatches with `dry-run`) run the same checks but turn registry and license failures into warnings.
