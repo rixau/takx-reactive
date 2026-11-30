@@ -12,6 +12,7 @@
 #            handover-marked handover-install-edit handover-install-stuck handover-install-dir handover-after-blocked
 #            handover-leftovers handover-leftovers-takx cmd-leftovers
 #            private-display private-display-lost private-owner-wm private-owner-crash private-real private-usage
+#            private-group-kill private-leftover-mismatch
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 S=${TAKX_SESSION_SCRIPT:-scripts/takx-session.sh}
@@ -725,6 +726,8 @@ private_common() { # private_common NAME [DIR]: the session ran its TAKX on a pr
   [ -z "$bad_n" ] && ! jq -e --arg o "$DISPLAY" '.display.sessionDisplays | index($o)' "$d/summary.json" >/dev/null &&
     ok "$name: TAKX started only on the private display(s) $(jq -c .display.sessionDisplays "$d/summary.json")" || bad "$name: TAKX on$bad_n (desktop $DISPLAY)"
   grep -q "private display :[0-9]* ($b) stopped" "$d/session.log" && ok "$name: private display stopped in cleanup" || bad "$name: no 'private display stopped' line"
+  jq -e '[.display.sessionDisplays[] | ltrimstr(":") | tonumber] | all(. >= 100)' "$d/summary.json" >/dev/null &&
+    ok "$name: private display number(s) from :100 up, never a desktop number" || bad "$name: display $(jq -c .display.sessionDisplays "$d/summary.json")"
   private_gone "$dir"
 }
 # leftover_handled NAME A B: session A was SIGKILLed with its TAKX up. Either the next session B stopped that TAKX as a
@@ -842,6 +845,63 @@ scenario_private_owner_crash() {
       ok "private-owner-crash: PASS ($b; attempts $(jq .attempts "$d/summary.json"), displayLost $(jq .displayLost "$d/summary.json"))" || bad "private-owner-crash: summary $(jq -c '{verdict, displayLost, attempts, display}' "$d/summary.json")"
   fi
   private_common private-owner-crash; x_kill
+}
+
+# private-group-kill: SIGKILL of the session's whole process group (timeout -s KILL, a tool killing the job). The
+# watchdog has its own session, survives and stops the private server. Then the same with the watchdog SIGKILLed too:
+# the next session reaps the leftover server and keeper from the record (pid, start time, command line).
+private_pid_list() { session_private "$1" | cut -d' ' -f1 | tr '\n' ' '; }
+scenario_private_group_kill() {
+  note "private-group-kill: a process-group SIGKILL of the session: the watchdog stops the private server; with the watchdog killed too, the next session reaps it"
+  local a=$ROOT/private-group-kill-a b=$ROOT/private-group-kill-b c=$ROOT/private-group-kill-c p pids w left
+  setsid "$S" "${PROBE[@]}" --checks hang --restore never --out "$a" >"$a.out" 2>&1 & p=$!
+  if wait_for "$a/session.log" 'TAKX ready' 180; then
+    kill -KILL -- "-$p"; wait $p 2>/dev/null
+    pids=$(private_pid_list private-group-kill-a)
+    w=$(grep -o 'watchdog pid [0-9]*' "$a/session.log" | grep -o '[0-9]*$')
+    sleep 8; left=""; for x in $pids; do kill -0 "$x" 2>/dev/null && left="$left $x"; done
+    [ -n "$pids" ] && [ -z "$left" ] && ! kill -0 "$w" 2>/dev/null &&
+      ok "private-group-kill: the watchdog (pid $w) survived the group kill and stopped the private server ($pids)" || bad "private-group-kill: still running:$left (watchdog $w)"
+    local an; an=$(jq -rn --arg l "$(grep -o 'private display :[0-9]*' "$a/session.log" | head -n1)" '$l | ltrimstr("private display :")')
+    [ -n "$an" ] && [ ! -e "/tmp/.X11-unix/X$an" ] && [ ! -e "/tmp/.X$an-lock" ] &&
+      ok "private-group-kill: :$an's socket and lock file are gone" || bad "private-group-kill: :$an's socket or lock file left behind"
+  else bad "private-group-kill: first session never got ready"; kill -KILL -- "-$p" 2>/dev/null; fi
+  setsid "$S" "${PROBE[@]}" --checks hang --restore never --out "$b" >"$b.out" 2>&1 & p=$!
+  if wait_for "$b/session.log" 'TAKX ready' 180; then
+    w=$(grep -o 'watchdog pid [0-9]*' "$b/session.log" | grep -o '[0-9]*$')
+    kill -KILL "$w"; kill -KILL -- "-$p"; wait $p 2>/dev/null
+    pids=$(private_pid_list private-group-kill-b)
+    sleep 3; left=""; for x in $pids; do kill -0 "$x" 2>/dev/null && left="$left $x"; done
+    [ -n "$left" ] && ok "private-group-kill: with the watchdog killed too, the private server is left over ($left)" || bad "private-group-kill: nothing left over (scenario didn't set up)"
+    $S "${PROBE[@]}" --lock-wait 30 --out "$c"; expect_rc private-group-kill-next $? 0
+    left=""; for x in $pids; do kill -0 "$x" 2>/dev/null && left="$left $x"; done
+    [ -z "$left" ] && [ "$(grep -c 'stopping a leftover private display process of an earlier session' "$c/session.log")" = "$(wc -w <<<"$pids")" ] &&
+      ok "private-group-kill: the next session reaped the leftover server and keeper ($pids)" || bad "private-group-kill: still running:$left"
+    private_common private-group-kill-next private-group-kill-c
+  else bad "private-group-kill: second session never got ready"; kill -KILL -- "-$p" 2>/dev/null; fi
+  baseline_ok private-group-kill; ensure_owner_takx
+}
+
+# private-leftover-mismatch: a leftover record whose pids are now other processes (pid reuse) is never acted on, and a
+# display number with a lock file (or socket) is skipped; private displays never use the desktop's numbers.
+scenario_private_leftover_mismatch() {
+  note "private-leftover-mismatch: a leftover record naming reused pids (other start time / command line) signals nothing; a display number with a lock file is skipped"
+  local d=$ROOT/private-leftover-mismatch st=${TAKX_STATE_DIR:-/tmp/takx-reactive.state} n fake_lock
+  sleep 600 & local s1=$!; sleep 601 & local s2=$!
+  local st1 cmd2; st1=$(sed 's/^.*) //' /proc/$s1/stat | cut -d' ' -f20); cmd2=$(tr '\0' ' ' </proc/$s2/cmdline | sed 's/ $//')
+  n=100; while [ -e "/tmp/.X$n-lock" ] || [ -e "/tmp/.X11-unix/X$n" ]; do n=$((n + 1)); done
+  fake_lock=/tmp/.X$n-lock
+  # Written under the lock, so no session reads it half-written.
+  flock "$LOCK" bash -c "printf '%s %s 150 Xvfb :150 -displayfd 3 -auth /nowhere\n%s %s 150 %s\n' $s1 $st1 $s2 999 '$cmd2' >'$st/private-display'; echo 99999 >'$fake_lock'"
+  $S "${PROBE[@]}" --out "$d"; expect_rc private-leftover-mismatch $? 0
+  kill -0 $s1 && kill -0 $s2 && ok "private-leftover-mismatch: neither reused pid was signalled" || bad "private-leftover-mismatch: a reused pid was killed"
+  [ "$(grep -c 'from the leftover private display record is now another process' "$d/session.log")" = 2 ] &&
+    ok "private-leftover-mismatch: both logged as another process, left alone" || bad "private-leftover-mismatch: not logged"
+  [ ! -e "$st/private-display" ] || grep -q "^[0-9]* [0-9]* [0-9]* " "$st/private-display" && ok "private-leftover-mismatch: stale record dropped" || bad "private-leftover-mismatch: stale record kept"
+  jq -e --arg n ":$n" '.display.sessionDisplays | index($n) | not' "$d/summary.json" >/dev/null &&
+    ok "private-leftover-mismatch: :$n (lock file) skipped, used $(jq -c .display.sessionDisplays "$d/summary.json")" || bad "private-leftover-mismatch: used :$n despite its lock file"
+  rm -f "$fake_lock"; kill $s1 $s2
+  private_common private-leftover-mismatch; baseline_ok private-leftover-mismatch
 }
 
 scenario_private_real() {
@@ -1269,7 +1329,8 @@ SCENARIOS=("$@")
   display-retry display-twice display-not-back display-absent start-fail-display-ok display-stall display-owner-restart display-owner-pending
   display-frozen display-frozen-cap handover handover-crash handover-left-running handover-owner-data handover-session-killed handover-usage fake-takx handover-marked handover-install-edit handover-install-stuck handover-install-dir handover-after-blocked
   handover-leftovers handover-leftovers-takx cmd-leftovers
-  private-display private-display-lost private-owner-wm private-owner-crash private-real private-usage)
+  private-display private-display-lost private-owner-wm private-owner-crash private-real private-usage
+  private-group-kill private-leftover-mismatch)
 for s in "${SCENARIOS[@]}"; do "scenario_${s//-/_}"; done
 # The display scenarios run with --restore never; put the owner's TAKX back on the real display.
 case " ${SCENARIOS[*]} " in *" display-"*|*" start-fail-display-ok "*|*" private-owner-"*) owner_back_to_desktop; x_kill; ensure_owner_takx ;; esac

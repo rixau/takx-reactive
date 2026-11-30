@@ -691,6 +691,41 @@ PRIV_DISPLAYS=()       # every private display this session started (two after a
 OWNER_FP=""            # the owner's display when the session started (or last changed)
 OWNER_CHANGES=0        # changes of the owner's display seen during the session
 OWNER_LAST_CHECK=0
+OWNER_LOST=0           # Xephyr's host (the owner's display) was gone when the private display had to be restarted
+
+PRIV_DISPLAY_MIN=100   # private displays are :100 and up (:100-:199)
+# proc_start PID: the process's start time (clock ticks since boot, /proc/PID/stat field 22), or nothing.
+proc_start() { sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20; }
+# proc_cmd PID: its command line, arguments separated by spaces.
+proc_cmd() { tr '\0' ' ' <"/proc/$1/cmdline" 2>/dev/null | sed 's/ $//'; }
+# proc_record PID DISPLAY: a state-file line "PID START DISPLAY CMDLINE".
+proc_record() { printf '%s %s %s %s\n' "$1" "$(proc_start "$1")" "$2" "$(proc_cmd "$1")"; }
+# proc_matches PID START CMDLINE: the pid is still that process (not a reused pid).
+proc_matches() { [ -d "/proc/$1" ] && [ "$(proc_start "$1")" = "$2" ] && [ "$(proc_cmd "$1")" = "$3" ]; }
+# free_display_number: the first :N from PRIV_DISPLAY_MIN with no lock file and no socket.
+free_display_number() {
+  local n
+  for ((n = PRIV_DISPLAY_MIN; n < PRIV_DISPLAY_MIN + 100; n++)); do
+    [ -e "/tmp/.X$n-lock" ] || [ -e "/tmp/.X11-unix/X$n" ] || { echo "$n"; return 0; }
+  done
+  return 1
+}
+# The watchdog ($1 = this script's "pid:start", then "pid:start" of each process to stop once it is gone).
+# shellcheck disable=SC2016 # expanded by the watchdog shell, not here
+readonly WATCHDOG_SH='
+trap "" INT HUP
+st() { sed "s/^.*) //" "/proc/$1/stat" 2>/dev/null | cut -d" " -f20; }
+alive() { [ "$(st "${1%%:*}")" = "${1#*:}" ]; }
+while alive "$1"; do sleep 2; done
+shift
+# One at a time, the server first: an Xephyr whose host window vanishes first exits without removing its socket.
+for x in "$@"; do
+  alive "$x" || continue
+  kill -TERM "${x%%:*}"
+  i=0; while alive "$x" && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+  alive "$x" && kill -KILL "${x%%:*}"
+done
+'
 
 # display_backend_choice: the backend TAKX_SESSION_DISPLAY asks for and this machine has: xvfb, xephyr or real.
 display_backend_choice() {
@@ -738,16 +773,12 @@ private_display_warn() {
 
 # private_display_launch xvfb|xephyr: start the server on a free display number (-displayfd) with its own cookie.
 private_display_launch() {
-  local kind=$1 dir=$OUT/private-display cookie n="" t0 win="" args=()
+  local kind=$1 dir=$OUT/private-display cookie n="" t0 win="" args=() try
   mkdir -p "$dir" || return 1
   PRIV_STARTS=$((PRIV_STARTS + 1))
   local auth=$dir/xauthority fdfile=$dir/display-number.$PRIV_STARTS
   cookie=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-  rm -f "$auth"
-  # The server accepts every cookie in its -auth file; the client entry for :N is added once the number is known.
-  if ! command -v xauth >/dev/null 2>&1 || ! xauth -q -f "$auth" add :0 . "$cookie" 2>/dev/null; then
-    log "private display: xauth is missing or failed"; return 1
-  fi
+  if ! command -v xauth >/dev/null 2>&1; then log "private display: xauth is missing"; return 1; fi
   if [ "$kind" = xvfb ]; then
     args=(Xvfb -screen 0 "${PRIV_SCREEN}x24")
   else
@@ -769,24 +800,31 @@ private_display_launch() {
       args+=(-parent "$win" -screen "$PRIV_SCREEN")
     else
       args+=(-screen "$PRIV_SCREEN")
-      kill -TERM "$PRIV_HOST_PID" 2>/dev/null; PRIV_HOST_PID=""
+      [ -n "$PRIV_HOST_PID" ] && kill -TERM "$PRIV_HOST_PID" 2>/dev/null; PRIV_HOST_PID=""
       warn "private display: no never-mapped host window (python3 missing or failed: $(head -c 200 "$dir/host-window.$PRIV_STARTS" 2>/dev/null)); Xephyr's window appears on the owner's desktop"
     fi
   fi
-  args+=(-displayfd 3 -auth "$auth" -nolisten tcp -noreset)
-  # Its own session, so a Ctrl-C in the terminal doesn't take the display down before cleanup has stopped TAKX.
-  (if [ "$kind" = xephyr ]; then owner_display_env; fi; exec setsid "${args[@]}" </dev/null >>"$dir/server.log" 2>&1 3>"$fdfile" 9>&-) &
-  PRIV_PID=$!
-  t0=$(now)
-  while [ $(($(now) - t0)) -lt 15 ] && kill -0 "$PRIV_PID" 2>/dev/null; do
-    n=$(grep -m1 -o '^[0-9][0-9]*$' "$fdfile" 2>/dev/null) && break
-    sleep 0.1
+  # A display number from PRIV_DISPLAY_MIN up, never one the desktop uses (:0, :1, ... while it is down, review round
+  # 1 on PR #130): the first with neither a lock file nor a socket. -displayfd only says when the server is ready. If
+  # another server takes the number first, the next free one is tried.
+  for try in 1 2 3; do
+    n=$(free_display_number) || { log "private display: no free display number in :$PRIV_DISPLAY_MIN-:$((PRIV_DISPLAY_MIN + 99))"; private_display_kill; return 1; }
+    rm -f "$auth" "$fdfile"
+    xauth -q -f "$auth" add ":$n" . "$cookie" 2>/dev/null || { log "private display: xauth failed"; private_display_kill; return 1; }
+    # Its own session, so a Ctrl-C in the terminal doesn't take the display down before cleanup has stopped TAKX.
+    (if [ "$kind" = xephyr ]; then owner_display_env; fi
+      exec setsid "${args[@]}" ":$n" -displayfd 3 -auth "$auth" -nolisten tcp -noreset </dev/null >>"$dir/server.log" 2>&1 3>"$fdfile" 9>&-) &
+    PRIV_PID=$!
+    t0=$(now)
+    while [ $(($(now) - t0)) -lt 15 ] && kill -0 "$PRIV_PID" 2>/dev/null; do
+      grep -q -x "$n" "$fdfile" 2>/dev/null && break
+      sleep 0.1
+    done
+    grep -q -x "$n" "$fdfile" 2>/dev/null && kill -0 "$PRIV_PID" 2>/dev/null && break
+    log "private display: $kind did not start on :$n (try $try): $(tail -n 2 "$dir/server.log" 2>/dev/null | tr '\n' ' ')"
+    kill -KILL "$PRIV_PID" 2>/dev/null; wait "$PRIV_PID" 2>/dev/null; PRIV_PID=""
   done
-  if [ -z "$n" ]; then
-    log "private display: $kind did not report a display number within 15s: $(tail -n 3 "$dir/server.log" 2>/dev/null | tr '\n' ' ')"
-    private_display_kill; return 1
-  fi
-  xauth -q -f "$auth" add ":$n" . "$cookie" 2>/dev/null
+  [ -n "$PRIV_PID" ] || { private_display_kill; return 1; }
   export DISPLAY=:$n XAUTHORITY=$auth
   DISPLAY_BACKEND=$kind
   PRIV_DISPLAYS+=(":$n")
@@ -797,12 +835,16 @@ private_display_launch() {
     fi
     sleep 0.2
   done
-  printf '%s %s %s\n' "$PRIV_PID" "${PRIV_HOST_PID:--}" "$n" >"$STATE_DIR/private-display"
-  # The watchdog: no lock fd, immune to the terminal's Ctrl-C; cleanup SIGKILLs it before stopping the server itself.
-  (trap '' INT HUP; while kill -0 "$$" 2>/dev/null; do sleep 2; done
-    kill -TERM "$PRIV_PID" ${PRIV_HOST_PID:+"$PRIV_HOST_PID"} 2>/dev/null) </dev/null >/dev/null 2>&1 9>&- &
+  # What the next session may reap if this one dies without cleanup and its watchdog dies too: pid, start time, display,
+  # command line. A process is only ever signalled if all of them still match (review round 1 on PR #130: pid reuse).
+  { proc_record "$PRIV_PID" "$n"; [ -n "$PRIV_HOST_PID" ] && proc_record "$PRIV_HOST_PID" "$n"; } >"$STATE_DIR/private-display"
+  # The watchdog: its own session (a SIGKILL of the script's process group doesn't reach it), no lock fd. When this
+  # script is gone it stops the server and the host-window keeper, if they are still the same processes. Cleanup
+  # SIGKILLs it before stopping the server itself.
+  setsid bash -c "$WATCHDOG_SH" takx-session-watchdog "$$:$(proc_start "$$")" \
+    "$PRIV_PID:$(proc_start "$PRIV_PID")" ${PRIV_HOST_PID:+"$PRIV_HOST_PID:$(proc_start "$PRIV_HOST_PID")"} </dev/null >/dev/null 2>&1 9>&- &
   PRIV_WATCH_PID=$!
-  log "display backend: $kind, private display $DISPLAY (${PRIV_SCREEN}, pid $PRIV_PID$( [ -n "$PRIV_HOST_PID" ] && echo ", in never-mapped host window $win on $OWNER_DISPLAY, keeper pid $PRIV_HOST_PID")); the owner's display ${OWNER_DISPLAY:-<unset>} is not used by the session's TAKX"
+  log "display backend: $kind, private display $DISPLAY (${PRIV_SCREEN}, pid $PRIV_PID$( [ -n "$PRIV_HOST_PID" ] && echo ", in never-mapped host window $win on $OWNER_DISPLAY, keeper pid $PRIV_HOST_PID"), watchdog pid $PRIV_WATCH_PID); the owner's display ${OWNER_DISPLAY:-<unset>} is not used by the session's TAKX"
   return 0
 }
 
@@ -844,23 +886,38 @@ private_display_restart() {
   private_display_kill
   owner_display_env
   if [ "$kind" = xephyr ] && [ "$(owner_display_state)" != yes ]; then
-    log "Xephyr needs the owner's display $OWNER_DISPLAY"
+    # The Xephyr limit (#126): its host, the owner's desktop, went away. Unless the desktop comes back in time this ends
+    # as DISPLAY-LOST (exit 6), an environment failure, not one of the code under test. Xvfb doesn't have this limit.
+    OWNER_LOST=1
+    warn "the owner's display $OWNER_DISPLAY is gone, and Xephyr needs it: waiting for the desktop, else DISPLAY-LOST (an environment failure, not the code under test). Install Xvfb (sudo apt install xvfb) so sessions don't depend on the desktop"
     wait_for_display || return 1
   fi
   private_display_launch "$kind"
 }
 
-# A leftover private server from a session that died without cleanup and without its watchdog.
+# A leftover private server (and host-window keeper) from a session that died without cleanup and whose watchdog
+# died too (a SIGKILL of everything). Only a process whose pid, start time and command line all match the record is
+# stopped; anything else with that pid is a reused pid and is left alone (review round 1 on PR #130).
 private_display_leftover() {
-  local pid hpid n p
+  local pid st n cmd t0 lock
   [ -f "$STATE_DIR/private-display" ] || return 0
-  read -r pid hpid n <"$STATE_DIR/private-display"
-  for p in $pid $hpid; do
-    [[ $p =~ ^[0-9]+$ ]] || continue
-    case $(cat "/proc/$p/comm" 2>/dev/null) in
-      Xvfb|Xephyr|python3) log "stopping a leftover private display server of an earlier session (pid $p, :$n)"; kill -TERM "$p" 2>/dev/null ;;
-    esac
-  done
+  while read -r pid st n cmd; do
+    [[ $pid =~ ^[0-9]+$ && $n =~ ^[0-9]+$ ]] || continue
+    if proc_matches "$pid" "$st" "$cmd"; then
+      log "stopping a leftover private display process of an earlier session (pid $pid, :$n: $cmd)"
+      kill -TERM "$pid" 2>/dev/null
+      t0=$(now); while [ -d "/proc/$pid" ] && [ $(($(now) - t0)) -lt 5 ]; do sleep 0.1; done
+      [ -d "/proc/$pid" ] && kill -KILL "$pid" 2>/dev/null
+      sleep 0.2
+    elif [ -d "/proc/$pid" ]; then
+      log "pid $pid from the leftover private display record is now another process ($(proc_cmd "$pid" | cut -c1-80)); left alone"
+    fi
+    # A server that was SIGKILLed leaves its lock file and socket; only ones whose lock names that (dead) pid go.
+    lock=/tmp/.X$n-lock
+    if [ -f "$lock" ] && [ "$(tr -d ' \n' <"$lock" 2>/dev/null)" = "$pid" ] && [ ! -d "/proc/$pid" ]; then
+      rm -f "$lock" "/tmp/.X11-unix/X$n" && log "removed the stale lock and socket of :$n"
+    fi
+  done <"$STATE_DIR/private-display"
   rm -f "$STATE_DIR/private-display"
 }
 
@@ -1549,7 +1606,7 @@ summary() {
     --argjson partial "$PARTIAL_FILES" --argjson dumps "$DUMPS" --argjson externalStop "$EXTERNAL_STOP" \
     --argjson displayLost "$DISPLAY_LOST" --argjson attempts "$ATTEMPT" --arg ownerRestart "$OWNER_RESTART" --arg displayAtCap "$DISPLAY_AT_CAP" \
     --argjson displayEvidence "$(printf '%s\n' "${DISPLAY_EVIDENCE[@]+"${DISPLAY_EVIDENCE[@]}"}" | jq -R . | jq -s 'map(select(. != ""))')" \
-    --argjson handover "$handover" --arg backend "$DISPLAY_BACKEND" --arg ownerDisplay "$OWNER_DISPLAY" --argjson ownerChanges "$OWNER_CHANGES" \
+    --argjson handover "$handover" --arg backend "$DISPLAY_BACKEND" --arg ownerDisplay "$OWNER_DISPLAY" --argjson ownerChanges "$OWNER_CHANGES" --argjson ownerLost "$OWNER_LOST" \
     --argjson sessionDisplays "$(printf '%s\n' "${PRIV_DISPLAYS[@]+"${PRIV_DISPLAYS[@]}"}" | jq -R . | jq -s 'map(select(. != ""))')" \
     '{verdict: $verdict, exit: $exit, out: $out, seconds: $secs, checks: {pass: $pass, fail: $fail, skip: $skip},
       results: {missing: $missing, invalid: $invalid, partial: $partial}, capHit: ($capHit == 1),
@@ -1558,7 +1615,7 @@ summary() {
       displayLost: $displayLost, attempts: $attempts, displayEvidence: $displayEvidence, ownerRestart: $ownerRestart,
       displayAtCap: (if $displayAtCap == "" then null else $displayAtCap end), handover: $handover,
       display: {backend: (if $backend == "" then null else $backend end), sessionDisplays: (if $backend == "real" then [$ownerDisplay] else $sessionDisplays end),
-                ownerDisplay: $ownerDisplay, ownerDesktopChanges: $ownerChanges}}' \
+                ownerDisplay: $ownerDisplay, ownerDesktopChanges: $ownerChanges, ownerDisplayLost: ($ownerLost == 1)}}' \
     >"$OUT/summary.json" 2>/dev/null
   local line="takx-session: $verdict (exit $FINAL_RC) checks pass=$CHECK_PASS fail=$CHECK_FAIL skip=$CHECK_SKIP missing=$RES_MISSING"
   [ -n "${CMD_RC:-}" ] && line="$line cmd=$CMD_RC"
@@ -1571,6 +1628,7 @@ summary() {
   [ "$DISPLAY_LOST" -gt 0 ] && line="$line display-lost=$DISPLAY_LOST attempts=$ATTEMPT"
   [ -n "$DISPLAY_BACKEND" ] && line="$line backend=$DISPLAY_BACKEND$( [ "$DISPLAY_BACKEND" = real ] && [ "$MODE" != hold ] && [ "$SESSION_DISPLAY_MODE" != real ] && echo "(NO-PRIVATE-DISPLAY)")"
   [ "$OWNER_CHANGES" -gt 0 ] && line="$line owner-desktop-changed=$OWNER_CHANGES"
+  [ "$OWNER_LOST" = 1 ] && line="$line owner-display-lost(xephyr-host)"
   if [ "$MODE" = handover ]; then
     line="$line owner-data=$HANDOVER_OWNER_DATA takx-starts=$HANDOVER_STARTS"
     [ "$HANDOVER_LEFT" = 1 ] && line="$line takx-left-running"
