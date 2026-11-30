@@ -3,6 +3,8 @@
 # against the artifacts in ~/.m2, then checks the jar and the build's switches (#72):
 #   1. ./gradlew jar: jar contents (plugin class, bridge merged in, web/ bundle; no runtime, JavaFX or TAKX jars).
 #   2. A second run with nothing changed: webBuild is up to date.
+#   2b. `takx-reactive build` (#74) runs the same Gradle build: the jar it reports has the same entries and CRCs as
+#      ./gradlew jar's, it passes the CLI's jar check, and stdout carries only the jar path.
 #   3. takxReactive.buildWeb=false with the bundle present and failing node/npm/npx stubs first on PATH: builds.
 #   4. takxReactive.buildWeb=false without web/dist: fails with the "commit web/dist" message.
 #   5. buildWeb=true and a web build that produces no bundle: fails with the "produced no bundle" message.
@@ -85,6 +87,18 @@ gradle jar > "$OUT/build2.log" 2>&1 || { tail -40 "$OUT/build2.log"; fail "secon
 grep -q '^> Task :webBuild UP-TO-DATE' "$OUT/build2.log" || { cat "$OUT/build2.log"; fail "webBuild not up to date"; }
 ok "an unchanged web/ is up to date"
 
+# 2b. takx-reactive build = ./gradlew jar.
+contents() { unzip -v "$1" | awk '$7 ~ /^[0-9a-f]{8}$/ { print $7, $8 }' | sort; }
+cp "$JAR" "$OUT/gradlew-jar.jar"
+rm -rf "$P/build/libs"
+(cd "$P/web/src" && TAKX_REACTIVE_NO_UPDATE_CHECK=1 node "$CLI" build) > "$OUT/cli-build.out" 2> "$OUT/cli-build.log" \
+  || { tail -40 "$OUT/cli-build.log"; fail "takx-reactive build"; }
+[ "$(cat "$OUT/cli-build.out")" = "$JAR" ] || fail "takx-reactive build printed '$(cat "$OUT/cli-build.out")', not $JAR"
+grep -q "^✓ Built build/libs/plugin.$ID-0.1.0.jar (" "$OUT/cli-build.log" || { cat "$OUT/cli-build.log"; fail "no size line"; }
+[ "$(contents "$JAR")" = "$(contents "$OUT/gradlew-jar.jar")" ] \
+  || { diff <(contents "$OUT/gradlew-jar.jar") <(contents "$JAR") | head; fail "takx-reactive build's jar differs from ./gradlew jar's"; }
+ok "takx-reactive build: same $(contents "$JAR" | wc -l) entries and CRCs as ./gradlew jar; jar check passed"
+
 # 3. buildWeb=false, bundle present, no usable Node.
 STUBS=$OUT/failing-node
 mkdir -p "$STUBS"
@@ -96,7 +110,7 @@ touch "$P/web/src/App.tsx" # a web/ change that would otherwise run the web buil
 PATH="$STUBS:$PATH" gradle jar > "$OUT/build3.log" 2>&1 || { tail -40 "$OUT/build3.log"; fail "buildWeb=false build"; }
 [ ! -f "$STUBS/calls" ] || fail "buildWeb=false still called: $(cat "$STUBS/calls")"
 grep -q '^> Task :webBuild SKIPPED' "$OUT/build3.log" || fail "webBuild not skipped"
-unzip -Z1 "$JAR" | grep -qx web/index.html || fail "buildWeb=false jar has no web/index.html"
+grep -qx web/index.html <<<"$(unzip -Z1 "$JAR")" || fail "buildWeb=false jar has no web/index.html"
 ok "buildWeb=false: no node/npm/npx called, the committed bundle is in the jar"
 
 # 4. buildWeb=false, no bundle.

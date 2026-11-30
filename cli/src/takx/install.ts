@@ -1,0 +1,237 @@
+import { accessSync, constants, copyFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { CliError } from '../lib/errors';
+import { inspectTakxInstall, type ResolvedTakxHome } from '../lib/takxHome';
+import { moveFile, openBackup, type BackupRecord } from './backup';
+import { checkSessionLock } from './process';
+import { RUNTIME_JAR } from '../preflight/runtime';
+
+/**
+ * Putting jars into `<TAKX>/plugins` (docs/decisions/74-install-model.md):
+ * - jars are named `plugin.<id>-<version>.jar`; installing one first moves every other
+ *   jar of the same id (any version, the same name included) to a backup folder outside
+ *   TAKX, never deleting one, and never touching a jar of another id;
+ * - the new jar is copied in under a temporary name and renamed, so TAKX never sees half
+ *   a jar;
+ * - `plugins/` must be writable: the CLI never uses sudo.
+ * Every function takes the TAKX home explicitly.
+ */
+
+/** The runtime's plugin id: `plugin.takx-reactive-runtime-<v>.jar`, release and dev builds alike (71-local-publishing.md). */
+export const RUNTIME_ID = 'takx-reactive-runtime';
+
+/**
+ * A version as it ends a plugin jar's name, by Gradle/semver rules: at least major.minor,
+ * then any qualifier parts (`-dev`, `-SNAPSHOT`, `-rc.1`, `-beta-2`, `-1`, `+build.5`).
+ * Requiring major.minor first keeps ids apart that share a prefix: `plugin.acme-map-0.1.0.jar`
+ * is never a version of `acme`, and `plugin.a-1-0.1.0.jar` never a version of `a`. (An id
+ * that itself ends in `-<n>.<n>`, like `a-1.2`, would still be ambiguous with `a`.)
+ */
+const VERSION_SUFFIX = String.raw`\d+\.\d+(?:\.\d+)*(?:[-+._~][0-9A-Za-z]+)*`;
+
+/**
+ * Every jar TAKX would take for the runtime: it resolves `@PluginDependency("plugin.takx-reactive-runtime")` by
+ * this prefix (6-runtime-library-plugin.md), and preflight counts runtimes the same way. The prefix is ours alone,
+ * so installing a runtime moves all of them: there must only ever be one.
+ */
+export { RUNTIME_JAR };
+
+function escapeRe(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Matches `plugin.<id>-<version>.jar` for exactly this id. */
+export function jarPattern(id: string): RegExp {
+  return new RegExp(`^plugin\\.${escapeRe(id)}-(${VERSION_SUFFIX})\\.jar$`);
+}
+
+/** The id and version in a plugin jar's name, given the id it should have. Null if it isn't one. */
+export function parseJarName(name: string, id: string): { id: string; version: string } | null {
+  const m = jarPattern(id).exec(name);
+  return m ? { id, version: m[1]! } : null;
+}
+
+/**
+ * Whether a file in `plugins/` belongs to `id`: the one rule for what installing `id` moves out and what
+ * restoring a backup of `id` may put back. For the runtime, every `plugin.takx-reactive-runtime-*.jar`.
+ */
+export function ownsJar(name: string, id: string): boolean {
+  return (id === RUNTIME_ID ? RUNTIME_JAR : jarPattern(id)).test(name);
+}
+
+/** Jars of `id` in `pluginsDir` (any version), sorted. */
+export function jarsOf(pluginsDir: string, id: string): string[] {
+  return readdirSync(pluginsDir)
+    .filter((n) => ownsJar(n, id))
+    .sort();
+}
+
+/** Throws unless `pluginsDir` is a directory this user can create and rename files in. */
+export function checkPluginsWritable(pluginsDir: string): void {
+  let st;
+  try {
+    st = statSync(pluginsDir);
+  } catch {
+    throw new CliError(`${pluginsDir} doesn't exist.`, 1, 'Is this a TAKX install? Point the CLI at it with --takx <path> or TAKX_HOME.');
+  }
+  if (!st.isDirectory()) throw new CliError(`${pluginsDir} is not a directory.`);
+  try {
+    accessSync(pluginsDir, constants.W_OK | constants.X_OK);
+  } catch {
+    throw new CliError(
+      `${pluginsDir} is not writable by this user, so the plugin can't be installed. Nothing was changed.`,
+      1,
+      `The CLI never uses sudo. Give your user write access (e.g. sudo chown -R "$USER" '${pluginsDir}'), or install TAKX somewhere you own and point the CLI at it with --takx or TAKX_HOME.`,
+    );
+  }
+}
+
+export interface InstallOptions {
+  /** The TAKX install (from `resolveTakxHome`). */
+  takx: ResolvedTakxHome;
+  /** The id the jar's name must carry (the project's plugin id, or {@link RUNTIME_ID}). */
+  id: string;
+  /** Install under this file name instead of the jar's own (e.g. the runtime from ~/.m2). */
+  as?: string;
+  env?: NodeJS.ProcessEnv;
+  now?: Date;
+  platform?: NodeJS.Platform;
+}
+
+export interface InstallResult {
+  takxHome: string;
+  pluginsDir: string;
+  /** The installed file. */
+  installed: string;
+  /** Jars moved out of `plugins/`, by name, and where they went. */
+  moved: Array<{ name: string; to: string }>;
+  /** The backup folder, if anything was moved. */
+  backupDir: string | null;
+}
+
+/**
+ * Install `jar` into `<TAKX>/plugins`, after moving every other jar of the same id to a
+ * backup folder. Doesn't stop or start TAKX: the caller does that (see `process.ts`).
+ */
+export function install(jar: string, opts: InstallOptions): InstallResult {
+  const env = opts.env ?? process.env;
+  const takx = inspectTakxInstall(opts.takx, opts.platform, env);
+  const name = opts.as ?? basename(jar);
+  if (!parseJarName(name, opts.id)) {
+    throw new CliError(
+      `${name} is not named plugin.${opts.id}-<version>.jar, so it can't be installed as ${opts.id}.`,
+      1,
+      'The version must start with major.minor (e.g. 0.1.0 or 1.2-SNAPSHOT).',
+    );
+  }
+  try {
+    if (!statSync(jar).isFile()) throw new Error('not a file');
+  } catch (e) {
+    throw new CliError(`Can't install ${jar}: ${(e as Error).message}.`);
+  }
+  checkPluginsWritable(takx.pluginsDir);
+  // A takx-session.sh session resets plugins/ to its baseline: never change it under one.
+  checkSessionLock(env, 'Nothing was installed.');
+  if (realpathSync(dirname(jar)) === realpathSync(takx.pluginsDir)) {
+    throw new CliError(`${jar} is already in ${takx.pluginsDir}; install a jar from outside it.`);
+  }
+
+  const backup = openBackup({ takxHome: takx.home, pluginsDir: takx.pluginsDir, reason: `installing ${name}`, env, now: opts.now });
+  const moved: InstallResult['moved'] = [];
+  for (const old of jarsOf(takx.pluginsDir, opts.id)) moved.push({ name: old, to: backup.move(old) });
+
+  // Copy under a hidden temporary name (TAKX only loads plugin.*.jar), then rename into place.
+  const dest = join(takx.pluginsDir, name);
+  const partial = join(takx.pluginsDir, `.${name}.takx-reactive-partial`);
+  try {
+    copyFileSync(jar, partial);
+    renameSync(partial, dest);
+  } catch (e) {
+    rmSync(partial, { force: true });
+    const hint = moved.length ? `The jars moved out are in ${backup.dir}; move them back to ${takx.pluginsDir} to undo.` : undefined;
+    throw new CliError(`Can't copy ${jar} to ${dest}: ${(e as Error).message}`, 1, hint);
+  }
+  return { takxHome: takx.home, pluginsDir: takx.pluginsDir, installed: dest, moved, backupDir: backup.dir };
+}
+
+export interface RestoreResult {
+  pluginsDir: string;
+  /** The backup's jars, now back in `plugins/` under their own names. */
+  restored: string[];
+  /** Jars of the same ids that were in `plugins/` and were moved to a new backup. */
+  moved: string[];
+  backupDir: string | null;
+}
+
+/**
+ * Put a backup's jars back into `plugins/`, as they were: the jars of the same ids now in
+ * `plugins/` move to a new backup, and the backup's jars are copied back under their own
+ * names (the backup is kept). A jar belongs to an id by {@link ownsJar}, the rule `install`
+ * moves jars by, so whatever `install` moved can be restored.
+ *
+ * All or nothing: every jar is checked before anything changes, and a failure part-way
+ * removes what was copied and moves back what was moved, leaving `plugins/` as it was.
+ */
+export function restoreBackup(
+  record: Pick<BackupRecord, 'dir' | 'jars'>,
+  opts: { takx: ResolvedTakxHome; ids: string[]; env?: NodeJS.ProcessEnv; now?: Date; platform?: NodeJS.Platform },
+): RestoreResult {
+  const env = opts.env ?? process.env;
+  const takx = inspectTakxInstall(opts.takx, opts.platform, env);
+  const pd = takx.pluginsDir;
+
+  // Check everything first.
+  if (record.jars.length === 0) throw new CliError(`${record.dir} holds no jars; nothing to restore.`);
+  const foreign = record.jars.filter((j) => !opts.ids.some((i) => ownsJar(j, i)));
+  if (foreign.length) {
+    throw new CliError(`Not restoring ${record.dir}: ${foreign.join(', ')} ${foreign.length > 1 ? "aren't jars" : "isn't a jar"} of ${opts.ids.join(' or ')}. Nothing was changed.`);
+  }
+  const missing = record.jars.filter((j) => {
+    try {
+      return !statSync(join(record.dir, j)).isFile();
+    } catch {
+      return true;
+    }
+  });
+  if (missing.length) throw new CliError(`Not restoring ${record.dir}: ${missing.join(', ')} ${missing.length > 1 ? 'are' : 'is'} gone. Nothing was changed.`);
+  checkPluginsWritable(pd);
+  checkSessionLock(env, 'Nothing was restored.');
+  const ids = opts.ids.filter((i) => record.jars.some((j) => ownsJar(j, i)));
+
+  const backup = openBackup({ takxHome: takx.home, pluginsDir: pd, reason: `restoring ${basename(record.dir)}`, env, now: opts.now });
+  const added: string[] = [];
+  try {
+    for (const id of ids) for (const old of jarsOf(pd, id)) backup.move(old);
+    for (const j of record.jars) {
+      const partial = join(pd, `.${j}.takx-reactive-partial`);
+      try {
+        copyFileSync(join(record.dir, j), partial);
+        renameSync(partial, join(pd, j));
+      } finally {
+        rmSync(partial, { force: true });
+      }
+      added.push(j);
+    }
+  } catch (e) {
+    const left: string[] = [];
+    for (const a of added) {
+      try {
+        rmSync(join(pd, a), { force: true });
+      } catch {
+        left.push(`remove ${join(pd, a)}`);
+      }
+    }
+    for (const m of backup.moved) {
+      try {
+        moveFile(join(backup.dir!, m), join(pd, m));
+      } catch {
+        left.push(`move ${join(backup.dir!, m)} back to ${pd}`);
+      }
+    }
+    if (backup.dir && left.length === 0) rmSync(backup.dir, { recursive: true, force: true });
+    const why = e instanceof Error ? e.message : String(e);
+    if (left.length) throw new CliError(`Restoring ${record.dir} failed (${why}), and putting plugins/ back failed too. Still to do by hand: ${left.join('; ')}.`);
+    throw new CliError(`Restoring ${record.dir} failed (${why}). ${pd} was put back as it was.`);
+  }
+  return { pluginsDir: pd, restored: [...record.jars], moved: [...backup.moved], backupDir: backup.dir };
+}

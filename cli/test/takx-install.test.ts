@@ -1,0 +1,408 @@
+// The install model (cli/src/takx): install/backup against the fake TAKX install, and stop/start against the fake
+// TAKX JVM. In process; test/setup.ts keeps every TAKX home inside the temp dir.
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { CliError } from '../src/lib/errors';
+import { createLogger, type Logger } from '../src/lib/log';
+import { resolveTakxHome, TEST_ROOT_ENV } from '../src/lib/takxHome';
+import { backupId, backupRoot, listBackups, restoreHint, stateDir } from '../src/takx/backup';
+import { install, jarPattern, parseJarName, restoreBackup, RUNTIME_ID } from '../src/takx/install';
+import { checkSessionLock, findRunning, launcherArgs, start, stop } from '../src/takx/process';
+import { cleanupAll, makeFakeTakx, tempDir, waitFor } from './testkit';
+
+afterEach(cleanupAll);
+
+/** A CliError's message and hint, for matching. */
+async function failure(p: Promise<unknown>): Promise<string> {
+  try {
+    await p;
+  } catch (e) {
+    expect(e).toBeInstanceOf(CliError);
+    return `${(e as CliError).message}\n${(e as CliError).hint ?? ''}`;
+  }
+  throw new Error('expected a failure');
+}
+
+const sink = { write: () => true };
+const quiet: Logger = createLogger(sink, sink, { NO_COLOR: '1' });
+
+function setup(plugins: Record<string, string> = {}) {
+  const fake = makeFakeTakx({ plugins });
+  const state = tempDir('takx-cli-state-');
+  const env: NodeJS.ProcessEnv = { TAKX_HOME: fake.home, XDG_STATE_HOME: state, TAKX_LOCK_FILE: join(state, 'lock') };
+  const takx = resolveTakxHome({ env });
+  return { fake, env, takx, state };
+}
+
+function newJar(name: string, content = name): string {
+  const p = join(tempDir('takx-cli-jar-'), name);
+  writeFileSync(p, content);
+  return p;
+}
+
+describe('jar names', () => {
+  it('matches only the given id, at any version', () => {
+    const re = jarPattern('com.acme.map');
+    for (const ok of ['plugin.com.acme.map-0.1.0.jar', 'plugin.com.acme.map-1.2.jar', 'plugin.com.acme.map-0.1.0-SNAPSHOT.jar', 'plugin.com.acme.map-2.0.0-rc.1.jar']) {
+      expect(re.test(ok), ok).toBe(true);
+    }
+    for (const no of [
+      'plugin.com.acme.map-extra-0.1.0.jar', // another plugin whose id starts with this one
+      'plugin.com.acme.mapx-0.1.0.jar',
+      'plugin.com.acme.map.jar',
+      'plugin.com.acme.map-0.1.0.jar.bak',
+      'plugin.comXacme.map-0.1.0.jar', // the dots are literal
+      'xplugin.com.acme.map-0.1.0.jar',
+    ]) {
+      expect(re.test(no), no).toBe(false);
+    }
+    expect(parseJarName('plugin.a-1-0.1.0.jar', 'a')).toBeNull(); // id "a-1", not a version of "a"
+    // Known ambiguity (documented): an id ending in -<n>.<n> reads as a version of the shorter id.
+    expect(parseJarName('plugin.a-1.2-0.1.0.jar', 'a')).toEqual({ id: 'a', version: '1.2-0.1.0' });
+    expect(parseJarName('plugin.a-1-0.1.0.jar', 'a-1')).toEqual({ id: 'a-1', version: '0.1.0' });
+  });
+
+  it('release and dev runtime names are the same family', () => {
+    expect(parseJarName('plugin.takx-reactive-runtime-0.1.0.jar', RUNTIME_ID)?.version).toBe('0.1.0');
+    expect(parseJarName('plugin.takx-reactive-runtime-0.1.0-dev.jar', RUNTIME_ID)?.version).toBe('0.1.0-dev');
+    expect(parseJarName('plugin.takx-reactive-example-0.1.0.jar', RUNTIME_ID)).toBeNull();
+  });
+});
+
+describe('install', () => {
+  it('installs into an empty plugins/ and moves nothing', () => {
+    const { fake, env, takx, state } = setup();
+    const r = install(newJar('plugin.com.acme.map-0.1.0.jar'), { takx, id: 'com.acme.map', env });
+    expect(fake.plugins()).toEqual(['plugin.com.acme.map-0.1.0.jar']);
+    expect(r.moved).toEqual([]);
+    expect(r.backupDir).toBeNull();
+    expect(existsSync(join(state, 'takx-reactive', 'replaced'))).toBe(false);
+  });
+
+  it('moves older versions (and a jar of the same name) to a backup outside TAKX, never deleting them', () => {
+    const { fake, env, takx, state } = setup({
+      'plugin.com.acme.map-0.0.9.jar': 'old 0.0.9',
+      'plugin.com.acme.map-0.1.0.jar': 'old 0.1.0',
+      'plugin.com.acme.map-0.1.0-SNAPSHOT.jar': 'snapshot',
+    });
+    const now = new Date('2026-11-30T02:37:09.123Z');
+    const r = install(newJar('plugin.com.acme.map-0.1.0.jar', 'new 0.1.0'), { takx, id: 'com.acme.map', env, now });
+    expect(fake.plugins()).toEqual(['plugin.com.acme.map-0.1.0.jar']);
+    expect(readFileSync(join(fake.pluginsDir, 'plugin.com.acme.map-0.1.0.jar'), 'utf-8')).toBe('new 0.1.0');
+    const dir = join(state, 'takx-reactive', 'replaced', '2026-11-30T02-37-09Z');
+    expect(r.backupDir).toBe(dir);
+    expect(readdirSync(dir).sort()).toEqual(['backup.json', 'plugin.com.acme.map-0.0.9.jar', 'plugin.com.acme.map-0.1.0-SNAPSHOT.jar', 'plugin.com.acme.map-0.1.0.jar']);
+    expect(readFileSync(join(dir, 'plugin.com.acme.map-0.1.0.jar'), 'utf-8')).toBe('old 0.1.0');
+    expect(r.moved.map((m) => m.name)).toHaveLength(3);
+    expect(dir.startsWith(fake.home)).toBe(false);
+
+    const [rec] = listBackups(env);
+    expect(rec).toMatchObject({ id: '2026-11-30T02-37-09Z', takxHome: fake.home, pluginsDir: fake.pluginsDir, reason: 'installing plugin.com.acme.map-0.1.0.jar' });
+    expect(rec!.jars).toHaveLength(3);
+    expect(restoreHint(rec!)[0]).toMatch(/^mv .*plugin\.com\.acme\.map-0\.0\.9\.jar '.*\/TAKX install\/plugins\/'$/);
+  });
+
+  it('leaves foreign jars alone: other plugins, ids sharing a prefix, the runtime, non-jars', () => {
+    const foreign = {
+      'plugin.cotinspector-0.3.0.jar': 'stock',
+      'plugin.com.acme.map-extra-0.1.0.jar': 'another plugin',
+      'plugin.com.acme.mapper-0.1.0.jar': 'another plugin',
+      'plugin.takx-reactive-runtime-0.1.0.jar': 'runtime',
+      'notes.txt': 'x',
+      'plugin.com.acme.map-0.1.0.jar.disabled': 'disabled by the author',
+    };
+    const { fake, env, takx } = setup({ ...foreign, 'plugin.com.acme.map-0.0.1.jar': 'old' });
+    install(newJar('plugin.com.acme.map-0.2.0.jar'), { takx, id: 'com.acme.map', env });
+    expect(fake.plugins()).toEqual([...Object.keys(foreign), 'plugin.com.acme.map-0.2.0.jar'].sort());
+    for (const [n, c] of Object.entries(foreign)) expect(readFileSync(join(fake.pluginsDir, n), 'utf-8')).toBe(c);
+  });
+
+  it('installing the runtime replaces the other build (release <-> dev), so there is only ever one', () => {
+    const { fake, env, takx } = setup({ 'plugin.takx-reactive-runtime-0.1.0.jar': 'release' });
+    install(newJar('takx-runtime-dev-0.1.0.jar', 'dev'), { takx, id: RUNTIME_ID, as: 'plugin.takx-reactive-runtime-0.1.0.jar', env });
+    expect(fake.plugins()).toEqual(['plugin.takx-reactive-runtime-0.1.0.jar']);
+    expect(readFileSync(join(fake.pluginsDir, 'plugin.takx-reactive-runtime-0.1.0.jar'), 'utf-8')).toBe('dev');
+    const { fake: f2, env: e2, takx: t2 } = setup({ 'plugin.takx-reactive-runtime-0.1.0-dev.jar': 'dev' });
+    install(newJar('plugin.takx-reactive-runtime-0.1.0.jar'), { takx: t2, id: RUNTIME_ID, env: e2 });
+    expect(f2.plugins()).toEqual(['plugin.takx-reactive-runtime-0.1.0.jar']);
+  });
+
+  // Review round 1 on PR #93: TAKX and preflight take any plugin.takx-reactive-runtime-*.jar for the runtime.
+  it('installing the runtime moves every plugin.takx-reactive-runtime-*.jar, whatever follows the prefix', () => {
+    const odd = [
+      'plugin.takx-reactive-runtime-0.1.0-1.jar',
+      'plugin.takx-reactive-runtime-0.1.0 (1).jar',
+      'plugin.takx-reactive-runtime-0.1.0-dev-1.jar',
+      'plugin.takx-reactive-runtime-dev-0.1.0.jar',
+      'plugin.takx-reactive-runtime-0.1.0-20261129.123456-1.jar',
+    ];
+    const { fake, env, takx } = setup({ ...Object.fromEntries(odd.map((n) => [n, n])), 'plugin.takx-reactive-example-0.1.0.jar': 'not a runtime' });
+    const r = install(newJar('takx-runtime-0.1.0.jar'), { takx, id: RUNTIME_ID, as: 'plugin.takx-reactive-runtime-0.1.0.jar', env });
+    expect(fake.plugins()).toEqual(['plugin.takx-reactive-example-0.1.0.jar', 'plugin.takx-reactive-runtime-0.1.0.jar']);
+    expect(r.moved.map((m) => m.name).sort()).toEqual([...odd].sort());
+  });
+
+  it('versions with digit-led qualifier parts are versions of the plugin', () => {
+    for (const v of ['1.0.0-beta-2', '0.1.0-1', '2.0.0-rc.1+build.5']) {
+      expect(parseJarName(`plugin.com.acme.map-${v}.jar`, 'com.acme.map'), v).toEqual({ id: 'com.acme.map', version: v });
+    }
+  });
+
+  it('refuses to touch plugins/ while a session holds the lock', async () => {
+    const { fake, env, takx, state } = setup({ 'plugin.com.acme.map-0.1.0.jar': 'old' });
+    const lock = join(state, 'lock');
+    writeFileSync(lock, '');
+    const holder = spawn('flock', ['-o', lock, 'sleep', '30'], { stdio: 'ignore' });
+    try {
+      await waitFor(() => spawnSync('flock', ['-n', '-E', '75', lock, 'true']).status === 75, 5000, 'the lock');
+      expect(() => install(newJar('plugin.com.acme.map-0.2.0.jar'), { takx, id: 'com.acme.map', env })).toThrow(/session holds the TAKX lock.*Nothing was installed/);
+      expect(fake.plugins()).toEqual(['plugin.com.acme.map-0.1.0.jar']);
+      expect(listBackups(env)).toEqual([]);
+    } finally {
+      holder.kill('SIGKILL');
+    }
+  });
+
+  it('refuses a jar whose name is not plugin.<id>-<version>.jar', () => {
+    const { fake, env, takx } = setup({ 'plugin.com.acme.map-0.1.0.jar': 'old' });
+    for (const name of ['plugin.com.acme.other-0.1.0.jar', 'plugin.com.acme.map-dev.jar', 'map.jar']) {
+      expect(() => install(newJar(name), { takx, id: 'com.acme.map', env })).toThrow(/is not named plugin\.com\.acme\.map-<version>\.jar/);
+    }
+    expect(fake.plugins()).toEqual(['plugin.com.acme.map-0.1.0.jar']);
+  });
+
+  it('plugins/ not writable: fails without sudo and changes nothing', () => {
+    if (process.getuid?.() === 0) return; // root can write anyway
+    const { fake, env, takx, state } = setup({ 'plugin.com.acme.map-0.1.0.jar': 'old' });
+    chmodSync(fake.pluginsDir, 0o555);
+    try {
+      expect(() => install(newJar('plugin.com.acme.map-0.2.0.jar'), { takx, id: 'com.acme.map', env })).toThrow(/is not writable by this user.*Nothing was changed/);
+      expect(fake.plugins()).toEqual(['plugin.com.acme.map-0.1.0.jar']);
+      expect(existsSync(join(state, 'takx-reactive'))).toBe(false);
+    } finally {
+      chmodSync(fake.pluginsDir, 0o755);
+    }
+  });
+
+  it('keeps backups in XDG_STATE_HOME, else ~/.local/state', () => {
+    expect(stateDir({ XDG_STATE_HOME: '/x/state', HOME: '/h' })).toBe('/x/state/takx-reactive');
+    expect(stateDir({ HOME: '/h' })).toBe('/h/.local/state/takx-reactive');
+    expect(stateDir({ XDG_STATE_HOME: 'relative', HOME: '/h' })).toBe('/h/.local/state/takx-reactive');
+    expect(backupRoot({ HOME: '/h' })).toBe('/h/.local/state/takx-reactive/replaced');
+    expect(backupId(new Date('2026-01-02T03:04:05.678Z'))).toBe('2026-01-02T03-04-05Z');
+  });
+
+  it('two installs in the same second get separate backup folders', () => {
+    const { env, takx } = setup({ 'plugin.com.acme.map-0.1.0.jar': 'a' });
+    const now = new Date('2026-11-30T02:37:09Z');
+    const r1 = install(newJar('plugin.com.acme.map-0.2.0.jar'), { takx, id: 'com.acme.map', env, now });
+    const r2 = install(newJar('plugin.com.acme.map-0.3.0.jar'), { takx, id: 'com.acme.map', env, now });
+    expect(r2.backupDir).toBe(`${r1.backupDir}-1`);
+    expect(listBackups(env).map((b) => b.jars)).toEqual([['plugin.com.acme.map-0.2.0.jar'], ['plugin.com.acme.map-0.1.0.jar']]);
+  });
+
+  it('restores a backup the same way: the jars that replaced it are backed up in turn', () => {
+    const { fake, env, takx } = setup({ 'plugin.com.acme.map-0.1.0.jar': 'old' });
+    install(newJar('plugin.com.acme.map-0.2.0.jar', 'new'), { takx, id: 'com.acme.map', env, now: new Date('2026-11-30T00:00:00Z') });
+    const [first] = listBackups(env);
+    restoreBackup(first!, { takx, env, ids: ['com.acme.map'], now: new Date('2026-11-30T00:00:01Z') });
+    expect(fake.plugins()).toEqual(['plugin.com.acme.map-0.1.0.jar']);
+    expect(readFileSync(join(fake.pluginsDir, 'plugin.com.acme.map-0.1.0.jar'), 'utf-8')).toBe('old');
+    expect(listBackups(env).map((b) => b.jars)).toEqual([['plugin.com.acme.map-0.2.0.jar'], ['plugin.com.acme.map-0.1.0.jar']]);
+  });
+
+  // Review round 2 on PR #93: restore takes back exactly what install moves, all or nothing.
+  it('restores a mixed runtime backup (odd names included) that install made', () => {
+    const odd = { 'plugin.takx-reactive-runtime-0.1.0.jar': 'release', 'plugin.takx-reactive-runtime-dev-0.1.0.jar': 'dev', 'plugin.takx-reactive-runtime-0.1.0 (1).jar': 'copy' };
+    const { fake, env, takx } = setup({ ...odd, 'plugin.cotinspector-0.3.0.jar': 'stock' });
+    install(newJar('takx-runtime-0.2.0.jar', 'new'), { takx, id: RUNTIME_ID, as: 'plugin.takx-reactive-runtime-0.2.0.jar', env, now: new Date('2026-11-30T00:00:00Z') });
+    const [rec] = listBackups(env);
+    expect(rec!.jars).toEqual(Object.keys(odd).sort());
+    const r = restoreBackup(rec!, { takx, env, ids: [RUNTIME_ID], now: new Date('2026-11-30T00:00:01Z') });
+    expect(r.restored.sort()).toEqual(Object.keys(odd).sort());
+    expect(r.moved).toEqual(['plugin.takx-reactive-runtime-0.2.0.jar']);
+    expect(fake.plugins()).toEqual(['plugin.cotinspector-0.3.0.jar', ...Object.keys(odd)].sort());
+    for (const [n, c] of Object.entries(odd)) expect(readFileSync(join(fake.pluginsDir, n), 'utf-8')).toBe(c);
+    expect(readdirSync(rec!.dir).sort()).toEqual(['backup.json', ...Object.keys(odd)].sort()); // the backup is kept
+  });
+
+  it('refuses a backup holding a jar of another id before changing anything', () => {
+    const { fake, env, takx } = setup({ 'plugin.com.acme.map-0.2.0.jar': 'current' });
+    const dir = tempDir('takx-cli-backup-');
+    writeFileSync(join(dir, 'plugin.com.acme.map-0.1.0.jar'), 'old');
+    writeFileSync(join(dir, 'plugin.other-0.1.0.jar'), 'foreign');
+    expect(() => restoreBackup({ dir, jars: ['plugin.com.acme.map-0.1.0.jar', 'plugin.other-0.1.0.jar'] }, { takx, env, ids: ['com.acme.map'] })).toThrow(
+      /plugin\.other-0\.1\.0\.jar isn't a jar of com\.acme\.map\. Nothing was changed/,
+    );
+    expect(fake.plugins()).toEqual(['plugin.com.acme.map-0.2.0.jar']);
+    expect(listBackups(env)).toEqual([]);
+  });
+
+  it('a restore that fails part-way leaves plugins/ as it was', () => {
+    if (process.getuid?.() === 0) return; // root reads the unreadable jar anyway
+    const { fake, env, takx } = setup({ 'plugin.takx-reactive-runtime-0.2.0.jar': 'current', 'plugin.cotinspector-0.3.0.jar': 'stock' });
+    const dir = tempDir('takx-cli-backup-');
+    writeFileSync(join(dir, 'plugin.takx-reactive-runtime-0.1.0.jar'), 'a');
+    writeFileSync(join(dir, 'plugin.takx-reactive-runtime-dev-0.1.0.jar'), 'b');
+    chmodSync(join(dir, 'plugin.takx-reactive-runtime-dev-0.1.0.jar'), 0o000); // the second copy fails
+    try {
+      expect(() =>
+        restoreBackup({ dir, jars: ['plugin.takx-reactive-runtime-0.1.0.jar', 'plugin.takx-reactive-runtime-dev-0.1.0.jar'] }, { takx, env, ids: [RUNTIME_ID] }),
+      ).toThrow(/failed \(.*EACCES.*\)\. .* was put back as it was/);
+    } finally {
+      chmodSync(join(dir, 'plugin.takx-reactive-runtime-dev-0.1.0.jar'), 0o644);
+    }
+    expect(readdirSync(fake.pluginsDir).sort()).toEqual(['plugin.cotinspector-0.3.0.jar', 'plugin.takx-reactive-runtime-0.2.0.jar']); // no partial files either
+    expect(readFileSync(join(fake.pluginsDir, 'plugin.takx-reactive-runtime-0.2.0.jar'), 'utf-8')).toBe('current');
+    expect(listBackups(env)).toEqual([]);
+  });
+
+  it('the test guard refuses a TAKX home outside the temp dir', () => {
+    expect(process.env[TEST_ROOT_ENV]).toBeTruthy();
+    expect(() => install(newJar('plugin.a-0.1.0.jar'), { takx: { home: '/opt/TAKX', source: 'flag' }, id: 'a' })).toThrow(/Test guard/);
+    expect(() => findRunning({ home: '/opt/TAKX', source: 'flag' })).not.toThrow(); // read-only, and sees only fakes
+    expect(findRunning({ home: '/opt/TAKX', source: 'flag' })).toEqual([]);
+  });
+});
+
+describe('stop and start', () => {
+  it('nothing running: stop does nothing, start launches the install launcher detached', async () => {
+    const { fake, env, takx } = setup();
+    expect(await stop({ takx, log: quiet, purpose: 'to test', env })).toEqual({ stopped: [], killed: false });
+    const pid = await start({ takx, log: quiet, env, jvmArgs: ['-J-Dtakx.reactive.devUrl=http://127.0.0.1:5180/'] });
+    expect(fake.jvmPids()).toEqual([pid]);
+    const startLine = await fake.waitForEvent(new RegExp(`^start pid=${pid} `));
+    expect(startLine).toContain('-Dtakx.reactive.devUrl=http://127.0.0.1:5180/');
+    expect(fake.events()[0]).toMatch(/^launch /);
+  });
+
+  it('passes TAKX_PROJECTDATA_DIR as the last -J option (the hand-over contract)', async () => {
+    expect(launcherArgs(['-J-Da=1'], { TAKX_PROJECTDATA_DIR: '/x/data' })).toEqual(['-J-Da=1', '-J-Dprojectdata.dir=/x/data']);
+    expect(launcherArgs([], {})).toEqual([]);
+    const { fake, env, takx } = setup();
+    const pdDir = tempDir('takx-cli-pd-');
+    const pid = await start({ takx, log: quiet, env: { ...env, TAKX_PROJECTDATA_DIR: pdDir }, jvmArgs: ['-J-Dx=1'] });
+    const startLine = await fake.waitForEvent(new RegExp(`^start pid=${pid} `));
+    expect(startLine).toMatch(new RegExp(`-Dx=1 -Dprojectdata\\.dir=${pdDir} `));
+  });
+
+  it('declined: TAKX keeps running and the caller gets a clear error', async () => {
+    const { fake, env, takx } = setup();
+    const pid = await fake.start();
+    const asked: string[] = [];
+    await expect(
+      stop({ takx, log: quiet, purpose: 'to install x', env, confirm: async (q) => (asked.push(q), false) }),
+    ).rejects.toThrow(/is running, and it wasn't stopped\. Nothing was changed/);
+    expect(asked[0]).toMatch(/is running\. Stop it to install x\?/);
+    expect(fake.jvmPids()).toEqual([pid]);
+    expect(fake.events().some((l) => l.startsWith('sigterm'))).toBe(false);
+  });
+
+  it('no terminal and no --yes counts as declined', async () => {
+    const { fake, env, takx } = setup();
+    await fake.start();
+    expect(await failure(stop({ takx, log: quiet, purpose: 'to x', env }))).toMatch(/wasn't stopped[^]*pass --yes/);
+    expect(fake.jvmPids()).toHaveLength(1);
+  });
+
+  it('yes: SIGTERM, waits for a clean exit', async () => {
+    const { fake, env, takx } = setup();
+    const pid = await fake.start();
+    expect(await stop({ takx, log: quiet, purpose: 'to x', env, yes: true })).toEqual({ stopped: [pid], killed: false });
+    expect(fake.events()).toContain(`sigterm pid=${pid}`);
+    expect(fake.jvmPids()).toEqual([]);
+  });
+
+  it('a TAKX that ignores SIGTERM: fails without force (no SIGKILL), killed with force', async () => {
+    const { fake, env, takx } = setup();
+    fake.setIgnoreSigterm(true);
+    const pid = await fake.start();
+    expect(await failure(stop({ takx, log: quiet, purpose: 'to x', env, yes: true, timeoutMs: 600 }))).toMatch(/still running 1 s after SIGTERM[^]*--force/);
+    expect(fake.events()).toContain(`sigterm-ignored pid=${pid}`);
+    expect(fake.jvmPids()).toEqual([pid]);
+    expect(await stop({ takx, log: quiet, purpose: 'to x', env, yes: true, force: true, timeoutMs: 600 })).toEqual({ stopped: [pid], killed: true });
+    expect(fake.jvmPids()).toEqual([]);
+  });
+
+  it('a launcher that fails is reported', async () => {
+    const { fake, env, takx } = setup();
+    fake.setLaunchFailure(3);
+    await expect(start({ takx, log: quiet, env })).rejects.toThrow(/exited \(code 3\) before TAKX started/);
+  });
+
+  it('start leaves an already running TAKX alone', async () => {
+    const { fake, env, takx } = setup();
+    const pid = await fake.start();
+    expect(await start({ takx, log: quiet, env })).toBe(pid);
+    expect(fake.events().filter((l) => l.startsWith('launch'))).toHaveLength(1);
+  });
+
+  it("refuses to stop or start while a session holds the loop's lock, unless it handed TAKX over", async () => {
+    const { fake, env, takx, state } = setup();
+    const lock = join(state, 'lock');
+    writeFileSync(lock, '');
+    let holder: ChildProcess | undefined;
+    try {
+      holder = spawn('flock', ['-o', lock, 'sleep', '30'], { stdio: 'ignore' });
+      await waitFor(() => {
+        try {
+          checkSessionLock(env);
+          return false;
+        } catch {
+          return true;
+        }
+      }, 5000, 'the lock to be held');
+      await fake.start();
+      await expect(stop({ takx, log: quiet, purpose: 'to x', env, yes: true })).rejects.toThrow(/session holds the TAKX lock/);
+      expect(fake.jvmPids()).toHaveLength(1);
+      expect(await stop({ takx, log: quiet, purpose: 'to x', env: { ...env, TAKX_REACTIVE_HANDOVER: '1' }, yes: true })).toMatchObject({ killed: false });
+      await expect(start({ takx, log: quiet, env })).rejects.toThrow(/session holds the TAKX lock/);
+    } finally {
+      holder?.kill('SIGKILL');
+    }
+    // Under the guard the real lock (/tmp/takx-reactive.lock, often inside the test root) is never consulted,
+    // explicitly named or not, and neither is one outside the test root.
+    expect(() => checkSessionLock({})).not.toThrow();
+    expect(() => checkSessionLock({ TAKX_LOCK_FILE: '/tmp/takx-reactive.lock' })).not.toThrow();
+    expect(() => checkSessionLock({ TAKX_LOCK_FILE: '/var/lock/x' })).not.toThrow();
+  });
+
+  // Review round 1 on PR #93: an interactive prompt can stay open for any length of time.
+  it('checks the lock again after the prompt, right before SIGTERM', async () => {
+    const { fake, env, takx, state } = setup();
+    const lock = join(state, 'lock');
+    writeFileSync(lock, '');
+    await fake.start();
+    const pid = fake.jvmPids()[0]!;
+    let grabber: ChildProcess | undefined;
+    try {
+      await expect(
+        stop({
+          takx,
+          log: quiet,
+          purpose: 'to x',
+          env,
+          confirm: async () => {
+            grabber = spawn('flock', ['-o', lock, 'sleep', '30'], { stdio: 'ignore' });
+            await waitFor(() => spawnSync('flock', ['-n', '-E', '75', lock, 'true']).status === 75, 5000, 'the lock');
+            return true;
+          },
+        }),
+      ).rejects.toThrow(/session holds the TAKX lock/);
+      expect(fake.events()).not.toContain(`sigterm pid=${pid}`);
+    } finally {
+      grabber?.kill('SIGKILL');
+    }
+  });
+
+  it('only stops TAKX of this install', async () => {
+    const a = setup();
+    const b = setup();
+    const pidB = await b.fake.start();
+    expect(await stop({ takx: a.takx, log: quiet, purpose: 'to x', env: a.env, yes: true })).toEqual({ stopped: [], killed: false });
+    expect(b.fake.jvmPids()).toEqual([pidB]);
+  });
+});
+
