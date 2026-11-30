@@ -30,7 +30,10 @@ export function portTakenError(port: number, code: string, fromFlag: boolean): C
 /** Bind `port` on 127.0.0.1 and keep it bound. Throws {@link portTakenError} at once if it can't. */
 export function holdPort(port: number, fromFlag = false): Promise<Server> {
   return new Promise((resolve, reject) => {
-    const server = createServer();
+    // Nothing is served while the port is held: refuse every connection at once. A client that stayed connected
+    // (a TAKX panel pinging its dev server after a restart, #77) would otherwise keep the hold's close() waiting
+    // forever, and Vite would never start.
+    const server = createServer((socket) => socket.destroy());
     server.once('error', (e: NodeJS.ErrnoException) => reject(portTakenError(port, e.code ?? 'error', fromFlag)));
     // exclusive: a cluster worker must not share it; the hold is ours alone.
     server.listen({ port, host: DEV_HOST, exclusive: true }, () => {

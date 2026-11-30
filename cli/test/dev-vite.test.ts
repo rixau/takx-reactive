@@ -176,4 +176,25 @@ describe('dev: the port', () => {
       held.push(again);
     });
   });
+
+  it('a client connecting to the held port (a panel pinging after a restart, #77) is refused and never delays the release', async () => {
+    const port = await ephemeralPort();
+    const hold = await holdPort(port);
+    held.push(hold);
+    const { connect } = await import('node:net');
+    const ended = await new Promise<string>((resolve) => {
+      const c = connect(port, '127.0.0.1');
+      c.on('error', () => resolve('error'));
+      c.on('close', () => resolve('closed'));
+    });
+    expect(['error', 'closed']).toContain(ended);
+    // A client that keeps its socket open as long as it can (no FIN from its side).
+    const lingering = connect({ port, host: '127.0.0.1', allowHalfOpen: true });
+    lingering.on('error', () => {});
+    await new Promise((r) => setTimeout(r, 50));
+    const t0 = Date.now();
+    await releasePort(hold);
+    expect(Date.now() - t0).toBeLessThan(500);
+    lingering.destroy();
+  });
 });

@@ -191,7 +191,11 @@ public final class ReactivePanel extends JPanel
         // Before the first load: the page may only navigate within its own origin (docs/decisions/7-navigation-lock.md).
         navigationLock = NavigationLock.install(eng, navigationPolicy, owner, pageUrl, true, devWait);
         injector.attach(eng, navigationPolicy);
-        if (devWait != null) devWait.attach(eng); // a dev server that doesn't answer gets the waiting page (#77)
+        if (devWait != null)
+        {
+            devWait.attach(eng); // a dev server that doesn't answer gets the waiting page (#77)
+            injector.setRuntimePage(location -> DevServerWait.sameUrl(location, devWait.waitUrl()));
+        }
         eng.getLoadWorker().stateProperty().addListener((obs, old, state) -> {
             if (state == Worker.State.SUCCEEDED && eng.getLocation() != null
                     && !eng.getLocation().isEmpty())

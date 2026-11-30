@@ -145,6 +145,8 @@ final class BridgeInjector
         if (location == null || location.isEmpty() || location.startsWith("about:")) return; // blanked by dispose
         if (!policy.allows(NavigationPolicy.Action.NAVIGATE, location))
         {
+            final java.util.function.Predicate<String> expected = runtimePage;
+            if (expected != null && expected.test(location)) return; // the runtime's own page (dev waiting page, #77)
             ReactiveRuntime.log.error("[takx-reactive] {}: not injecting the bridge into {}: not the panel's origin {}",
                     owner, NavigationLock.forLog(location), policy.origin());
             return;
@@ -349,6 +351,15 @@ final class BridgeInjector
     }
 
     /** Runs on the JavaFX thread before every injection, before the bridge's {@code pageLoading}. */
+    /** Pages of the runtime itself that never get the bridge, without an error in the log (#77). */
+    private volatile java.util.function.Predicate<String> runtimePage;
+
+    /** Dev builds (#77): the dev-server waiting page is expected to be bridge-less; don't log it as an error. */
+    void setRuntimePage(java.util.function.Predicate<String> isRuntimePage)
+    {
+        this.runtimePage = isRuntimePage;
+    }
+
     void setPageLoadingHook(Runnable hook)
     {
         this.pageLoadingHook = hook;
