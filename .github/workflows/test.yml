@@ -114,6 +114,10 @@ jobs:
           npm ci
           npm run build
           test -f dist/index.html
+      # The perf-table and stats suites, and the demo pages' component tests against the SDK's mock bridge (#137).
+      - name: Test the example web app
+        working-directory: example/web
+        run: npm test
 
   # The release-readiness check (#101, docs/decisions/101-release-check.md) for everything that needs no TAKX jar:
   # versions, the built SDK's and CLI's stamps, a non-local init scaffold's coordinates, and the npm tarballs'

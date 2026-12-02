@@ -293,6 +293,23 @@ scripts/takx-session.sh --jar runtime/build/libs/plugin.takx-reactive-runtime-0.
   --app 'dev.atakreactive.takx.example/takx-reactive Example' --expect takx-reactive-example --checks test-page
 ```
 
+### The example plugin's demo pages (`--checks demo`)
+
+The set `demo` (#137, `example/web/src/checks/demo.ts`) drives the example's Home, Map, Settings and Events pages the
+way a person would: it clicks the nav, types into the pages' inputs and presses their buttons. Each check is reported
+as `demo:<id>` and compares the result with TAKX's own state, read by `TakxTruth` through `window.exampleChecks`
+(`cotTrack`, `shapeTruth`, `demoTruth`), never with what the bridge reports. The host event's other end is the
+example's Java listener on `takx-reactive-example/inbox/demo`, not the page. `demo-ran` fails unless every check
+passed. With `--runs 2`, run 1 leaves a marker, a circle, the page's map group and a preference behind, and run 2's
+`demo-nothing-persisted` requires that TAKX holds nothing owned by the example and no such group, and that the
+preference kept its value. A two-run session reports 25 passing checks.
+
+```sh
+scripts/takx-session.sh --jar runtime/build/libs/plugin.takx-reactive-runtime-0.1.0.jar \
+  --jar example/build/libs/plugin.takx-reactive-example-0.1.0.jar \
+  --app 'dev.atakreactive.takx.example/takx-reactive Example' --expect takx-reactive-example --checks demo --runs 2
+```
+
 ### The example's watchdog
 
 The example's checks (`HeadlessChecks`) always end in a results file, so a hang shows as `FAIL (exit 1)` with a reason, not `NO-RESULTS`:

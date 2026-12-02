@@ -1,14 +1,18 @@
-// Page navigation: Home and Test, plus Perf in a perf build (#103, `@perf`), held in state (no router, so the bundle
-// keeps working from the plugin's web/ folder with relative URLs and Vite `base: './'`).
+// Page navigation: Home, Map, Settings, Events and Test (#137), plus Perf in a perf build (#103, `@perf`), held in
+// state (no router, so the bundle keeps working from the plugin's web/ folder with relative URLs and Vite `base: './'`).
 import { useEffect, useState } from 'react';
 import { off, on } from '@takx-reactive/sdk';
 import { PERF_ENABLED, PerfPage } from '@perf';
+import { EventsPage } from './pages/EventsPage';
 import { Home } from './pages/Home';
+import { MapPage } from './pages/MapPage';
+import { SettingsPage } from './pages/SettingsPage';
 import { TestPage } from './pages/TestPage';
 
-const ALL_PAGES = { home: 'Home', test: 'Test', perf: 'Perf' } as const;
-type Page = keyof typeof ALL_PAGES;
-const PAGES: Partial<Record<Page, string>> = PERF_ENABLED ? ALL_PAGES : { home: 'Home', test: 'Test' };
+const DEMO_PAGES = { home: 'Home', map: 'Map', settings: 'Settings', events: 'Events', test: 'Test' } as const;
+type Page = keyof typeof DEMO_PAGES | 'perf';
+const PAGES: Partial<Record<Page, string>> = PERF_ENABLED ? { ...DEMO_PAGES, perf: 'Perf' } : DEMO_PAGES;
+const VIEWS = { home: Home, map: MapPage, settings: SettingsPage, events: EventsPage, test: TestPage, perf: PerfPage ?? Home };
 
 export function App() {
   const [page, setPage] = useState<Page>('home');
@@ -23,11 +27,12 @@ export function App() {
     };
   }, []);
 
+  const View = VIEWS[page];
   return (
     <main style={{ padding: 12 }}>
-      <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 12 }}>
+      <header style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 12 }}>
         <h1 style={{ fontSize: 16, margin: 0 }}>takx-reactive example</h1>
-        <nav style={{ display: 'flex', gap: 8 }}>
+        <nav style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
           {(Object.keys(PAGES) as Page[]).map((p) => (
             <button
               key={p}
@@ -50,7 +55,7 @@ export function App() {
           ))}
         </nav>
       </header>
-      {page === 'home' ? <Home /> : page === 'test' ? <TestPage /> : PerfPage ? <PerfPage /> : <Home />}
+      <View />
     </main>
   );
 }
