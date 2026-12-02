@@ -16,7 +16,6 @@ import {
   removeShape,
   setGroupVisible,
   useMapEvent,
-  useMapGroups,
   useMapItems,
   useSelfLocation,
   type GeoPoint,
@@ -29,19 +28,24 @@ const TYPE = 'a-f-G';
 const TYPE_GROUP = 'Friendly';
 // A TAKX user group of this plugin's own: listed under the Explorer's Groups, removed with the panel.
 const MY_GROUP = 'takx-reactive example';
+// Whether this page created MY_GROUP (and hasn't removed it). Module state, so it survives switching pages. Not looked
+// up by name: a group of the user's or another plugin's may have the same name, and the bridge acts only on ours.
+let groupCreated = false;
 
 export function MapPage() {
   const blocked = useBridgeStatus('addMarker', 'removeMarker', 'addCircle', 'removeShape', 'getPluginMarkers', 'getPluginShapes');
   const self = useSelfLocation();
   const click = useMapEvent('mapClick');
   const [name, setName] = useState('Demo marker');
-  const [hidden, setHidden] = useState(false);
+  const [created, setCreated] = useState(groupCreated);
   const { error, run } = useAction();
 
   // The live item stream, narrowed to what this page created.
   const mine = new Set([...getManagedUids(), ...getManagedShapeUids()]);
   const items = useMapItems().filter((i) => mine.has(i.uid));
-  const myGroup = useMapGroups().some((g) => g.childGroups.some((c) => c.name === MY_GROUP));
+  // From TAKX's real visibility (the item stream), so it is right after switching pages and for markers dropped later.
+  const markers = items.filter((i) => getManagedUids().has(i.uid));
+  const allHidden = markers.length > 0 && markers.every((m) => !m.visible);
 
   const drop = (at: GeoPoint) => run(() => addMarker({ lat: at.lat, lng: at.lng, title: name || 'Demo marker', type: TYPE }));
   const remove = (uid: string) => run(() => (getManagedShapeUids().has(uid) ? removeShape(uid) : removeMarker(uid)));
@@ -53,8 +57,13 @@ export function MapPage() {
     });
   const toggleMine = () =>
     run(() => {
-      const ok = setGroupVisible(TYPE_GROUP, hidden);
-      if (ok) setHidden(!hidden);
+      // Hides or shows this plugin's markers in Friendly only; other plugins' and the user's never change.
+      return setGroupVisible(TYPE_GROUP, allHidden);
+    });
+  const toggleGroup = () =>
+    run(() => {
+      const ok = created ? removeMapGroup(MY_GROUP) : createMapGroup(MY_GROUP);
+      if (ok) setCreated((groupCreated = !created));
       return ok;
     });
 
@@ -107,15 +116,17 @@ export function MapPage() {
       </Section>
 
       <Section title="Group">
-        <p style={{ color: color.muted, fontSize: 12, margin: '0 0 8px' }}>
-          Your markers sit in TAKX's {TYPE_GROUP} group. Hiding it hides only this plugin's items there, never anyone else's.
+        <p id="map-group-note" style={{ color: color.muted, fontSize: 12, margin: '0 0 8px' }}>
+          TAKX files your markers ({TYPE}) under its {TYPE_GROUP} group, so Hide/Show works through {TYPE_GROUP} and changes
+          only this plugin's markers there, never anyone else's. The group you create here stays empty: the SDK has no call
+          to put an item into a group on TAKX 5.8.
         </p>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
           <button id="map-group-visible" type="button" style={button} onClick={toggleMine}>
-            {hidden ? `Show mine in ${TYPE_GROUP}` : `Hide mine in ${TYPE_GROUP}`}
+            {allHidden ? `Show mine in ${TYPE_GROUP}` : `Hide mine in ${TYPE_GROUP}`}
           </button>
-          <button id="map-group-create" type="button" style={button} onClick={() => run(() => (myGroup ? removeMapGroup(MY_GROUP) : createMapGroup(MY_GROUP)))}>
-            {myGroup ? `Remove group "${MY_GROUP}"` : `Create group "${MY_GROUP}"`}
+          <button id="map-group-create" type="button" style={button} onClick={toggleGroup}>
+            {created ? `Remove group "${MY_GROUP}"` : `Create group "${MY_GROUP}"`}
           </button>
         </div>
       </Section>

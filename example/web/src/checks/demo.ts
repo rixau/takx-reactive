@@ -119,11 +119,37 @@ check('map-hide-mine', async (ctx) => {
   const t = truth(ctx);
   if (!vals.marker) skip('needs map-drop-marker');
   const visible = () => t.demoTruth('visible', vals.marker!);
+  const label = (want: string) => waitFor(`the button to say "${want}"`, () => $('#map-group-visible')?.textContent === want, WAIT_MS);
   await press('#map-group-visible');
   await waitFor('the marker hidden in TAKX', () => visible() === 'false', WAIT_MS);
+  await label('Show mine in Friendly');
+  // The button follows TAKX, not page state: it still says Show after leaving the page and coming back.
+  await open('settings', '#settings-callsign');
+  await open('map', '#map-name');
+  await label('Show mine in Friendly');
   await press('#map-group-visible');
   await waitFor('the marker shown again in TAKX', () => visible() === 'true', WAIT_MS);
-  return `Hide/Show mine hid ${vals.marker} in TAKX and showed it again`;
+  await label('Hide mine in Friendly');
+  return `Hide/Show mine hid ${vals.marker} in TAKX and showed it again; the button followed, across a page change`;
+});
+
+check('map-group-create-remove', async (ctx) => {
+  const t = truth(ctx);
+  const group = () => t.demoTruth('group', 'takx-reactive example');
+  const label = (want: string) => waitFor(`the group button to say "${want}"`, () => $('#map-group-create')?.textContent?.startsWith(want), WAIT_MS);
+  expect($('#map-group-note')?.textContent?.includes('stays empty') === true, 'the page does not say the group stays empty');
+  await label('Create');
+  await press('#map-group-create');
+  await waitFor('the group in TAKX', () => group() === 'true', WAIT_MS);
+  await label('Remove');
+  await open('settings', '#settings-callsign');
+  await open('map', '#map-name');
+  await label('Remove');
+  await press('#map-group-create');
+  await waitFor('the group gone from TAKX', () => group() === 'false', WAIT_MS);
+  await label('Create');
+  expect($('#map-error') === null, `the page shows an error: ${$('#map-error')?.textContent}`);
+  return 'Create made the group in TAKX and the button said Remove (also after a page change); Remove deleted it and the button said Create';
 });
 
 check('map-remove', async (ctx) => {
@@ -211,7 +237,8 @@ check('leave-for-restart', async (ctx) => {
   await open('map', '#map-name');
   await dropMarker('Left for the restart');
   await press('#map-add-circle');
-  if ($('#map-group-create')!.textContent!.startsWith('Create')) await press('#map-group-create');
+  await press('#map-group-create');
+  await waitFor('the button to say Remove', () => $('#map-group-create')?.textContent?.startsWith('Remove'), WAIT_MS);
   await waitFor('the group in TAKX', () => t.demoTruth('group', 'takx-reactive example') === 'true', WAIT_MS);
   await open('settings', '#settings-callsign');
   const value = `demo-${ctx.expect.sessionTag}`;

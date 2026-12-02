@@ -28,8 +28,15 @@ implementer, #137).
 a map group and toggle that group. The SDK can't do the first: `addMarker`'s `group` has no effect and there is no
 call that moves an item into a group (`46-markers-and-map-items.md`, `47-map-groups-spike.md`). So the page
 - drops its markers as `a-f-G`, which TAKX files under `Friendly`, and toggles `setGroupVisible('Friendly', …)`,
-  which hides or shows only this plugin's items there (the partial mapping);
+  which hides or shows only this plugin's items there (the partial mapping). The button's label comes from the
+  markers' real visibility in the item stream (`MapItemData.visible`), not page state, so it stays right after a
+  page change and for markers dropped later (review round 1);
 - creates and removes a group of its own (`createMapGroup`, listed under the Explorer's `Groups`), which stays empty.
+  The page remembers the group it created (module state, for the page's lifetime) instead of looking it up by name:
+  a group of the user's or another plugin's may have the same name, and `useMapGroups` doesn't refresh on a group
+  create or remove (review round 1);
+- says both on the page: Hide/Show works through `Friendly` and changes only this plugin's markers, and the created
+  group stays empty because the SDK has no call to put an item into a group.
 
 **SDK gaps met (not added here, per the ticket):**
 - No way to put an item into a map group (above).
@@ -38,8 +45,10 @@ call that moves an item into a group (`46-markers-and-map-items.md`, `47-map-gro
   (`useBridgeStatus` in `pages/ui.tsx`), since `inTakxHost` isn't exported.
 - `usePreference` is string-only, so typed settings convert by hand (as in atak-reactive).
 
-**Not done: a screenshot of the Map page.** A frame of the session's private display (Xephyr, `xwd -root`) shows
-TAKX with the docked panel's area blank white, while the page's checks pass in it, so there is no screenshot from a
-session to add. One from the owner's desktop is ruled out by the ticket.
+**The screenshot** (`docs/images/example-map-page.png`, in the README) is `xwd -root` of a `--checks demo` session's
+private display (Xephyr), cropped to the panel. It is taken by the session's `--cmd` once this session's `takx.log`
+shows `leave-for-restart` passed, while TAKX still runs. A first attempt showed the panel blank white: it was taken
+at the run's end, as TAKX was being stopped, not a rendering or capture limit (review round 1 found the panel
+rendered in both a `BufferedImage` paint and `xwd`).
 
 **Context:** #137, PR for #137.

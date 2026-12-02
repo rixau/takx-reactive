@@ -646,10 +646,14 @@ only `@takx-reactive/sdk` exports and colour everything with the `--takx-*` them
 `example/build/libs/plugin.takx-reactive-example-0.1.0.jar` with the release runtime as in step 4 above (each pull
 request's example preview has both jars). Then start "takx-reactive Example" in TAKX's Plugins panel.
 
+![The example's Map page docked in TAKX, after the demo checks dropped a marker and drew a circle](docs/images/example-map-page.png)
+
+*The Map page in TAKX's dark look and feel, from a `--checks demo` session on its private display.*
+
 | Page | What to try | SDK used |
 |---|---|---|
 | **Home** | The connection and every version, TAKX's self location, the last map click and the selected item. | `getVersionInfo`, `useSelfLocation`, `useMapEvent`, `formatCoordinate` |
-| **Map** | Drop a named marker at self or at the last map click, draw a circle around self, list the plugin's own markers and shapes with Go To and Remove, **Remove all of mine**, hide or show the plugin's markers in TAKX's `Friendly` group, create or remove a map group of the plugin's own. | `addMarker`, `addCircle`, `useMapItems`, `panTo`, `removeMarker`, `removeShape`, `getPluginMarkers`, `getPluginShapes`, `setGroupVisible`, `createMapGroup`, `removeMapGroup`, `useMapGroups` |
+| **Map** | Drop a named marker at self or at the last map click, draw a circle around self, list the plugin's own markers and shapes with Go To and Remove, **Remove all of mine**, hide or show the plugin's markers in TAKX's `Friendly` group, create or remove a map group of the plugin's own (it stays empty). | `addMarker`, `addCircle`, `useMapItems`, `panTo`, `removeMarker`, `removeShape`, `getPluginMarkers`, `getPluginShapes`, `setGroupVisible`, `createMapGroup`, `removeMapGroup`, `useMapGroups` |
 | **Settings** | Write a string, a number and a boolean preference and see what TAKX stored; reset them. | `usePreference`, `removePreference` |
 | **Events** | Publish on the plugin's own inbox (`takx-reactive-example/inbox/demo`) and see each message come back with its sender; a swatch for each theme token that follows TAKX's look and feel live. | `publishHostEvent`, `useHostEventCallback`, `useTheme`, `THEME_TOKENS` |
 | **Test** | Run every SDK check against TAKX ("The Test page" below). | all of it |
@@ -659,7 +663,9 @@ The demos act only on items the example created: the bridge refuses to remove an
 they make outlives TAKX, apart from the Settings page's keys: markers, non-archived shapes and the group go with the
 panel. Before TAKX injects the bridge (`takxready`), or on a bridge without a method a page needs, a page shows why
 instead of its controls. TAKX 5.8 files a marker under the Explorer group of its CoT type, and `addMarker`'s `group`
-has no effect, so the Map page's group toggle acts on `Friendly`, where its `a-f-G` markers are
+has no effect, so the Map page's Hide/Show acts on `Friendly`, where its `a-f-G` markers are, and changes only the
+plugin's own markers there. Its button follows the markers' real visibility. The group the page creates stays empty,
+since no call puts an item into a group, and the page says so
 ([`47-map-groups-spike.md`](docs/decisions/47-map-groups-spike.md)).
 
 The `demo` check set drives these pages headlessly, through their own buttons, and checks each result against TAKX

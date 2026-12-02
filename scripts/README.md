@@ -302,7 +302,7 @@ as `demo:<id>` and compares the result with TAKX's own state, read by `TakxTruth
 example's Java listener on `takx-reactive-example/inbox/demo`, not the page. `demo-ran` fails unless every check
 passed. With `--runs 2`, run 1 leaves a marker, a circle, the page's map group and a preference behind, and run 2's
 `demo-nothing-persisted` requires that TAKX holds nothing owned by the example and no such group, and that the
-preference kept its value. A two-run session reports 23 passing checks.
+preference kept its value. A two-run session reports 25 passing checks.
 
 ```sh
 scripts/takx-session.sh --jar runtime/build/libs/plugin.takx-reactive-runtime-0.1.0.jar \

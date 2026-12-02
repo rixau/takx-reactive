@@ -41,7 +41,16 @@ describe('outside TAKX (mock bridge)', () => {
       fireEvent.click($(id)!);
       expect($('#map-error'), id).toBeNull();
     }
-    expect(screen.getByText('Show mine in Friendly')).toBeTruthy();
+    // No marker of this page is hidden in TAKX (the mock has no map), so the button still offers Hide.
+    expect(screen.getByText('Hide mine in Friendly')).toBeTruthy();
+    expect($('#map-group-create')!.textContent).toBe('Remove group "takx-reactive example"');
+    expect($('#map-group-note')!.textContent).toContain('stays empty');
+    // The page's own group survives a page change.
+    cleanup();
+    render(<MapPage />);
+    expect($('#map-group-create')!.textContent).toBe('Remove group "takx-reactive example"');
+    fireEvent.click($('#map-group-create')!);
+    expect($('#map-group-create')!.textContent).toBe('Create group "takx-reactive example"');
   });
 
   it('Settings writes a string, a number and a boolean and shows what is stored', async () => {
