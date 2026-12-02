@@ -3,6 +3,7 @@ package dev.atakreactive.takx.example;
 import dev.atakreactive.takx.example.perf.PerfBridge;
 import dev.atakreactive.takx.example.perf.PerfConfig;
 import dev.atakreactive.takx.example.perf.PerfSession;
+import dev.atakreactive.takx.runtime.HostEvent;
 import dev.atakreactive.takx.runtime.HostEvents;
 import dev.atakreactive.takx.runtime.ReactiveDocking;
 import dev.atakreactive.takx.runtime.ReactivePanel;
@@ -23,6 +24,8 @@ import org.slf4j.LoggerFactory;
 import javax.swing.SwingUtilities;
 import java.awt.Rectangle;
 import java.net.URL;
+import java.util.Deque;
+import java.util.concurrent.ConcurrentLinkedDeque;
 
 /**
  * Example app plugin: docks a {@link ReactivePanel} showing the bundled {@code web/} page. It has no JavaFX of its
@@ -60,6 +63,14 @@ public class ExamplePlugin extends AAppPlugin
      */
     static final String HOST_PING = OWNER + "/java/ping";
     static final String HOST_PONG = OWNER + "/java/pong";
+    /**
+     * The plugin's inbox the Events page publishes on (#137, EventsPage.tsx {@code INBOX}). Its Java side listens too
+     * and keeps the last {@link #INBOX_KEPT} events, so the demo checks can see the page's message arrive outside the
+     * page.
+     */
+    static final String DEMO_INBOX = OWNER + "/inbox/demo";
+    static final int INBOX_KEPT = 20;
+    static final Deque<HostEvent> demoInbox = new ConcurrentLinkedDeque<>();
 
     /** The panel currently docked (or null) and its bridge, for the headless checks. */
     static volatile ReactivePanel currentPanel;
@@ -96,6 +107,11 @@ public class ExamplePlugin extends AAppPlugin
         final HostEvents h = ReactiveRuntime.hostEvents(OWNER);
         // Listeners run on the EDT; publishing from there never waits on the JavaFX thread.
         h.subscribe(HOST_PING, e -> h.publish(HOST_PONG, e.payloadJson()));
+        h.subscribe(DEMO_INBOX, e -> {
+            log.info("[example] {} from {} (panel {}): {}", DEMO_INBOX, e.from(), e.panel(), e.payloadJson());
+            demoInbox.addFirst(e);
+            while (demoInbox.size() > INBOX_KEPT) demoInbox.pollLast();
+        });
         hostEvents = h;
     }
 

@@ -580,7 +580,7 @@ Repository layout:
 | `runtime/` | Shared runtime plugin, with OpenJFX 21 bundled under `lib/` in its jar | Gradle |
 | `sdk/` | `@takx-reactive/sdk` | npm (tsup, vitest) |
 | `cli/` | `@takx-reactive/cli` | npm (tsup, vitest) |
-| `example/` | Example TAKX plugin: Home and Test pages (and Perf in perf builds), React app in `example/web/` | Gradle, npm |
+| `example/` | Example TAKX plugin: Home, Map, Settings, Events and Test pages (and Perf in perf builds), React app in `example/web/` | Gradle, npm |
 | `spec/` | The behaviour contract the bridge and SDK are tested against | |
 | `scripts/` | TAKX sessions, release and license checks ([`scripts/README.md`](scripts/README.md)) | |
 | `docs/` | Decisions, performance, building, releasing, the Windows smoke test | |
@@ -637,6 +637,34 @@ The harness is in `example/` ([example/PERF.md](example/PERF.md)).
 - **`localStorage` written in roughly the last second before TAKX exits can be lost**: WebKit flushes it on a timer.
 - **CPU under load** (above): at 500 moving items the React panel costs TAKX about 64 points of one core, against
   about 14 for a native table.
+
+## The example plugin
+
+`example/` is a TAKX plugin built on takx-reactive, to try the SDK by hand and to copy from: its pages are short, use
+only `@takx-reactive/sdk` exports and colour everything with the `--takx-*` theme tokens
+(`example/web/src/pages/`). Build it with `./gradlew :example:jar` and install
+`example/build/libs/plugin.takx-reactive-example-0.1.0.jar` with the release runtime as in step 4 above (each pull
+request's example preview has both jars). Then start "takx-reactive Example" in TAKX's Plugins panel.
+
+| Page | What to try | SDK used |
+|---|---|---|
+| **Home** | The connection and every version, TAKX's self location, the last map click and the selected item. | `getVersionInfo`, `useSelfLocation`, `useMapEvent`, `formatCoordinate` |
+| **Map** | Drop a named marker at self or at the last map click, draw a circle around self, list the plugin's own markers and shapes with Go To and Remove, **Remove all of mine**, hide or show the plugin's markers in TAKX's `Friendly` group, create or remove a map group of the plugin's own. | `addMarker`, `addCircle`, `useMapItems`, `panTo`, `removeMarker`, `removeShape`, `getPluginMarkers`, `getPluginShapes`, `setGroupVisible`, `createMapGroup`, `removeMapGroup`, `useMapGroups` |
+| **Settings** | Write a string, a number and a boolean preference and see what TAKX stored; reset them. | `usePreference`, `removePreference` |
+| **Events** | Publish on the plugin's own inbox (`takx-reactive-example/inbox/demo`) and see each message come back with its sender; a swatch for each theme token that follows TAKX's look and feel live. | `publishHostEvent`, `useHostEventCallback`, `useTheme`, `THEME_TOKENS` |
+| **Test** | Run every SDK check against TAKX ("The Test page" below). | all of it |
+
+The demos act only on items the example created: the bridge refuses to remove another plugin's or TAKX's items, and
+**Remove all of mine** removes what the bridge lists as the plugin's (`getPluginMarkers`, `getPluginShapes`). Nothing
+they make outlives TAKX, apart from the Settings page's keys: markers, non-archived shapes and the group go with the
+panel. Before TAKX injects the bridge (`takxready`), or on a bridge without a method a page needs, a page shows why
+instead of its controls. TAKX 5.8 files a marker under the Explorer group of its CoT type, and `addMarker`'s `group`
+has no effect, so the Map page's group toggle acts on `Friendly`, where its `a-f-G` markers are
+([`47-map-groups-spike.md`](docs/decisions/47-map-groups-spike.md)).
+
+The `demo` check set drives these pages headlessly, through their own buttons, and checks each result against TAKX
+itself ([scripts/README.md](scripts/README.md#the-example-plugins-demo-pages---checks-demo)); `cd example/web && npm
+test` runs their component tests against the SDK's mock bridge.
 
 ## Testing
 

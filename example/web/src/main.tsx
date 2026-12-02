@@ -5,6 +5,7 @@ import './runtimeProbe';
 import './checks/runner';
 import './checks/phase1';
 import './checks/testPage';
+import './checks/demo';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

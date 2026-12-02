@@ -32,8 +32,12 @@ import gov.takx.api.shapes.IIrregularShape;
 import gov.takx.api.plugin.IPluginDefinition;
 import gov.takx.api.plugin.IRaptorPlugin;
 import gov.takx.api.pointdropper.PointDropperConfiguration;
+import gov.takx.api.preferences.IPreferenceEntry;
+import gov.takx.api.preferences.IPreferenceEntryChangeListener;
+import gov.takx.api.preferences.IPreferenceManager;
 import gov.takx.api.preferences.IPreferenceMonitor;
 import gov.takx.api.preferences.IUserPreferenceManager;
+import gov.takx.platform.preferences.PreferencesNode;
 import gov.takx.platform.preferences.UserPreferenceEntry;
 
 import javax.swing.UIManager;
@@ -391,6 +395,104 @@ public final class TakxTruth
         {
             ((IShapeCircleMapObject) o).setRadius(150);
             if (owner != null) o.setMetaString("takx-reactive.owner", owner);
+        }
+    }
+
+    // --- the demo pages (#137)
+
+    /**
+     * Key {@code key} of plugin {@code owner}'s preference store as TAKX holds it, or null when unset. The store is
+     * the node {@code takx-reactive/<owner>/preferences} of TAKX's user preferences
+     * (docs/decisions/50-plugin-preference-store.md), named here on purpose rather than through the bridge's class. A
+     * key is read only if the node lists it, since TAKX reads an absent key containing '/' as a node path. EDT.
+     */
+    public String pluginPreference(String owner, String key)
+    {
+        if (preferences == null || owner == null || key == null) return null;
+        final PreferencesNode node = preferences.node(new StoreEntry("takx-reactive/" + owner + "/preferences", preferences));
+        return node.keys().contains(key) ? node.get(key, null) : null;
+    }
+
+    /** The uids of every map object TAKX holds that carries {@code owner}'s owner tag (BHV-TX-11), in TAKX's order. EDT. */
+    public List<String> ownedUids(String owner)
+    {
+        final List<String> out = new ArrayList<>();
+        if (mapObjects == null || owner == null) return out;
+        for (IMapObject o : mapObjects.getMapObjects()) if (owner.equals(owner(o))) out.add(o.getUid());
+        return out;
+    }
+
+    /** Whether TAKX's default Explorer has a group whose display name is {@code name}, at any depth. EDT. */
+    public boolean hasGroupNamed(String name)
+    {
+        final IExplorerDelegate x = explorers == null ? null : explorers.getDefaultExplorerDelegate();
+        if (x == null || name == null) return false;
+        // TAKX doesn't list its root: walk up from any explorable, then down through the groups.
+        final Iterator<IExplorable> any = x.getExplorables().iterator();
+        if (!any.hasNext()) return false;
+        IExplorable root = any.next();
+        for (int i = 0; i < 32 && x.getParent(root) != null; i++) root = x.getParent(root);
+        final List<IExplorable> todo = new ArrayList<>(List.of(root));
+        for (int seen = 0; !todo.isEmpty() && seen < 100_000; seen++)
+        {
+            final IExplorable g = todo.remove(todo.size() - 1);
+            for (IExplorable c : x.getChildren(g))
+            {
+                if (!c.isGroup()) continue;
+                if (name.equals(c.getDisplayName())) return true;
+                todo.add(c);
+            }
+        }
+        return false;
+    }
+
+    /** Names a preference node for {@code IPreferenceManager.node}; only its key is used. A named class (Jandex). */
+    private static final class StoreEntry implements IPreferenceEntry
+    {
+        private final String key;
+        private final IPreferenceManager manager;
+        private final List<IPreferenceEntryChangeListener> listeners = new ArrayList<>();
+
+        StoreEntry(String key, IPreferenceManager manager)
+        {
+            this.key = key;
+            this.manager = manager;
+        }
+
+        @Override
+        public String getDefaultValue()
+        {
+            return null;
+        }
+
+        @Override
+        public String getKey()
+        {
+            return key;
+        }
+
+        @Override
+        public String name()
+        {
+            return key;
+        }
+
+        @Override
+        public IPreferenceEntry getPreferenceEntry()
+        {
+            return this;
+        }
+
+        @Override
+        public IPreferenceManager getPreferenceManager()
+        {
+            return manager;
+        }
+
+        @Override
+        public List<IPreferenceEntryChangeListener> getChangeListeners()
+        {
+            return listeners;
         }
     }
 

@@ -1,7 +1,8 @@
-// Connection and host info, modelled on atak-reactive's example Home page. The ids and data-* attributes are what
-// the page's own checks (checks/phase1.ts) read, so the headless run verifies what is actually on screen.
-import type { ReactNode } from 'react';
+// Connection, host info and what TAKX is doing now, modelled on atak-reactive's example Home page. The ids and data-*
+// attributes are what the page's own checks (checks/phase1.ts) read, so the headless run verifies what is on screen.
+import { formatCoordinate, useMapEvent, useSelfLocation } from '@takx-reactive/sdk';
 import { useConnection } from '../connection';
+import { color, Row, Section } from './ui';
 
 const VERSION_ROWS = [
   ['sdk', 'SDK'],
@@ -11,8 +12,14 @@ const VERSION_ROWS = [
   ['takx', 'TAKX'],
 ] as const;
 
+const where = (p: { lat: number; lng: number } | null) => (p ? formatCoordinate(p.lat, p.lng) : '—');
+
 export function Home() {
   const { info, readyEvents, problems } = useConnection();
+  // Hooks never throw: before takxready (or on a bridge without the method) they hold null.
+  const self = useSelfLocation();
+  const click = useMapEvent('mapClick');
+  const selected = useMapEvent('itemSelected');
 
   return (
     <div>
@@ -26,13 +33,13 @@ export function Home() {
               padding: '2px 8px',
               borderRadius: 4,
               fontWeight: 600,
-              background: info.native ? '#2d6a4f' : '#4a4e69',
-              color: '#d8f3dc',
+              background: info.native ? color.accent : color.border,
+              color: info.native ? color.onAccent : color.fg,
             }}
           >
             {info.native ? 'Connected' : 'Not connected'}
           </span>
-          <span style={{ color: 'var(--takx-color-foreground-muted, #8d99ae)', fontSize: 12 }}>
+          <span style={{ color: color.muted, fontSize: 12 }}>
             {info.native ? `takxready x${readyEvents}` : 'mock bridge (no TAKX)'}
           </span>
         </div>
@@ -59,42 +66,24 @@ export function Home() {
         </div>
       )}
 
+      <Section title="TAKX now">
+        <Row label="Self location" data-home="self">{where(self)}</Row>
+        <Row label="Last map click" data-home="click">{click ? where(click) : 'click the map'}</Row>
+        <Row label="Selected item" data-home="selected">{selected?.uid ? `${selected.title || selected.uid} (${selected.type})` : 'select an item on the map'}</Row>
+      </Section>
+
       <Section title="Versions">
         {VERSION_ROWS.map(([key, label]) => (
-          <Row key={key} id={key} label={label} value={info[key]} />
+          <Row key={key} label={label} data-version={key}>
+            {info[key]}
+          </Row>
         ))}
       </Section>
-    </div>
-  );
-}
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <div style={{ padding: 12, marginBottom: 12, background: 'var(--takx-color-input-background, #16213e)', borderRadius: 8 }}>
-      <h2
-        style={{
-          fontSize: 12,
-          fontWeight: 600,
-          color: 'var(--takx-color-foreground-muted, #8d99ae)',
-          textTransform: 'uppercase',
-          letterSpacing: 1,
-          margin: '0 0 8px',
-        }}
-      >
-        {title}
-      </h2>
-      {children}
-    </div>
-  );
-}
-
-function Row({ id, label, value }: { id: string; label: string; value: string }) {
-  return (
-    <div style={{ display: 'flex', justifyContent: 'space-between', padding: '3px 0' }}>
-      <span style={{ color: 'var(--takx-color-foreground-muted, #8d99ae)', fontSize: 13 }}>{label}</span>
-      <span data-version={id} style={{ color: 'var(--takx-color-foreground, #edf2f4)', fontSize: 13, fontFamily: 'monospace' }}>
-        {value}
-      </span>
+      <p id="home-guide" style={{ color: color.muted, fontSize: 12, margin: 0 }}>
+        Try <b>Map</b> to drop and remove markers, <b>Settings</b> for plugin preferences, <b>Events</b> for the host event
+        bus and TAKX's theme, and <b>Test</b> to run every SDK check.
+      </p>
     </div>
   );
 }

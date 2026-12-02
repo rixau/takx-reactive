@@ -398,6 +398,52 @@ public final class ExampleChecksBridge
     }
 
     /**
+     * Ground truth for the demo checks (#137, checks/demo.ts), set by HeadlessChecks for a headless demo run: what
+     * {@code what} ({@code preference}, {@code visible}, {@code owned}, {@code group}, {@code inbox}) is in TAKX for
+     * {@code arg}, from TakxTruth or the plugin's Java side, never from the bridge. Null otherwise.
+     */
+    volatile java.util.function.BinaryOperator<String> demoReader;
+
+    /** {@link #demoReader}, run on the EDT (the JavaFX thread waits up to 2 s). {@code 'null'} outside a headless run. */
+    public String demoTruth(String what, String arg)
+    {
+        final java.util.function.BinaryOperator<String> reader = demoReader;
+        if (reader == null || what == null) return "null";
+        final FutureTask<String> task = new FutureTask<>(new ReadDemo(reader, what, arg));
+        SwingUtilities.invokeLater(task);
+        try
+        {
+            final String v = task.get(2, TimeUnit.SECONDS);
+            return v == null ? "null" : v;
+        } catch (Exception e)
+        {
+            task.cancel(false);
+            return "null";
+        }
+    }
+
+    /** {@link #demoTruth}'s EDT read. A named class (Jandex). */
+    static final class ReadDemo implements java.util.concurrent.Callable<String>
+    {
+        private final java.util.function.BinaryOperator<String> reader;
+        private final String what;
+        private final String arg;
+
+        ReadDemo(java.util.function.BinaryOperator<String> reader, String what, String arg)
+        {
+            this.reader = reader;
+            this.what = what;
+            this.arg = arg;
+        }
+
+        @Override
+        public String call()
+        {
+            return reader.apply(what, arg);
+        }
+    }
+
+    /**
      * Test page helper (#46): selects the map item {@code uid} through TAKX itself ({@link MapItemActions}), as a click
      * in TAKX's UI would, so the page can check {@code itemSelected}. {@code ''} deselects. Queued; returns at once.
      */

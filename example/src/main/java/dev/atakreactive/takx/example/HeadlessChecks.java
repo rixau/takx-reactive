@@ -61,6 +61,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <li>{@code test-page}: only the Test page's checks (#32, {@code example/web/src/checks/testPage.ts}), each
  * reported as {@code test-page:<id>} (pass, or skip with its reason until Phase 3 adds the bridge method), plus
  * {@code test-page-ran} ({@link TestPageVerdict}).</li>
+ * <li>{@code demo}: the demo pages' checks (#137, {@code example/web/src/checks/demo.ts}), each reported as
+ * {@code demo:<id>}: the page's own buttons drive Map, Settings and Events, and each result is compared with
+ * {@link TakxTruth} (or, for the host event, with what the plugin's Java side received). Then {@code demo-ran}.
+ * With {@code --runs 2}, run 1 leaves a marker, a circle, a group and a preference behind, and run 2's
+ * {@code demo-nothing-persisted} checks that only the preference came back.</li>
  * </ul>
  * Page checks are registered in the web app and reported back through the custom bridge
  * {@code window.exampleChecks} ({@link ExampleChecksBridge}); the Test page feeds the same channel.
@@ -81,6 +86,7 @@ final class HeadlessChecks
     static final List<String> PHASE1_PAGE_CHECKS = List.of("takxready-received", "user-agent-token", "js-to-java-call", "home-connected",
             "home-versions", "home-versions-compatible");
     static final String SET_TEST_PAGE = "test-page";
+    static final String SET_DEMO = "demo";
     /**
      * Test page checks (#32) that must pass on any TAKX, Phase 2 included: pure TypeScript, or only the core bridge
      * and {@code window._takxPanel}. The rest may skip until Phase 3 adds their bridge methods; these keep a broken
@@ -183,6 +189,12 @@ final class HeadlessChecks
                 // The Perf harness (#103): round trips, the scenario and the React/native comparison; raw numbers in
                 // <session dir>/perf/, not in the results file.
                 new PerfChecks(this, plugin, cotInjection, set).run();
+            } else if (SET_DEMO.equals(set))
+            {
+                final ReactivePanel p = waitForPanel();
+                final ExampleBridge b = ExamplePlugin.currentBridge;
+                waitFor("the page's takxready", () -> b.ready.isEmpty() ? null : true, PAGE_DEADLINE_MS);
+                demoChecks(p, b, ExamplePlugin.currentChecks);
             } else if (SET_TEST_PAGE.equals(set))
             {
                 final ReactivePanel p = waitForPanel();
@@ -305,10 +317,18 @@ final class HeadlessChecks
     List<PageCheckRun.Result> runPageChecks(String set, ReactivePanel panel, ExampleBridge bridge,
             ExampleChecksBridge channel) throws Exception
     {
+        return runPageChecks(set, panel, bridge, channel, Map.of());
+    }
+
+    /** {@link #runPageChecks}, sending {@code extra} along with the expected values. */
+    List<PageCheckRun.Result> runPageChecks(String set, ReactivePanel panel, ExampleBridge bridge,
+            ExampleChecksBridge channel, Map<String, String> extra) throws Exception
+    {
         final String runId = set + "-" + System.nanoTime();
         final Map<String, String> expected = expectedVersions(bridge);
         // From TAKX, never from the bridge under test (TakxTruth has no access to one).
         expected.putAll(onEdt(truth::read));
+        expected.putAll(extra);
         expected.put("headless", "true");
         panel.emit("run-checks", "{\"set\":" + str(set) + ",\"runId\":" + str(runId) + ",\"expect\":"
                 + json(expected) + "}");
@@ -409,6 +429,97 @@ final class HeadlessChecks
             return "the page ran " + got.size() + " Test page checks (" + TestPageVerdict.counts(got) + "); "
                     + TEST_PAGE_REQUIRED_PASSES.size() + " required checks passed, every skip names its reason";
         });
+    }
+
+    // --- demo pages (#137, example/web/src/checks/demo.ts)
+
+    /** What the demo's Map page creates and names (MapPage.tsx), for the TAKX-restart check. */
+    static final String DEMO_GROUP = "takx-reactive example";
+    /** The Settings page's string key (SettingsPage.tsx {@code SETTINGS.callsign}). */
+    static final String DEMO_PREF_KEY = "demo.callsign";
+
+    /**
+     * The demo pages' checks: in run 2 of a {@code --runs 2} session first {@code demo-nothing-persisted}, then the
+     * page's {@code demo} set (each as {@code demo:<id>}), then {@code demo-ran}: every planned check reported, and
+     * every one passed except {@code leave-for-restart}, which skips in a one-run session.
+     */
+    private void demoChecks(ReactivePanel panel, ExampleBridge bridge, ExampleChecksBridge channel) throws Exception
+    {
+        final String tag = restartValue();
+        if (RUN > 1)
+        {
+            check("demo-nothing-persisted", () -> {
+                // Read before the page creates anything in this run.
+                final List<String> owned = onEdt(() -> truth.ownedUids(ExamplePlugin.OWNER));
+                expect(owned.isEmpty(), "map objects owned by " + ExamplePlugin.OWNER + " came back after the TAKX restart: " + owned);
+                expect(!onEdt(() -> truth.hasGroupNamed(DEMO_GROUP)), "the group '" + DEMO_GROUP + "' came back after the TAKX restart");
+                final String pref = onEdt(() -> truth.pluginPreference(ExamplePlugin.OWNER, DEMO_PREF_KEY));
+                expect(("demo-" + tag).equals(pref), DEMO_PREF_KEY + " is " + pref + " after the restart, run 1 left demo-" + tag);
+                return "after the TAKX restart TAKX holds no map object owned by " + ExamplePlugin.OWNER + " and no group '"
+                        + DEMO_GROUP + "'; " + DEMO_PREF_KEY + " kept run 1's demo-" + tag;
+            });
+        }
+        final List<PageCheckRun.Result> got = new ArrayList<>();
+        final Exception[] error = new Exception[1];
+        try
+        {
+            onEdt(() -> {
+                truth.prepare();
+                return null;
+            });
+            channel.shapeTruth = truth;
+            channel.cotReader = truth::cotTrack;
+            channel.demoReader = this::demoTruth;
+            got.addAll(runPageChecks(SET_DEMO, panel, bridge, channel,
+                    Map.of("sessionTag", tag, "run", String.valueOf(Math.max(RUN, 1)), "runs", String.valueOf(Math.max(RUNS, 1)))));
+        } catch (Exception e)
+        {
+            error[0] = e;
+        }
+        recordPageChecks("demo:", got);
+        check("demo-ran", () -> {
+            if (error[0] != null) throw error[0];
+            expect(!got.isEmpty(), "the page reported no demo checks");
+            final List<String> bad = got.stream()
+                    .filter(c -> !"pass".equals(c.status()) && !(RUNS <= 1 && "leave-for-restart".equals(c.id()) && "skip".equals(c.status())))
+                    .map(c -> c.id() + " " + c.status() + ": " + c.detail()).toList();
+            expect(bad.isEmpty(), String.join("; ", bad));
+            return "the page ran " + got.size() + " demo checks (" + TestPageVerdict.counts(got) + ") through its own buttons";
+        });
+    }
+
+    /** {@link ExampleChecksBridge#demoTruth}'s reader. EDT. */
+    private String demoTruth(String what, String arg)
+    {
+        return switch (what)
+        {
+            case "preference" -> String.valueOf(truth.pluginPreference(ExamplePlugin.OWNER, arg));
+            case "visible" -> String.valueOf(truth.isVisible(arg));
+            case "owned" -> jsonArray(truth.ownedUids(ExamplePlugin.OWNER));
+            case "group" -> String.valueOf(truth.hasGroupNamed(arg));
+            case "inbox" -> {
+                final StringBuilder b = new StringBuilder("[");
+                for (dev.atakreactive.takx.runtime.HostEvent e : ExamplePlugin.demoInbox)
+                {
+                    if (b.length() > 1) b.append(',');
+                    b.append("{\"from\":").append(str(e.from())).append(",\"panel\":").append(e.panel() == null ? "null" : str(e.panel()))
+                            .append(",\"payload\":").append(e.payloadJson()).append('}');
+                }
+                yield b.append(']').toString();
+            }
+            default -> "null";
+        };
+    }
+
+    private static String jsonArray(List<String> l)
+    {
+        final StringBuilder b = new StringBuilder("[");
+        for (String v : l)
+        {
+            if (b.length() > 1) b.append(',');
+            b.append(str(v));
+        }
+        return b.append(']').toString();
     }
 
     /**

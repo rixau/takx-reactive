@@ -31,6 +31,12 @@ export interface ChecksBridge {
    * TAKX itself (TakxTruth.cotTrack); 'null' outside a headless run.
    */
   cotTrack?(uid: string): string;
+  /**
+   * Demo check ground truth (#137): `preference` <key> (this plugin's store), `visible` <uid>, `owned` (uids carrying
+   * this plugin's owner tag, JSON), `group` <name> (an Explorer group by that name) from TakxTruth, or `inbox` (what
+   * the plugin's Java side received on its demo inbox, JSON). 'null' outside a headless run.
+   */
+  demoTruth?(what: string, arg: string): string;
 }
 
 /** The Perf page's channel (PerfBridge.java). Every argument and result is a string. */

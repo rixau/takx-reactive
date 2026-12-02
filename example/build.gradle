@@ -62,7 +62,8 @@ def webBuild = tasks.register('webBuild', Exec) {
 }
 
 // The web app's own unit tests (#103: the Perf harness's maths and its JSON-to-table script), with node's test runner
-// on the TypeScript sources (node 22's --experimental-strip-types, as sdk/'s parity script). Part of `check`.
+// on the TypeScript sources (node 22's --experimental-strip-types, as sdk/'s parity script), then the demo pages'
+// component tests (#137, vitest in jsdom against the SDK's mock bridge). Part of `check`.
 def webTest = tasks.register('webTest', Exec) {
     dependsOn webInstall
     workingDir webDir
@@ -70,7 +71,7 @@ def webTest = tasks.register('webTest', Exec) {
     inputs.dir(new File(webDir, 'src'))
     inputs.dir(new File(webDir, 'scripts'))
     inputs.dir(new File(webDir, 'test'))
-    inputs.file(new File(webDir, 'package.json'))
+    inputs.files(new File(webDir, 'package.json'), new File(webDir, 'vitest.config.ts'))
     outputs.upToDateWhen { false }
 }
 tasks.named('check') { dependsOn webTest }
