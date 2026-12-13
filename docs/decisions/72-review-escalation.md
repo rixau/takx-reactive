@@ -2,7 +2,7 @@
 
 **Decision:** PR #87 (`takx-reactive init`) was merged after its third review round still had one finding. The finding became follow-up ticket #88.
 
-**Context:** #72 / PR #87. Rounds 1–2 fixed reserved plugin ids and made the "no TAKX code in the plugin jar" guard read the TAKX install's own jars. Round 3 confirmed that works wherever TAKX is installed, but found that CI and author machines with only the three downloaded compile jars let other TAKX jars (`client`, `android-port`, `gdal`, natives) through silently, and that the CI step for it is skipped yet reports `ok`.
+**Context:** #72 / PR #87. Rounds 1–2 fixed reserved plugin ids and made the "no TAKX code in the plugin jar" guard read the TAKX install's own jars. Round 3 confirmed that works wherever TAKX is installed, but found that CI and author machines with only the three downloaded compile jars let TAKX's other jars (its main `load/` jars, the kernel module's third-party jars, natives) through silently, and that the CI step for it is skipped yet reports `ok`.
 
 **Options considered:**
 - A fourth round. Rejected: the fix (a committed TAKX jar manifest, fail-loud when neither install nor manifest is available) is a self-contained piece of work, and #73–#75 were waiting on `init`.

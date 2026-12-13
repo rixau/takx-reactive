@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { contentHash, MANIFEST_PATH, parseManifest } from '../src/init/manifest';
-import { migrateMarker, NEW_SUFFIX } from '../src/init/upgrade';
+import { migrateMarker, NEW_SUFFIX, planUpgrade, RETIRED_FILES } from '../src/init/upgrade';
 import { cleanupAll, CLI_DIR, REPO_VERSION, runCli, tempDir, writeTree } from './testkit';
 
 // Re-running init in an existing project (#73, docs/decisions/73-init-upgrade.md). Runs the built CLI.
@@ -11,7 +11,10 @@ afterAll(cleanupAll);
 
 const ACME = ['--name', 'Acme Map', '--package', 'com.acme.map', '--yes'];
 const TEMPLATE_GRADLE = readFileSync(join(CLI_DIR, 'src/templates/plugin/takx-reactive.gradle'));
+// The TAKX jar list #88 shipped in every scaffold, retired by #140 (docs/decisions/112-takx-jar-list-private.md).
+// The tests stand in a synthetic list for it: the real one is private.
 const TAKX_JARS = 'gradle/takx-reactive/takx-jars-5.8.0.txt';
+const FAKE_LIST = 'takx-version 5.8.0\njar fake-takx-core-1.0.jar\n fake/takx/core/\njar fake-takx-data-1.0.jar\n fake/takx/data/\n';
 // takx-reactive.gradle as init shipped it before the TAKX jar manifest (#88), byte for byte.
 const PRE_88_GRADLE = readFileSync(join(CLI_DIR, 'test/fixtures/takx-reactive.gradle.pre-88'));
 const PRE_88_GRADLE_SHA256 = 'e0fad90748911c1f3d19c59e32de68a017ff1d2a3b16f654df1077552d007735';
@@ -74,7 +77,8 @@ describe('init re-run: fresh project', () => {
     for (const f of generated) expect(m.files[f]!.sha256, f).toBe(contentHash(readFileSync(join(dir, f))));
     expect(m.files['takx-reactive.gradle']).toMatchObject({ owner: 'cli', template: 'plugin/takx-reactive.gradle' });
     expect(m.files['gradlew']).toMatchObject({ owner: 'cli', template: 'wrapper/gradlew' });
-    expect(m.files[TAKX_JARS]).toMatchObject({ owner: 'cli', template: `plugin/${TAKX_JARS}` });
+    expect(m.files[TAKX_JARS]).toBeUndefined();
+    expect(existsSync(join(dir, 'gradle/takx-reactive'))).toBe(false);
     expect(m.files['build.gradle']).toMatchObject({ owner: 'author' });
     expect(m.files['web/vite.config.ts']).toMatchObject({ owner: 'author' });
   });
@@ -137,37 +141,20 @@ describe('init re-run: template bump', () => {
     expect(state(dir)).toEqual(after);
   });
 
-  it('upgrades the takx-reactive.gradle init shipped before the TAKX jar manifest, and adds the manifest (#88)', () => {
+  it('upgrades the takx-reactive.gradle init shipped before the TAKX jar manifest (#88), and writes no jar list', () => {
     expect(createHash('sha256').update(PRE_88_GRADLE).digest('hex')).toBe(PRE_88_GRADLE_SHA256);
     const dir = scaffold();
-    // As a 0.1.0 init from before #88 left it: its takx-reactive.gradle, no TAKX jar manifest and no entry for one.
     asIfOlderInitWrote(dir, 'takx-reactive.gradle', PRE_88_GRADLE.toString(), REPO_VERSION);
-    rmSync(join(dir, 'gradle/takx-reactive'), { recursive: true });
-    const m = JSON.parse(read(dir, MANIFEST_PATH));
-    delete m.files[TAKX_JARS];
-    writeFileSync(join(dir, MANIFEST_PATH), `${JSON.stringify(m, null, 2)}\n`);
 
     const r = rerun(dir);
     expect(r.status, r.stderr).toBe(0);
     expect(reportLines(r.stderr)).toEqual([
-      `  create   ${TAKX_JARS} (missing)`,
       `  upgrade  takx-reactive.gradle (unchanged since init wrote the ${REPO_VERSION} template)`,
       `  update   ${MANIFEST_PATH}`,
     ]);
     expect(readFileSync(join(dir, 'takx-reactive.gradle'))).toEqual(TEMPLATE_GRADLE);
-    expect(readFileSync(join(dir, TAKX_JARS))).toEqual(readFileSync(join(CLI_DIR, 'src/templates/plugin', TAKX_JARS)));
-    expect(manifestOf(dir).files[TAKX_JARS]).toMatchObject({ owner: 'cli', template: `plugin/${TAKX_JARS}` });
+    expect(existsSync(join(dir, TAKX_JARS))).toBe(false);
     expect(rerun(dir).stderr).toContain('Already up to date');
-  });
-
-  it('upgrades an unedited TAKX jar manifest; an edited one is kept with the template next to it', () => {
-    const dir = scaffold();
-    asIfOlderInitWrote(dir, TAKX_JARS, 'takx-version 5.8.0\njar old.jar\n old/\n');
-    expect(reportLines(rerun(dir).stderr)).toContain(`  upgrade  ${TAKX_JARS} (unchanged since init wrote the 0.0.9 template)`);
-    writeFileSync(join(dir, TAKX_JARS), `${read(dir, TAKX_JARS)} mine/\n`);
-    const r = rerun(dir);
-    expect(r.stderr).toContain(`⚠ keep     ${TAKX_JARS}: edited since init wrote it`);
-    expect(existsSync(join(dir, `${TAKX_JARS}${NEW_SUFFIX}`))).toBe(true);
   });
 
   it('keeps a customised web/vite.config.ts byte for byte (rixau/atak-reactive#5)', () => {
@@ -200,6 +187,80 @@ export default defineConfig({
     expect(read(dir, 'web/vite.config.ts')).toBe(custom);
     expect(existsSync(join(dir, `web/vite.config.ts${NEW_SUFFIX}`))).toBe(false);
     expect(r.stderr).not.toContain('vite.config.ts');
+  });
+});
+
+/** As #88's init left a project: the TAKX jar list in gradle/takx-reactive/, recorded in the manifest. */
+function withRetiredList(dir: string, content = FAKE_LIST, recorded = content): void {
+  mkdirSync(join(dir, 'gradle/takx-reactive'), { recursive: true });
+  writeFileSync(join(dir, TAKX_JARS), content);
+  const m = JSON.parse(read(dir, MANIFEST_PATH));
+  m.cliVersion = '0.0.9';
+  m.files[TAKX_JARS] = { template: `plugin/${TAKX_JARS}`, owner: 'cli', sha256: contentHash(Buffer.from(recorded)) };
+  writeFileSync(join(dir, MANIFEST_PATH), `${JSON.stringify(m, null, 2)}\n`);
+}
+
+describe('init re-run: the retired TAKX jar list (#140)', () => {
+  it('removes the unedited copy init wrote, and its folder, drops it from the manifest, and never recreates it', () => {
+    const dir = scaffold();
+    withRetiredList(dir);
+    const r = rerun(dir);
+    expect(r.status, r.stderr).toBe(0);
+    expect(reportLines(r.stderr)).toEqual([
+      `  remove   ${TAKX_JARS} (unedited; the TAKX jar list is no longer part of the template)`,
+      `  update   ${MANIFEST_PATH}`,
+    ]);
+    expect(existsSync(join(dir, 'gradle/takx-reactive'))).toBe(false);
+    expect(existsSync(join(dir, 'gradle/wrapper/gradle-wrapper.jar'))).toBe(true);
+    expect(manifestOf(dir).files[TAKX_JARS]).toBeUndefined();
+    const after = state(dir);
+    const second = rerun(dir);
+    expect(second.stderr).toContain('Already up to date');
+    expect(state(dir)).toEqual(after);
+  });
+
+  it('removes a leftover side file holding the old template next to it', () => {
+    const dir = scaffold();
+    withRetiredList(dir);
+    writeFileSync(join(dir, TAKX_JARS + NEW_SUFFIX), FAKE_LIST);
+    const r = rerun(dir);
+    expect(reportLines(r.stderr)).toEqual([
+      `  remove   ${TAKX_JARS} (unedited; the TAKX jar list is no longer part of the template)`,
+      `  remove   ${TAKX_JARS}${NEW_SUFFIX} (unedited; the TAKX jar list is no longer part of the template)`,
+      `  update   ${MANIFEST_PATH}`,
+    ]);
+    expect(existsSync(join(dir, 'gradle/takx-reactive'))).toBe(false);
+  });
+
+  it('keeps an edited copy byte for byte with a warning saying how to use or delete it, on every run', () => {
+    const dir = scaffold();
+    withRetiredList(dir, `${FAKE_LIST} mine/\n`, FAKE_LIST);
+    const r = rerun(dir);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).toContain(`⚠ keep     ${TAKX_JARS}: edited, so not removed, though the TAKX jar list is no longer part of the template.`);
+    expect(r.stderr).toContain('point takxReactive.takxJarList');
+    expect(read(dir, TAKX_JARS)).toBe(`${FAKE_LIST} mine/\n`);
+    expect(manifestOf(dir).files[TAKX_JARS]).toBeUndefined();
+    const second = rerun(dir);
+    expect(second.stderr).toContain(`⚠ keep     ${TAKX_JARS}: edited`);
+    expect(second.stderr).toContain('Already up to date');
+    expect(read(dir, TAKX_JARS)).toBe(`${FAKE_LIST} mine/\n`);
+  });
+
+  it('without a manifest entry, removes a copy whose hash is one an earlier init wrote, and keeps any other', () => {
+    const retired = [{ ...RETIRED_FILES[0]!, sha256: [contentHash(Buffer.from(FAKE_LIST))] }];
+    for (const [content, removed] of [[FAKE_LIST, true], [FAKE_LIST.replace('\n', '\r\n'), true], [`${FAKE_LIST} x/\n`, false]] as const) {
+      const root = tempDir('takx-cli-retired-');
+      writeTree(root, { [TAKX_JARS]: content });
+      const plan = planUpgrade({ root, files: [], options: { name: 'A', package: 'a.b', id: 'a.b', local: false, selfCheck: false }, manifest: null, cliVersion: REPO_VERSION, replace: new Set(), retired });
+      expect(plan.ops.some((o) => o.kind === 'remove' && o.path === TAKX_JARS), content).toBe(removed);
+      expect(plan.report.some((l) => l.level === 'warn' && l.text.startsWith(`keep     ${TAKX_JARS}`)), content).toBe(!removed);
+    }
+  });
+
+  it('knows the hash of the list #88 shipped (a hash only: the list itself is private)', () => {
+    expect(RETIRED_FILES.map((r) => r.path)).toEqual([TAKX_JARS]);
+    expect(RETIRED_FILES[0]!.sha256).toEqual(['4c1e3fcf65f4634904060d9caefca93a46c4fe152e09171cbd957dfde974e84a']);
   });
 });
 

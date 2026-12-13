@@ -142,9 +142,25 @@ jobs:
         run: |
           (cd sdk && npm ci && npm run build)
           (cd cli && npm ci && npm run build)
+      # The private TAKX jar list (not a jar), so that `pack` checks the npm packages for what it names
+      # (docs/decisions/112-takx-jar-list-private.md). Fork PRs get no secret: there `pack` checks only that no list
+      # ships, and says so.
+      - name: Download the TAKX jar list
+        if: >-
+          github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository
+        run: ./scripts/download-takx-jar.sh --list-only
+        env:
+          GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
       - name: Release-readiness check (no TAKX jars)
         id: check
         run: scripts/check-release.sh source
+      # No tracked file may name what the private list names (#140). Prints file names and counts only.
+      - name: No TAKX internals in the tree
+        if: >-
+          github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository
+        run: scripts/check-takx-leaks.sh
       # Every check made to fail on a fixture with one wrong value (stand-in jars from javac), so it can't pass vacuously.
       - name: Release-readiness check fails on wrong values
         if: ${{ !cancelled() }}
@@ -235,7 +251,7 @@ jobs:
               DUP=$(comm -12 <(unzip -Z1 /tmp/l.jar | grep -v '/$' | sort) <(unzip -Z1 /tmp/w.jar | grep -v '/$' | grep -vx 'META-INF/MANIFEST.MF' | sort))
               [ -z "$DUP" ] || { echo "::error::$JAR: the javafx-$m overlay repeats linux entries: $(echo "$DUP" | head -5)"; exit 1; }
             done
-            if unzip -Z1 "$JAR" | grep -E '(platform|client|bootstrap|takkernel-.*)-[0-9.]+\.jar$'; then echo "::error::$JAR bundles TAKX jars"; exit 1; fi
+            if unzip -Z1 "$JAR" | grep -qE '(platform|takkernel-(engine|shared))-[0-9.]+\.jar$'; then echo "::error::$JAR bundles a TAKX compile jar"; exit 1; fi
             # Third-party notices for the bundled OpenJFX and its natives (checkBuildStamps checks every native is named).
             for f in META-INF/THIRD-PARTY-NOTICES META-INF/legal/openjfx/javafx.web/webkit.md META-INF/legal/openjfx/javafx.media/gstreamer.md META-INF/legal/openjfx/javafx.base/LICENSE; do
               unzip -Z1 "$JAR" | grep -x "$f" > /dev/null || { echo "::error::$JAR has no $f"; exit 1; }
@@ -268,7 +284,7 @@ jobs:
             for tag in name description url license scm developer; do
               grep -q "<$tag>" "$POM" || { echo "::error::$a's POM has no <$tag>"; exit 1; }
             done
-            if unzip -Z1 "$M2/$a/$V/$a-$V.jar" | grep -E '(platform|client|bootstrap|takkernel-.*)-[0-9.]+\.jar$'; then
+            if unzip -Z1 "$M2/$a/$V/$a-$V.jar" | grep -qE '(platform|takkernel-(engine|shared))-[0-9.]+\.jar$'; then
               echo "::error::$a bundles TAKX jars"; exit 1
             fi
           done

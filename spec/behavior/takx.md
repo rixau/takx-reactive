@@ -193,7 +193,7 @@ Every domain relies on them. Terms:
     listener callback or a later task. Nothing is ever stamped because of when or where a uid appears, so thread
     timing doesn't matter: TAKX or another plugin may create items on any thread (BHV-MI-26).
   - **Creates never adopt.** A create whose uid is taken creates and stamps nothing and logs it. How, per kind (from
-    `javap` on TAKX 5.8's `platform`/`client` jars, PR #56 review round 2):
+    `javap` on TAKX 5.8's `platform` and main `load/` jars, PR #56 review round 2):
     - **Markers (#46):** `IMapObjectManager.getOrCreateMapObject(MapObjectSpec.builder(…).uid(uid)…
       .initializer(stamp).build())`. TAKX calls the `initializer` only in `constructMapObject`, on a freshly built
       object before its controller is registered, and never for an existing controller's object or one reloaded from

@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { CliError, UsageError } from '../lib/errors';
 import { parseProjectConfig, PROJECT_MARKER, PROJECT_SCHEMA_VERSION } from '../lib/project';
@@ -31,7 +31,7 @@ export type ReportLine = { level: 'detail' | 'warn'; text: string };
 export type Op =
   | { kind: 'write'; path: string; content: Buffer; executable: boolean; create: boolean }
   | { kind: 'append'; path: string; text: string }
-  | { kind: 'remove'; path: string };
+  | { kind: 'remove'; path: string; pruneDir?: boolean };
 
 export interface UpgradePlan {
   /** What happens to each file, in order. Printed by both a real run and `--dry-run`. */
@@ -56,7 +56,36 @@ export interface UpgradeInput {
   replace: ReadonlySet<string>;
   /** The marker's text after migration, when it needs rewriting. */
   migratedMarker?: { text: string; from: number };
+  /** Files earlier templates wrote that this one doesn't (default {@link RETIRED_FILES}). */
+  retired?: readonly RetiredFile[];
 }
+
+/**
+ * A file an earlier template wrote that the CLI no longer ships. A re-run removes it while it is unedited: its hash is
+ * one of `sha256` (what each earlier CLI wrote, for projects without a manifest) or its manifest entry's. An edited
+ * copy is kept with a warning. Never recreated, since it is no longer a template.
+ */
+export interface RetiredFile {
+  path: string;
+  /** {@link contentHash} of every version a released or loop-era template wrote. */
+  sha256: readonly string[];
+  /** Why it went, for the report. */
+  why: string;
+  /** What to do with an edited copy, for the warning. */
+  ifEdited: string;
+}
+
+export const RETIRED_FILES: readonly RetiredFile[] = [
+  {
+    // #88 shipped it; #112's owner answer moved it out of the public repo and npm (docs/decisions/112-takx-jar-list-private.md).
+    path: 'gradle/takx-reactive/takx-jars-5.8.0.txt',
+    sha256: ['4c1e3fcf65f4634904060d9caefca93a46c4fe152e09171cbd957dfde974e84a'],
+    why: 'the TAKX jar list is no longer part of the template',
+    ifEdited:
+      'takx-reactive.gradle no longer reads it. Delete it, or keep it out of the repo and point takxReactive.takxJarList ' +
+      '(or TAKX_JAR_LIST) at it to use it as the jar guard\'s TAKX jar list',
+  },
+];
 
 /** Read the manifest, or null if the project has none. Refuses one written by a newer CLI. */
 export function readManifest(root: string, cliVersion: string): Manifest | null {
@@ -225,6 +254,7 @@ export function planUpgrade(input: UpgradeInput): UpgradePlan {
     }
   }
 
+  planRetired(input, plan);
   checkAuthorSettings(input, plan);
 
   // Every template file is recorded with the hash of its current template content: what init wrote, or would have
@@ -246,6 +276,31 @@ export function planUpgrade(input: UpgradeInput): UpgradePlan {
     plan.ops.push({ kind: 'write', path: MANIFEST_PATH, content: Buffer.from(text), executable: false, create: false });
   }
   return plan;
+}
+
+/** Remove each retired file init wrote and nobody edited; keep an edited one, with a warning. */
+function planRetired(input: UpgradeInput, plan: UpgradePlan): void {
+  const { root, files, manifest } = input;
+  const current = new Set(files.map((f) => f.path));
+  for (const r of input.retired ?? RETIRED_FILES) {
+    if (current.has(r.path)) continue;
+    const ours = new Set([...r.sha256, ...(manifest?.files[r.path] ? [manifest.files[r.path]!.sha256] : [])]);
+    // The file, and a side file an earlier run may have left next to an edited copy (it holds the template as was).
+    for (const path of [r.path, r.path + NEW_SUFFIX]) {
+      if (!existsSync(abs(root, path))) continue;
+      const unsafe = unsafeReason(root, path);
+      if (unsafe) {
+        plan.report.push({ level: 'warn', text: `skip     ${path}: ${unsafe}; not followed or written` });
+        continue;
+      }
+      if (ours.has(contentHash(readFileSync(abs(root, path))))) {
+        plan.report.push({ level: 'detail', text: `remove   ${path} (unedited; ${r.why})` });
+        plan.ops.push({ kind: 'remove', path, pruneDir: true });
+      } else if (path === r.path) {
+        plan.report.push({ level: 'warn', text: `keep     ${path}: edited, so not removed, though ${r.why}. ${r.ifEdited}.` });
+      }
+    }
+  }
 }
 
 /** Simple `key=value` / `key: value` properties (no continuations), enough to see which keys are set. */
@@ -325,6 +380,9 @@ export function applyUpgrade(root: string, plan: UpgradePlan): void {
     if (unsafe) throw new CliError(`${op.path} changed while init was running (${unsafe}); stopped.`);
     if (op.kind === 'remove') {
       rmSync(p, { force: true });
+      // A folder only that file was in goes too (never the project root).
+      const parent = dirname(p);
+      if (op.pruneDir && op.path.includes('/') && existsSync(parent) && readdirSync(parent).length === 0) rmdirSync(parent);
       continue;
     }
     mkdirSync(dirname(p), { recursive: true });

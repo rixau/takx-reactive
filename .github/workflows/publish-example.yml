@@ -264,6 +264,11 @@ jobs:
         with:
           name: ${{ needs.plan.outputs.tag }}
           path: preview
+      # The check reads the private TAKX jar list (docs/decisions/112-takx-jar-list-private.md); only the list.
+      - name: Download the TAKX jar list (never uploaded)
+        run: ./scripts/download-takx-jar.sh --list-only
+        env:
+          GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
       - name: Check the jars again before publishing
         run: EXPECT_EXAMPLE_VERSION="$FULL_VERSION" ./scripts/check-example-preview.sh preview
       - name: Write the release notes

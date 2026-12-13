@@ -1,6 +1,6 @@
 # CI compiles against three TAKX jars: the platform jar and two kernel jars
 
-**Decision:** the Java builds compile against `platform-5.8.0.jar` and two jars from TAKX's kernel module, all compile-only. All three are on release `takx-5.8.0` in private `rixau/atak-ci-resources`. `scripts/download-takx-jar.sh` fetches whichever are missing or fail their sha256, and the root `build.gradle` looks each one up by its env var, then `takx/`, then its `/opt/TAKX` path.
+**Decision:** the Java builds compile against `platform-5.8.0.jar` and two jars from TAKX's kernel module, all compile-only. All three are on release `takx-5.8.0` in private `rixau/tak-ci-resources`. `scripts/download-takx-jar.sh` fetches whichever are missing or fail their sha256, and the root `build.gradle` looks each one up by its env var, then `takx/`, then its `/opt/TAKX` path.
 
 | Jar | sha256 | TAKX install path | Why |
 |---|---|---|---|

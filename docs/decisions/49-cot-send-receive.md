@@ -143,7 +143,7 @@
 
 **Context:** #49 (Phase 3), on #44's bridge split and #46's map host. The #54/PR #56 hand-offs on the ticket, and
 `54-review-escalation.md` (re-sends: key by uid, a named update call, a TAKX check). TAKX facts come from `javap` and
-`cfr` on TAKX 5.8's `platform-5.8.0.jar` and `client-5.8.0.jar`: `CotEventReceiver`, `CotEventSender`,
+`cfr` on TAKX 5.8's `platform-5.8.0.jar` and its main `load/` jar: `CotEventReceiver`, `CotEventSender`,
 `CommonCommoManager`, `CotImporterManager`, `MapItemImporter`, `MarkerImporter`, `MapObjectManager`, `MapObjectSpec`,
 `MapObjectPersist`, `FileUtils`, `CotMarkerRefresher`.
 

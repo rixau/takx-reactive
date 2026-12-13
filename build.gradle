@@ -68,11 +68,16 @@ def findTakxJar = { Map jar ->
     if (found == null) {
         throw new GradleException(
             "${jar.name} not found. Looked in \$${jar.env}, " + candidates.join(', ') +
-            ". Run scripts/download-takx-jar.sh (needs GH_TOKEN with access to rixau/atak-ci-resources) " +
+            ". Run scripts/download-takx-jar.sh (needs GH_TOKEN with access to rixau/tak-ci-resources) " +
             "or point ${jar.env} at it in a TAKX ${takxVersion} install.")
     }
     return found
 }
+
+// The other jars TAKX ships, by name, from the private TAKX jar list where one is at hand ($TAKX_JAR_LIST, or takx/
+// from scripts/download-takx-jar.sh): never written here (docs/decisions/112-takx-jar-list-private.md).
+def takxJarListFile = System.getenv('TAKX_JAR_LIST') ? new File(System.getenv('TAKX_JAR_LIST')) : rootProject.file("takx/takx-jars-${takxVersion}.txt")
+def takxListedJars = takxJarListFile.isFile() ? takxJarListFile.readLines('UTF-8').findAll { it.startsWith('jar ') }.collect { it.substring(4).trim() } as Set : [] as Set
 
 // Resolved lazily (so `./gradlew tasks` works without the jars) and once.
 def resolvedTakxJars = null
@@ -192,9 +197,11 @@ subprojects {
             def jarFile = task.destinationDirectory.get().file(task.archiveFileName.get()).asFile
             def bad = []
             project.zipTree(jarFile).visit { d ->
-                if (d.name ==~ /(platform|client|bootstrap|takkernel-.*)-[0-9.]+\.jar/) bad << d.path
+                if (d.name ==~ /(platform|takkernel-(engine|shared))-[0-9.]+\.jar/ || d.name in takxListedJars) bad << d.path
             }
-            if (bad) throw new GradleException("${jarFile.name} contains TAKX jars: ${bad}")
+            // Named only when it is a compile jar: the list's names are private, and this may be a public CI log.
+            if (bad) throw new GradleException("${jarFile.name} contains ${bad.size()} TAKX jar(s): " +
+                bad.collect { it ==~ /.*(platform|takkernel-(engine|shared))-[0-9.]+\.jar/ ? it : '(a jar on the TAKX jar list)' })
         }
     }
 }

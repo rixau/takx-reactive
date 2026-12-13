@@ -133,12 +133,12 @@ describe('build', () => {
 
     it("fails on a jar the TAKX install ships under modules/, by name", () => {
       const t = makeFakeTakx();
-      writeFileSync(join(t.home, 'load', 'gdal-3.0.jar'), 'x');
-      const p = makeBuildableProject({ entries: pluginJarEntries({ 'lib/gdal-3.0.jar': 'x' }) });
+      writeFileSync(join(t.home, 'load', 'fake-takx-native-3.0.jar'), 'x');
+      const p = makeBuildableProject({ entries: pluginJarEntries({ 'lib/fake-takx-native-3.0.jar': 'x' }) });
       expect(runCli(['build'], { cwd: p.root }).status).toBe(0); // no install: not known
       const r = runCli(['build'], { cwd: p.root, takx: t });
       expect(r.status).toBe(1);
-      expect(r.stderr).toContain('lib/gdal-3.0.jar');
+      expect(r.stderr).toContain('lib/fake-takx-native-3.0.jar');
     });
 
     it('a plugin class in a nested package counts; the bridge does not', () => {

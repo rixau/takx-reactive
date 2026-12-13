@@ -4,7 +4,7 @@
 
 **Context:** #8, acceptance criterion "Pop-out snap-back diagnosed"; spike FINDINGS "Externalize snaps back" (re-docked ~100 ms after externalizing; the stock Plugins panel stayed floating; suspected JFXPanel focus/reparenting). Pinned is the default since #6 because flap mode collapsed around clicks in the spike.
 
-**Cause:** TAKX's `gov.takx.core.view.gui.docking.PinnedDockableManager` (client-5.8.0.jar, read with a decompiler):
+**Cause:** TAKX's internal `PinnedDockableManager` (in its main `load/` jar, read with a decompiler):
 - Docking a panel with `ComponentDescriptor.isPinned() == true` (or with auto-pin on) puts its dockable in a private map, and the manager adds a `CFocusListener` to it.
 - On `focusGained`, a dockable that is in the map but not in a split station (`isShownPinned()` false) is re-pinned: `pinComponent` `invokeLater`s `setLocation(CLocation.base().normal().east(ratio))`. This is also how pinning works in the first place: a pinned panel is first added as a minimized flap and moved to the split station on its first focus.
 - Externalizing never removes the dockable from the map. docking-frames focuses a dockable on a mouse press inside it (`DefaultMouseFocusObserver`); if focus moves to it from another dockable, `focusGained` fires and it is re-pinned. In the diagnosis below, other panels held focus before each press.

@@ -1,80 +1,107 @@
-import { readFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { isCliOwned } from '../src/init/scaffold';
-import { CLI_DIR } from './testkit';
+import { takxShippedJarNames } from '../src/lib/jarCheck';
+import { CLI_DIR, tempDir } from './testkit';
 
-// The committed TAKX jar manifest that takx-reactive.gradle's jar guard reads when there is no TAKX install
-// (#88, docs/decisions/88-takx-jar-manifest.md). Its format is parsed by the Gradle file; this checks what it holds,
-// and that it holds no more than that.
+// The TAKX jar list that takx-reactive.gradle's jar guard reads where there is no TAKX install (#88, #140;
+// docs/decisions/88-takx-jar-manifest.md, 112-takx-jar-list-private.md). It describes TAKX's internals, so it is
+// private: it lives on the takx-5.8.0 release of rixau/tak-ci-resources and never in this repo or an npm package.
+// Everything here uses synthetic jars ("fake-takx-*"), never TAKX's real names.
 const REPO = join(CLI_DIR, '..');
-const GRADLE = readFileSync(join(CLI_DIR, 'src/templates/plugin/takx-reactive.gradle'), 'utf-8');
-const TAKX_VERSION = /^def takxVersion = '([^']+)'$/m.exec(GRADLE)![1]!;
-const REL = `gradle/takx-reactive/takx-jars-${TAKX_VERSION}.txt`;
-const TEXT = readFileSync(join(CLI_DIR, 'src/templates/plugin', REL), 'utf-8');
 
-interface Parsed {
-  version?: string;
-  jars: Map<string, string[]>;
+function tracked(): string[] {
+  return execFileSync('git', ['ls-files', '-z'], { cwd: REPO, encoding: 'utf-8' }).split('\0').filter(Boolean);
 }
 
-function parse(text: string): Parsed {
-  const out: Parsed = { jars: new Map() };
-  let current: string[] | null = null;
-  text.split('\n').forEach((line, i) => {
-    if (line === '' || line.startsWith('#')) return;
-    if (line.startsWith(' ')) {
-      if (!current) throw new Error(`line ${i + 1}: entry before any jar`);
-      current.push(line.slice(1));
-    } else if (line.startsWith('jar ')) {
-      const name = line.slice(4);
-      if (out.jars.has(name)) throw new Error(`line ${i + 1}: ${name} twice`);
-      current = [];
-      out.jars.set(name, current);
-    } else if (line.startsWith('takx-version ')) out.version = line.slice(13);
-    else throw new Error(`line ${i + 1}: ${line}`);
-  });
-  return out;
-}
-
-describe('the TAKX jar manifest', () => {
-  const m = parse(TEXT);
-
-  it('is for the TAKX version takx-reactive.gradle compiles against', () => {
-    expect(m.version).toBe(TAKX_VERSION);
-    expect(GRADLE).toContain('file("gradle/takx-reactive/takx-jars-${takxVersion}.txt")');
-  });
-
-  it('is CLI-owned, so init upgrades it like takx-reactive.gradle', () => {
-    expect(isCliOwned(REL)).toBe(true);
-  });
-
-  it('lists every jar of load/ and modules/, the compile jars and the kernel module included', () => {
-    expect(m.jars.size).toBeGreaterThan(150);
-    for (const name of m.jars.keys()) expect(name).toMatch(/^[^/\s]+\.jar$/);
-    const compileJars = [...readFileSync(join(REPO, 'scripts/download-takx-jar.sh'), 'utf-8').matchAll(/^\s+"(\S+\.jar) [0-9a-f]{64}"$/gm)].map((x) => x[1]);
-    expect(compileJars).toHaveLength(3);
-    for (const name of [...compileJars, 'client-5.8.0.jar', 'bootstrap-5.8.0.jar', 'android-port-7.0.1.jar', 'gdal-5.2.0-tak.jar',
-      'gdaldata-5.2.0.jar', 'jassimp-5.2.0-tak.jar', 'takkernel-port-9.11.5.jar', 'takkernel-engine-rt-linux64-9.11.5.jar']) {
-      expect(m.jars.has(name!), name).toBe(true);
+describe('the TAKX jar list', () => {
+  it('is not in the repo: no list file, and no list line naming anything but a synthetic jar', () => {
+    const files = tracked();
+    expect(files.filter((f) => /takx-jars-[^/]*\.txt$/.test(f))).toEqual([]);
+    expect(files.filter((f) => f.startsWith('cli/src/templates/') && f.includes('/gradle/takx-reactive/'))).toEqual([]);
+    const leaks: string[] = [];
+    for (const f of files) {
+      const buf = readFileSync(join(REPO, f));
+      if (buf.includes(0)) continue;
+      // A list line ("jar <name>.jar" at the start of a line): only the synthetic jars tests use, and the compile jars
+      // (public: build.gradle names them), may appear.
+      for (const m of buf.toString('utf-8').matchAll(/^jar (\S+\.jar)$/gm)) {
+        if (!/^(fake-|platform-|takkernel-(engine|shared)-)/.test(m[1]!)) leaks.push(`${f}: a jar line of ${m[1]!.length} chars`);
+      }
     }
+    expect(leaks).toEqual([]);
   });
 
-  it('discloses only what the guard needs: the version, jar names and directories (public repo)', () => {
-    // No build ids, flavours, install paths or file names (docs/decisions/88-takx-jar-manifest.md).
-    expect(TEXT).not.toMatch(/[0-9a-f]{40}|\bCIV\b|\/opt\/TAKX|\/usr\/local|^jar .*\//m);
-    for (const [name, dirs] of m.jars) {
-      expect(new Set(dirs).size, name).toBe(dirs.length);
-      for (const d of dirs) expect(d, name).toMatch(/^(?!META-INF\/)[^/\s][^\s]*\/$/);
-    }
-    expect(m.jars.get('android-port-7.0.1.jar')).toContain('android/os/');
-    expect(m.jars.get('takkernel-shared-9.11.5.jar')!.some((d) => d.startsWith('gov/tak/'))).toBe(true);
-    expect(m.jars.get('gdaldata-5.2.0.jar')).toEqual(['gdal/data/']);
+  it('is downloaded from the private release with its sha256 pinned, like the compile jars', () => {
+    const script = readFileSync(join(REPO, 'scripts/download-takx-jar.sh'), 'utf-8');
+    expect(script).toMatch(/^REPO="rixau\/tak-ci-resources"$/m);
+    expect(script).toMatch(/^TAG="takx-5\.8\.0"$/m);
+    expect(script).toMatch(/^LIST="takx-jars-5\.8\.0\.txt [0-9a-f]{64}"$/m);
+    const gradle = readFileSync(join(CLI_DIR, 'src/templates/plugin/takx-reactive.gradle'), 'utf-8');
+    expect(gradle).toContain("setting('takxReactive.takxJarList', null) ?: System.getenv('TAKX_JAR_LIST')");
   });
 
-  it('is written where the generator script writes it', () => {
+  // The generator reads an install with bash and unzip; Windows CI runs the rest.
+  it.skipIf(process.platform === 'win32')('is generated from an install: version, jar names and directory prefixes only', () => {
+    const t = tempDir('takx-jar-list-');
+    const install = join(t, 'TAKX');
+    const zip = (jar: string, files: Record<string, string>) => {
+      const d = join(t, 'src', jar.replaceAll('/', '_'));
+      for (const [p, c] of Object.entries(files)) {
+        mkdirSync(join(d, p, '..'), { recursive: true });
+        writeFileSync(join(d, p), c);
+      }
+      mkdirSync(join(install, jar, '..'), { recursive: true });
+      execFileSync('zip', ['-qrX', join(install, jar), '.'], { cwd: d });
+    };
+    zip('load/platform-5.8.0.jar', { 'META-INF/MANIFEST.MF': 'Manifest-Version: 1.0\nImplementation-Version: 5.8.0\n', 'fake/takx/api/Api.class': 'x' });
+    zip('modules/x/y/fake-takx-core-1.0.jar', {
+      'META-INF/MANIFEST.MF': 'Manifest-Version: 1.0\n',
+      'module-info.class': 'x',
+      'fake/takx/core/A.class': 'x',
+      'fake/takx/core/inner/B.class': 'x',
+      'fake/takx/core/res/deep/data.bin': 'x',
+      'icons/x.png': 'x',
+      'LICENSE.txt': 'x',
+    });
+    zip('modules/x/fake-takx-empty-1.0.jar', { 'META-INF/MANIFEST.MF': 'Manifest-Version: 1.0\n' });
+    const out = join(t, 'out/list.txt');
+    const gen = join(REPO, 'scripts/generate-takx-jar-manifest.sh');
+    const r = spawnSync('bash', [gen, install, '--out', out], { encoding: 'utf-8' });
+    expect(r.status, r.stderr).toBe(0);
+    const body = readFileSync(out, 'utf-8').split('\n').filter((l) => l && !l.startsWith('#'));
+    expect(body).toEqual([
+      'takx-version 5.8.0',
+      'jar platform-5.8.0.jar',
+      ' fake/takx/api/',
+      'jar fake-takx-empty-1.0.jar',
+      'jar fake-takx-core-1.0.jar',
+      ' fake/takx/core/',
+      ' fake/takx/core/inner/',
+      ' fake/takx/core/res/deep/',
+    ]);
+    expect(readFileSync(out, 'utf-8')).toMatch(/PRIVATE: never commit or publish it/);
+    expect(spawnSync('bash', [gen, install, '--out', out, '--check'], { encoding: 'utf-8' }).status).toBe(0);
+    writeFileSync(out, `${readFileSync(out, 'utf-8')} fake/takx/extra/\n`);
+    const check = spawnSync('bash', [gen, install, '--out', out, '--check'], { encoding: 'utf-8' });
+    expect(check.status).toBe(1);
+    // A difference is reported without printing the list's lines (the output may be a public CI log).
+    expect(check.stdout + check.stderr).not.toContain('fake/takx');
+  });
+
+  it("feeds the CLI's jar check: every jar it names counts as TAKX's (TAKX_JAR_LIST)", () => {
+    const list = join(tempDir('takx-jar-list-'), 'list.txt');
+    writeFileSync(list, 'takx-version 5.8.0\njar fake-takx-core-1.0.jar\n fake/takx/core/\njar fake-takx-data-1.0.jar\n');
+    expect([...takxShippedJarNames(undefined, list)].sort()).toEqual(['fake-takx-core-1.0.jar', 'fake-takx-data-1.0.jar']);
+    expect(takxShippedJarNames(undefined, join(list, 'missing')).size).toBe(0);
+    expect(takxShippedJarNames(undefined, '').size).toBe(0);
+  });
+
+  it('defaults to the gitignored takx/ folder, never the templates', () => {
     const script = readFileSync(join(REPO, 'scripts/generate-takx-jar-manifest.sh'), 'utf-8');
-    expect(script).toContain('OUT=$REPO/cli/src/templates/plugin/gradle/takx-reactive/takx-jars-$VERSION.txt');
-    expect(TEXT).toContain('Generated by scripts/generate-takx-jar-manifest.sh');
+    expect(script).toContain('[ -n "$OUT" ] || OUT=$REPO/takx/takx-jars-$VERSION.txt');
+    expect(script).not.toContain('cli/src/templates');
+    expect(readFileSync(join(REPO, '.gitignore'), 'utf-8')).toMatch(/^\/takx\/$/m);
   });
 });

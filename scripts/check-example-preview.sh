@@ -8,7 +8,9 @@ set -euo pipefail
 #   - exactly plugin.takx-reactive-example-<v>.jar, plugin.takx-reactive-runtime-<v>.jar and SHA256SUMS;
 #   - no file whose sha256 is a TAKX jar's (scripts/download-takx-jar.sh's list, and whatever is in takx/);
 #   - no entry, in either jar or in a jar nested in one at any depth, in a directory a TAKX 5.8.0 jar has, and no
-#     nested jar named or hashed like one: the scaffold's jar guard data (docs/decisions/88-takx-jar-manifest.md);
+#     nested jar named or hashed like one: the private TAKX jar list (docs/decisions/88-takx-jar-manifest.md,
+#     112-takx-jar-list-private.md), $TAKX_JAR_LIST or takx/takx-jars-5.8.0.txt (scripts/download-takx-jar.sh).
+#     Failures name the file, never what matched on the list: this output is a public CI log;
 #   - the runtime is a release build, and SHA256SUMS matches the files;
 #   - with EXPECT_EXAMPLE_VERSION set, the example jar's manifest says that version;
 #   - with FORBIDDEN_VALUE set (CI passes the TAKX download token), no file in either jar, at any depth, contains it.
@@ -17,7 +19,7 @@ set -euo pipefail
 #        scripts/check-example-preview.sh --names <file name>...   (a release's asset names: the name rule only)
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-MANIFEST="${ROOT}/cli/src/templates/plugin/gradle/takx-reactive/takx-jars-5.8.0.txt"
+MANIFEST="${TAKX_JAR_LIST:-${ROOT}/takx/takx-jars-5.8.0.txt}"
 
 fail() { echo "::error::check-example-preview: $*" >&2; exit 1; }
 
@@ -46,7 +48,7 @@ fi
 
 DIR="${1:?usage: $0 <dir> | --names <name>...}"
 [ -d "$DIR" ] || fail "$DIR is not a directory"
-[ -f "$MANIFEST" ] || fail "no TAKX jar manifest at $MANIFEST"
+[ -f "$MANIFEST" ] || fail "no TAKX jar list at $MANIFEST: run scripts/download-takx-jar.sh --list-only, or set TAKX_JAR_LIST"
 
 mapfile -t NAMES < <(cd "$DIR" && find . -mindepth 1 -printf '%P\n' | LC_ALL=C sort)
 check_names "${NAMES[@]}"
@@ -69,7 +71,7 @@ done
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 sed -n 's/^ //p' "$MANIFEST" | LC_ALL=C sort -u > "$TMP/dirs"
 sed -n 's/^jar //p' "$MANIFEST" | LC_ALL=C sort -u > "$TMP/jars"
-[ -s "$TMP/dirs" ] && [ -s "$TMP/jars" ] || fail "the TAKX jar manifest has no jars or directories"
+[ -s "$TMP/dirs" ] && [ -s "$TMP/jars" ] || fail "the TAKX jar list has no jars or directories"
 
 # One jar, then every jar nested in it, at any depth (the runtime has lib/javafx-graphics-*.jar!/javafx-swt.jar):
 # no entry in a TAKX directory, no nested jar named or hashed like a TAKX jar, and (FORBIDDEN_VALUE) no file at
@@ -83,11 +85,11 @@ scan_jar() { # jar label depth
     unzip -Z1 "$jar" > "$work.entries" 2>/dev/null || fail "$label is not a readable jar"
     hits=$(grep -v '^META-INF/' "$work.entries" | grep -v '/$' | sed 's|[^/]*$||' | LC_ALL=C sort -u \
         | grep -Fx -f "$TMP/dirs" || true)
-    [ -z "$hits" ] || fail "$label has entries in TAKX directories: $(echo "$hits" | head -5 | tr '\n' ' ')"
-    if grep -E '(^|/)(platform|client|bootstrap|takkernel-[a-z]+)-[0-9.]+\.jar$' "$work.entries"; then
+    [ -z "$hits" ] || fail "$label has entries in $(echo "$hits" | grep -c .) TAKX directories (compare with the TAKX jar list locally)"
+    if grep -qE '(^|/)(platform|takkernel-(engine|shared))-[0-9.]+\.jar$' "$work.entries"; then
         fail "$label bundles a TAKX jar"
     fi
-    if grep '\.jar$' "$work.entries" | sed 's|.*/||' | grep -Fx -f "$TMP/jars"; then
+    if grep '\.jar$' "$work.entries" | sed 's|.*/||' | grep -qFx -f "$TMP/jars"; then
         fail "$label bundles a jar named like one TAKX ships"
     fi
     unzip -q -o "$jar" -d "$work" 2>/dev/null || fail "$label could not be unpacked"

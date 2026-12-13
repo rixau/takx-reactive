@@ -33,7 +33,7 @@
   - any other file;
   - any file or nested jar whose sha256 is a TAKX jar's;
   - any nested jar named like one TAKX ships;
-  - any entry in a directory a TAKX 5.8.0 jar has (#88's committed jar manifest, the same data as the scaffold's jar guard);
+  - any entry in a directory a TAKX 5.8.0 jar has (#88's TAKX jar list, the same data as the scaffold's jar guard; private since #140, `112-takx-jar-list-private.md`);
   - any file containing the TAKX download token.
 - The rules apply to the top-level jars and to **every jar nested in them, at any depth**. The runtime ships `lib/javafx-graphics-*.jar!/javafx-swt.jar`. Each nested jar is unpacked and searched itself, never as compressed bytes (review round 1, finding 2).
 - `scripts/test-publish-example.sh` (CI job `publish-example-scripts`, no secrets) proves each rule at each depth on made-up jars. It also proves the release script's rules against a stub `gh`.

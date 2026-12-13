@@ -12,11 +12,20 @@ The Java builds look for each jar in this order:
 2. `takx/<name>` in the repo (gitignored)
 3. a local TAKX install: `/opt/TAKX/load/platform-5.8.0.jar`, `/opt/TAKX/modules/gov/tak/kernel/main/takkernel-*.jar`
 
-Without a TAKX install, download them (needs read access to the private `rixau/atak-ci-resources`; each jar's sha256 is checked):
+Without a TAKX install, download them (needs read access to the private `rixau/tak-ci-resources`; each file's sha256 is checked):
 
 ```sh
 GH_TOKEN=... ./scripts/download-takx-jar.sh   # or after `gh auth login`
 ```
+
+This also downloads the **TAKX jar list** (`takx/takx-jars-5.8.0.txt`): every jar TAKX 5.8.0 ships, with the directories
+of its entries. A scaffolded plugin's jar guard reads it where there is no TAKX install (`TAKX_JAR_LIST`, or
+`takxReactive.takxJarList`), and so do `cli/test/scaffold-build.sh`, `scripts/check-release.sh pack` and
+`scripts/check-example-preview.sh`. It describes TAKX's internals, so it is private
+([decisions/112-takx-jar-list-private.md](decisions/112-takx-jar-list-private.md)): never commit it, print it or
+upload it anywhere public. `--list-only` fetches just the list. After a TAKX upgrade, regenerate it from a real
+install with `scripts/generate-takx-jar-manifest.sh` (it writes to `takx/`), upload it to the private release, and
+update its sha256 in `scripts/download-takx-jar.sh`.
 
 Then:
 

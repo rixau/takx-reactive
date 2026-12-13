@@ -1,4 +1,4 @@
-import { readdirSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { readManifest, withJar } from '../preflight/jar';
 import { rootAbsoluteUrls } from '../preflight/project';
@@ -10,7 +10,8 @@ import { rootAbsoluteUrls } from '../preflight/project';
  * - `web/index.html` is there, and loads no root-absolute URL (`/assets/…` gets 403
  *   behind the runtime's session token), except in a dev jar, whose page comes from Vite;
  * - an `@AppPlugin` class is there (outside the merged bridge);
- * - no JavaFX, no takx-reactive runtime, and no jar TAKX ships, nested or unpacked by name.
+ * - no JavaFX, no takx-reactive runtime, and no jar TAKX ships, nested, by name (the compile jars, the install's
+ *   jars, and the TAKX jar list's when `TAKX_JAR_LIST` is set).
  */
 
 /** The `@AppPlugin` annotation's descriptor, as it appears in an annotated class's constant pool. */
@@ -19,8 +20,12 @@ const APP_PLUGIN = Buffer.from('Lgov/takx/api/plugin/annotations/AppPlugin;');
 /** Same patterns as takx-reactive.gradle's jar check. */
 const JAVAFX_OR_RUNTIME =
   /^(?:javafx|com\/sun\/javafx|com\/sun\/(?:glass|prism|webkit|scenario|marlin|pisces|openpisces|media)|dev\/atakreactive\/takx\/runtime)\/|(?:^|\/)javafx-[^/]*\.jar$/;
-/** TAKX's own jar names (load/ and the kernel module), for when no install is at hand. */
-const TAKX_JAR_NAME = /(?:^|\/)(?:platform|client|bootstrap|takkernel-[a-z]+)-[0-9.]+\.jar$/;
+/**
+ * The three TAKX jars plugins compile against: their names are public (build.gradle names them). Every other TAKX jar
+ * is recognised from the install or the private TAKX jar list, never from names written here
+ * (docs/decisions/112-takx-jar-list-private.md).
+ */
+const TAKX_JAR_NAME = /(?:^|\/)(?:platform-[0-9.]+|takkernel-(?:engine|shared)-[0-9.]+)\.jar$/;
 
 export interface JarReport {
   jar: string;
@@ -32,9 +37,19 @@ export interface JarReport {
   problems: string[];
 }
 
-/** Names of every jar under `<takxHome>/load` and `<takxHome>/modules`. Empty without an install. */
-export function takxShippedJarNames(takxHome: string | undefined): Set<string> {
+/**
+ * Names of every jar under `<takxHome>/load` and `<takxHome>/modules`, plus every jar on the TAKX jar list
+ * `$TAKX_JAR_LIST` names, if set. Empty with neither.
+ */
+export function takxShippedJarNames(takxHome: string | undefined, jarList: string | undefined = process.env.TAKX_JAR_LIST): Set<string> {
   const out = new Set<string>();
+  if (jarList) {
+    try {
+      for (const m of readFileSync(jarList, 'utf-8').matchAll(/^jar (\S+\.jar)\r?$/gm)) out.add(m[1]!);
+    } catch {
+      /* unreadable: the Gradle guard reports it */
+    }
+  }
   if (!takxHome) return out;
   const walk = (d: string, depth: number) => {
     let names: string[];

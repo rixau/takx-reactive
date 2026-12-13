@@ -3,8 +3,8 @@
 **Decision:**
 
 ### 1. How `add*` creates, and ownership (BHV-TX-11)
-- **Not through `IShapeService.create*MapObject`.** From `cfr` on TAKX 5.8's `client-5.8.0.jar`
-  (`gov.takx.core.shapes.ShapeService.initAndAddShape`):
+- **Not through `IShapeService.create*MapObject`.** From `cfr` on TAKX 5.8's main `load/` jar
+  (the internal shape service's `initAndAddShape`):
   - It isn't create-only: it throws `ShapeAlreadyExistsException` only for a name its own service holds, and
     otherwise returns whatever `IMapObjectManager.getOrCreateMapObject` finds under the key.
   - It forces the uid: `MapObjectSpec.builder("gov.takx.TOOL", <type>, prefix + name).uid(prefix + name)`. The
@@ -106,7 +106,7 @@ Archived shapes stay, still owned by the plugin. A page reload removes nothing.
   does, not from the JavaFX thread.
 
 **Context:** #48 (Phase 3), on #44's bridge split, #46's map items and BHV-TX-11 as merged in #56 (hand-offs from
-#43/#54 on the ticket). TAKX facts from `javap` and `cfr` on TAKX 5.8's `platform-5.8.0.jar` and `client-5.8.0.jar`:
+#43/#54 on the ticket). TAKX facts from `javap` and `cfr` on TAKX 5.8's `platform-5.8.0.jar` and its main `load/` jar:
 `ShapeService`, `ShapeServiceFactory`, `AShapeMapObject`, `gov.takx.dataservices.shapes.*`, `ShapeUtils`,
 `CircleImporter`.
 
