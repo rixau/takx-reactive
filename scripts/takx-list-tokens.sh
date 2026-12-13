@@ -23,7 +23,7 @@ awk -v pub="$public_jars" '
       print j; b = j; sub(/\.jar$/, "", b); sub(/-[0-9].*$/, "", b)
       print b ".jar"
       # Versionless with a version after it, or in a regex alternation: only for names that are not a short common
-      # word (a 4-letter base would match "test-1" in any fixture), so 6+ characters or compound.
+      # word (a 4-letter base would match unrelated fixture ids), so 6+ characters or compound.
       if (length(b) >= 6 || b ~ /[-.]/) {
         for (i = 0; i <= 9; i++) print b "-" i
         print "|" b "|"; print "|" b ")"; print "(" b "|"
