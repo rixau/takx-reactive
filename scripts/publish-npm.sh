@@ -84,7 +84,8 @@ cmd_publish() {
     [ "$LICENSE" != PENDING ] || problem "license.txt says $pkg=PENDING (#109): $name must not be published"
     [ "$priv" = - ] || problem "$name's package.json has \"private\": $priv: npm refuses it (scripts/set-license.sh removes it with a real license)"
     if [ "$LICENSE" != PENDING ]; then
-      tar -tzf "$t" | grep -qx 'package/LICENSE' || problem "${t##*/} has no LICENSE"
+      # The list first: with pipefail, `tar | grep -q` fails when grep stops early and tar gets SIGPIPE.
+      grep -qx 'package/LICENSE' <<<"$(tar -tzf "$t")" || problem "${t##*/} has no LICENSE"
     fi
     integrity="sha512-$(openssl dgst -sha512 -binary "$t" | base64 -w0)"
 
