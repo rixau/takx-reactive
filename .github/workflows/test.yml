@@ -67,9 +67,9 @@ jobs:
           npm run typecheck
           npm test
 
-  # The license publish gate (#100, docs/decisions/100-license-source.md). license.txt is PENDING until the owner picks
-  # a license (#109), so the gate runs in --warn mode here: it prints what would stop a publish and exits 0. A publish
-  # runs it without --warn. Generating the POMs needs no TAKX jar, so this also runs on fork PRs; the jars'
+  # The license publish gate (#100), per component since #109 (docs/decisions/109-licenses.md): java=GPL-3.0-only,
+  # sdk=MIT, cli=MIT. Strict, as a publish runs it: a POM, package.json, licence text or npm tarball that disagrees
+  # with license.txt fails the PR. Generating the POMs needs no TAKX jar, so this also runs on fork PRs; the jars'
   # META-INF/LICENSE is tested in runtime-compile, which has the jars.
   license:
     runs-on: ubuntu-latest
@@ -83,13 +83,13 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
-      - name: License gate (warn mode until the owner picks a license)
-        run: scripts/check-license.sh --warn
-      - name: License wiring tests (PENDING here, and a copy switched to a real id)
+      - name: License gate (strict)
+        run: scripts/check-license.sh
+      - name: License wiring tests (the checkout, and copies switched to PENDING and to other ids)
         run: scripts/test-check-license.sh
 
   # publish-example.yml's guard (no TAKX jar at any depth, no token) and its release script (no release while
-  # license.txt is PENDING, never on another commit's tag), on made-up jars and a stub gh (#105). No secrets.
+  # license.txt's java= is PENDING, never on another commit's tag), on made-up jars and a stub gh (#105). No secrets.
   publish-example-scripts:
     runs-on: ubuntu-latest
     steps:
@@ -309,7 +309,7 @@ jobs:
       # and a web app with the SDK as a `file:` dependency on its `npm pack` tarball.
       - name: Scratch plugin builds against the installed artifacts and the packed SDK
         run: ./scripts/check-local-consumer.sh
-      # With the TAKX jars here, the copy switched to a real id also builds the jars and checks META-INF/LICENSE.
+      # With the TAKX jars here, the tests also build the jars (bridge, runtime, example) and check META-INF/LICENSE.
       - name: License wiring tests, jars included
         run: scripts/test-check-license.sh
       # `takx-reactive init --local` (#72): a scaffold built with its own Gradle wrapper against the installed artifacts

@@ -8,6 +8,9 @@ afterAll(cleanupAll);
 
 const BANNER = `takx-reactive v${REPO_VERSION}`;
 const COMMANDS = ['init', 'dev', 'build', 'preflight'];
+/** The CLI's line in license.txt (`cli=<SPDX id>`, docs/decisions/109-licenses.md). */
+const componentLicense = () =>
+  /^cli=(\S+)\s*$/m.exec(readFileSync(join(CLI_DIR, '..', 'license.txt'), 'utf-8'))?.[1] ?? '<no cli= line>';
 
 describe('takx-reactive CLI', () => {
   it('reports the version from version.txt', () => {
@@ -21,21 +24,21 @@ describe('takx-reactive CLI', () => {
     expect(pkg.version, 'update cli/package.json to match version.txt').toBe(REPO_VERSION);
   });
 
-  // license.txt is the single license value (docs/decisions/100-license-source.md); npm needs it in package.json.
-  it('package.json license matches license.txt', () => {
-    const license = readFileSync(join(CLI_DIR, '..', 'license.txt'), 'utf-8').trim();
+  // license.txt holds each component's licence (docs/decisions/109-licenses.md); npm needs cli's in package.json.
+  it('package.json license matches license.txt (cli=)', () => {
+    const license = componentLicense();
     const pkg = JSON.parse(readFileSync(join(CLI_DIR, 'package.json'), 'utf-8'));
     const lock = JSON.parse(readFileSync(join(CLI_DIR, 'package-lock.json'), 'utf-8'));
-    expect(pkg.license, 'run scripts/set-license.sh: cli/package.json must match license.txt').toBe(license);
+    expect(pkg.license, 'run scripts/set-license.sh cli <id>: cli/package.json must match license.txt').toBe(license);
     expect(lock.packages[''].license, 'run scripts/set-license.sh: cli/package-lock.json must match').toBe(license);
   });
 
   // npm and pnpm refuse to publish a private package whatever the flags, so it stays private until a license is set.
-  it('package.json is private exactly while license.txt is PENDING', () => {
-    const license = readFileSync(join(CLI_DIR, '..', 'license.txt'), 'utf-8').trim();
+  it('package.json is private exactly while license.txt says cli=PENDING', () => {
+    const license = componentLicense();
     const pkg = JSON.parse(readFileSync(join(CLI_DIR, 'package.json'), 'utf-8'));
-    if (license === 'PENDING') expect(pkg.private, 'run scripts/set-license.sh PENDING').toBe(true);
-    else expect(pkg, 'run scripts/set-license.sh: no "private" once a license is set').not.toHaveProperty('private');
+    if (license === 'PENDING') expect(pkg.private, 'run scripts/set-license.sh cli PENDING').toBe(true);
+    else expect(pkg, 'run scripts/set-license.sh cli <id>: no "private" once a license is set').not.toHaveProperty('private');
   });
 
   it('fails on an unknown command', () => {

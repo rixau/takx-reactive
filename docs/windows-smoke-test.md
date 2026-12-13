@@ -30,8 +30,10 @@ what it didn't".
 You need `plugin.takx-reactive-runtime-<v>.jar` (the release build, about 86 MB, which also runs on Windows, see
 `docs/decisions/102-one-runtime-jar-for-linux-and-windows.md`) and `plugin.takx-reactive-example-<v>.jar`.
 
-**There is no GitHub release to download.** While `license.txt` is `PENDING`, previews are workflow artifacts, not
-releases (`docs/decisions/105-example-previews-on-github-releases.md`). Use either option A or option B.
+**There may be no GitHub release to download yet.** Previews became pre-releases (`example-preview-pr<N>`) only once
+the licence was set (#141, `docs/decisions/109-licenses.md`); until then they were workflow artifacts only
+(`docs/decisions/105-example-previews-on-github-releases.md`). If a PR's comment links a pre-release, download both
+jars from it; otherwise use option A or option B.
 
 ### A. From a workflow run (recommended)
 

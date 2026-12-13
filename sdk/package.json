@@ -2,7 +2,7 @@
   "name": "@takx-reactive/sdk",
   "version": "0.1.0",
   "description": "TypeScript SDK and React hooks for building TAKX plugin UIs with a typed bridge to TAKX.",
-  "license": "PENDING",
+  "license": "MIT",
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
@@ -50,6 +50,5 @@
     "type": "git",
     "url": "https://github.com/rixau/takx-reactive.git",
     "directory": "sdk"
-  },
-  "private": true
+  }
 }

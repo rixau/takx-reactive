@@ -14,7 +14,9 @@ the windows-x64 SDK's legal/ folder is identical), under:
 Source for all of OpenJFX 21.0.5, including the third-party libraries below as OpenJFX builds them:
 https://github.com/openjdk/jfx21u (tag 21.0.5+1).
 
-This file covers the bundled third-party code only. It does not state the licence of takx-reactive's own code.
+This file covers the bundled third-party code only. takx-reactive's own code in this jar is licensed under the
+GNU General Public License v3 only (GPL-3.0-only), whose text is META-INF/LICENSE. The libraries below keep
+their own licences; they are separate, unmodified files and are not relicensed.
 
 ---------------------------------------------------------------------------------------------------------------
 1. OpenJFX (all six modules, every platform)

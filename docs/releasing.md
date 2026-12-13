@@ -18,7 +18,7 @@ Everything else is a dry run, and a dry run can't publish:
 - every pull request and push that touches the publishing files;
 - any dispatch left on `dry-run`.
 
-A dry run builds, stages, signs (with a throwaway key generated in the job) and checks everything. It stops before the upload and runs `npm publish --dry-run`. Where a real run would stop (license `PENDING`, `"private": true`, a version already on Central or npm, an existing tag), it warns and carries on.
+A dry run builds, stages, signs (with a throwaway key generated in the job) and checks everything. It stops before the upload and runs `npm publish --dry-run`. Where a real run would stop (a licence in `license.txt` set back to `PENDING`, `"private": true`, a version already on Central or npm, an existing tag), it warns and carries on.
 
 ## One-time setup (#110)
 
@@ -31,7 +31,7 @@ Check that it still looks like that, then add these **environment secrets** to i
 | Secret | What |
 |---|---|
 | `SONATYPE_USERNAME`, `SONATYPE_PASSWORD` | A Central Portal **user token** (central.sonatype.com → Account → Generate User Token), not your login, for the verified `dev.atakreactive` namespace. |
-| `GPG_SIGNING_KEY` | The ASCII-armoured private key `300348D2F9D176C0`: `gpg --armor --export-secret-keys 300348D2F9D176C0`. Its public key must be on keys.openpgp.org or keyserver.ubuntu.com: `gpg --keyserver keyserver.ubuntu.com --send-keys 300348D2F9D176C0`. |
+| `GPG_SIGNING_KEY` | The ASCII-armoured private key `7EC852574A5DA8D5` (`takx-reactive <ci@atakreactive.dev>`, fingerprint `E9D6293BFC85B91C5A79A4737EC852574A5DA8D5`; takx-reactive's own key, not atak-reactive's `300348D2F9D176C0`, see `docs/decisions/110-signing-key.md`): `gpg --armor --export-secret-keys 7EC852574A5DA8D5`. Its public key must be on keys.openpgp.org or keyserver.ubuntu.com: `gpg --keyserver keyserver.ubuntu.com --send-keys 7EC852574A5DA8D5`. |
 | `GPG_PASSPHRASE` | Its passphrase. |
 | `NPM_TOKEN` | An npm **granular access token** with publish rights on `@takx-reactive/sdk` and `@takx-reactive/cli` (or the `@takx-reactive` scope). |
 
@@ -46,7 +46,7 @@ Then **delete the repository-level `NPM_TOKEN`**. A repository secret is availab
 
 ## Before a release
 
-1. `license.txt` must be a real license (#109): run `scripts/set-license.sh <SPDX id>`, then add `LICENSE`. While it says `PENDING`, a real run fails at the `gates` job and nothing is built.
+1. Every component in `license.txt` must have a real licence. Today: `java=GPL-3.0-only` (the jars, text in `LICENSE`), `sdk=MIT` and `cli=MIT` (texts in `sdk/LICENSE`, `cli/LICENSE`); see `docs/decisions/109-licenses.md`. `scripts/check-license.sh` must pass (CI runs it strictly). To change one: `scripts/set-license.sh <component> <SPDX id>`, then put that licence's text in its file. If any component says `PENDING`, a real run fails at the `gates` job and nothing is built.
 2. `version.txt`, both `package.json` and both lockfiles must agree; `scripts/check-release.sh` checks this, and CI runs it.
 3. Merge to the branch you will publish from (normally `main`).
 
@@ -61,7 +61,7 @@ Then **delete the repository-level `NPM_TOKEN`**. A repository secret is availab
   ```sh
   gh workflow run publish.yml --ref main -f release-key=true
   ```
-  Approve `maven-publish`. Its "Sign with the release key" step must print `signing with key 300348D2F9D176C0`, and the upload step must say `DRY RUN ... Nothing was uploaded`.
+  Approve `maven-publish`. Its "Sign with the release key" step must print `signing with key 7EC852574A5DA8D5`, and the upload step must say `DRY RUN ... Nothing was uploaded`.
 - **Locally**, without TAKX in the loop (the TAKX jars are needed to compile):
   ```sh
   ./gradlew assemble

@@ -4,9 +4,11 @@ name: Publish example
 # example, the bridge, the runtime or the SDK, and for example releases
 # (docs/decisions/105-example-previews-on-github-releases.md). TAKX has no Arsenal C2.
 #
-# **While license.txt is PENDING, nothing here creates a GitHub release of any kind** (orchestrator, PR #128 round 1;
-# docs/decisions/100-license-source.md). The runtime bundles OpenJFX, WebKit, GStreamer and the MSVC runtime, and
-# whether we may redistribute them waits on the owner's licence decision (#109). Previews are workflow artifacts only.
+# **While license.txt's java= is PENDING, nothing here creates a GitHub release of any kind** (orchestrator, PR #128
+# round 1; docs/decisions/100-license-source.md). The runtime bundles OpenJFX, WebKit, GStreamer and the MSVC runtime;
+# #109 set the Java side to GPL-3.0-only and recorded what redistributing them needs (docs/decisions/109-licenses.md).
+# A PR gets a pre-release only when its base branch is licensed too, so the PR that sets the licence doesn't release
+# itself: pre-releases start with the PRs after it.
 #
 # - **Every same-repo PR:** workflow artifact `example-preview-pr<N>` (14 days), linked from a sticky comment. The
 #   example jar's manifest says `<example version>-pr<N>+<short sha>`, built from the PR head. Once a licence is
@@ -118,9 +120,12 @@ jobs:
           set -euo pipefail
           SHA=$(git rev-parse HEAD)
           VERSION=$(tr -d '[:space:]' < example/version.txt)
-          LICENSE=$(tr -d '[:space:]' < license.txt 2>/dev/null || echo PENDING)
+          # The example and runtime jars' licence: license.txt's java= line (docs/decisions/109-licenses.md).
+          java_license() { sed -n 's/^java=//p' | head -1 | tr -d '[:space:]'; }
+          LICENSE=$(java_license < license.txt 2>/dev/null || true)
           out() { echo "$1=$2" >> "$GITHUB_OUTPUT"; echo "$1=$2"; }
-          out sha "$SHA"; out version "$VERSION"; out license "${LICENSE:-PENDING}"
+          out sha "$SHA"; out version "$VERSION"
+          LICENSE_OUT=${LICENSE:-PENDING}
           RELEASE=false
           if [ "$EVENT" = pull_request ] && [ "$ACTION" = closed ]; then
             out mode cleanup; out tag "example-preview-pr$PR"; out release false; exit 0
@@ -140,8 +145,13 @@ jobs:
               else
                 out mode preview; out suffix "-pr$PR+${SHA:0:7}"
               fi
+              # The base's licence too: a PR can't turn releases on for itself (the one that sets the licence, #141).
+              BASE_LICENSE=$(git show "$BEFORE:license.txt" 2>/dev/null | java_license || true)
               if [ "${LICENSE:-PENDING}" = PENDING ]; then
-                echo "::notice title=Preview is a workflow artifact only::license.txt is PENDING, so no pre-release is created (#109)."
+                echo "::notice title=Preview is a workflow artifact only::license.txt's java= is PENDING, so no pre-release is created (#109)."
+              elif [ "${BASE_LICENSE:-PENDING}" = PENDING ]; then
+                echo "::notice title=Preview is a workflow artifact only::the base branch's license.txt has no real java= licence yet, so this PR gets no pre-release; PRs opened after it lands will (#141)."
+                LICENSE_OUT=base:PENDING
               else
                 RELEASE=true
               fi ;;
@@ -166,7 +176,7 @@ jobs:
               fi ;;
             *) echo "::error::unexpected event $EVENT"; exit 1 ;;
           esac
-          out release "$RELEASE"
+          out license "$LICENSE_OUT"; out release "$RELEASE"
 
   # Runs the PR's build with the TAKX download token and a read-only GITHUB_TOKEN; never the release token.
   build:
@@ -335,7 +345,11 @@ jobs:
             if [ -n "$RELEASE_URL" ]; then
               echo "- Pre-release: $RELEASE_URL"
             else
-              echo "- No pre-release: license.txt is \`$LICENSE\`, and nothing is released before the owner picks a licence (#109)."
+              if [ "$LICENSE" = base:PENDING ]; then
+                echo "- No pre-release: the base branch has no licence yet, and a PR can't turn pre-releases on for itself; PRs after this one get them (#141)."
+              else
+                echo "- No pre-release: license.txt's java= is \`$LICENSE\`, and nothing is released before the owner picks a licence (#109)."
+              fi
             fi
             echo
             echo "Unzip, then install both jars into TAKX's \`plugins/\` folder. Replaced on every push."

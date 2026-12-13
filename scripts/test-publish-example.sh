@@ -4,7 +4,7 @@ set -euo pipefail
 # Tests for publish-example.yml's scripts (#105), with no TAKX and no network:
 #   - check-example-preview.sh on made-up jars: a clean set passes; TAKX entries, TAKX jar names and hashes and the
 #     token are caught in the top-level jar, in a nested jar and in a jar nested two levels down;
-#   - publish-example-release.sh against a stub `gh`: refuses while license.txt is PENDING, never attaches to a tag
+#   - publish-example-release.sh against a stub `gh`: refuses while license.txt's java= is PENDING, never attaches to a tag
 #     on another commit, replaces a preview, re-uploads a release only at its own commit.
 # Runs in a copy of the scripts it needs, so takx/ can hold a made-up "TAKX jar" for the hash rule.
 
@@ -126,7 +126,9 @@ esac
 STUB
 chmod +x "$T/bin/gh"
 A=$(printf 'a%.0s' {1..40}); B=$(printf 'b%.0s' {1..40})
-echo "x" > "$T/notes.md"; echo GPL-3.0-only > "$T/license-ok"; echo PENDING > "$T/license-pending"
+echo "x" > "$T/notes.md"; printf 'java=GPL-3.0-only\nsdk=MIT\ncli=MIT\n' > "$T/license-ok"
+printf 'java=PENDING\nsdk=MIT\ncli=MIT\n' > "$T/license-pending"
+echo PENDING > "$T/license-old"   # #100's single-value format: no java= line, so no release
 build_set "$T/set"
 publish() { # name expect(ok|fail:<msg>) license mode tag sha
     local log=$T/pub.log
@@ -139,9 +141,10 @@ publish() { # name expect(ok|fail:<msg>) license mode tag sha
 }
 reset_gh() { rm -rf "$S"; mkdir -p "$S/tags" "$S/rel"; : > "$S/calls"; }
 
-reset_gh; publish "PENDING licence: no pre-release" "fail:license.txt is 'PENDING'" license-pending preview example-preview-pr7 "$A"
+reset_gh; publish "PENDING licence: no pre-release" "fail:license.txt's java= is 'PENDING'" license-pending preview example-preview-pr7 "$A"
 [ ! -s "$S/calls" ] && ok "PENDING licence: gh never called" || bad "PENDING licence called gh: $(cat "$S/calls")"
-reset_gh; publish "PENDING licence: no release" "fail:license.txt is 'PENDING'" license-pending release example-v0.1.0 "$A"
+reset_gh; publish "PENDING licence: no release" "fail:license.txt's java= is 'PENDING'" license-pending release example-v0.1.0 "$A"
+reset_gh; publish "no java= line: no release" "fail:license.txt's java= is 'missing'" license-old release example-v0.1.0 "$A"
 reset_gh; publish "preview created" ok license-ok preview example-preview-pr7 "$A"
 [ "$(cat "$S/tags/example-preview-pr7")" = "$A" ] && [ "$(ls "$S/rel/example-preview-pr7" | wc -l)" = 3 ] && ok "preview tag at head, 3 assets" || bad "preview state"
 publish "preview replaced on the next push" ok license-ok preview example-preview-pr7 "$B"

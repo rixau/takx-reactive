@@ -7,8 +7,8 @@ set -euo pipefail
 #   MODE=preview|rc   pre-release TAG for a PR, replaced: the old one (and its tag) is deleted first.
 #   MODE=release      release TAG (example-v<version>). A release that exists at SHA gets its jars re-uploaded.
 #
-# Never publishes while license.txt is PENDING (the workflow's license-gate job runs scripts/check-license.sh in
-# strict mode before this). Never attaches to a tag on another commit: gh ignores --target for an existing tag, so
+# Never publishes while license.txt's java= (the example and runtime jars' licence, docs/decisions/109-licenses.md) is
+# PENDING or missing (the workflow's license-gate job runs scripts/check-license.sh in strict mode before this). Never attaches to a tag on another commit: gh ignores --target for an existing tag, so
 # that would publish SHA's jars under someone else's commit. Fails instead.
 #
 # Env: MODE TAG SHA DIR (the checked folder) TITLE NOTES (a file) GH_REPO, and GH_TOKEN for gh.
@@ -17,9 +17,9 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 : "${MODE:?}" "${TAG:?}" "${SHA:?}" "${DIR:?}" "${TITLE:?}" "${NOTES:?}" "${GH_REPO:?}"
 fail() { echo "::error::publish-example-release: $*" >&2; exit 1; }
 
-LICENSE=$(tr -d '[:space:]' < "${LICENSE_FILE:-$ROOT/license.txt}" 2>/dev/null || true)
+LICENSE=$(sed -n 's/^java=//p' "${LICENSE_FILE:-$ROOT/license.txt}" 2>/dev/null | head -1 | tr -d '[:space:]' || true)
 case "$LICENSE" in
-    ''|PENDING) fail "license.txt is '${LICENSE:-missing}': no GitHub release until the owner picks a license (#109)" ;;
+    ''|PENDING) fail "license.txt's java= is '${LICENSE:-missing}': no GitHub release until the owner picks a license (#109)" ;;
 esac
 case "$MODE:$TAG" in
     preview:example-preview-pr[0-9]*|rc:example-preview-pr[0-9]*|release:example-v[0-9]*) ;;

@@ -198,8 +198,8 @@ expect fail "wait-central times out naming what's missing" 'takx-runtime \(404\)
 # ------------------------------------------------------------------------------------------------------------ npm
 
 echo "# publish-npm.sh"
-# A fixture root (version.txt, license.txt, both package.json) with hand-made tarballs, so the published-licence
-# paths can be tested while the checkout is PENDING.
+# A fixture root (version.txt, license.txt, both package.json) with hand-made tarballs, so both the PENDING and the
+# published-licence paths can be tested whatever the checkout's licences are.
 FR="$WORK/root"; mkdir -p "$FR/scripts" "$FR/sdk" "$FR/cli" "$FR/build/npm"
 cp "$REPO/scripts/publish-npm.sh" "$FR/scripts/"
 echo "$V" > "$FR/version.txt"
@@ -215,15 +215,15 @@ make_tarball() { # <pkg> <license> [private]
 integrity() { echo "sha512-$(openssl dgst -sha512 -binary "$FR/build/npm/takx-reactive-$1-$V.tgz" | base64 -w0)"; }
 NPM_PUB="$FR/scripts/publish-npm.sh"
 
-echo PENDING > "$FR/license.txt"; make_tarball sdk PENDING private; make_tarball cli PENDING private
+printf 'java=PENDING\nsdk=PENDING\ncli=PENDING\n' > "$FR/license.txt"; make_tarball sdk PENDING private; make_tarball cli PENDING private
 start_fake '{"npm":{}}'
 expect pass "npm --dry-run while PENDING and private warns and continues" 'DRY RUN: nothing was published' \
   env NPM_CONFIG_REGISTRY="$FAKE_URL/" "$NPM_PUB" publish --dry-run
-expect fail "npm --publish while PENDING refuses before npm publish" 'license.txt is PENDING' \
+expect fail "npm --publish while PENDING refuses before npm publish" 'license.txt says sdk=PENDING' \
   env NPM_CONFIG_REGISTRY="$FAKE_URL/" "$NPM_PUB" publish --publish
 if grep -q '^PUT' "$WORK/fake.log" 2>/dev/null; then bad "... but something was PUT to the registry" "$WORK/fake.log"; else ok "... and nothing was PUT"; fi
 
-echo MIT > "$FR/license.txt"; make_tarball sdk MIT private; make_tarball cli MIT
+printf 'java=GPL-3.0-only\nsdk=MIT\ncli=MIT\n' > "$FR/license.txt"; make_tarball sdk MIT private; make_tarball cli MIT
 expect fail "npm --publish of a \"private\" tarball refuses" '"private": true' env NPM_CONFIG_REGISTRY="$FAKE_URL/" "$NPM_PUB" publish --publish
 make_tarball sdk MIT
 expect fail "npm without --dry-run or --publish refuses" 'needs --dry-run or --publish' "$NPM_PUB" publish

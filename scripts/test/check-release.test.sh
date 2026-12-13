@@ -28,10 +28,14 @@ trap 'rm -rf "$WORK"' EXIT
 
 # --------------------------------------------------------------------------------------------------- stand-in jars
 
+# The stand-ins carry the root LICENSE as META-INF/LICENSE, as the real jars do once license.txt's java= is real
+# (docs/decisions/109-licenses.md); NO_LICENSE=1 leaves it out.
+add_license() { [ -n "${NO_LICENSE:-}" ] || { mkdir -p "$1/META-INF" && cp "$REPO/LICENSE" "$1/META-INF/LICENSE"; }; }
+
 # fake_bridge_jar <jar> <bridge version> <takx version> [<extra class dir to merge>]
 fake_bridge_jar() {
   local d; d=$(mktemp -d "$WORK/jar.XXXX")
-  mkdir -p "$d/src/dev/atakreactive/takx/bridge" "$d/out"
+  mkdir -p "$d/src/dev/atakreactive/takx/bridge" "$d/out"; add_license "$d/out"
   cat > "$d/src/dev/atakreactive/takx/bridge/BridgeInfo.java" <<EOF
 package dev.atakreactive.takx.bridge;
 public final class BridgeInfo {
@@ -44,7 +48,7 @@ EOF
 # fake_runtime_jar <jar> <version>
 fake_runtime_jar() {
   local d; d=$(mktemp -d "$WORK/jar.XXXX")
-  mkdir -p "$d/src/dev/atakreactive/takx/runtime" "$d/out"
+  mkdir -p "$d/src/dev/atakreactive/takx/runtime" "$d/out"; add_license "$d/out"
   cat > "$d/src/dev/atakreactive/takx/runtime/RuntimeBuildInfo.java" <<EOF
 package dev.atakreactive.takx.runtime;
 final class RuntimeBuildInfo {
@@ -64,10 +68,11 @@ build_template() {
   mkdir -p "$t/example" "$t/lib" "$t/runtime" "$t/sdk" "$t/cli/src"
   cp "$REPO/version.txt" "$REPO/build.gradle" "$t/"
   [ -f "$REPO/license.txt" ] && cp "$REPO/license.txt" "$t/"
+  cp "$REPO/LICENSE" "$t/"
   cp "$REPO/example/version.txt" "$t/example/"
   cp "$REPO/lib/build.gradle" "$t/lib/"
   cp "$REPO/runtime/build.gradle" "$t/runtime/"
-  for p in sdk cli; do cp -r "$REPO/$p/package.json" "$REPO/$p/package-lock.json" "$REPO/$p/dist" "$t/$p/"; done
+  for p in sdk cli; do cp -r "$REPO/$p/package.json" "$REPO/$p/package-lock.json" "$REPO/$p/LICENSE" "$REPO/$p/dist" "$t/$p/"; done
   cp -r "$REPO/cli/src/templates" "$t/cli/src/"
   mkdir -p "$t/scripts" && cp "$REPO/scripts/license-pack.mjs" "$REPO/scripts/license-ids.json" "$t/scripts/"
   # The SDK's prepack rebuilds dist/ with tsup, which the fixture doesn't have (and must not undo the mutations);
@@ -258,18 +263,25 @@ fresh; rm "$FX/sdk/dist/index.d.ts"
 expect_fail "the SDK lacks its types" pack "sdk's npm package is missing dist/index.d.ts"
 fresh; setjson "$FX/cli/package.json" 'j.version = "0.0.9"'
 expect_fail "the CLI packs another version" pack "cli packs version \"0.0.9\""
-# A real licence, as scripts/set-license.sh leaves it: license.txt, the fields, no "private", and a root LICENSE.
-licensed() {
-  echo MIT > "$FX/license.txt"; echo "MIT License" > "$FX/LICENSE"
-  for p in sdk cli; do setjson "$FX/$p/package.json" 'j.license = "MIT"; delete j.private'; done
+# Per-component licences (docs/decisions/109-licenses.md): the fixture is licensed as the checkout is. pending <c>
+# switches one component back, as scripts/set-license.sh <c> PENDING leaves it.
+pending() {
+  sed -i "s/^$1=.*/$1=PENDING/" "$FX/license.txt"
+  [ "$1" = java ] || setjson "$FX/$1/package.json" 'j.license = "PENDING"; j.private = true'
 }
-fresh; licensed
-expect_pass "a chosen license: #100's prepack puts LICENSE in both" pack
-fresh; licensed; for p in sdk cli; do setjson "$FX/$p/package.json" 'delete j.scripts.prepack'; done
-expect_fail "a chosen license without LICENSE in the SDK" pack "sdk's npm package is missing LICENSE"
-expect_fail "a chosen license without LICENSE in the CLI" pack "cli's npm package is missing LICENSE"
 fresh
-expect_pass "a local run while PENDING and private passes" pack
+expect_pass "each package ships its own LICENSE" pack
+fresh; rm "$FX/sdk/LICENSE"
+expect_fail "the SDK without its LICENSE" pack "sdk/LICENSE is not the MIT text"
+# The packed file list is checked on its own too, here with the prepack licence hook removed.
+fresh; rm "$FX/cli/LICENSE"; setjson "$FX/cli/package.json" 'delete j.scripts.prepack'
+expect_fail "the CLI packing without its LICENSE" pack "cli's npm package is missing LICENSE"
+fresh; cp "$REPO/LICENSE" "$FX/sdk/LICENSE"
+expect_fail "the SDK shipping the GPL text under an MIT license" pack "sdk/LICENSE is not the MIT text"
+fresh; setjson "$FX/cli/package.json" 'j.license = "GPL-3.0-only"'
+expect_fail "cli/package.json disagreeing with license.txt" pack 'cli/package.json says "license": "GPL-3.0-only", license.txt says cli=MIT'
+fresh; pending cli
+expect_pass "a local run with cli=PENDING and private passes" pack
 grep -qF 'cli/package.json is "private": true' "$OUT" && ok "  ... and reports private" || ko "a local run reports private"
 
 echo "bridge-jar"
@@ -279,6 +291,10 @@ fresh; fake_bridge_jar "$FX/lib/build/libs/takx-bridge-$V.jar" "$V" 5.7.0
 expect_fail "the bridge jar reports another TAKX" bridge-jar 'the bridge jar reports takx=5.7.0'
 fresh; rm "$FX/lib/build/libs/takx-bridge-$V.jar"
 expect_fail "the bridge jar isn't built" bridge-jar "takx-bridge-$V.jar is missing"
+fresh; NO_LICENSE=1 fake_bridge_jar "$FX/lib/build/libs/takx-bridge-$V.jar" "$V" "$TAKX"
+expect_fail "the bridge jar without META-INF/LICENSE" bridge-jar "the bridge jar has no META-INF/LICENSE"
+pending java
+expect_pass "  ... is fine while java=PENDING" bridge-jar
 
 echo "runtime-jars"
 fresh; fake_runtime_jar "$FX/runtime/build/libs/plugin.takx-reactive-runtime-$V-dev.jar" 0.0.0
@@ -287,12 +303,16 @@ fresh; fake_runtime_jar "$FX/runtime/build/libs/plugin.takx-reactive-runtime-$V.
 expect_fail "the release runtime reports another version" runtime-jars "the release runtime jar's RuntimeBuildInfo has"
 fresh; rm "$FX/runtime/build/libs/plugin.takx-reactive-runtime-$V.jar"
 expect_fail "the release runtime isn't built" runtime-jars "plugin.takx-reactive-runtime-$V.jar is missing"
+fresh; NO_LICENSE=1 fake_runtime_jar "$FX/runtime/build/libs/plugin.takx-reactive-runtime-$V-dev.jar" "$V"
+expect_fail "the dev runtime without META-INF/LICENSE" runtime-jars "the dev runtime jar has no META-INF/LICENSE"
 
 echo "example-jar"
 fresh; fake_bridge_jar "$FX/example/build/libs/plugin.takx-reactive-example-0.1.0.jar" 0.0.0 "$TAKX"
 expect_fail "the example's bridge reports another version" example-jar 'the bridge inside the example jar reports bridge=0.0.0'
 fresh; rm "$FX"/example/build/libs/*.jar
 expect_fail "the example jar isn't built" example-jar 'no example/build/libs/plugin.takx-reactive-example-*.jar'
+fresh; NO_LICENSE=1 fake_bridge_jar "$FX/example/build/libs/plugin.takx-reactive-example-0.1.0.jar" "$V" "$TAKX"
+expect_fail "the example jar without META-INF/LICENSE" example-jar "the example jar has no META-INF/LICENSE"
 
 echo "registry checks (npm and curl stubbed)"
 STUB="$WORK/stub"; mkdir -p "$STUB"
@@ -313,14 +333,18 @@ EOF
 }
 TIME_FREE='{"created":"2026-01-01T00:00:00.000Z","0.0.1":"2026-01-01T00:00:00.000Z"}'
 TIME_USED="{\"created\":\"2026-01-01T00:00:00.000Z\",\"$V\":\"2026-01-02T00:00:00.000Z\"}"
-# Publish runs (any registry check) also need a real licence and no "private" (#100).
-fresh
+# Publish runs (any registry check) also need a real licence for every component and no "private" (#100, #109).
 stub "npm error code E404" 1 "" 404
-PATH="$STUB:$PATH" expect_fail "a publish run while license.txt is PENDING" unpublished "license.txt is PENDING"
-PATH="$STUB:$PATH" expect_fail "a resume run while license.txt is PENDING" unpublished-npm "license.txt is PENDING"
-licensed; setjson "$FX/cli/package.json" 'j.private = true'
+fresh; pending sdk
+PATH="$STUB:$PATH" expect_fail "a publish run while sdk=PENDING" unpublished "license.txt says sdk=PENDING"
+PATH="$STUB:$PATH" expect_fail "a resume run while sdk=PENDING" unpublished-npm "license.txt says sdk=PENDING"
+fresh; pending java
+PATH="$STUB:$PATH" expect_fail "a publish run while java=PENDING" unpublished "license.txt says java=PENDING"
+fresh; sed -i '/^cli=/d' "$FX/license.txt"
+PATH="$STUB:$PATH" expect_fail "a publish run with no cli= line" unpublished "license.txt says cli=PENDING (or has no cli= line)"
+fresh; setjson "$FX/cli/package.json" 'j.private = true'
 PATH="$STUB:$PATH" expect_fail "a publish run with a private package" unpublished "cli/package.json has \"private\": true"
-fresh; licensed
+fresh
 stub "npm error code E404" 1 "" 404; PATH="$STUB:$PATH" expect_pass "a version on neither registry passes" unpublished
 stub "$TIME_FREE" 0 "" 404; PATH="$STUB:$PATH" expect_pass "a package with other versions passes" unpublished-npm
 stub "$TIME_USED" 0 "$V" 404; PATH="$STUB:$PATH" expect_fail "a version already on npm" unpublished-npm "@takx-reactive/sdk@$V is already on npm"
