@@ -312,7 +312,7 @@ export function makeFakeTakx(opts: FakeTakxOptions = {}): FakeTakx {
   }
   const platformJar = join(home, 'load', `platform-${version}.jar`);
   if (opts.platformJar !== false) writeFileSync(platformJar, 'not a real jar');
-  for (const other of ['bootstrap', 'client']) writeFileSync(join(home, 'load', `${other}-${version}.jar`), 'stub');
+  for (const other of ['fake-takx-a', 'fake-takx-b']) writeFileSync(join(home, 'load', `${other}-${version}.jar`), 'stub');
 
   const pdParent =
     opts.projectDataParent === undefined ? join(home, 'data') : opts.projectDataParent ?? join(home, 'missing-data');

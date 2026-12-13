@@ -239,6 +239,14 @@ TAKX_JAR_LIST="$FAKE_LIST" expect_fail "the SDK names a jar from the list" pack 
 fresh; mkdir -p "$FX/takx"; cp "$FAKE_LIST" "$FX/takx/takx-jars-$TAKX.txt"; echo '// fake/takx/core/' >> "$FX/cli/dist/index.cjs"
 expect_fail "the list in takx/ is used without TAKX_JAR_LIST" pack "cli's npm package names TAKX jars or package directories"
 grep -qF 'fake/takx/core/' "$OUT" && ko "the failure printed the matched name" || ok "the failure doesn't print what matched"
+fresh; echo 'const k = "fake.takx.core.impl.Thing";' >> "$FX/cli/dist/index.cjs"
+TAKX_JAR_LIST="$FAKE_LIST" expect_fail "the CLI names a listed package in dotted form" pack "cli's npm package names TAKX jars or package directories from the TAKX jar list: dist/index.cjs"
+fresh; echo 'const j = "fake-takx-core.jar";' >> "$FX/cli/dist/index.cjs"
+TAKX_JAR_LIST="$FAKE_LIST" expect_fail "the CLI names a listed jar without its version" pack "cli's npm package names TAKX jars"
+fresh; echo 'const r = /(platform|fake-takx-core)-[0-9.]+\.jar$/;' >> "$FX/cli/dist/index.cjs"
+TAKX_JAR_LIST="$FAKE_LIST" expect_fail "the CLI names a listed jar in a regex alternation" pack "cli's npm package names TAKX jars"
+fresh; echo 'import "fake.takx.api.Plugin"; // a compile jar package, dotted' >> "$FX/cli/dist/index.cjs"
+TAKX_JAR_LIST="$FAKE_LIST" expect_pass "a compile jar's package in dotted form is allowed" pack
 fresh; echo '// fake/takx/api/ (a compile jar: public API)' >> "$FX/cli/dist/index.cjs"
 TAKX_JAR_LIST="$FAKE_LIST" expect_pass "the compile jars' directories are allowed" pack
 fresh

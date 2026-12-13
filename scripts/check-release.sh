@@ -354,10 +354,8 @@ check_takx_internals() { # <pkg> <file list> <tmp dir>
     [ "$pkg" = cli ] && note "no TAKX jar list (\$TAKX_JAR_LIST, takx/takx-jars-${TAKX}.txt; scripts/download-takx-jar.sh --list-only): checked that no package ships a list, but not for the names in it"
     return
   fi
-  # Every jar name and directory on the list, but the compile jars' (their API is public: plugins import it).
-  awk -v skip=" platform-${TAKX}.jar takkernel-engine-9.11.5.jar takkernel-shared-9.11.5.jar " \
-    '/^jar /{ on = !index(skip, " " $2 " "); if (on) print $2; next } /^ / && on { print substr($0, 2) }' "$takx_list" \
-    | LC_ALL=C sort -u > "$tmp/takx.tokens"
+  # What the list names, in every form code or docs would carry it (scripts/takx-list-tokens.sh).
+  "$(dirname "${BASH_SOURCE[0]}")/takx-list-tokens.sh" "$takx_list" "$ROOT/build.gradle" > "$tmp/takx.tokens"
   if [ ! -s "$tmp/takx.tokens" ]; then fail "the TAKX jar list $takx_list names no jars"; return; fi
   while IFS= read -r f; do
     p="$ROOT/$pkg/$f"

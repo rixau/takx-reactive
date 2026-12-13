@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { takxShippedJarNames } from '../src/lib/jarCheck';
 import { CLI_DIR, tempDir } from './testkit';
 
 // The TAKX jar list that takx-reactive.gradle's jar guard reads where there is no TAKX install (#88, #140;
@@ -87,6 +88,14 @@ describe('the TAKX jar list', () => {
     expect(check.status).toBe(1);
     // A difference is reported without printing the list's lines (the output may be a public CI log).
     expect(check.stdout + check.stderr).not.toContain('fake/takx');
+  });
+
+  it("feeds the CLI's jar check: every jar it names counts as TAKX's (TAKX_JAR_LIST)", () => {
+    const list = join(tempDir('takx-jar-list-'), 'list.txt');
+    writeFileSync(list, 'takx-version 5.8.0\njar fake-takx-core-1.0.jar\n fake/takx/core/\njar fake-takx-data-1.0.jar\n');
+    expect([...takxShippedJarNames(undefined, list)].sort()).toEqual(['fake-takx-core-1.0.jar', 'fake-takx-data-1.0.jar']);
+    expect(takxShippedJarNames(undefined, join(list, 'missing')).size).toBe(0);
+    expect(takxShippedJarNames(undefined, '').size).toBe(0);
   });
 
   it('defaults to the gitignored takx/ folder, never the templates', () => {

@@ -86,7 +86,7 @@ scan_jar() { # jar label depth
     hits=$(grep -v '^META-INF/' "$work.entries" | grep -v '/$' | sed 's|[^/]*$||' | LC_ALL=C sort -u \
         | grep -Fx -f "$TMP/dirs" || true)
     [ -z "$hits" ] || fail "$label has entries in $(echo "$hits" | grep -c .) TAKX directories (compare with the TAKX jar list locally)"
-    if grep -qE '(^|/)(platform|takkernel-[a-z]+)-[0-9.]+\.jar$' "$work.entries"; then
+    if grep -qE '(^|/)(platform|takkernel-(engine|shared))-[0-9.]+\.jar$' "$work.entries"; then
         fail "$label bundles a TAKX jar"
     fi
     if grep '\.jar$' "$work.entries" | sed 's|.*/||' | grep -qFx -f "$TMP/jars"; then

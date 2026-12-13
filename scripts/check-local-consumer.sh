@@ -219,7 +219,7 @@ JAR=$OUT/build/libs/$NAME-$PLUGIN_VERSION.jar
 LIST=$(unzip -Z1 "$JAR")
 grep -qx 'dev/atakreactive/takx/bridge/TakxBridge.class' <<<"$LIST" \
   || { echo "$JAR does not carry the bridge" >&2; exit 1; }
-BAD=$(grep -E '^dev/atakreactive/takx/runtime/|^javafx/|javafx-.*\.jar$|(platform|client|bootstrap|takkernel-.*)-[0-9.]+\.jar$' <<<"$LIST" || true)
+BAD=$(grep -E '^dev/atakreactive/takx/runtime/|^javafx/|javafx-.*\.jar$|(platform|takkernel-(engine|shared))-[0-9.]+\.jar$' <<<"$LIST" || true)
 [ -z "$BAD" ] || { echo "$JAR bundles the runtime, JavaFX or TAKX jars:" >&2; head -5 <<<"$BAD" >&2; exit 1; }
 grep -qx 'web/index.html' <<<"$LIST" || { echo "$JAR has no web/index.html" >&2; exit 1; }
 OUT_BRIDGE=$(java -cp "$JAR" dev.atakreactive.takx.bridge.BridgeInfo)

@@ -75,7 +75,7 @@ The spike that led to the choice follows unchanged.
 
 Throw-away code (a `spike-47` check set in the example plugin, not committed), run through
 `scripts/takx-session.sh` three times (sessions `spike47-1..3`, 26-27 s each, all exit 0) on a fresh ProjectData,
-plus `javap`/`javap -c` of `platform-5.8.0.jar` and `client-5.8.0.jar`.
+plus `javap`/`javap -c` of `platform-5.8.0.jar` and its main `load/` jar.
 
 ### TAKX API used
 - `IExplorerManagerDelegate` resolves through CDI; `getDefaultExplorerDelegate()` gives the one Explorer

@@ -63,7 +63,7 @@
   line and fill colours, `strokeWeight` the line width. #48 owns its shapes and may refine this.
 - **`getItemMeta` by stored type** (BHV-MI-17): `getAttributeSet().getAttributeValueType(key)` (TAKX 5.8 stores
   boxed `Boolean`/`Integer`/`Long`/`Double`/`String` classes) picks the getter. Checked with `cfr` on TAKX 5.8's
-  `platform`/`client` jars: `MapObject.getAttributeSet()` returns its own set, and none of `PointMapObject`,
+  `platform` and main `load/` jars: `MapObject.getAttributeSet()` returns its own set, and none of `PointMapObject`,
   `MarkerMapObject`, `IconMapObject` overrides it, so meta written through `setMeta*` is what it reads.
 
 ### 5. The item stream
@@ -129,7 +129,7 @@ already counted as none), and the JUnit fakes (`FakeItems`, `FakeMapItemsHost`) 
   `getItemMeta`, `setItemMeta` and `useMapEvent` (the differences above).
 
 **Context:** #46 (Phase 3), on #44's bridge split and #43/#54's spec (BHV-TX-11 as merged in #56). TAKX facts from
-`javap` and `cfr` on TAKX 5.8's `platform-5.8.0.jar` and `client-5.8.0.jar` (`MapObjectManager`,
+`javap` and `cfr` on TAKX 5.8's `platform-5.8.0.jar` and its main `load/` jar (`MapObjectManager`,
 `PointDropperService`, `MapObject`, `WWSelectListener`, `MapObjectSelectEvent`, `AttributeSetBase`).
 
 **Options considered:**

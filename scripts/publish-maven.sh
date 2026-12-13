@@ -184,7 +184,7 @@ cmd_verify() {
     # Nested jars that are TAKX's (never redistributed) anywhere in the artifact's jars.
     for f in "$d"/*.jar; do
       [ -f "$f" ] || continue
-      if unzip -Z1 "$f" 2>/dev/null | grep -qE '(^|/)(platform|client|bootstrap|takkernel-[^/]*)-[0-9.]+\.jar$'; then
+      if unzip -Z1 "$f" 2>/dev/null | grep -qE '(^|/)(platform|takkernel-(engine|shared))-[0-9.]+\.jar$'; then
         problems+=("$a: ${f##*/} bundles a TAKX jar")
       fi
     done

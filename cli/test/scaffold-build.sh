@@ -102,7 +102,7 @@ for f in web/index.html web/takxready-counter.js dev/scaffoldcheck/app/ScaffoldC
   grep -qx "$f" <<<"$LIST" || fail "$JAR has no $f"
 done
 grep -q '^web/assets/.*\.js$' <<<"$LIST" || fail "$JAR has no web/assets/*.js"
-BAD=$(grep -E '^dev/atakreactive/takx/runtime/|^javafx/|javafx-.*\.jar$|(platform|takkernel-.*)-[0-9.]+\.jar$' <<<"$LIST" || true)
+BAD=$(grep -E '^dev/atakreactive/takx/runtime/|^javafx/|javafx-.*\.jar$|(platform|takkernel-(engine|shared))-[0-9.]+\.jar$' <<<"$LIST" || true)
 [ -z "$BAD" ] || fail "$JAR bundles the runtime, JavaFX or TAKX jars: $(head -3 <<<"$BAD")"
 if [ -n "${TAKX_JAR_LIST:-}" ] && grep '\.jar$' <<<"$LIST" | sed 's|.*/||' | grep -qFx -f <(sed -n 's/^jar //p' "$TAKX_JAR_LIST"); then
   fail "$JAR bundles a jar named like one on the TAKX jar list"

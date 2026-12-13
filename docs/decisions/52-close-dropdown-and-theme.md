@@ -8,7 +8,7 @@
   the bridge is bound to a panel that isn't destroyed (`BridgeContext.isDestroyed()`, `PanelAccess.isDestroyed()`) and
   whose component `isShowing()`. Nothing is thrown into the page; exceptions on the EDT are logged.
 - **TAKX call: `IUISpaceManager.toggleComponent(panel)`, not `hideComponent`.** Read from TAKX 5.8's
-  `UISpaceManager` (client-5.8.0.jar) and confirmed in TAKX:
+  `UISpaceManager` (in TAKX's main `load/` jar) and confirmed in TAKX:
   - `hideComponent` sets the dockable's mode to `MINIMIZED` **unless it is already `EXTERNALIZED` or `MINIMIZED`**. An
     open auto-hide flap is a `MINIMIZED` dockable shown in its flap window, so `hideComponent` leaves it open (session
     1: "open flap, two calls: pauses+0, showing").

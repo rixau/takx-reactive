@@ -24,7 +24,7 @@ final class PreferencesFakes
     }
 
     /**
-     * An in-memory java.util.prefs tree like TAKX's {@code gov.takx.preferences.MemoryPreferences} (the factory TAKX
+     * An in-memory java.util.prefs tree like TAKX's internal {@code MemoryPreferences} (the factory TAKX
      * runs with), including its quirk: {@code get} of an absent key containing {@code /} reads that path instead,
      * absolute from the root when the key starts with {@code /}.
      */
