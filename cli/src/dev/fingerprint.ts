@@ -11,7 +11,7 @@ import { join } from 'node:path';
  * In scope, relative to the project root:
  * - `src/main/**` (Java sources and resources);
  * - the Gradle files: `build.gradle(.kts)`, `settings.gradle(.kts)`, `gradle.properties`,
- *   `gradle/**` (the wrapper and the TAKX jar manifest), `libs/**` (local jars);
+ *   `gradle/**` (the wrapper), `libs/**` (local jars);
  * - the CLI-owned build file `takx-reactive.gradle`;
  * - the plugin id from takx-reactive.json (it names the jar and the generated build info;
  *   `devPort` does not go into the jar, so changing it doesn't rebuild).

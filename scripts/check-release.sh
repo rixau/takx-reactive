@@ -18,7 +18,9 @@
 #   scaffold         a non-local `init` scaffold references only published coordinates
 #                    at version.txt, and the SDK at exactly version.txt                  needs: CLI built
 #   pack             `npm pack --dry-run` of sdk/ and cli/ ships what must ship, and
-#                    nothing that mustn't                                                needs: SDK and CLI built
+#                    nothing that mustn't, TAKX's internals included: no TAKX jar list,
+#                    and (with the private list at hand: $TAKX_JAR_LIST or
+#                    takx/takx-jars-<TAKX>.txt) none of its jar names or directories    needs: SDK and CLI built
 #   bridge-jar       the built bridge jar's BridgeInfo reports version.txt and TAKX      needs: ./gradlew :lib:build
 #   runtime-jars     the runtime release and dev jars' RuntimeBuildInfo.VERSION          needs: ./gradlew :runtime:build
 #   example-jar      the bridge inside the example plugin jar reports version.txt        needs: ./gradlew :example:build
@@ -303,7 +305,7 @@ check_pack() {
     case "$pkg" in
       sdk) must+=(dist/index.js dist/index.cjs dist/index.d.ts dist/index.d.cts) ;;
       cli)
-        must+=(dist/index.cjs "dist/templates/plugin/gradle/takx-reactive/takx-jars-${TAKX}.txt"
+        must+=(dist/index.cjs
           dist/templates/wrapper/gradlew dist/templates/wrapper/gradlew.bat
           dist/templates/wrapper/gradle/wrapper/gradle-wrapper.jar dist/templates/wrapper/gradle/wrapper/gradle-wrapper.properties)
         # Every template file init writes from (src/templates -> dist/templates, tsup's onSuccess).
@@ -329,8 +331,42 @@ check_pack() {
       elif [[ "${f,,}" =~ \.(tgz|tar|gz|bz2|xz|zip|7z|rar|jar|aar|war|ear)$ ]]; then fail "$pkg's npm package ships an archive: $f"
       fi
     done < "$list"
+    check_takx_internals "$pkg" "$list" "$tmp"
   done
   rm -rf "$tmp"
+}
+
+# The TAKX jar list describes TAKX's internals and is private (#140, docs/decisions/112-takx-jar-list-private.md):
+# no package may ship it, or any of what it names. Without the list (fork PRs), only the first part can be checked.
+# Messages name the file, never the match: this output may be a public CI log.
+check_takx_internals() { # <pkg> <file list> <tmp dir>
+  local pkg=$1 list=$2 tmp=$3 f p hits
+  local takx_list=${TAKX_JAR_LIST:-$ROOT/takx/takx-jars-${TAKX}.txt}
+  while IFS= read -r f; do
+    p="$ROOT/$pkg/$f"
+    if [[ "$f" =~ (^|/)takx-jars-[^/]*\.txt$ || "$f" =~ (^|/)gradle/takx-reactive/ ]]; then
+      fail "$pkg's npm package ships a TAKX jar list: $f"
+    elif [ -f "$p" ] && grep -qE '^takx-version [0-9]' "$p"; then
+      fail "$pkg's npm package ships a TAKX jar list: $f has a takx-version line"
+    fi
+  done < "$list"
+  if [ ! -f "$takx_list" ]; then
+    [ "$pkg" = cli ] && note "no TAKX jar list (\$TAKX_JAR_LIST, takx/takx-jars-${TAKX}.txt; scripts/download-takx-jar.sh --list-only): checked that no package ships a list, but not for the names in it"
+    return
+  fi
+  # Every jar name and directory on the list, but the compile jars' (their API is public: plugins import it).
+  awk -v skip=" platform-${TAKX}.jar takkernel-engine-9.11.5.jar takkernel-shared-9.11.5.jar " \
+    '/^jar /{ on = !index(skip, " " $2 " "); if (on) print $2; next } /^ / && on { print substr($0, 2) }' "$takx_list" \
+    | LC_ALL=C sort -u > "$tmp/takx.tokens"
+  if [ ! -s "$tmp/takx.tokens" ]; then fail "the TAKX jar list $takx_list names no jars"; return; fi
+  while IFS= read -r f; do
+    p="$ROOT/$pkg/$f"
+    [ -f "$p" ] || continue
+    hits=$(grep -c -F -f "$tmp/takx.tokens" "$p" || true)
+    [ "${hits:-0}" = 0 ] || fail "$pkg's npm package names TAKX jars or package directories from the TAKX jar list: $f ($hits line(s); compare locally)"
+  done < "$list"
+  [ "$pkg" = cli ] && note "checked both packages against the TAKX jar list ($(grep -c '^jar ' "$takx_list") jars)"
+  return 0
 }
 
 # Keys and credentials, wherever they are in the package (dist/ included: the CLI has no clean prepack).

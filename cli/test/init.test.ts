@@ -35,8 +35,7 @@ function tree(root: string): string[] {
   return out;
 }
 
-// Hashed too: the TAKX jar manifest (5,000+ generated lines; takx-jars.test.ts checks its content).
-const BINARY = /\.(png|jar|tgz)$|^gradle\/takx-reactive\//;
+const BINARY = /\.(png|jar|tgz)$/;
 
 /** Every generated file: text as is (the version replaced, so a version bump doesn't churn the snapshot), binaries hashed. */
 function snapshotOf(root: string): Record<string, string> {
@@ -44,7 +43,7 @@ function snapshotOf(root: string): Record<string, string> {
   for (const f of tree(root)) {
     const buf = readFileSync(join(root, f));
     out[f] = BINARY.test(f)
-      ? `<${f.endsWith('.txt') ? 'generated' : 'binary'} ${buf.length} bytes, sha256 ${createHash('sha256').update(buf).digest('hex').slice(0, 16)}>`
+      ? `<binary ${buf.length} bytes, sha256 ${createHash('sha256').update(buf).digest('hex').slice(0, 16)}>`
       : buf.toString('utf-8').replaceAll(REPO_VERSION, '<version>');
     // The manifest's hashes cover files with the version in them; the hashes themselves are tested in init-upgrade.
     if (f === '.takx-reactive/manifest.json') out[f] = out[f]!.replace(/"[0-9a-f]{64}"/g, '"<sha256>"');
@@ -92,6 +91,13 @@ describe('init: the generated tree', () => {
         expect(read(dir, f), f).not.toMatch(/\{\{\w+\}\}|__packagePath__|__className__|@if:/);
       }
     }
+  });
+
+  it('writes no TAKX jar list: it is private (#140, docs/decisions/112-takx-jar-list-private.md)', () => {
+    const { dir } = scaffold();
+    const all = tree(dir);
+    expect(all.filter((f) => f.startsWith('gradle/takx-reactive/') || /takx-jars/.test(f))).toEqual([]);
+    for (const f of all.filter((x) => !BINARY.test(x))) expect(read(dir, f), f).not.toMatch(/^takx-version /m);
   });
 
   it("keeps the CLI-owned Gradle file free of project values, applied from the author's build.gradle", () => {

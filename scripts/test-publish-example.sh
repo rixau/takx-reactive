@@ -11,9 +11,16 @@ set -euo pipefail
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 R="$T/repo"
-mkdir -p "$R/scripts" "$R/takx" "$R/cli/src/templates/plugin/gradle/takx-reactive"
+mkdir -p "$R/scripts" "$R/takx"
 cp "$SRC/scripts/check-example-preview.sh" "$SRC/scripts/publish-example-release.sh" "$SRC/scripts/download-takx-jar.sh" "$R/scripts/"
-cp "$SRC/cli/src/templates/plugin/gradle/takx-reactive/takx-jars-5.8.0.txt" "$R/cli/src/templates/plugin/gradle/takx-reactive/"
+# A synthetic TAKX jar list where download-takx-jar.sh puts the private one (#140).
+unset TAKX_JAR_LIST
+cat > "$R/takx/takx-jars-5.8.0.txt" <<'LIST'
+takx-version 5.8.0
+jar fake-takx-core-1.0.jar
+ fake/takx/core/
+ fake/takx/core/impl/
+LIST
 GUARD="$R/scripts/check-example-preview.sh"
 PASS=0; FAILS=0
 ok() { echo "ok: $1"; PASS=$((PASS + 1)); }
@@ -56,20 +63,25 @@ guard_passes "clean set passes" FORBIDDEN_VALUE=s3cr3t-token EXPECT_EXAMPLE_VERS
 grep -q "plugin.takx-reactive-runtime-0.1.0.jar: .* 2 nested jar(s) checked at any depth, no token" "$T/guard.log" \
     && ok "the guard reaches the jar two levels down" || bad "nested count: $(cat "$T/guard.log")"
 
-h_ex_class() { mkdir -p "$T/ex/gov/takx/api/apps"; echo x > "$T/ex/gov/takx/api/apps/X.class"; }
-h_outer_class() { mkdir -p "$T/outer/gov/takx/api/apps"; echo x > "$T/outer/gov/takx/api/apps/X.class"; }
-h_deep_class() { mkdir -p "$T/deep/gov/takx/api/apps"; echo x > "$T/deep/gov/takx/api/apps/X.class"; }
-h_deep_name() { mkdir -p "$T/deep/lib"; cp "$T/takx-fake.jar" "$T/deep/lib/bootstrap-5.8.0.jar"; }
+h_ex_class() { mkdir -p "$T/ex/fake/takx/core/impl"; echo x > "$T/ex/fake/takx/core/impl/X.class"; }
+h_outer_class() { mkdir -p "$T/outer/fake/takx/core/impl"; echo x > "$T/outer/fake/takx/core/impl/X.class"; }
+h_deep_class() { mkdir -p "$T/deep/fake/takx/core/impl"; echo x > "$T/deep/fake/takx/core/impl/X.class"; }
+h_deep_name() { mkdir -p "$T/deep/lib"; echo x > "$T/deep/lib/x"; (cd "$T/deep/lib" && zip -qX fake-takx-core-1.0.jar x) && rm "$T/deep/lib/x"; }
+h_deep_compile_name() { mkdir -p "$T/deep/lib"; echo x > "$T/deep/lib/x"; (cd "$T/deep/lib" && zip -qX platform-5.8.0.jar x) && rm "$T/deep/lib/x"; }
 h_deep_hash() { mkdir -p "$T/deep/lib"; cp "$T/takx-fake.jar" "$T/deep/lib/innocent.jar"; }
 h_outer_hash() { mkdir -p "$T/rt/lib"; cp "$T/takx-fake.jar" "$T/rt/lib/innocent.jar"; }
 h_ex_token() { echo "const t = 's3cr3t-token'" > "$T/ex/leak.js"; }
 h_outer_token() { echo "s3cr3t-token" > "$T/outer/leak.txt"; }
 h_deep_token() { echo "s3cr3t-token" > "$T/deep/leak.txt"; }
 
-guard_fails "TAKX class in the example jar" "has entries in TAKX directories" h_ex_class
-guard_fails "TAKX class in a nested jar" "outer.jar has entries in TAKX directories" h_outer_class
-guard_fails "TAKX class two levels down" "outer.jar!/inner/deep.jar has entries in TAKX directories" h_deep_class
-guard_fails "TAKX jar name two levels down" "bundles a TAKX jar" h_deep_name
+guard_fails "TAKX class in the example jar" "has entries in 1 TAKX directories" h_ex_class
+guard_fails "TAKX class in a nested jar" "outer.jar has entries in 1 TAKX directories" h_outer_class
+guard_fails "TAKX class two levels down" "outer.jar!/inner/deep.jar has entries in 1 TAKX directories" h_deep_class
+guard_fails "listed TAKX jar name two levels down" "bundles a jar named like one TAKX ships" h_deep_name
+grep -qF 'fake-takx-core' "$T/guard.log" && bad "  ...printed the listed name" || ok "  ...without printing the listed name"
+guard_fails "compile jar name two levels down" "bundles a TAKX jar" h_deep_compile_name
+guard_fails "TAKX class two levels down, directory not printed" "has entries in 1 TAKX directories" h_deep_class
+grep -qF 'fake/takx' "$T/guard.log" && bad "  ...printed the listed directory" || ok "  ...without printing the listed directory"
 guard_fails "TAKX jar hash one level down" "lib/innocent.jar is a TAKX jar" h_outer_hash
 guard_fails "TAKX jar hash two levels down" "deep.jar!/lib/innocent.jar is a TAKX jar" h_deep_hash
 guard_fails "token in the example jar" "plugin.takx-reactive-example-0.1.0.jar contains the CI token" h_ex_token FORBIDDEN_VALUE=s3cr3t-token
@@ -78,6 +90,12 @@ guard_fails "token two levels down" "inner/deep.jar contains the CI token" h_dee
 guard_fails "wrong example version" "manifest says" "" EXPECT_EXAMPLE_VERSION=0.1.0
 build_set "$T/set"; cp "$T/takx-fake.jar" "$T/set/platform-5.8.0.jar"
 "$GUARD" "$T/set" > "$T/guard.log" 2>&1 && bad "extra file passed" || ok "extra file refused"
+
+rm "$R/takx/takx-jars-5.8.0.txt"; build_set "$T/set"
+"$GUARD" "$T/set" > "$T/guard.log" 2>&1 && bad "no TAKX jar list passed" || { grep -qF 'no TAKX jar list at' "$T/guard.log" && ok "no TAKX jar list: fails and says how to get it" || bad "no list: $(tail -1 "$T/guard.log")"; }
+printf 'takx-version 5.8.0\njar fake-takx-core-1.0.jar\n fake/takx/core/impl/\n' > "$T/elsewhere.txt"
+build_set "$T/set" h_ex_class
+TAKX_JAR_LIST="$T/elsewhere.txt" "$GUARD" "$T/set" > "$T/guard.log" 2>&1 && bad "TAKX_JAR_LIST ignored" || ok "TAKX_JAR_LIST points at the list"
 
 # --- publish-example-release.sh against a stub gh -------------------------------------------------------------------
 # State: $S/tags/<tag> holds its commit; $S/rel/<tag>/ holds the assets. Every call is logged to $S/calls.

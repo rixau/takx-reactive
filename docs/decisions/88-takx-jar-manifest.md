@@ -1,11 +1,19 @@
 # The scaffold's TAKX-jar guard always reads a committed TAKX jar manifest, and reads the install's own jar for each jar it has
 
+> **Amended by [`112-takx-jar-list-private.md`](112-takx-jar-list-private.md) (#140).** The owner answered decision 6's
+> review "no" (#112): the manifest, now called the TAKX jar list, is no longer committed, shipped in the npm package or
+> written by `init`. It lives on the private `takx-5.8.0` release of `rixau/tak-ci-resources`, and the guard reads it
+> only where it is given (`takxReactive.takxJarList` / `TAKX_JAR_LIST`). Decisions 1, 3 and 4's "no manifest: the jar
+> fails" and decision 5's cases are replaced there; the format (1), the generator (2, now writing to `takx/`), the
+> per-jar combination (4) and the minimisation (6) still hold. Concrete TAKX jar names and directories that were given
+> here as examples were removed by #140.
+
 **Decision:**
 
 1. **A committed manifest of what TAKX ships.** `cli/src/templates/plugin/gradle/takx-reactive/takx-jars-5.8.0.txt` holds:
    - the TAKX version (`takx-version 5.8.0`), which is also in the file name. The guard reads only the file for the version it compiles against;
    - every jar under TAKX 5.8.0's `load/` and `modules/`, by file name (169 jars);
-   - for each jar, **directory prefixes** of its entries: the package directory of every class (`android/os/`), and the directory of every other file that is two or more levels deep (`gdal/data/`, `natives/linux-amd64/`).
+   - for each jar, **directory prefixes** of its entries: the package directory of every class (`com/acme/`), and the directory of every other file that is two or more levels deep (`com/acme/data/`).
 
    Nothing else is recorded (see decision 6). It is plain text (108 KB, 3,356 lines), so a TAKX upgrade shows up as a readable diff.
 
@@ -17,15 +25,15 @@
    - **The manifest is always read.** TAKX's jar names are refused on the runtime classpath and as nested jars.
    - **A jar this machine has is read entry by entry.** That covers a jar under `load/` or `modules/` of a TAKX install found (`$TAKX_HOME` or `/opt/TAKX` with `load/platform-5.8.0.jar`), and the compile jars. Every entry of such a jar is refused (except `META-INF/**` and `module-info.class`), as before.
    - **Each jar of the manifest that no file here has, by name, is matched by its directories.** Any entry directly in one of them is refused.
-   - Review round 1 on PR #96 changed this. The first version treated any `TAKX_HOME` with `load/platform-5.8.0.jar` as a complete install and ignored the manifest, so with only that jar, a plugin bundling the real `android-port` built. With a per-jar fallback, an install that lacks jars still gets the whole guard, and no "is this install complete?" test is needed.
+   - Review round 1 on PR #96 changed this. The first version treated any `TAKX_HOME` with `load/platform-5.8.0.jar` as a complete install and ignored the manifest, so with only that jar, a plugin bundling one of TAKX's real third-party kernel jars built. With a per-jar fallback, an install that lacks jars still gets the whole guard, and no "is this install complete?" test is needed.
    - **No manifest: the jar fails**, install or not, before anything is packed: "Can't tell which jars TAKX 5.8.0 ships … `gradle/takx-reactive/takx-jars-5.8.0.txt` is missing. A TAKX install alone isn't enough, as nothing tells whether it is complete. Re-run `takx-reactive init` …". A manifest for another version, or with a line that isn't a version, jar or directory, also fails. This is stricter than the ticket ("neither install nor manifest"). Without the manifest, a partial install can't be told from a full one, and the file is CLI-owned and always shipped.
    - The jar task prints the source it used, for example `TAKX jar guard: the TAKX 5.8.0 install at /opt/TAKX, and the jar manifest … for the 0 of its 169 jars the install lacks`, or `… the TAKX 5.8.0 jar manifest … (169 jars; no TAKX 5.8.0 install found)`. The setting and the manifest are task inputs, so a jar built before either changed is checked again.
    - `takxReactive.takxJarGuard=auto|manifest` (default `auto`). `manifest` ignores the install, to test the guard and to reproduce CI on a machine with TAKX installed.
 
 5. **CI exercises the non-compile jars without having them.** `cli/test/scaffold-build.sh` step 8:
-   - **[manifest]** (always, so in CI): takkernel-shared as a dependency, renamed and whole in resources; `android-port` as is and renamed; `gdaldata` renamed (data files only); `client` as is. Without an install, the non-compile jars are **made from the manifest** (a placeholder class in each of their directories).
-   - **[install]** (only where one is present, the default `auto`): the same cases with TAKX's real jars, plus TAKX's real `android-port`, `gdaldata` and `jassimp`, renamed, against the manifest alone.
-   - **[partial TAKX_HOME]** (always): a `TAKX_HOME` holding only `load/platform-5.8.0.jar`. `android-port`, renamed and as is, is refused. Without `/opt/TAKX` (CI), the log must show the fallback for the jars the home lacks.
+   - **[manifest]** (always, so in CI): takkernel-shared as a dependency, renamed and whole in resources; a third-party kernel jar as is and renamed; a data-only jar renamed; a `load/` jar as is. Without an install, the non-compile jars are **made from the manifest** (a placeholder class in each of their directories).
+   - **[install]** (only where one is present, the default `auto`): the same cases with TAKX's real jars, plus three of TAKX's real non-compile jars, renamed, against the manifest alone.
+   - **[partial TAKX_HOME]** (always): a `TAKX_HOME` holding only `load/platform-5.8.0.jar`. A third-party kernel jar, renamed and as is, is refused. Without `/opt/TAKX` (CI), the log must show the fallback for the jars the home lacks.
    - Without the manifest, the jar fails with the message, install or not.
 
    A case that can't run prints `skip: …`, never `ok:`.
@@ -41,10 +49,10 @@
    - Wherever the install has a jar, it is still matched entry by entry, which is finer.
    - **The owner reviews whether even the jar names and directory prefixes may be published, before the npm publish (Phase 5).** If not, the fallback is to download the manifest like the compile jars (private release, CI token). That would bring back the gap for authors who have no install and no token.
 
-**Context:** #88, the follow-up to PR #87's review round 3 (`72-review-escalation.md`). Without an install, the guard was the three compile jars only, and `android-port`, `client`, `gdal`, `jassimp` and the natives got into a plugin jar silently. Step 8's `android-port` cases were skipped in CI and still reported `ok`. See also `72-init-scaffold.md` (the guard derived from the install) and `73-init-upgrade.md` (CLI-owned files upgraded by hash). PR #96 review round 1 found the partial `TAKX_HOME` gap, and the orchestrator decided the disclosure minimisation.
+**Context:** #88, the follow-up to PR #87's review round 3 (`72-review-escalation.md`). Without an install, the guard was the three compile jars only, and TAKX's other jars (third-party kernel jars, `load/` jars, data jars and natives) got into a plugin jar silently. Step 8's cases for them were skipped in CI and still reported `ok`. See also `72-init-scaffold.md` (the guard derived from the install) and `73-init-upgrade.md` (CLI-owned files upgraded by hash). PR #96 review round 1 found the partial `TAKX_HOME` gap, and the orchestrator decided the disclosure minimisation.
 
 **Options considered:**
-- **Upload `android-port` (or every kernel jar) to the `rixau/atak-ci-resources` release and download it in CI** (PR #87 round 3's option a). Rejected:
+- **Upload the third-party kernel jar (or every kernel jar) to the `rixau/tak-ci-resources` release and download it in CI** (PR #87 round 3's option a). Rejected:
   - it changes another repository (the runbook allows only `rixau/takx-reactive`);
   - it puts more proprietary jars in a release;
   - it still leaves author machines that have only the compile jars unguarded.

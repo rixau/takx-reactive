@@ -14,7 +14,7 @@
 set -uo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CHECK="$REPO/scripts/check-release.sh"
-unset GITHUB_ACTIONS TAKX_REACTIVE_LOCAL
+unset GITHUB_ACTIONS TAKX_REACTIVE_LOCAL TAKX_JAR_LIST
 export TAKX_REACTIVE_NO_UPDATE_CHECK=1
 
 for f in sdk/dist/index.js cli/dist/index.cjs; do
@@ -214,12 +214,36 @@ fresh; echo x > "$FX/cli/dist/templates/bundle.zip"
 expect_fail "the CLI ships a zip" pack "cli's npm package ships an archive: dist/templates/bundle.zip"
 fresh; mkdir -p "$FX/cli/dist/templates/takx" && echo jar > "$FX/cli/dist/templates/takx/platform-$TAKX.jar"
 expect_fail "the CLI ships a TAKX jar" pack "cli's npm package ships the TAKX folder: dist/templates/takx/platform-$TAKX.jar"
-fresh; echo jar > "$FX/cli/dist/templates/plugin/client-$TAKX.jar"
-expect_fail "the CLI ships a jar" pack "cli's npm package ships an archive: dist/templates/plugin/client-$TAKX.jar"
+fresh; echo jar > "$FX/cli/dist/templates/plugin/fake-takx-core-1.0.jar"
+expect_fail "the CLI ships a jar" pack "cli's npm package ships an archive: dist/templates/plugin/fake-takx-core-1.0.jar"
 fresh; mkdir -p "$FX/sdk/src" && echo 'export {}' > "$FX/sdk/src/index.ts"; setjson "$FX/sdk/package.json" 'j.files.push("src")'
 expect_fail "the SDK ships sources" pack "sdk's npm package ships sources: src/index.ts"
-fresh; rm "$FX/cli/dist/templates/plugin/gradle/takx-reactive/takx-jars-$TAKX.txt"
-expect_fail "the CLI lacks the TAKX jar manifest" pack "cli's npm package is missing dist/templates/plugin/gradle/takx-reactive/takx-jars-$TAKX.txt"
+# The TAKX jar list is private (#140): a synthetic one stands in for it here.
+FAKE_LIST="$WORK/fake-takx-jars.txt"
+cat > "$FAKE_LIST" <<LIST
+takx-version $TAKX
+jar platform-$TAKX.jar
+ fake/takx/api/
+jar fake-takx-core-1.0.jar
+ fake/takx/core/
+ fake/takx/core/impl/
+LIST
+fresh; mkdir -p "$FX/cli/dist/templates/plugin/gradle/takx-reactive"; cp "$FAKE_LIST" "$FX/cli/dist/templates/plugin/gradle/takx-reactive/takx-jars-$TAKX.txt"
+expect_fail "the CLI ships a TAKX jar list (no list at hand)" pack "cli's npm package ships a TAKX jar list: dist/templates/plugin/gradle/takx-reactive/takx-jars-$TAKX.txt"
+fresh; cp "$FAKE_LIST" "$FX/cli/dist/templates/notes.txt"
+expect_fail "the CLI ships a list under another name" pack "cli's npm package ships a TAKX jar list: dist/templates/notes.txt has a takx-version line"
+fresh; echo '// see fake/takx/core/impl/ for why' >> "$FX/cli/dist/index.cjs"
+TAKX_JAR_LIST="$FAKE_LIST" expect_fail "the CLI names a directory from the list" pack "cli's npm package names TAKX jars or package directories from the TAKX jar list: dist/index.cjs (1 line(s)"
+fresh; echo 'module.exports.x = "fake-takx-core-1.0.jar";' >> "$FX/sdk/dist/index.cjs"
+TAKX_JAR_LIST="$FAKE_LIST" expect_fail "the SDK names a jar from the list" pack "sdk's npm package names TAKX jars or package directories from the TAKX jar list: dist/index.cjs"
+fresh; mkdir -p "$FX/takx"; cp "$FAKE_LIST" "$FX/takx/takx-jars-$TAKX.txt"; echo '// fake/takx/core/' >> "$FX/cli/dist/index.cjs"
+expect_fail "the list in takx/ is used without TAKX_JAR_LIST" pack "cli's npm package names TAKX jars or package directories"
+grep -qF 'fake/takx/core/' "$OUT" && ko "the failure printed the matched name" || ok "the failure doesn't print what matched"
+fresh; echo '// fake/takx/api/ (a compile jar: public API)' >> "$FX/cli/dist/index.cjs"
+TAKX_JAR_LIST="$FAKE_LIST" expect_pass "the compile jars' directories are allowed" pack
+fresh
+TAKX_JAR_LIST="$FAKE_LIST" expect_pass "clean packages pass against the list" pack
+grep -qF 'checked both packages against the TAKX jar list (2 jars)' "$OUT" && ok "  ...and say so" || ko "no 'checked against the list' note"
 fresh; rm "$FX/cli/dist/templates/plugin/web/vite.config.ts"
 expect_fail "the CLI lacks a template file" pack "cli's npm package is missing dist/templates/plugin/web/vite.config.ts"
 fresh; rm "$FX/sdk/dist/index.d.ts"

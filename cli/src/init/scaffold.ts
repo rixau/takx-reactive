@@ -41,10 +41,7 @@ export const CLI_OWNED_PATHS: ReadonlySet<string> = new Set([
   'gradle/wrapper/gradle-wrapper.properties',
 ]);
 
-/** Folders whose files are all CLI-owned: the build logic's data (the TAKX jar manifest, docs/decisions/88-takx-jar-manifest.md). */
-export const CLI_OWNED_DIRS: readonly string[] = ['gradle/takx-reactive/'];
-
-export const isCliOwned = (path: string): boolean => CLI_OWNED_PATHS.has(path) || CLI_OWNED_DIRS.some((d) => path.startsWith(d));
+export const isCliOwned = (path: string): boolean => CLI_OWNED_PATHS.has(path);
 
 export interface PlannedFile {
   /** Relative path with `/` separators. */

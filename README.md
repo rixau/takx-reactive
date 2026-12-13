@@ -109,6 +109,13 @@ takx-reactive build
 the jar and checks the jar: no JavaFX, no runtime classes and no TAKX jars inside it. The jar's path is printed on
 stdout. `takxReactive.buildWeb=false` in `gradle.properties` builds without Node from a committed `web/dist`.
 
+The TAKX check reads what TAKX ships from the TAKX install, jar by jar. On a machine without one, it can read a TAKX
+jar list instead (`takxReactive.takxJarList=<path>` in `gradle.properties` or `-P`, or `TAKX_JAR_LIST`). The list
+describes TAKX's internals, so it isn't published: it lives in a private repository that this repo's CI reads
+([`112-takx-jar-list-private.md`](docs/decisions/112-takx-jar-list-private.md)). With neither, the jar still builds,
+checked only against the three TAKX jars it compiles against, and the build prints a `TAKX jar guard: NOT CHECKED`
+warning saying what wasn't checked and how to enable it.
+
 **3. Check the machine**
 
 ```sh

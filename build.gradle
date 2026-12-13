@@ -68,7 +68,7 @@ def findTakxJar = { Map jar ->
     if (found == null) {
         throw new GradleException(
             "${jar.name} not found. Looked in \$${jar.env}, " + candidates.join(', ') +
-            ". Run scripts/download-takx-jar.sh (needs GH_TOKEN with access to rixau/atak-ci-resources) " +
+            ". Run scripts/download-takx-jar.sh (needs GH_TOKEN with access to rixau/tak-ci-resources) " +
             "or point ${jar.env} at it in a TAKX ${takxVersion} install.")
     }
     return found
