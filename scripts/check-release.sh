@@ -328,7 +328,8 @@ check_pack() {
     case "$pkg" in
       sdk) must+=(dist/index.js dist/index.cjs dist/index.d.ts dist/index.d.cts) ;;
       cli)
-        must+=(dist/index.cjs
+        # THIRD-PARTY-NOTICES: the Gradle wrapper's Apache-2.0 licence (docs/decisions/109-licenses.md).
+        must+=(THIRD-PARTY-NOTICES dist/index.cjs
           dist/templates/wrapper/gradlew dist/templates/wrapper/gradlew.bat
           dist/templates/wrapper/gradle/wrapper/gradle-wrapper.jar dist/templates/wrapper/gradle/wrapper/gradle-wrapper.properties)
         # Every template file init writes from (src/templates -> dist/templates, tsup's onSuccess).

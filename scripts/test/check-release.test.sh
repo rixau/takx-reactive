@@ -74,6 +74,7 @@ build_template() {
   cp "$REPO/runtime/build.gradle" "$t/runtime/"
   for p in sdk cli; do cp -r "$REPO/$p/package.json" "$REPO/$p/package-lock.json" "$REPO/$p/LICENSE" "$REPO/$p/dist" "$t/$p/"; done
   cp -r "$REPO/cli/src/templates" "$t/cli/src/"
+  cp "$REPO/cli/THIRD-PARTY-NOTICES" "$t/cli/"
   mkdir -p "$t/scripts" && cp "$REPO/scripts/license-pack.mjs" "$REPO/scripts/license-ids.json" "$t/scripts/"
   # The SDK's prepack rebuilds dist/ with tsup, which the fixture doesn't have (and must not undo the mutations);
   # it keeps #100's licence hook.
@@ -276,6 +277,8 @@ expect_fail "the SDK without its LICENSE" pack "sdk/LICENSE is not the MIT text"
 # The packed file list is checked on its own too, here with the prepack licence hook removed.
 fresh; rm "$FX/cli/LICENSE"; setjson "$FX/cli/package.json" 'delete j.scripts.prepack'
 expect_fail "the CLI packing without its LICENSE" pack "cli's npm package is missing LICENSE"
+fresh; rm "$FX/cli/THIRD-PARTY-NOTICES"
+expect_fail "the CLI without the Gradle wrapper's notice" pack "cli's npm package is missing THIRD-PARTY-NOTICES"
 fresh; cp "$REPO/LICENSE" "$FX/sdk/LICENSE"
 expect_fail "the SDK shipping the GPL text under an MIT license" pack "sdk/LICENSE is not the MIT text"
 fresh; setjson "$FX/cli/package.json" 'j.license = "GPL-3.0-only"'
