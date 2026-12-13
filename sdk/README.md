@@ -18,4 +18,4 @@ Outside TAKX, in a plain browser, a mock bridge answers.
 Documentation, the full API tables and the differences from atak-reactive:
 [the takx-reactive README](https://github.com/rixau/takx-reactive#readme).
 
-**License:** not chosen yet (`PENDING`).
+**License:** MIT (see [LICENSE](LICENSE)). The Java side of takx-reactive (the bridge and runtime) is GPLv3; see the [repository README](https://github.com/rixau/takx-reactive#license).

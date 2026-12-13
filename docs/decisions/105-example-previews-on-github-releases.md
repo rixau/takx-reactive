@@ -1,6 +1,8 @@
 # Example previews: workflow artifacts while the licence is PENDING, then per-PR pre-releases; `example-v*` releases only by the owner's hand
 
 **Decision 1: nothing is released while `license.txt` is PENDING** (Made by: orchestrator, PR #128 review round 1).
+
+> **Since `109-licenses.md` (#141):** the gate reads `license.txt`'s `java=` line, now `GPL-3.0-only`, so previews become pre-releases. A PR also needs a licensed base branch, so #141 itself got none; the PRs after it do.
 - No GitHub release of any kind, PR preview or `example-v*`, is created while `license.txt` is `PENDING`.
   - The runtime bundles OpenJFX, WebKit, GStreamer and the MSVC/UCRT DLLs.
   - Whether we may redistribute them waits on the owner's licence decision (#109; `102-one-runtime-jar-for-linux-and-windows.md`, `100-license-source.md`).

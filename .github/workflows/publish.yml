@@ -7,7 +7,7 @@ name: Publish
 # publish, and every job that holds a publishing secret runs in the `release` environment, which needs the owner's
 # approval. Everything else (pull requests, pushes, dispatches left on dry-run) is a dry run: the same jobs and scripts
 # up to the upload, with the jars signed by a throwaway key made in the job, `npm publish --dry-run`, and no
-# credentials. A dry run warns where a real run would stop (license PENDING, version already used) and carries on.
+# credentials. A dry run warns where a real run would stop (a licence PENDING, version already used) and carries on.
 
 on:
   workflow_dispatch:
@@ -53,6 +53,9 @@ on:
       - gradle/**
       - version.txt
       - license.txt
+      - LICENSE
+      - sdk/LICENSE
+      - cli/LICENSE
       - sdk/package.json
       - sdk/package-lock.json
       - cli/package.json
@@ -69,6 +72,9 @@ on:
       - runtime/build.gradle
       - version.txt
       - license.txt
+      - LICENSE
+      - sdk/LICENSE
+      - cli/LICENSE
       - sdk/package.json
       - cli/package.json
 

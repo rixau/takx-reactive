@@ -41,6 +41,8 @@ Then:
 
 Jars land in `lib/build/libs/`, `runtime/build/libs/` and `example/build/libs/`. The TAKX jars are compile-only and never bundled; the build fails if one ends up in a jar.
 
+**Licences** ([`decisions/109-licenses.md`](decisions/109-licenses.md)): `license.txt` has one line per component: `java=GPL-3.0-only` for every jar, and `sdk=MIT`, `cli=MIT` for the npm packages. Every jar the build makes (including sources, javadoc and the example plugin) carries the root `LICENSE` as `META-INF/LICENSE`; the runtime jars also carry `META-INF/THIRD-PARTY-NOTICES` for the bundled OpenJFX. The npm packages ship their own `sdk/LICENSE` and `cli/LICENSE`. After a build, `scripts/check-license.sh` checks all of it.
+
 ### Testing in TAKX
 
 `scripts/takx-session.sh` is the only way to run TAKX for tests on a machine with a TAKX install (one session at a time, under a lock; [`scripts/README.md`](../scripts/README.md)). It runs the session's TAKX on a private X server, not on your desktop ([#126](https://github.com/rixau/takx-reactive/issues/126)). **Install Xvfb there: `sudo apt install xvfb`.** Without it, sessions fall back to Xephyr in a never-mapped window, and without that to your desktop, with a loud warning. `TAKX_SESSION_DISPLAY=real` runs a session on your desktop on purpose, for debugging.

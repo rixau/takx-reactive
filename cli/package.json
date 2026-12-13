@@ -2,13 +2,14 @@
   "name": "@takx-reactive/cli",
   "version": "0.1.0",
   "description": "CLI to scaffold, run and build React UIs inside TAKX plugins.",
-  "license": "PENDING",
+  "license": "MIT",
   "type": "module",
   "bin": {
     "takx-reactive": "./dist/index.cjs"
   },
   "files": [
-    "dist"
+    "dist",
+    "THIRD-PARTY-NOTICES"
   ],
   "engines": {
     "node": ">=22"
@@ -38,6 +39,5 @@
     "type": "git",
     "url": "https://github.com/rixau/takx-reactive.git",
     "directory": "cli"
-  },
-  "private": true
+  }
 }

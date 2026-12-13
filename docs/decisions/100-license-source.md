@@ -1,5 +1,7 @@
 # One license value in `license.txt`, mirrored as a literal in package.json, and a gate that refuses to publish while it is `PENDING`
 
+> **Amended by `109-licenses.md` (#141):** `license.txt` now holds one line per component (`java=GPL-3.0-only`, `sdk=MIT`, `cli=MIT`), `set-license.sh` takes `<component> <id>`, `sdk/LICENSE` and `cli/LICENSE` are committed MIT texts instead of copies of the root `LICENSE`, and `"private": true` is gone. The single value below is history; the gates work as described, per component.
+
 **Decision:**
 - **The single value** is the root `license.txt`: `PENDING` until the owner picks a license (#109), then an SPDX id. **One validity rule:** the value is `PENDING` or exactly a key of `scripts/license-ids.json` (`GPL-3.0-only`, `GPL-3.0-or-later`, `Apache-2.0`, `MIT`, each with the URL the POM carries). SPDX expressions (`A OR B`) are not supported. Gradle reads that file and fails the build otherwise. `node scripts/license-pack.mjs valid [ID]` is the same rule for everything else: `set-license.sh`, `check-license.sh`, the npm hooks, and the release check (#101) should call it too.
 - **POMs** (`takx-bridge`, `takx-runtime`, `takx-runtime-dev`): `PENDING` keeps the placeholder from `71-local-publishing.md` (`PENDING: license not chosen yet`). A real id gives `<name>` = the SPDX id (as the Maven POM reference recommends), `<url>` from the map, `<distribution>repo`.

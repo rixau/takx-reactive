@@ -5,6 +5,9 @@ import { createMockBridge } from './setup';
 
 const sdkDir = join(__dirname, '..', '..');
 const repoVersion = readFileSync(join(sdkDir, '..', 'version.txt'), 'utf-8').trim();
+/** The SDK's line in license.txt (`sdk=<SPDX id>`, docs/decisions/109-licenses.md). */
+const componentLicense = () =>
+  /^sdk=(\S+)\s*$/m.exec(readFileSync(join(sdkDir, '..', 'license.txt'), 'utf-8'))?.[1] ?? '<no sdk= line>';
 
 /** `versionChecked` latches on first use, so each case needs a fresh module registry. */
 async function load() {
@@ -25,21 +28,21 @@ describe('SDK version', () => {
     expect(pkg.version, 'update sdk/package.json to match version.txt').toBe(repoVersion);
   });
 
-  // license.txt is the single license value (docs/decisions/100-license-source.md); npm needs it in package.json.
-  it('package.json license matches license.txt', () => {
-    const license = readFileSync(join(sdkDir, '..', 'license.txt'), 'utf-8').trim();
+  // license.txt holds each component's licence (docs/decisions/109-licenses.md); npm needs sdk's in package.json.
+  it('package.json license matches license.txt (sdk=)', () => {
+    const license = componentLicense();
     const pkg = JSON.parse(readFileSync(join(sdkDir, 'package.json'), 'utf-8'));
     const lock = JSON.parse(readFileSync(join(sdkDir, 'package-lock.json'), 'utf-8'));
-    expect(pkg.license, 'run scripts/set-license.sh: sdk/package.json must match license.txt').toBe(license);
+    expect(pkg.license, 'run scripts/set-license.sh sdk <id>: sdk/package.json must match license.txt').toBe(license);
     expect(lock.packages[''].license, 'run scripts/set-license.sh: sdk/package-lock.json must match').toBe(license);
   });
 
   // npm and pnpm refuse to publish a private package whatever the flags, so it stays private until a license is set.
-  it('package.json is private exactly while license.txt is PENDING', () => {
-    const license = readFileSync(join(sdkDir, '..', 'license.txt'), 'utf-8').trim();
+  it('package.json is private exactly while license.txt says sdk=PENDING', () => {
+    const license = componentLicense();
     const pkg = JSON.parse(readFileSync(join(sdkDir, 'package.json'), 'utf-8'));
-    if (license === 'PENDING') expect(pkg.private, 'run scripts/set-license.sh PENDING').toBe(true);
-    else expect(pkg, 'run scripts/set-license.sh: no "private" once a license is set').not.toHaveProperty('private');
+    if (license === 'PENDING') expect(pkg.private, 'run scripts/set-license.sh sdk PENDING').toBe(true);
+    else expect(pkg, 'run scripts/set-license.sh sdk <id>: no "private" once a license is set').not.toHaveProperty('private');
   });
 });
 

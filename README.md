@@ -8,7 +8,7 @@ wherever TAKX supports the feature, so React code moves between ATAK and TAKX pl
 > **Status: 0.1.0, not released yet.**
 > - Nothing is published: `@takx-reactive/*` isn't on npm and `dev.atakreactive:takx-*` isn't on Maven Central. Today
 >   you build from a checkout of `release/0.1.0` (see [Quick start](#quick-start)).
-> - The license is **not chosen yet** (`license.txt` says `PENDING`; see [License](#license)).
+> - Licensed like atak-reactive: the Java side **GPLv3**, the SDK and CLI **MIT** (see [License](#license)).
 > - **Linux** is tested in TAKX 5.8.0. **Windows** is untested in a real TAKX until the owner's smoke test ([#113](https://github.com/rixau/takx-reactive/issues/113)).
 > - TAKX **5.8.x** only.
 
@@ -730,18 +730,25 @@ Windows (`scripts/windows-smoke.ps1`).
   npm packages, then the tag; only the owner can start a real run, and pull requests that touch the publishing files run it as a dry run
   ([`104-publish-workflow.md`](docs/decisions/104-publish-workflow.md)).
 - **Example previews:** `publish-example.yml` builds the example jar and the release runtime for pull requests that
-  touch them. While
-  the license is `PENDING` they are workflow artifacts only, never GitHub releases
-  ([`105-example-previews-on-github-releases.md`](docs/decisions/105-example-previews-on-github-releases.md)).
+  touch them, as a workflow artifact and a pre-release `example-preview-pr<N>`, replaced on each push and deleted when
+  the PR closes ([`105-example-previews-on-github-releases.md`](docs/decisions/105-example-previews-on-github-releases.md)).
 - **Decisions:** every significant choice is recorded in [docs/decisions/](docs/decisions/).
 - Work for 0.1.0 targets the `release/0.1.0` branch; the roadmap is [#1](https://github.com/rixau/takx-reactive/issues/1).
 
 ## License
 
-**Not chosen yet.** The license value is `license.txt`, which says `PENDING`, and there is no `LICENSE` file. Until the
-owner picks a license ([#109](https://github.com/rixau/takx-reactive/issues/109)), the packages are marked private and every publishing path refuses to run
-([`100-license-source.md`](docs/decisions/100-license-source.md)). The runtime jar bundles OpenJFX and its native
-libraries under their own licenses; their notices are in the jar under `META-INF/`.
+This repository is split by component:
 
-*Not affiliated with or endorsed by the TAK Product Center or the U.S. Government. "TAK", "TAKX" and "ATAK" are used
-only to describe compatibility.*
+- **Java side (`lib/`, `runtime/`, `example/`, published as `dev.atakreactive:takx-bridge`, `takx-runtime` and
+  `takx-runtime-dev`)**: **GPLv3** (see [LICENSE](LICENSE)). This is the project's choice, matching atak-reactive; it
+  isn't something TAKX requires. A plugin built with the bridge carries it in its jar, so it is a GPLv3 work: if you
+  distribute that plugin, its Corresponding Source must be available under GPLv3.
+- **CLI (`@takx-reactive/cli`) and TypeScript SDK (`@takx-reactive/sdk`)**: **MIT** (see [cli/LICENSE](cli/LICENSE),
+  [sdk/LICENSE](sdk/LICENSE)). These don't touch TAKX's Java side and can be reused freely.
+
+The runtime jar bundles OpenJFX and its native libraries under their own licences; their notices are in the jar under
+`META-INF/`. How each component's licence is set and checked:
+[`109-licenses.md`](docs/decisions/109-licenses.md).
+
+*Not affiliated with or endorsed by the TAK Product Center or the U.S. Government. "TAK" and "TAKX" are used only to
+describe compatibility.*

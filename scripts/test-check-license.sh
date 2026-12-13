@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
-# Tests for the license wiring (#100): scripts/check-license.sh, the Gradle publish guard, the POM license, the npm
-# hooks (scripts/license-pack.mjs) and scripts/set-license.sh. Part one runs on this checkout as it is (PENDING);
-# part two switches a temporary copy to a real id with a fixture LICENSE, to show that the owner's change (#109) is
-# scripts/set-license.sh plus the LICENSE text, and that the POMs, both npm pack manifests, the jars and the gate agree.
+# Tests for the licence wiring (#100, per component since #109: docs/decisions/109-licenses.md): scripts/check-license.sh,
+# the Gradle publish guard, the POM licence, the npm hooks (scripts/license-pack.mjs) and scripts/set-license.sh.
+#   Part one: this checkout as it is (java=GPL-3.0-only, sdk=MIT, cli=MIT).
+#   Part two: a temporary copy switched to PENDING, to show every publishing path still refuses then.
+#   Part three: a temporary copy with wrong or missing licence texts, unknown ids and drift, each of which the gate
+#   and the hooks must catch, and a switch of one component to another id.
 #
 #   scripts/test-check-license.sh            # needs Java and Node; the jar checks run when the TAKX jars are found
 #
-# Nothing is published: remote publish tasks are only planned (gradle -m) against a scratch file repository, and npm
-# publish is only ever run with --dry-run. The fixture LICENSE is not a license text.
+# Nothing is published: remote publish tasks are only planned (gradle -m) against a scratch file repository, and the
+# npm publishes that aren't --dry-run point at a registry on 127.0.0.1:9 that refuses connections.
 set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-FIXTURE_ID=MIT   # any id from takxLicenses; this does not choose the release's license
 FAILS=0
 ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; FAILS=$((FAILS + 1)); }
@@ -18,7 +19,7 @@ expect() { local what=$1; shift; if "$@" >/dev/null 2>&1; then ok "$what"; else 
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-# Adds a file repository, so publish tasks other than Maven local exist (the build itself has none yet).
+# Adds a file repository, so publish tasks other than Maven local exist (the build itself has none).
 cat > "$TMP/scratch-repo.gradle" <<GRADLE
 allprojects {
   plugins.withId('maven-publish') {
@@ -33,154 +34,218 @@ plan() { TAKX_PLATFORM_JAR=$TMP/stand-in.jar TAKX_KERNEL_ENGINE_JAR=$TMP/stand-i
   ./gradlew -m "$@"; }
 REMOTE_TASKS=(:lib:publishTakxBridgePublicationToScratchRepository :runtime:publishTakxRuntimePublicationToScratchRepository
               :runtime:publishTakxRuntimeDevPublicationToScratchRepository)
+POMS=(takxBridge:lib takxRuntime:runtime takxRuntimeDev:runtime)
+GEN_POMS=(generatePomFileForTakxBridgePublication generatePomFileForTakxRuntimePublication generatePomFileForTakxRuntimeDevPublication)
 
 pom_license() { sed -n '/<license>/,/<\/license>/p' "$1" | sed -n "s:.*<$2>\(.*\)</$2>.*:\1:p"; }
-# npm pack --json prints lifecycle script output (the SDK's build) on stdout before the JSON array.
-pack_json() { (cd "$1" && npm pack --dry-run --json "${@:2}" 2>/dev/null) | sed -n '/^\[$/,$p'; }
+value() { sed -n "s/^$2=//p" "$1/license.txt"; }
+# A copy of the checkout (tracked and untracked files, the TAKX jars if any, node_modules linked).
+copy() {
+  local c=$TMP/$1
+  mkdir -p "$c"
+  (cd "$ROOT" && git ls-files -co --exclude-standard -z | tar --null -T - -cf - | tar -xf - -C "$c")
+  [ -d "$ROOT/takx" ] && cp -r "$ROOT/takx" "$c/takx"   # the gitignored TAKX jars, if the checkout has them
+  for d in sdk cli; do [ -d "$ROOT/$d/node_modules" ] && ln -s "$ROOT/$d/node_modules" "$c/$d/node_modules"; done
+  echo "$c"
+}
+# The packed tarball of <dir> (prepack's checks run; the SDK isn't rebuilt), extracted under $TMP/packed/<name>.
+packed() { # <dir> <name>
+  local out=$TMP/packed/$2 tgz
+  rm -rf "$out"; mkdir -p "$out"
+  (cd "$1" && node ../scripts/license-pack.mjs prepack >/dev/null 2>&1) || return 1
+  tgz=$(cd "$1" && npm pack --ignore-scripts --pack-destination "$out" 2>/dev/null | tail -1) && [ -f "$out/$tgz" ] || return 1
+  tar -xzf "$out/$tgz" -C "$out" && echo "$out/package"
+}
 
-# ---- Part one: this checkout ------------------------------------------------------------------------------------
-VALUE=$(tr -d '[:space:]' < "$ROOT/license.txt")
-echo "== this checkout (license.txt: $VALUE)"
-if [ "$VALUE" = PENDING ]; then
-  out=$("$ROOT/scripts/check-license.sh" 2>&1); rc=$?
-  [ $rc -ne 0 ] && grep -q 'license.txt is PENDING' <<<"$out" && ok "gate (strict) refuses while PENDING (exit $rc)" \
-    || bad "gate (strict) did not refuse while PENDING: exit $rc"
-  out=$("$ROOT/scripts/check-license.sh" --warn 2>&1); rc=$?
-  [ $rc -eq 0 ] && grep -q 'license.txt is PENDING' <<<"$out" && ok "gate --warn prints the problem and exits 0" \
-    || bad "gate --warn: exit $rc"
-  for p in takxBridge:lib takxRuntime:runtime takxRuntimeDev:runtime; do
-    pom=$ROOT/${p#*:}/build/publications/${p%%:*}/pom-default.xml
-    [ "$(pom_license "$pom" name)" = 'PENDING: license not chosen yet' ] && ok "${p%%:*} POM keeps the placeholder" \
-      || bad "${p%%:*} POM license: $(pom_license "$pom" name)"
-  done
-  out=$(cd "$ROOT" && plan -I "$TMP/scratch-repo.gradle" "${REMOTE_TASKS[@]}" 2>&1); rc=$?
-  [ $rc -ne 0 ] && grep -q 'Refusing to publish' <<<"$out" && ok "Gradle refuses publishing to a remote repository while PENDING" \
-    || bad "Gradle remote publish while PENDING: exit $rc"
-  [ ! -e "$TMP/repo" ] && ok "nothing reached the scratch repository" || bad "the scratch repository was written"
-  out=$(cd "$ROOT" && plan publishToMavenLocal 2>&1); rc=$?
-  [ $rc -eq 0 ] && ok "publishToMavenLocal is still allowed while PENDING" || bad "publishToMavenLocal refused: $out"
-  for d in sdk cli; do
-    out=$(cd "$ROOT/$d" && npm publish --dry-run 2>&1); rc=$?
-    [ $rc -ne 0 ] && grep -q 'refusing to publish' <<<"$out" && ok "$d: npm publish refused while PENDING (prepublishOnly)" \
-      || bad "$d: npm publish --dry-run was not refused: exit $rc"
-  done
-  # The hard guard: "private": true. npm and pnpm refuse it on paths that skip prepublishOnly (--ignore-scripts, a
-  # packed tarball). These run without --dry-run (npm's dry-run doesn't check "private"), so they point at a registry
-  # that refuses connections (port 9) with a fake token and a throw-away npmrc: if the guard failed, nothing could
-  # be published, and the missing EPRIVATE fails the test.
-  printf 'registry=http://127.0.0.1:9/\n//127.0.0.1:9/:_authToken=fake\n' > "$TMP/npmrc"
-  dead() { NPM_CONFIG_USERCONFIG=$TMP/npmrc NPM_CONFIG_REGISTRY=http://127.0.0.1:9/ "$@" --registry http://127.0.0.1:9/; }
-  for d in sdk cli; do
-    out=$(cd "$ROOT/$d" && dead npm publish --ignore-scripts 2>&1)
-    grep -q EPRIVATE <<<"$out" && ok "$d: npm publish --ignore-scripts refused (EPRIVATE)" || bad "$d: npm publish --ignore-scripts: $(tail -3 <<<"$out")"
-  done
-  mkdir -p "$TMP/tgz"
-  if tgz=$(cd "$ROOT/cli" && npm pack --ignore-scripts --pack-destination "$TMP/tgz" 2>/dev/null | tail -1) && [ -f "$TMP/tgz/$tgz" ]; then
-    tar -xzOf "$TMP/tgz/$tgz" package/package.json | node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>process.exit(JSON.parse(s).private===true?0:1))' \
-      && ok "cli: the packed tarball carries \"private\": true" || bad "cli: the packed tarball isn't private"
-    out=$(cd "$TMP/tgz" && dead npm publish "./$tgz" 2>&1)
-    grep -q EPRIVATE <<<"$out" && ok "cli: npm publish of the packed tarball refused (EPRIVATE)" || bad "cli: tarball publish: $(tail -3 <<<"$out")"
+# ---- Part one: this checkout --------------------------------------------------------------------------------------
+echo "== this checkout (java=$(value "$ROOT" java), sdk=$(value "$ROOT" sdk), cli=$(value "$ROOT" cli))"
+[ "$(value "$ROOT" java)" = GPL-3.0-only ] && [ "$(value "$ROOT" sdk)" = MIT ] && [ "$(value "$ROOT" cli)" = MIT ] \
+  && ok "license.txt: java=GPL-3.0-only, sdk=MIT, cli=MIT (#109)" || bad "license.txt isn't the owner's #109 choice"
+out=$("$ROOT/scripts/check-license.sh" 2>&1); rc=$?
+[ $rc -eq 0 ] && ok "gate (strict) passes" || bad "gate (strict): exit $rc: $out"
+for p in "${POMS[@]}"; do
+  pom=$ROOT/${p#*:}/build/publications/${p%%:*}/pom-default.xml
+  [ "$(pom_license "$pom" name)" = GPL-3.0-only ] && [ "$(pom_license "$pom" url)" = https://www.gnu.org/licenses/gpl-3.0.txt ] &&
+    ok "${p%%:*} POM: <license> GPL-3.0-only with its URL" || bad "${p%%:*} POM license: $(pom_license "$pom" name) $(pom_license "$pom" url)"
+done
+out=$(cd "$ROOT" && plan -I "$TMP/scratch-repo.gradle" "${REMOTE_TASKS[@]}" 2>&1) \
+  && ok "Gradle plans the remote publish (the licence is real)" || bad "remote publish refused: $(tail -5 <<<"$out")"
+[ ! -e "$TMP/repo" ] && ok "nothing reached the scratch repository (planned only)" || bad "the scratch repository was written"
+for d in sdk cli; do
+  if pkg=$(packed "$ROOT/$d" "$d"); then
+    [ "$(node -p "require('$pkg/package.json').license")" = MIT ] && node -e "process.exit('private' in require('$pkg/package.json') ? 1 : 0)" \
+      && ok "$d: the tarball's package.json says MIT and isn't private" || bad "$d: the tarball's package.json: $(cat "$pkg/package.json" | head -5)"
+    node "$ROOT/scripts/license-pack.mjs" text MIT "$pkg/LICENSE" && grep -qx 'Copyright (c) 2026 takx-reactive contributors' "$pkg/LICENSE" \
+      && ok "$d: the tarball's LICENSE is the MIT text, takx-reactive contributors" || bad "$d: the tarball's LICENSE isn't $d/LICENSE's MIT text"
   else
-    bad "cli: npm pack failed"
+    bad "$d: npm pack failed"
   fi
-  # pnpm 9 into the temp dir (from the normal registry), so the publish itself only ever sees the dead one.
-  PNPM=
-  if npm install --prefix "$TMP/pnpm" --no-audit --no-fund --silent pnpm@9 >/dev/null 2>&1; then PNPM=$TMP/pnpm/node_modules/.bin/pnpm
-  elif command -v pnpm >/dev/null; then PNPM=$(command -v pnpm); fi
-  if [ -n "$PNPM" ]; then
-    out=$(cd "$ROOT/sdk" && dead "$PNPM" publish --no-git-checks --ignore-scripts 2>&1)
-    grep -qE 'EPRIVATE|private' <<<"$out" && ! grep -q ECONNREFUSED <<<"$out" && ok "sdk: pnpm publish --ignore-scripts refused (private)" \
-      || bad "sdk: pnpm publish --ignore-scripts: $(tail -3 <<<"$out")"
-  else
-    echo "skip pnpm publish check: pnpm isn't available (none installed, and pnpm@9 could not be fetched)"
-  fi
-  out=$(cd "$ROOT/cli" && npm pack --dry-run --json 2>&1); rc=$?
-  [ $rc -eq 0 ] && grep -q 'packed without a LICENSE' <<<"$out" && ok "cli: npm pack still works while PENDING, with a notice" \
-    || bad "cli: npm pack while PENDING: exit $rc"
+  out=$(cd "$ROOT/$d" && node ../scripts/license-pack.mjs publish 2>&1) && ok "$d: prepublishOnly lets MIT through" || bad "$d: prepublishOnly: $out"
+done
+cp "$ROOT/license.txt" "$TMP/license.before"
+for args in 'java FOO' 'sdk pending' 'cli MIT|Apache' 'sdk MIT OR Apache-2.0' 'npm MIT' 'MIT'; do
+  read -r c id <<<"$args"
+  expect "set-license.sh rejects '$args' and changes nothing" \
+    bash -c '! "$0" "$1" "$2" && cmp -s "$3" "$4"' "$ROOT/scripts/set-license.sh" "$c" "$id" "$TMP/license.before" "$ROOT/license.txt"
+done
+
+# ---- Part two: a copy switched to PENDING -------------------------------------------------------------------------
+echo "== temporary copy switched to PENDING"
+C=$(copy pending)
+for c in java sdk cli; do "$C/scripts/set-license.sh" "$c" PENDING >/dev/null || bad "set-license.sh $c PENDING failed"; done
+for d in sdk cli; do
+  [ "$(node -p "require('$C/$d/package.json').private")" = true ] && [ "$(node -p "require('$C/$d/package.json').license")" = PENDING ] \
+    && ok "$d: set-license.sh $d PENDING sets \"license\": \"PENDING\" and \"private\": true" || bad "$d: not PENDING and private"
+done
+out=$(cd "$C" && scripts/check-license.sh 2>&1); rc=$?
+[ $rc -ne 0 ] && grep -q 'license.txt says sdk=PENDING' <<<"$out" && grep -q 'license.txt says java=PENDING' <<<"$out" \
+  && ok "gate (strict) refuses while PENDING (exit $rc)" || bad "gate (strict) did not refuse while PENDING: exit $rc"
+out=$(cd "$C" && scripts/check-license.sh --warn 2>&1); rc=$?
+[ $rc -eq 0 ] && grep -q 'license.txt says cli=PENDING' <<<"$out" && ok "gate --warn prints the problem and exits 0" || bad "gate --warn: exit $rc"
+for p in "${POMS[@]}"; do
+  pom=$C/${p#*:}/build/publications/${p%%:*}/pom-default.xml
+  [ "$(pom_license "$pom" name)" = 'PENDING: license not chosen yet' ] && ok "${p%%:*} POM keeps the placeholder" \
+    || bad "${p%%:*} POM license: $(pom_license "$pom" name)"
+done
+out=$(cd "$C" && plan -I "$TMP/scratch-repo.gradle" "${REMOTE_TASKS[@]}" 2>&1); rc=$?
+[ $rc -ne 0 ] && grep -q 'Refusing to publish' <<<"$out" && ok "Gradle refuses publishing to a remote repository while java=PENDING" \
+  || bad "Gradle remote publish while PENDING: exit $rc"
+[ ! -e "$TMP/repo" ] && ok "nothing reached the scratch repository" || bad "the scratch repository was written"
+out=$(cd "$C" && plan publishToMavenLocal 2>&1); rc=$?
+[ $rc -eq 0 ] && ok "publishToMavenLocal is still allowed while java=PENDING" || bad "publishToMavenLocal refused: $out"
+for d in sdk cli; do
+  out=$(cd "$C/$d" && npm publish --dry-run 2>&1); rc=$?
+  [ $rc -ne 0 ] && grep -q 'refusing to publish' <<<"$out" && ok "$d: npm publish refused while PENDING (prepublishOnly)" \
+    || bad "$d: npm publish --dry-run was not refused: exit $rc"
+done
+# The hard guard: "private": true. npm and pnpm refuse it on paths that skip prepublishOnly (--ignore-scripts, a
+# packed tarball). These run without --dry-run (npm's dry-run doesn't check "private"), so they point at a registry
+# that refuses connections (port 9) with a fake token and a throw-away npmrc: if the guard failed, nothing could
+# be published, and the missing EPRIVATE fails the test.
+printf 'registry=http://127.0.0.1:9/\n//127.0.0.1:9/:_authToken=fake\n' > "$TMP/npmrc"
+dead() { NPM_CONFIG_USERCONFIG=$TMP/npmrc NPM_CONFIG_REGISTRY=http://127.0.0.1:9/ "$@" --registry http://127.0.0.1:9/; }
+for d in sdk cli; do
+  out=$(cd "$C/$d" && dead npm publish --ignore-scripts 2>&1)
+  grep -q EPRIVATE <<<"$out" && ok "$d: npm publish --ignore-scripts refused (EPRIVATE)" || bad "$d: npm publish --ignore-scripts: $(tail -3 <<<"$out")"
+done
+mkdir -p "$TMP/tgz"
+if tgz=$(cd "$C/cli" && npm pack --ignore-scripts --pack-destination "$TMP/tgz" 2>/dev/null | tail -1) && [ -f "$TMP/tgz/$tgz" ]; then
+  tar -xzOf "$TMP/tgz/$tgz" package/package.json | node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>process.exit(JSON.parse(s).private===true?0:1))' \
+    && ok "cli: the packed tarball carries \"private\": true" || bad "cli: the packed tarball isn't private"
+  out=$(cd "$TMP/tgz" && dead npm publish "./$tgz" 2>&1)
+  grep -q EPRIVATE <<<"$out" && ok "cli: npm publish of the packed tarball refused (EPRIVATE)" || bad "cli: tarball publish: $(tail -3 <<<"$out")"
 else
-  echo "(license.txt is not PENDING: the PENDING checks are skipped; part two still runs)"
+  bad "cli: npm pack failed"
 fi
-
-# ---- Part two: a copy switched to a real id -----------------------------------------------------------------------
-echo "== temporary copy switched to $FIXTURE_ID"
-COPY=$TMP/copy
-mkdir -p "$COPY"
-(cd "$ROOT" && git ls-files -co --exclude-standard -z | tar --null -T - -cf - | tar -xf - -C "$COPY")
-[ -d "$ROOT/takx" ] && cp -r "$ROOT/takx" "$COPY/takx"   # the gitignored TAKX jars, if the checkout has them
-for d in sdk cli; do [ -d "$ROOT/$d/node_modules" ] && ln -s "$ROOT/$d/node_modules" "$COPY/$d/node_modules"; done
-rm -f "$COPY/LICENSE"
-
-# A real id without LICENSE text fails the build and the gate; so does an id Gradle doesn't know.
-"$COPY/scripts/set-license.sh" "$FIXTURE_ID" >/dev/null
-out=$(cd "$COPY" && ./gradlew -q generatePomFileForTakxBridgePublication 2>&1); rc=$?
-[ $rc -ne 0 ] && grep -q 'there is no LICENSE file' <<<"$out" && ok "a real id without LICENSE fails the build" || bad "no LICENSE: build exit $rc"
-out=$(cd "$COPY" && scripts/check-license.sh 2>&1); rc=$?
-[ $rc -ne 0 ] && grep -q 'no LICENSE file' <<<"$out" && ok "gate fails without LICENSE" || bad "gate without LICENSE: exit $rc"
-printf 'Fixture LICENSE for scripts/test-check-license.sh. Not a license text.\n' > "$COPY/LICENSE"
-printf 'Not-A-Known-Id\n' > "$COPY/license.txt"
-out=$(cd "$COPY" && ./gradlew -q generatePomFileForTakxBridgePublication 2>&1); rc=$?
-[ $rc -ne 0 ] && grep -q "neither PENDING nor a known SPDX id" <<<"$out" && ok "an unknown id fails the build" || bad "unknown id: build exit $rc"
-for id in Not-A-Known-Id 'MIT|Apache' pending 'MIT OR Apache-2.0'; do
-  expect "set-license.sh rejects '$id' and changes nothing" bash -c "! '$COPY/scripts/set-license.sh' '$id' && grep -qx Not-A-Known-Id '$COPY/license.txt'"
+# pnpm 9 into the temp dir (from the normal registry), so the publish itself only ever sees the dead one.
+PNPM=
+if npm install --prefix "$TMP/pnpm" --no-audit --no-fund --silent pnpm@9 >/dev/null 2>&1; then PNPM=$TMP/pnpm/node_modules/.bin/pnpm
+elif command -v pnpm >/dev/null; then PNPM=$(command -v pnpm); fi
+if [ -n "$PNPM" ]; then
+  out=$(cd "$C/sdk" && dead "$PNPM" publish --no-git-checks --ignore-scripts 2>&1)
+  grep -qE 'EPRIVATE|private' <<<"$out" && ! grep -q ECONNREFUSED <<<"$out" && ok "sdk: pnpm publish --ignore-scripts refused (private)" \
+    || bad "sdk: pnpm publish --ignore-scripts: $(tail -3 <<<"$out")"
+else
+  echo "skip pnpm publish check: pnpm isn't available (none installed, and pnpm@9 could not be fetched)"
+fi
+out=$(cd "$C/cli" && node ../scripts/license-pack.mjs prepack 2>&1); rc=$?
+[ $rc -eq 0 ] && grep -q "LICENSE isn't checked" <<<"$out" && ok "cli: npm pack still works while PENDING, with a notice" \
+  || bad "cli: prepack while PENDING: exit $rc"
+# Back to the owner's choice with set-license.sh: "private" goes, and the gate passes again.
+"$C/scripts/set-license.sh" java GPL-3.0-only >/dev/null && "$C/scripts/set-license.sh" sdk MIT >/dev/null && "$C/scripts/set-license.sh" cli MIT >/dev/null
+for d in sdk cli; do
+  node -e "process.exit('private' in require('$C/$d/package.json') ? 1 : 0)" \
+    && ok "$d: set-license.sh $d MIT removed \"private\"" || bad "$d: still private after set-license.sh $d MIT"
 done
-# The npm hook applies the same rule, not just "isn't PENDING": an unknown id with a matching package.json is refused.
+expect "license.txt is the checkout's again after set-license.sh" cmp -s "$C/license.txt" "$ROOT/license.txt"
+out=$(cd "$C" && scripts/check-license.sh 2>&1); rc=$?
+[ $rc -eq 0 ] && ok "gate (strict) passes again" || bad "gate after switching back: exit $rc: $(grep FAIL <<<"$out")"
+
+# ---- Part three: wrong texts, unknown ids, drift, another id ------------------------------------------------------
+echo "== temporary copy with mistakes"
+C=$(copy mistakes)
+gate_fails() { # <what> <message>
+  local out rc; out=$(cd "$C" && scripts/check-license.sh 2>&1); rc=$?
+  [ $rc -ne 0 ] && grep -qF -- "$2" <<<"$out" && ok "gate fails: $1" || bad "gate on $1: exit $rc: $(grep -m3 FAIL <<<"$out")"
+}
+# A real java= without the root LICENSE fails the build and the gate.
+mv "$C/LICENSE" "$TMP/LICENSE.saved"
+out=$(cd "$C" && ./gradlew -q generatePomFileForTakxBridgePublication 2>&1); rc=$?
+[ $rc -ne 0 ] && grep -q 'there is no LICENSE file' <<<"$out" && ok "java=GPL-3.0-only without LICENSE fails the build" || bad "no LICENSE: build exit $rc"
+gate_fails "no root LICENSE" 'LICENSE is not the GPL-3.0-only text'
+mv "$TMP/LICENSE.saved" "$C/LICENSE"
+# The wrong text in the right place.
+cp "$C/sdk/LICENSE" "$C/LICENSE"
+gate_fails "the MIT text as the root LICENSE under java=GPL-3.0-only" 'LICENSE is not the GPL-3.0-only text'
+cp "$ROOT/LICENSE" "$C/LICENSE"; cp "$ROOT/LICENSE" "$C/sdk/LICENSE"
+gate_fails "the GPL text as sdk/LICENSE under sdk=MIT" 'sdk/LICENSE is not the MIT text'
+expect "npm prepack refuses the GPL text as sdk/LICENSE" bash -c "! (cd '$C/sdk' && node ../scripts/license-pack.mjs prepack)"
+expect "npm prepublishOnly refuses it too" bash -c "! (cd '$C/sdk' && node ../scripts/license-pack.mjs publish)"
+sed 's/2026 takx-reactive contributors/<year> <copyright holders>/' "$ROOT/sdk/LICENSE" > "$C/sdk/LICENSE"
+gate_fails "the MIT template's placeholder copyright" 'sdk/LICENSE has no "Copyright (c) <year> takx-reactive contributors" line'
+cp "$ROOT/sdk/LICENSE" "$C/sdk/LICENSE"
+rm "$C/cli/LICENSE"
+gate_fails "no cli/LICENSE" 'cli/LICENSE is not the MIT text'
+expect "npm prepack refuses a missing cli/LICENSE" bash -c "! (cd '$C/cli' && node ../scripts/license-pack.mjs prepack)"
+cp "$ROOT/cli/LICENSE" "$C/cli/LICENSE"
+# Unknown ids and a malformed license.txt.
+cp "$C/license.txt" "$TMP/license.saved"
+sed -i 's/^java=.*/java=Not-A-Known-Id/' "$C/license.txt"
+out=$(cd "$C" && ./gradlew -q generatePomFileForTakxBridgePublication 2>&1); rc=$?
+[ $rc -ne 0 ] && grep -q "neither PENDING nor a known SPDX id" <<<"$out" && ok "an unknown java= id fails the build" || bad "unknown id: build exit $rc"
+gate_fails "an unknown java= id" "java=Not-A-Known-Id: 'Not-A-Known-Id' is neither PENDING nor a known SPDX id"
+cp "$TMP/license.saved" "$C/license.txt"; sed -i '/^java=/d' "$C/license.txt"
+out=$(cd "$C" && ./gradlew -q generatePomFileForTakxBridgePublication 2>&1); rc=$?
+[ $rc -ne 0 ] && grep -q "exactly one java=" <<<"$out" && ok "no java= line fails the build" || bad "no java= line: build exit $rc"
+gate_fails "no java= line" 'no java= line'
+cp "$TMP/license.saved" "$C/license.txt"; echo 'npm=MIT' >> "$C/license.txt"
+gate_fails "an unknown component" 'unknown component "npm"'
+cp "$TMP/license.saved" "$C/license.txt"; echo 'sdk=Apache-2.0' >> "$C/license.txt"
+gate_fails "a component set twice" 'sdk is set twice'
+cp "$TMP/license.saved" "$C/license.txt"
 for id in FOO pending; do
-  printf '%s\n' "$id" > "$COPY/license.txt"
-  node -e "const f='$COPY/cli/package.json',j=require(f);j.license='$id';delete j.private;require('fs').writeFileSync(f,JSON.stringify(j,null,2)+'\n')"
-  expect "npm prepublishOnly refuses license '$id'" bash -c "! (cd '$COPY/cli' && node ../scripts/license-pack.mjs publish)"
-  expect "gate refuses license '$id'" bash -c "! (cd '$COPY' && scripts/check-license.sh >/dev/null 2>&1)"
+  sed -i "s/^cli=.*/cli=$id/" "$C/license.txt"
+  node -e "const f='$C/cli/package.json',j=require(f);j.license='$id';require('fs').writeFileSync(f,JSON.stringify(j,null,2)+'\n')"
+  expect "npm prepublishOnly refuses cli=$id" bash -c "! (cd '$C/cli' && node ../scripts/license-pack.mjs publish)"
+  expect "gate refuses cli=$id" bash -c "! (cd '$C' && scripts/check-license.sh >/dev/null 2>&1)"
 done
-
-# The owner's change: one command plus the LICENSE text.
-"$COPY/scripts/set-license.sh" "$FIXTURE_ID" >/dev/null
-for d in sdk cli; do
-  node -e "process.exit('private' in require('$COPY/$d/package.json') ? 1 : 0)" \
-    && ok "$d: set-license.sh removed \"private\"" || bad "$d: still private after set-license.sh $FIXTURE_ID"
+cp "$TMP/license.saved" "$C/license.txt"
+"$C/scripts/set-license.sh" cli MIT >/dev/null
+# Drift: package.json differing from license.txt fails the gate and the npm hooks.
+node -e "const f='$C/cli/package.json',j=require(f);j.license='Apache-2.0';require('fs').writeFileSync(f,JSON.stringify(j,null,2)+'\n')"
+out=$(cd "$C" && scripts/check-license.sh --warn 2>&1); rc=$?
+[ $rc -eq 0 ] && grep -q 'cli/package.json says "license": "Apache-2.0", license.txt says cli=MIT' <<<"$out" \
+  && ok "gate reports package.json drift (--warn exits 0)" || bad "drift --warn: exit $rc"
+gate_fails "package.json drift" 'cli/package.json says "license": "Apache-2.0"'
+expect "npm prepack fails on package.json drift" bash -c "! (cd '$C/cli' && node ../scripts/license-pack.mjs prepack)"
+"$C/scripts/set-license.sh" cli MIT >/dev/null
+# One component switched alone: set-license.sh java MIT plus the MIT text changes the POMs and nothing on npm.
+"$C/scripts/set-license.sh" java MIT >/dev/null; cp "$C/sdk/LICENSE" "$C/LICENSE"
+[ "$(value "$C" java)" = MIT ] && [ "$(value "$C" sdk)" = MIT ] && [ "$(value "$C" cli)" = MIT ] && cmp -s "$C/sdk/package.json" "$ROOT/sdk/package.json" \
+  && ok "set-license.sh java MIT changes only the java= line" || bad "set-license.sh java MIT changed more: $(cat "$C/license.txt")"
+out=$(cd "$C" && ./gradlew -q "${GEN_POMS[@]}" 2>&1) || bad "POM generation failed: $out"
+for p in "${POMS[@]}"; do
+  pom=$C/${p#*:}/build/publications/${p%%:*}/pom-default.xml
+  [ "$(pom_license "$pom" name)" = MIT ] && [ "$(pom_license "$pom" url)" = https://opensource.org/license/mit ] &&
+    ok "${p%%:*} POM follows java=: <license> MIT with its URL" || bad "${p%%:*} POM license: $(pom_license "$pom" name) $(pom_license "$pom" url)"
 done
-out=$(cd "$COPY" && ./gradlew -q generatePomFileForTakxBridgePublication generatePomFileForTakxRuntimePublication \
-  generatePomFileForTakxRuntimeDevPublication 2>&1) || bad "POM generation failed: $out"
-for p in takxBridge:lib takxRuntime:runtime takxRuntimeDev:runtime; do
-  pom=$COPY/${p#*:}/build/publications/${p%%:*}/pom-default.xml
-  [ "$(pom_license "$pom" name)" = "$FIXTURE_ID" ] && [ "$(pom_license "$pom" url)" = https://opensource.org/license/mit ] &&
-    ok "${p%%:*} POM: <license> $FIXTURE_ID with its URL" || bad "${p%%:*} POM license: $(pom_license "$pom" name) $(pom_license "$pom" url)"
-done
-for d in sdk cli; do
-  # With node_modules the real prepack runs (the SDK's builds dist/); without, only the LICENSE copy is run by hand.
-  if [ -e "$COPY/$d/node_modules" ]; then json=$(pack_json "$COPY/$d")
-  else (cd "$COPY/$d" && node ../scripts/license-pack.mjs prepack); json=$(pack_json "$COPY/$d" --ignore-scripts); fi
-  lic=$(node -p "require('$COPY/$d/package.json').license")
-  if [ "$lic" = "$FIXTURE_ID" ] && node -e 'const j=JSON.parse(process.argv[1]); process.exit(j[0].files.some(f=>f.path==="LICENSE")?0:1)' "$json"; then
-    ok "$d: npm pack --dry-run has \"license\": $FIXTURE_ID and LICENSE"
-  else
-    bad "$d: npm pack manifest: license $lic, files $(node -e 'console.log(JSON.parse(process.argv[1])[0].files.map(f=>f.path).join(" "))' "$json" 2>/dev/null)"
-  fi
-  out=$(cd "$COPY/$d" && node ../scripts/license-pack.mjs publish 2>&1) && ok "$d: prepublishOnly lets a real license through" || bad "$d: prepublishOnly: $out"
-done
-out=$(cd "$COPY" && plan -I "$TMP/scratch-repo.gradle" "${REMOTE_TASKS[@]}" 2>&1) \
-  && ok "Gradle plans the remote publish once the license is real" || bad "remote publish still refused: $(tail -5 <<<"$out")"
+"$C/scripts/set-license.sh" java GPL-3.0-only >/dev/null; cp "$ROOT/LICENSE" "$C/LICENSE"
 
 # The jars carry META-INF/LICENSE (needs the TAKX jars to compile).
-if (cd "$COPY" && ./gradlew -q :lib:jar :runtime:jar :runtime:devJar >"$TMP/jars.log" 2>&1); then
-  for jar in "$COPY"/lib/build/libs/takx-bridge-*.jar "$COPY"/runtime/build/libs/plugin.takx-reactive-runtime-*.jar; do
-    unzip -p "$jar" META-INF/LICENSE 2>/dev/null | cmp -s - "$COPY/LICENSE" && ok "$(basename "$jar"): META-INF/LICENSE" \
+if (cd "$C" && ./gradlew -q :lib:jar :lib:sourcesJar :lib:javadocJar :runtime:jar :runtime:devJar >"$TMP/jars.log" 2>&1); then
+  for jar in "$C"/lib/build/libs/takx-bridge-*.jar "$C"/runtime/build/libs/plugin.takx-reactive-runtime-*.jar; do
+    unzip -p "$jar" META-INF/LICENSE 2>/dev/null | cmp -s - "$ROOT/LICENSE" && ok "$(basename "$jar"): META-INF/LICENSE is the GPL text" \
       || bad "$(basename "$jar"): no META-INF/LICENSE"
+  done
+  for jar in "$C"/runtime/build/libs/plugin.takx-reactive-runtime-*.jar; do
+    unzip -Z1 "$jar" | grep -qx META-INF/THIRD-PARTY-NOTICES && ok "$(basename "$jar"): next to META-INF/THIRD-PARTY-NOTICES" \
+      || bad "$(basename "$jar"): no META-INF/THIRD-PARTY-NOTICES"
   done
 elif grep -qE 'not found. Looked in|does not point at a file' "$TMP/jars.log"; then
   echo "skip jar META-INF/LICENSE checks: the TAKX jars aren't available here"
 else
   bad "building the jars failed: $(tail -5 "$TMP/jars.log")"
 fi
-
-out=$(cd "$COPY" && scripts/check-license.sh 2>&1); rc=$?
-[ $rc -eq 0 ] && ok "gate (strict) passes once everything says $FIXTURE_ID" || bad "gate with $FIXTURE_ID: exit $rc: $out"
-
-# Drift: package.json differing from license.txt fails the gate and the npm hooks.
-node -e "const f='$COPY/cli/package.json',j=require(f);j.license='Apache-2.0';require('fs').writeFileSync(f,JSON.stringify(j,null,2)+'\n')"
-out=$(cd "$COPY" && scripts/check-license.sh --warn 2>&1); rc=$?
-[ $rc -eq 0 ] && grep -q 'cli/package.json says "license": "Apache-2.0"' <<<"$out" && ok "gate reports package.json drift (--warn exits 0)" \
-  || bad "drift --warn: exit $rc"
-expect "gate (strict) fails on package.json drift" bash -c "! (cd '$COPY' && scripts/check-license.sh)"
-expect "npm prepack fails on package.json drift" bash -c "! (cd '$COPY/cli' && node ../scripts/license-pack.mjs prepack)"
 
 echo
 [ $FAILS -eq 0 ] && { echo "all license checks passed"; exit 0; }

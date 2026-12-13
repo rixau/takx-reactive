@@ -20,10 +20,13 @@
 #   pack             `npm pack --dry-run` of sdk/ and cli/ ships what must ship, and
 #                    nothing that mustn't, TAKX's internals included: no TAKX jar list,
 #                    and (with the private list at hand: $TAKX_JAR_LIST or
-#                    takx/takx-jars-<TAKX>.txt) none of its jar names or directories    needs: SDK and CLI built
+#                    takx/takx-jars-<TAKX>.txt) none of its jar names or directories; each
+#                    package's "license" is its license.txt line and, once real, it ships
+#                    its own LICENSE with that text                                      needs: SDK and CLI built
 #   bridge-jar       the built bridge jar's BridgeInfo reports version.txt and TAKX      needs: ./gradlew :lib:build
 #   runtime-jars     the runtime release and dev jars' RuntimeBuildInfo.VERSION          needs: ./gradlew :runtime:build
 #   example-jar      the bridge inside the example plugin jar reports version.txt        needs: ./gradlew :example:build
+#                    (all three jars also carry the root LICENSE as META-INF/LICENSE once license.txt's java= is real)
 # Registry checks (network; opt-in, for publish.yml: a version can never be published twice, not even after an
 # unpublish, rixau/atak-reactive#42). Per target, so a half-done publish can be finished (docs in scripts/README.md):
 #   unpublished-maven  no published artifactId exists on Maven Central at version.txt
@@ -31,8 +34,8 @@
 #   published-maven    every published artifactId IS on Maven Central at version.txt (resuming npm after the jars
 #                      went out: npm must never advertise coordinates that aren't there, rixau/atak-reactive#7)
 #   unpublished      = unpublished-maven + unpublished-npm
-#   publishable        license.txt holds a real license (not PENDING) and neither package.json has "private": true
-#                      (#100's guard). Added to every run with a registry check, so a publish run fails while the
+#   publishable        every component in license.txt (java, sdk, cli) has a real license (not PENDING) and neither
+#                      package.json has "private": true (#100's guard, per component since #109). Added to every run with a registry check, so a publish run fails while the
 #                      licence is unpicked; other runs only print a notice (see `pack`). scripts/check-license.sh
 #                      stays the full licence gate (POMs, LICENSE, jars).
 # Groups: source = versions example-version sdk-dist cli-dist scaffold pack (no TAKX jars needed);
@@ -115,6 +118,19 @@ json() { # <file> <js expression on `j`> -> prints the value ('' when undefined)
   node -e 'const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
     const v = (0, eval)("(j) => " + process.argv[2])(j); process.stdout.write(v === undefined || v === null ? "" : String(v));' \
     "$1" "$2"
+}
+
+# license.txt's id for one component (java, sdk or cli; docs/decisions/109-licenses.md). PENDING when the file or the
+# line is missing.
+license_of() { # <component>
+  local v=''; [ -f "$ROOT/license.txt" ] && v=$(sed -n "s/^$1=//p" "$ROOT/license.txt" | head -1 | tr -d '[:space:]')
+  echo "${v:-PENDING}"
+}
+# The jars carry the root LICENSE once java= is real (build.gradle); nothing to check while it is PENDING.
+jar_license() { # <jar> <what>
+  [ "$(license_of java)" = PENDING ] && return
+  unzip -p "$1" META-INF/LICENSE 2>/dev/null | cmp -s - "$ROOT/LICENSE" \
+    || fail "$2 has no META-INF/LICENSE equal to the root LICENSE (license.txt says java=$(license_of java))"
 }
 
 V=''
@@ -282,17 +298,24 @@ packed_files() { # <dir> <outfile> -> files, one per line; name and version on t
 
 check_pack() {
   local tmp; tmp=$(mktemp -d)
-  local license=PENDING
-  [ -f "$ROOT/license.txt" ] && license=$(tr -d '[:space:]' < "$ROOT/license.txt")
-  # License hook (#100 owns license.txt and the package.json fields): once a real license is set, LICENSE must ship.
-  [ "$license" = PENDING ] && note "license.txt is PENDING (or absent): not requiring LICENSE in the tarballs yet (#100, #109); a publish run fails (publishable)"
+  local license
   for pkg in sdk cli; do
     [ "$(json "$ROOT/$pkg/package.json" 'j.private')" = true ] \
-      && note "$pkg/package.json is \"private\": true (#100, while the licence is PENDING); a publish run fails (publishable)"
+      && note "$pkg/package.json is \"private\": true (#100, while its licence is PENDING); a publish run fails (publishable)"
   done
 
-  local pkg list name must f rel
+  local pkg list name must f rel msg
   for pkg in sdk cli; do
+    # Each package's licence (docs/decisions/109-licenses.md): package.json says its license.txt line, and once that is
+    # real, the package ships its own LICENSE (sdk/LICENSE, cli/LICENSE) with that licence's text.
+    license=$(license_of "$pkg")
+    [ "$(json "$ROOT/$pkg/package.json" 'j.license')" = "$license" ] \
+      || fail "$pkg/package.json says \"license\": \"$(json "$ROOT/$pkg/package.json" 'j.license')\", license.txt says $pkg=$license"
+    if [ "$license" = PENDING ]; then
+      note "license.txt says $pkg=PENDING (or has no $pkg= line): not requiring LICENSE in its tarball; a publish run fails (publishable)"
+    elif ! msg=$(node "$ROOT/scripts/license-pack.mjs" text "$license" "$ROOT/$pkg/LICENSE" 2>&1); then
+      fail "$pkg/LICENSE is not the $license text: ${msg#license: }"
+    fi
     list="$tmp/$pkg.files"
     if [ ! -d "$ROOT/$pkg/dist" ]; then fail "$pkg/dist is missing: build $pkg first (cd $pkg && npm ci && npm run build)"; continue; fi
     if ! packed_files "$ROOT/$pkg" "$list"; then fail "npm pack --dry-run failed in $pkg/"; continue; fi
@@ -305,7 +328,8 @@ check_pack() {
     case "$pkg" in
       sdk) must+=(dist/index.js dist/index.cjs dist/index.d.ts dist/index.d.cts) ;;
       cli)
-        must+=(dist/index.cjs
+        # THIRD-PARTY-NOTICES: the Gradle wrapper's Apache-2.0 licence (docs/decisions/109-licenses.md).
+        must+=(THIRD-PARTY-NOTICES dist/index.cjs
           dist/templates/wrapper/gradlew dist/templates/wrapper/gradlew.bat
           dist/templates/wrapper/gradle/wrapper/gradle-wrapper.jar dist/templates/wrapper/gradle/wrapper/gradle-wrapper.properties)
         # Every template file init writes from (src/templates -> dist/templates, tsup's onSuccess).
@@ -392,6 +416,7 @@ check_bridge_jar() {
   local jar="$ROOT/lib/build/libs/takx-bridge-$V.jar"
   [ -f "$jar" ] || { fail "lib/build/libs/takx-bridge-$V.jar is missing: build it first (./gradlew :lib:build)"; return; }
   bridge_reports "$jar" "the bridge jar"
+  jar_license "$jar" "the bridge jar"
 }
 
 check_runtime_jars() {
@@ -403,6 +428,7 @@ check_runtime_jars() {
     out=$(javap -cp "$jar" -constants dev.atakreactive.takx.runtime.RuntimeBuildInfo 2>&1 | grep -E '\bVERSION\b')
     note "${jar#"$ROOT"/}: ${out## }"
     echo "$out" | grep -qF "VERSION = \"$V\";" || fail "the $what runtime jar's RuntimeBuildInfo has \"${out## }\", version.txt is \"$V\""
+    jar_license "$jar" "the $what runtime jar"
   done
 }
 
@@ -412,13 +438,16 @@ check_example_jar() {
   if [ "$(echo "$jars" | wc -l)" -ne 1 ]; then fail "more than one example jar: $(echo "$jars" | paste -sd' ' -)"; return; fi
   # The bridge a plugin ships is the copy merged into its jar.
   bridge_reports "$jars" "the bridge inside the example jar"
+  jar_license "$jars" "the example jar"
 }
 
 check_publishable() {
-  local license='' pkg
-  [ -f "$ROOT/license.txt" ] && license=$(tr -d '[:space:]' < "$ROOT/license.txt")
-  if [ -z "$license" ]; then fail "license.txt is missing or empty: nothing may be published (#100)"
-  elif [ "$license" = PENDING ]; then fail "license.txt is PENDING: the owner hasn't picked a license (#109), nothing may be published"
+  local c pkg
+  if [ ! -s "$ROOT/license.txt" ]; then fail "license.txt is missing or empty: nothing may be published (#100)"
+  else
+    for c in java sdk cli; do
+      [ "$(license_of "$c")" = PENDING ] && fail "license.txt says $c=PENDING (or has no $c= line): nothing may be published (#109)"
+    done
   fi
   for pkg in sdk cli; do
     [ "$(json "$ROOT/$pkg/package.json" 'j.private')" = true ] \

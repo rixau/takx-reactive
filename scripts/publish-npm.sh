@@ -4,10 +4,11 @@
 #
 #   scripts/publish-npm.sh pack [--out DIR]
 #       `npm pack` sdk/ then cli/ into DIR (default build/npm), lifecycle scripts included (prepack builds dist/ and
-#       copies LICENSE). Needs `npm ci` in both first. These tarballs are what gets published, byte for byte.
+#       checks the package's own LICENSE). Needs `npm ci` in both first. These tarballs are what gets published, byte for byte.
 #   scripts/publish-npm.sh publish (--dry-run | --publish) [--out DIR]
 #       Publishes DIR's two tarballs, the SDK first (the CLI's scaffold pins it). For each: the tarball's package.json
-#       must have version.txt, the license in license.txt, and no "private" (#100); a pre-release goes to dist-tag
+#       must have version.txt, its license.txt line (sdk= or cli=, docs/decisions/109-licenses.md) and no
+#       "private" (#100), and carry LICENSE; a pre-release goes to dist-tag
 #       `next`, anything else to `latest` (#101). A version npm already has (or had) fails, unless it is this very
 #       tarball (same integrity): that is a re-run of a half-done npm job, and the package is skipped.
 #       --dry-run warns about all of that instead of failing and runs `npm publish --dry-run`, which uploads nothing.
@@ -40,7 +41,8 @@ while [ $# -gt 0 ]; do
 done
 
 V=$(tr -d '[:space:]' < "$ROOT/version.txt")
-LICENSE=$(tr -d '[:space:]' < "$ROOT/license.txt")
+# license.txt's id for sdk or cli (docs/decisions/109-licenses.md); PENDING when the line is missing.
+license_of() { local v; v=$(sed -n "s/^$1=//p" "$ROOT/license.txt" | head -1 | tr -d '[:space:]'); echo "${v:-PENDING}"; }
 PKGS=(sdk cli)
 
 # @takx-reactive/sdk@0.1.0 -> takx-reactive-sdk-0.1.0.tgz (npm's name for a scoped package's tarball).
@@ -67,8 +69,9 @@ cmd_publish() {
   local provenance=()
   if [ "$MODE" = publish ] && [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then provenance=(--provenance); fi
 
-  local pkg t meta name ver lic priv integrity state published_integrity
+  local pkg t meta name ver lic priv integrity state published_integrity LICENSE
   for pkg in "${PKGS[@]}"; do
+    LICENSE=$(license_of "$pkg")
     t=$(tarball "$pkg")
     [ -f "$t" ] || die "no ${t#"$ROOT"/}: run \`$0 pack\` first"
     # What npm will publish is the package.json inside the tarball, not the working tree's.
@@ -77,11 +80,12 @@ cmd_publish() {
       const j = JSON.parse(require("fs").readFileSync(0, "utf8"));
       console.log([j.name, j.version, j.license, j.private === undefined ? "-" : String(j.private)].join(" "))')
     [ "$ver" = "$V" ] || die "${t##*/} is $name@$ver, version.txt is $V"
-    [ "$lic" = "$LICENSE" ] || die "${t##*/} says license \"$lic\", license.txt says \"$LICENSE\""
-    [ "$LICENSE" != PENDING ] || problem "license.txt is PENDING (#109): $name must not be published"
+    [ "$lic" = "$LICENSE" ] || die "${t##*/} says license \"$lic\", license.txt says $pkg=$LICENSE"
+    [ "$LICENSE" != PENDING ] || problem "license.txt says $pkg=PENDING (#109): $name must not be published"
     [ "$priv" = - ] || problem "$name's package.json has \"private\": $priv: npm refuses it (scripts/set-license.sh removes it with a real license)"
     if [ "$LICENSE" != PENDING ]; then
-      tar -tzf "$t" | grep -qx 'package/LICENSE' || problem "${t##*/} has no LICENSE"
+      # The list first: with pipefail, `tar | grep -q` fails when grep stops early and tar gets SIGPIPE.
+      grep -qx 'package/LICENSE' <<<"$(tar -tzf "$t")" || problem "${t##*/} has no LICENSE"
     fi
     integrity="sha512-$(openssl dgst -sha512 -binary "$t" | base64 -w0)"
 

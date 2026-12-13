@@ -121,6 +121,8 @@ jar {
     // The bridge's classes, merged in: TAKX loads them from this plugin's own module.
     dependsOn ':lib:jar'
     from({ zipTree(project(':lib').tasks.named('jar').get().archiveFile) }) { exclude 'META-INF/**' }
+    // The example plugin is GPLv3 like the rest of the Java side (license.txt's java=, docs/decisions/109-licenses.md).
+    if (!rootProject.takxLicensePending) metaInf { from(rootProject.takxLicenseFile) }
     manifest {
         // -PexampleVersionSuffix marks a preview build's manifest (publish-example.yml: "-pr12+0fd87e3"). The jar's
         // name and @AppPlugin keep example/version.txt, so a preview installs over, and as, that version.

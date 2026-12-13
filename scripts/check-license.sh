@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# The license publish gate (#100, docs/decisions/100-license-source.md). Exits non-zero while license.txt is PENDING,
-# or while the POMs, sdk/ and cli/ package.json, the LICENSE file, the npm tarballs or the built jars disagree with it.
+# The license publish gate (#100, per component since #109: docs/decisions/109-licenses.md). Exits non-zero while any
+# component in license.txt is PENDING, or while the POMs, sdk/ and cli/ package.json, the licence texts (LICENSE,
+# sdk/LICENSE, cli/LICENSE), the npm tarballs or the built jars disagree with it.
 #
 #   scripts/check-license.sh           strict: the gate a publish runs first
-#   scripts/check-license.sh --warn    prints the same problems but exits 0 (CI, until the owner picks a license, #109)
+#   scripts/check-license.sh --warn    prints the same problems but exits 0
 #
 # Needs Java (it generates the three POMs with Gradle; no TAKX jars needed) and Node/npm (npm pack --dry-run).
-# The jars are checked when ./gradlew build has built them, and skipped with a notice otherwise.
+# The jars (bridge, runtime, example) are checked when ./gradlew build has built them, and skipped with a notice
+# otherwise.
 set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 WARN=0
@@ -22,30 +24,46 @@ PLACEHOLDER='PENDING: license not chosen yet'
 PROBLEMS=()
 problem() { PROBLEMS+=("$1"); }
 note() { echo "check-license: $1"; }
+PACK="$ROOT/scripts/license-pack.mjs"
 
-# --- the value --------------------------------------------------------------------------------------------------
-LICENSE_TXT="$ROOT/license.txt"
-[ -f "$LICENSE_TXT" ] || { echo "check-license: no license.txt at the repo root" >&2; exit 1; }
-VALUE=$(tr -d '[:space:]' < "$LICENSE_TXT")
-if [ -z "$VALUE" ] || [ "$(grep -c . "$LICENSE_TXT")" -ne 1 ]; then
-  problem "license.txt must hold one line: an SPDX id or $PENDING"
-fi
-note "license.txt: ${VALUE:-<empty>}"
+# --- the values ---------------------------------------------------------------------------------------------------
+[ -f "$ROOT/license.txt" ] || { echo "check-license: no license.txt at the repo root" >&2; exit 1; }
 # The one validity rule (also used by set-license.sh and the npm hooks; Gradle reads the same scripts/license-ids.json).
-if [ -n "$VALUE" ] && ! msg=$(node "$ROOT/scripts/license-pack.mjs" valid "$VALUE" 2>&1); then problem "${msg#license: }"; fi
-[ "$VALUE" = "$PENDING" ] && problem "license.txt is $PENDING: the owner hasn't picked a license (#109); nothing may be published"
+if ! msg=$(node "$PACK" valid 2>&1); then problem "license.txt: ${msg#license: }"; fi
+value() { sed -n "s/^$1=//p" "$ROOT/license.txt" | head -1 | tr -d '[:space:]'; }
+declare -A VALUE TEXT
+TEXT=([java]=LICENSE [sdk]=sdk/LICENSE [cli]=cli/LICENSE)
+for c in java sdk cli; do
+  VALUE[$c]=$(value "$c")
+  note "license.txt: $c=${VALUE[$c]:-<none>}"
+  [ "${VALUE[$c]}" = "$PENDING" ] && problem "license.txt says $c=$PENDING: that component's licence isn't chosen; nothing may be published"
+done
+JAVA=${VALUE[java]}
+
+# --- the licence texts ----------------------------------------------------------------------------------------------
+for c in java sdk cli; do
+  v=${VALUE[$c]} f=${TEXT[$c]}
+  { [ -z "$v" ] || [ "$v" = "$PENDING" ]; } && continue
+  if msg=$(node "$PACK" text "$v" "$ROOT/$f" 2>&1); then note "$f: the $v text"
+  else problem "$f is not the $v text that license.txt's $c=$v needs: ${msg#license: }"; fi
+  # MIT names its copyright holders; the template's "<year> <copyright holders>" must not ship.
+  if [ "$v" = MIT ] && ! grep -qE '^Copyright \(c\) [0-9]{4} takx-reactive contributors$' "$ROOT/$f" 2>/dev/null; then
+    problem "$f has no \"Copyright (c) <year> takx-reactive contributors\" line"
+  fi
+done
 
 # --- package.json and lockfiles ------------------------------------------------------------------------------------
 for d in sdk cli; do
+  want=${VALUE[$d]}
   got=$(node -p "require('$ROOT/$d/package.json').license ?? '<none>'")
-  [ "$got" = "$VALUE" ] || problem "$d/package.json says \"license\": \"$got\", license.txt says $VALUE (scripts/set-license.sh sets both)"
+  [ "$got" = "$want" ] || problem "$d/package.json says \"license\": \"$got\", license.txt says $d=$want (scripts/set-license.sh $d <id> sets both)"
   got=$(node -p "require('$ROOT/$d/package-lock.json').packages[''].license ?? '<none>'")
-  [ "$got" = "$VALUE" ] || problem "$d/package-lock.json's root says \"license\": \"$got\", license.txt says $VALUE"
+  [ "$got" = "$want" ] || problem "$d/package-lock.json's root says \"license\": \"$got\", license.txt says $d=$want"
   # "private": true exactly while PENDING: npm and pnpm refuse a private package whatever the flags (--ignore-scripts,
   # a packed tarball). A publish workflow must also see it absent before it publishes.
   got=$(node -p "require('$ROOT/$d/package.json').private === true")
-  want=false; [ "$VALUE" = "$PENDING" ] && want=true
-  [ "$got" = "$want" ] || problem "$d/package.json: \"private\": true must be set exactly while license.txt is $PENDING (scripts/set-license.sh)"
+  priv=false; [ "$want" = "$PENDING" ] && priv=true
+  [ "$got" = "$priv" ] || problem "$d/package.json: \"private\": true must be set exactly while license.txt says $d=$PENDING (scripts/set-license.sh)"
   for hook in 'prepack:license-pack.mjs prepack' 'prepublishOnly:license-pack.mjs publish'; do
     script=$(node -p "require('$ROOT/$d/package.json').scripts?.['${hook%%:*}'] ?? ''")
     [[ "$script" == *"${hook#*:}"* ]] || problem "$d/package.json's ${hook%%:*} script doesn't run ${hook#*:}"
@@ -59,57 +77,59 @@ POMS=(lib/build/publications/takxBridge/pom-default.xml
 rm -f "${POMS[@]/#/$ROOT/}"
 if out=$(cd "$ROOT" && ./gradlew -q generatePomFileForTakxBridgePublication generatePomFileForTakxRuntimePublication \
     generatePomFileForTakxRuntimeDevPublication 2>&1); then
+  want_url=''
+  [ -n "$JAVA" ] && [ "$JAVA" != "$PENDING" ] && want_url=$(node -p "require('$ROOT/scripts/license-ids.json')['$JAVA']?.url ?? ''")
   for pom in "${POMS[@]}"; do
     lic=$(sed -n '/<license>/,/<\/license>/p' "$ROOT/$pom")
     name=$(sed -n 's:.*<name>\(.*\)</name>.*:\1:p' <<<"$lic")
     url=$(sed -n 's:.*<url>\(.*\)</url>.*:\1:p' <<<"$lic")
-    want=$VALUE; [ "$VALUE" = "$PENDING" ] && want=$PLACEHOLDER
-    [ "$name" = "$want" ] || problem "$pom: <license><name> is '${name}', expected '${want}'"
+    want=$JAVA; [ "$JAVA" = "$PENDING" ] && want=$PLACEHOLDER
+    [ "$name" = "$want" ] || problem "$pom: <license><name> is '${name}', expected '${want}' (license.txt's java=)"
     [ -n "$url" ] || problem "$pom: <license> has no <url>"
+    [ -z "$want_url" ] || [ "$url" = "$want_url" ] || problem "$pom: <license><url> is '$url', expected '$want_url'"
     note "$pom: license '${name}' ${url}"
   done
 else
   problem "Gradle could not generate the POMs: $(grep -m3 -vE '^\s*$|^\* (Try|Get more)|^> Run with' <<<"$out" | tr '\n' ' ')"
 fi
 
-# --- LICENSE file, npm tarballs, jars (only once there is a real license) ------------------------------------------
-if [ "$VALUE" = "$PENDING" ]; then
-  note "license.txt is $PENDING: the LICENSE file, npm tarball and jar META-INF/LICENSE checks are skipped"
-else
-  if [ ! -s "$ROOT/LICENSE" ]; then
-    problem "license.txt is $VALUE but there is no LICENSE file at the repo root"
+# --- npm tarballs (each package with a real licence) ---------------------------------------------------------------
+for d in sdk cli; do
+  { [ "${VALUE[$d]}" = "$PENDING" ] || [ -z "${VALUE[$d]}" ]; } && { note "$d: license.txt says $d=${VALUE[$d]:-<none>}, npm pack not checked"; continue; }
+  # The prepack licence check, then the packed file list (scripts are skipped so the SDK isn't rebuilt here).
+  if msg=$(cd "$ROOT/$d" && node ../scripts/license-pack.mjs prepack 2>&1) &&
+     files=$(cd "$ROOT/$d" && npm pack --dry-run --json --ignore-scripts 2>/dev/null |
+       node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>console.log(JSON.parse(s)[0].files.map(f=>f.path).join("\n")))'); then
+    grep -qx LICENSE <<<"$files" && note "$d: npm pack includes $d/LICENSE (${VALUE[$d]})" || problem "$d: npm pack does not include $d/LICENSE"
   else
-    for d in sdk cli; do
-      # What prepack does, then the packed file list (scripts are skipped so the SDK isn't rebuilt here).
-      if (cd "$ROOT/$d" && node ../scripts/license-pack.mjs prepack >/dev/null) &&
-         files=$(cd "$ROOT/$d" && npm pack --dry-run --json --ignore-scripts 2>/dev/null |
-           node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>console.log(JSON.parse(s)[0].files.map(f=>f.path).join("\n")))'); then
-        grep -qx LICENSE <<<"$files" && cmp -s "$ROOT/LICENSE" "$ROOT/$d/LICENSE" \
-          && note "$d: npm pack includes LICENSE" || problem "$d: npm pack does not include the root LICENSE"
-      else
-        problem "$d: the LICENSE prepack copy or npm pack --dry-run failed"
-      fi
-    done
-    V=$(tr -d '[:space:]' < "$ROOT/version.txt")
-    shopt -s nullglob
-    JARS=("$ROOT"/lib/build/libs/takx-bridge-"$V"*.jar "$ROOT"/runtime/build/libs/plugin.takx-reactive-runtime-"$V"*.jar)
-    shopt -u nullglob
-    if [ ${#JARS[@]} -eq 0 ]; then
-      note "no built jars under lib/ or runtime/build/libs: META-INF/LICENSE not checked (run ./gradlew build first)"
-    fi
-    for jar in "${JARS[@]}"; do
-      if unzip -p "$jar" META-INF/LICENSE 2>/dev/null | cmp -s - "$ROOT/LICENSE"; then
-        note "${jar#"$ROOT"/}: META-INF/LICENSE matches"
-      else
-        problem "${jar#"$ROOT"/}: META-INF/LICENSE is missing or differs from LICENSE (rebuild with ./gradlew build)"
-      fi
-    done
+    problem "$d: the prepack licence check or npm pack --dry-run failed: ${msg#license: }"
   fi
+done
+
+# --- jars: META-INF/LICENSE is the root LICENSE (once java= is real) ------------------------------------------------
+if [ "$JAVA" = "$PENDING" ] || [ -z "$JAVA" ]; then
+  note "license.txt says java=${JAVA:-<none>}: the jars' META-INF/LICENSE isn't checked"
+elif [ -s "$ROOT/LICENSE" ]; then
+  V=$(tr -d '[:space:]' < "$ROOT/version.txt")
+  shopt -s nullglob
+  JARS=("$ROOT"/lib/build/libs/takx-bridge-"$V"*.jar "$ROOT"/runtime/build/libs/plugin.takx-reactive-runtime-"$V"*.jar
+        "$ROOT"/example/build/libs/plugin.takx-reactive-example-*.jar)
+  shopt -u nullglob
+  if [ ${#JARS[@]} -eq 0 ]; then
+    note "no built jars under lib/, runtime/ or example/build/libs: META-INF/LICENSE not checked (run ./gradlew build first)"
+  fi
+  for jar in "${JARS[@]}"; do
+    if unzip -p "$jar" META-INF/LICENSE 2>/dev/null | cmp -s - "$ROOT/LICENSE"; then
+      note "${jar#"$ROOT"/}: META-INF/LICENSE matches"
+    else
+      problem "${jar#"$ROOT"/}: META-INF/LICENSE is missing or differs from LICENSE (rebuild with ./gradlew build)"
+    fi
+  done
 fi
 
 # --- verdict -------------------------------------------------------------------------------------------------------
 if [ ${#PROBLEMS[@]} -eq 0 ]; then
-  note "OK: $VALUE everywhere; the license allows publishing"
+  note "OK: java=$JAVA, sdk=${VALUE[sdk]}, cli=${VALUE[cli]} everywhere; the licences allow publishing"
   exit 0
 fi
 for p in "${PROBLEMS[@]}"; do

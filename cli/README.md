@@ -17,4 +17,4 @@ Needs Node.js 22+, JDK 17+ and a TAKX 5.8.x install. `dev` and `build --install`
 
 Documentation: [the takx-reactive README](https://github.com/rixau/takx-reactive#readme).
 
-**License:** not chosen yet (`PENDING`).
+**License:** MIT (see [LICENSE](LICENSE)). The Java side of takx-reactive (the bridge and runtime) is GPLv3; see the [repository README](https://github.com/rixau/takx-reactive#license).
