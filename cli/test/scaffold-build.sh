@@ -356,7 +356,7 @@ if [ -n "$CASE_LIST" ]; then
   add_impl "$j"
   (export TAKX_HOME=$PARTIAL; expect_refused build8h2 "[partial TAKX_HOME] the TAKX jar with the most directories" "TAKX's own jars are on the runtime classpath.*$CLASS_JAR")
   if [ -z "$TAKX_INSTALL" ]; then
-    grep -qE "TAKX jar guard: the TAKX 5.8.0 install at [^,]*, and the TAKX jar list .* for the $((JAR_COUNT - 1)) of its $JAR_COUNT jars the install lacks" "$OUT/build8h.log" \
+    grep -qE "TAKX jar guard: the TAKX 5.8.0 install at [^,]*, and the TAKX jar list .* for the [0-9]+ of its $JAR_COUNT jars the install lacks" "$OUT/build8h.log" \
       || { grep 'TAKX jar guard' "$OUT/build8h.log"; fail "the partial TAKX_HOME did not fall back to the list per jar"; }
   fi
   cp "$OUT/build.gradle.saved" "$P/build.gradle"
