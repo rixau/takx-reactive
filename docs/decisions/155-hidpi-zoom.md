@@ -6,9 +6,11 @@
   29 / 15 rounded to a quarter = 2.0) and scales every Swing font and size by it. Java2D stays at 1x: GNOME doesn't
   export `GDK_SCALE`, and `org.gnome.desktop.interface scaling-factor` is 0 ("auto"), which the JDK ignores. The
   `JFXPanel` only knows Java2D's scale, so the page laid out one CSS px per Swing px, at half TAKX's size.
-- **Fix: `WebView.setZoom(zoom)`, per panel**, where zoom = FlatLaf's user scale, read reflectively
-  (`com.formdev.flatlaf.util.UIScale.getUserScaleFactor()`, through the class loader of the look and feel's
-  `com.formdev.flatlaf.FlatLaf` superclass). No FlatLaf dependency: another look and feel gives zoom 1. A Java2D scale is
+- **Fix: `WebView.setZoom(zoom)`, per panel**, where zoom = FlatLaf's user scale, read reflectively: FlatLaf's
+  `UIScale.getUserScaleFactor()`, found in the `util` subpackage of the look and feel's `FlatLaf` superclass, through
+  its class loader. The package name isn't written in the source: FlatLaf ships in TAKX, and names from TAKX's jar
+  list stay out of public files (`112-takx-jar-list-private.md`, `check-takx-leaks.sh`). No FlatLaf dependency:
+  another look and feel gives zoom 1. A Java2D scale is
   never in the zoom: it is already in every Swing px, and the `JFXPanel` renders at it.
 - **Override:** `-Dtakx.reactive.zoom.<plugin id>=<factor>` (`1.5`, `1.5x` or `150%`, 0.25 to 8) replaces the zoom for
   that plugin's panels. An invalid value is logged and ignored.

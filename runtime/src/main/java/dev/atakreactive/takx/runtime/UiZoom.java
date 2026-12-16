@@ -18,8 +18,11 @@ import java.util.function.Supplier;
  * px per Swing px and comes out at half size. A Java2D scale ({@code GDK_SCALE}, {@code -Dsun.java2d.uiScale}) is
  * already in every Swing px, and the {@code JFXPanel} renders at it by itself; FlatLaf's user scale is then 1.
  * <p>
- * FlatLaf's factor is read reflectively ({@code com.formdev.flatlaf.util.UIScale.getUserScaleFactor()}, through the
- * look and feel's own class loader), so the runtime has no FlatLaf dependency; another look and feel gives 1.
+ * FlatLaf's factor is read reflectively, so the runtime has no FlatLaf dependency: FlatLaf's base look and feel class
+ * (simple name {@code FlatLaf}) is found in the current look and feel's class hierarchy, and {@code UIScale} in its
+ * package's {@code util} subpackage, through its class loader, {@code UIScale.getUserScaleFactor()} is called. No
+ * FlatLaf package name is written here (TAKX's jar list is private, docs/decisions/112-takx-jar-list-private.md).
+ * Another look and feel gives 1.
  * {@code -Dtakx.reactive.zoom.<plugin id>=<factor>} overrides it for one plugin. Read on the EDT.
  */
 final class UiZoom
@@ -28,8 +31,10 @@ final class UiZoom
     static final String OVERRIDE_PREFIX = "takx.reactive.zoom.";
     static final double MIN = 0.25;
     static final double MAX = 8;
-    static final String FLATLAF_UISCALE = "com.formdev.flatlaf.util.UIScale";
-    private static final String FLATLAF_LAF = "com.formdev.flatlaf.FlatLaf";
+    /** FlatLaf's base look and feel class, by simple name. */
+    static final String FLATLAF_LAF = "FlatLaf";
+    /** FlatLaf's scale class, relative to the base class's package. */
+    static final String FLATLAF_UISCALE = ".util.UIScale";
 
     private UiZoom()
     {
@@ -93,10 +98,10 @@ final class UiZoom
         if (laf == null) return null;
         for (Class<?> c = laf.getClass(); c != null; c = c.getSuperclass())
         {
-            if (!FLATLAF_LAF.equals(c.getName())) continue;
+            if (!FLATLAF_LAF.equals(c.getSimpleName())) continue;
             try
             {
-                return Class.forName(FLATLAF_UISCALE, true, c.getClassLoader());
+                return Class.forName(c.getPackageName() + FLATLAF_UISCALE, true, c.getClassLoader());
             } catch (ClassNotFoundException | LinkageError e)
             {
                 return null;

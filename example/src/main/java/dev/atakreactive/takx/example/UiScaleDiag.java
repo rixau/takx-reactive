@@ -56,14 +56,21 @@ final class UiScaleDiag
         }
     }
 
-    /** {@code com.formdev.flatlaf.util.UIScale.getUserScaleFactor()}, reflectively, or a reason it can't be read. */
+    /**
+     * FlatLaf's {@code UIScale.getUserScaleFactor()}, reflectively (found from the look and feel's {@code FlatLaf}
+     * superclass, as the runtime does; no FlatLaf package name in public code), or a reason it can't be read.
+     */
     private static String flatLafUserScale()
     {
         try
         {
-            final Class<?> c = Class.forName("com.formdev.flatlaf.util.UIScale", true,
-                    UIManager.getLookAndFeel().getClass().getClassLoader());
-            return String.valueOf(c.getMethod("getUserScaleFactor").invoke(null));
+            for (Class<?> l = UIManager.getLookAndFeel().getClass(); l != null; l = l.getSuperclass())
+            {
+                if (!l.getSimpleName().equals("FlatLaf")) continue;
+                final Class<?> c = Class.forName(l.getPackageName() + ".util.UIScale", true, l.getClassLoader());
+                return String.valueOf(c.getMethod("getUserScaleFactor").invoke(null));
+            }
+            return "none (not FlatLaf)";
         } catch (ReflectiveOperationException | LinkageError | RuntimeException e)
         {
             return "unavailable (" + e + ")";
