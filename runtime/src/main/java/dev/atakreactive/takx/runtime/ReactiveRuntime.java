@@ -30,6 +30,8 @@ public final class ReactiveRuntime
 
     /** JavaFX's WebKit HTTP loader switch (FINDINGS gotcha 2). JVM-wide, read once by NetworkContext. */
     static final String HTTP2_LOADER_PROPERTY = "com.sun.webkit.useHTTP2Loader";
+    /** JavaFX's GTK scale (#155): the scale WebViews render at on Linux, set to Java2D's when nothing else sets it. */
+    static final String GLASS_GTK_SCALE_PROPERTY = "glass.gtk.uiScale";
 
     private static final Object lock = new Object();
     private static final AtomicInteger initCount = new AtomicInteger();
@@ -83,6 +85,7 @@ public final class ReactiveRuntime
                 log.warn("[takx-reactive] {}={} was set; the runtime overrides it to false", HTTP2_LOADER_PROPERTY,
                         previous);
             }
+            syncJavaFxScale();
             initialized = true;
             final int n = initCount.incrementAndGet();
             log.info("[takx-reactive] runtime {} ({} build) initialised (init #{}, implicitExit={}, {}={}, java {}, "
@@ -94,6 +97,40 @@ public final class ReactiveRuntime
         // The panel test hook (#150): only if asked for, and only in a dev build; a release build logs and refuses.
         // Starts on its own thread, so the EDT creating the first panel never waits for it.
         TestHookGate.startIfAsked();
+    }
+
+    /**
+     * Linux, #155 (docs/decisions/155-hidpi-zoom.md): a Java2D scale set only for Java (-Dsun.java2d.uiScale, or
+     * J2D_UISCALE) doesn't reach JavaFX, which takes its scale from GTK (GDK_SCALE or the desktop's XSETTINGS). The
+     * JFXPanel is then the right size but the page is rendered at 1x and stretched: blurry. Before the toolkit starts,
+     * JavaFX is given Java2D's scale, unless -Dglass.gtk.uiScale or GDK_SCALE already says what it is.
+     */
+    private static void syncJavaFxScale()
+    {
+        try
+        {
+            if (java.awt.GraphicsEnvironment.isHeadless()) return;
+            final double java2d = java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().getDefaultScreenDevice()
+                    .getDefaultConfiguration().getDefaultTransform().getScaleX();
+            final String v = glassScaleFor(System.getProperty("os.name"), System.getProperty(GLASS_GTK_SCALE_PROPERTY),
+                    System.getenv("GDK_SCALE"), java2d);
+            if (v == null) return;
+            System.setProperty(GLASS_GTK_SCALE_PROPERTY, v);
+            log.info("[takx-reactive] Java2D scale {} and no GTK scale for JavaFX: set -D{}={} so pages render at it "
+                    + "(if the JavaFX toolkit isn't started yet)", java2d, GLASS_GTK_SCALE_PROPERTY, v);
+        } catch (RuntimeException | LinkageError e)
+        {
+            log.warn("[takx-reactive] could not read Java2D's scale: {}", e.toString());
+        }
+    }
+
+    /** The {@code glass.gtk.uiScale} to set, or null to leave JavaFX's scale alone. */
+    static String glassScaleFor(String osName, String glassProperty, String gdkScale, double java2dScale)
+    {
+        if (osName == null || !osName.toLowerCase(java.util.Locale.ROOT).startsWith("linux")) return null;
+        if (glassProperty != null || (gdkScale != null && !gdkScale.isBlank())) return null;
+        if (!(java2dScale > 1) || java2dScale > 8) return null;
+        return String.valueOf(java2dScale);
     }
 
     /**

@@ -10,6 +10,8 @@
 | `build-example.sh <dir>` | Builds the example jar and the release runtime jar from the checkout, stages them with `SHA256SUMS` in `<dir>` and checks it (#105). `EXAMPLE_VERSION_SUFFIX` (e.g. `-pr12+0fd87e3`) goes into the example jar's manifest version. Used by `publish-example.yml`. |
 | `check-example-preview.sh <dir>` | The guard before anything goes public (#105): exactly the example jar, the release runtime jar and `SHA256SUMS`; no TAKX jar (by sha256, by name) and no entry in a directory a TAKX jar has (the private TAKX jar list, `takx/` or `$TAKX_JAR_LIST`), in nested jars at any depth; with `FORBIDDEN_VALUE`, no file at any depth containing it. `--names` checks a release's asset names only. |
 | `publish-example-release.sh` | Creates `publish-example.yml`'s pre-release or `example-v*` release from a checked folder. Refuses while `license.txt`'s `java=` is PENDING and never attaches to a tag on another commit. |
+| `publish-example-ac2.sh <jar> --version <v> --channel <c>` | Pushes the example jar (or, once Arsenal C2 hosts library jars, the runtime jar) to Arsenal C2 for `publish-example.yml`'s `ac2` job (#156): atak-reactive's release names (`<v>` on `release`, `<v>-<channel>.<commit time>[.pr.<N>]` otherwise), `--dry-run` for AC2's `dryRun=1`, `--timestamp`, `--pr`. Refuses unknown options, any file name but `plugin.takx-reactive-{example,runtime}-<v>.jar`, and malformed values before any request. Env: `ARSENAL_TOKEN`, `ARSENAL_ORG`, optional `ARSENAL_PLUGIN`, `ARSENAL_NOTES`, `ARSENAL_URL`. The same bytes AC2 already holds (by sha256) are not an error; on `release`, other bytes already under `<v>` are, and so is an error-level lint. |
+| `test-publish-example-ac2.sh` | Tests it against `test/fake-arsenal.py`, a local stand-in for AC2's upload API (CI: `publish-example-scripts`). |
 | `test-publish-example.sh` | Tests the two scripts above on made-up jars and a stub `gh` (CI: `publish-example-scripts`). |
 | `x-host-window.py` | Keeps a never-mapped window open on the owner's display for the session's Xephyr to draw into (#126; needs only python3 and libX11). |
 | `check-local-consumer.sh` | Builds a plugin outside the repo against the jars `./gradlew publishToMavenLocal` installed (#71); `--example` builds the example plugin that way. |
@@ -349,8 +351,8 @@ The example plugin (results id `takx-reactive-example`) runs its Test page headl
 Skips don't count as passes here either. The extra check `test-page-ran` fails unless the page reported every planned check, the checks that work on any TAKX (coordinates, distance, events, versions, `useDropdownVisible`, host-event topic rules, the hook probe and cleanup) passed, every skip has a reason, and no skip names a method the bridge (or `window.exampleChecks`) actually has. `test-page-stub-bridge` runs the page again against a do-nothing bridge (`StubFeatureBridge`) and requires the stubbed features' checks to fail, so a check can only pass on ground truth (a value written and read back, or Java's own reading of TAKX sent in `run-checks`). A Phase 2 run reports 15 pass (13 page checks plus those two), 61 skip, 0 fail.
 
 ```sh
-scripts/takx-session.sh --jar runtime/build/libs/plugin.takx-reactive-runtime-0.1.0.jar \
-  --jar example/build/libs/plugin.takx-reactive-example-0.1.0.jar \
+scripts/takx-session.sh --jar runtime/build/libs/plugin.takx-reactive-runtime-0.2.0.jar \
+  --jar example/build/libs/plugin.takx-reactive-example-0.2.0.jar \
   --app 'dev.atakreactive.takx.example/takx-reactive Example' --expect takx-reactive-example --checks test-page
 ```
 
@@ -366,9 +368,27 @@ passed. With `--runs 2`, run 1 leaves a marker, a circle, the page's map group a
 preference kept its value. A two-run session reports 25 passing checks.
 
 ```sh
+scripts/takx-session.sh --jar runtime/build/libs/plugin.takx-reactive-runtime-0.2.0.jar \
+  --jar example/build/libs/plugin.takx-reactive-example-0.2.0.jar \
+  --app 'dev.atakreactive.takx.example/takx-reactive Example' --expect takx-reactive-example --checks demo --runs 2
+```
+
+### HiDPI sessions (`--checks ui-scale`, #155)
+
+The Test page's `ui-scale` check (also a set of its own) requires the page's CSS px to be TAKX's UI scale in Swing px
+([`155-hidpi-zoom.md`](../docs/decisions/155-hidpi-zoom.md)). A session's private display has no XSETTINGS, so its
+TAKX is at 1x whatever the desktop says. To run it as on GNOME/X11 at 200%, hand TAKX to a command that publishes
+GNOME's settings on the session's display with `x-settings.py` (`--dpi 192 --window-scale 2`, the default; `--dpi 96
+--window-scale 1` for 100%) and starts TAKX itself. For FlatLaf or Java2D scaling alone, pass
+`-J-Dflatlaf.uiScale=2` or `-J-Dsun.java2d.uiScale=2` (or `env GDK_SCALE=2`) to `./TAKX` instead. Never pass these to
+the owner's TAKX.
+
+```sh
 scripts/takx-session.sh --jar runtime/build/libs/plugin.takx-reactive-runtime-0.1.0.jar \
   --jar example/build/libs/plugin.takx-reactive-example-0.1.0.jar \
-  --app 'dev.atakreactive.takx.example/takx-reactive Example' --expect takx-reactive-example --checks demo --runs 2
+  --app 'dev.atakreactive.takx.example/takx-reactive Example' --expect takx-reactive-example --checks ui-scale \
+  --hand-over 'echo "Xft.dpi: 192" | xrdb -merge; python3 scripts/x-settings.py & sleep 1;
+    cd "$TAKX_HOME" && ./TAKX "-J-Dprojectdata.dir=$TAKX_PROJECTDATA_DIR" &'
 ```
 
 ### The example's watchdog

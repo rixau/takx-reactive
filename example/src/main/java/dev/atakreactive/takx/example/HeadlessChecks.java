@@ -89,6 +89,8 @@ final class HeadlessChecks
             "home-versions", "home-versions-compatible");
     static final String SET_TEST_PAGE = "test-page";
     static final String SET_DEMO = "demo";
+    /** The Test page's {@code ui-scale} check alone (#155; testPage.ts UI_SCALE_SET). */
+    static final String SET_UI_SCALE = "ui-scale";
     /**
      * Test page checks (#32) that must pass on any TAKX, Phase 2 included: pure TypeScript, or only the core bridge
      * and {@code window._takxPanel}. The rest may skip until Phase 3 adds their bridge methods; these keep a broken
@@ -197,6 +199,13 @@ final class HeadlessChecks
                 final ExampleBridge b = ExamplePlugin.currentBridge;
                 waitFor("the page's takxready", () -> b.ready.isEmpty() ? null : true, PAGE_DEADLINE_MS);
                 demoChecks(p, b, ExamplePlugin.currentChecks);
+            } else if (SET_UI_SCALE.equals(set))
+            {
+                // The UI scale check alone (#155), for quick sessions at 1x and 2x.
+                final ReactivePanel p = waitForPanel();
+                final ExampleBridge b = ExamplePlugin.currentBridge;
+                waitFor("the page's takxready", () -> b.ready.isEmpty() ? null : true, PAGE_DEADLINE_MS);
+                recordPageChecks("ui-scale:", runPageChecks(SET_UI_SCALE, p, b, ExamplePlugin.currentChecks));
             } else if (SET_TEST_PAGE.equals(set))
             {
                 final ReactivePanel p = waitForPanel();
@@ -330,6 +339,10 @@ final class HeadlessChecks
         final Map<String, String> expected = expectedVersions(bridge);
         // From TAKX, never from the bridge under test (TakxTruth has no access to one).
         expected.putAll(onEdt(truth::read));
+        // The panel's size in Swing px, for the ui-scale check (#155): Swing's, not the bridge's or the runtime's.
+        expected.put("panelSwingSize", onEdt(() -> "{\"width\":" + panel.getWidth() + ",\"height\":"
+                + panel.getHeight() + "}"));
+        expected.put("uiScaleDiag", onEdt(() -> UiScaleDiag.describe(panel)));
         expected.putAll(extra);
         expected.put("headless", "true");
         panel.emit("run-checks", "{\"set\":" + str(set) + ",\"runId\":" + str(runId) + ",\"expect\":"
@@ -581,7 +594,8 @@ final class HeadlessChecks
                 "remove-preference"));
         // The theme comes from the runtime (user style sheet and injection), not from window._takx (#52): a stub
         // bridge gets it too. These checks still compare against TakxTruth's own UIManager reading.
-        l.addAll(List.of("theme-tokens", "theme-used-by-page"));
+        // ui-scale (#155) checks the runtime's zoom, which a stub bridge doesn't change.
+        l.addAll(List.of("theme-tokens", "theme-used-by-page", "ui-scale"));
         STUB_MAY_PASS = List.copyOf(l);
     }
 

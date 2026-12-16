@@ -77,7 +77,7 @@ takx-reactive init my-plugin --package com.acme.myplugin --yes
 ```
 
 ```
-takx-reactive v0.1.0
+takx-reactive v0.2.0
 ▸ Packing the SDK from <checkout>/sdk
 ▸ Scaffolding My Plugin in my-plugin
 ✓ Wrote 26 files
@@ -85,7 +85,7 @@ takx-reactive v0.1.0
   Plugin id:         com.acme.myplugin
   Plugin class:      com.acme.myplugin.MyPlugin
   Dev port:          5545
-Local mode: dev.atakreactive:*:0.1.0 from ~/.m2, the SDK from web/vendor/takx-reactive-sdk-0.1.0.tgz.
+Local mode: dev.atakreactive:*:0.2.0 from ~/.m2, the SDK from web/vendor/takx-reactive-sdk-0.2.0.tgz.
 ```
 
 This writes a standalone Gradle project: a plugin class that docks a `ReactivePanel`, a React 19 + Vite app in `web/`
@@ -128,7 +128,7 @@ port. It changes nothing. On a TAKX without the runtime, it fails, and says how 
 
 ```
 ✗ Runtime plugin: No plugin.takx-reactive-runtime-*.jar in /opt/TAKX/plugins; plugins that need it fail to deploy.
-  Fix: Install plugin.takx-reactive-runtime-0.1.0.jar (dev.atakreactive:takx-runtime) into /opt/TAKX/plugins.
+  Fix: Install plugin.takx-reactive-runtime-0.2.0.jar (dev.atakreactive:takx-runtime) into /opt/TAKX/plugins.
 ✗ Preflight failed (1 failed, 0 warnings).
 ```
 
@@ -137,7 +137,7 @@ port. It changes nothing. On a TAKX without the runtime, it fails, and says how 
 With TAKX closed, copy the release runtime (once per TAKX) and your plugin into its `plugins/` folder:
 
 ```sh
-cp ../takx-reactive/runtime/build/libs/plugin.takx-reactive-runtime-0.1.0.jar /opt/TAKX/plugins/
+cp ../takx-reactive/runtime/build/libs/plugin.takx-reactive-runtime-0.2.0.jar /opt/TAKX/plugins/
 cp build/libs/plugin.com.acme.myplugin-0.1.0.jar /opt/TAKX/plugins/
 ```
 
@@ -641,6 +641,13 @@ The harness is in `example/` ([example/PERF.md](example/PERF.md)).
   later. The cause is TAKX's handling of every pinned panel, not JavaFX
   ([`8-popout-snap-back.md`](docs/decisions/8-popout-snap-back.md)); 0.1.0 doesn't work around it. Unpin the panel
   first to pop it out.
+- **HiDPI is a page zoom.** When TAKX is scaled by its look and feel (GNOME at 200%: FlatLaf's 2x, Java2D at 1x),
+  the runtime zooms the WebView by FlatLaf's scale, so text and layout match TAKX and stay crisp.
+  `window.devicePixelRatio` and `resolution` media queries follow JavaFX's own GTK scale, not the zoom: 2 on GNOME at
+  200% (right), but 1 with only `-Dflatlaf.uiScale=2`, where bitmaps picked by `srcset` or `image-set` come in at 1x
+  and are upscaled. `-Dtakx.reactive.zoom.<plugin id>=1.5` overrides the zoom for one
+  plugin. Tested on Linux (GNOME/X11 at 200%, `-Dflatlaf.uiScale`, `GDK_SCALE`, `-Dsun.java2d.uiScale`); Windows
+  scaling is untested ([`155-hidpi-zoom.md`](docs/decisions/155-hidpi-zoom.md)).
 - **Writes are "accepted", not "applied"**, as on ATAK. A page that reads right after writing may see the old value.
 - **`localStorage` written in roughly the last second before TAKX exits can be lost**: WebKit flushes it on a timer.
 - **CPU under load** (above): at 500 moving items the React panel costs TAKX about 64 points of one core, against
@@ -651,8 +658,29 @@ The harness is in `example/` ([example/PERF.md](example/PERF.md)).
 `example/` is a TAKX plugin built on takx-reactive, to try the SDK by hand and to copy from: its pages are short, use
 only `@takx-reactive/sdk` exports and colour everything with the `--takx-*` theme tokens
 (`example/web/src/pages/`). Build it with `./gradlew :example:jar` and install
-`example/build/libs/plugin.takx-reactive-example-0.1.0.jar` with the release runtime as in step 4 above (each pull
+`example/build/libs/plugin.takx-reactive-example-0.2.0.jar` with the release runtime as in step 4 above (each pull
 request's example preview has both jars). Then start "takx-reactive Example" in TAKX's Plugins panel.
+
+**From Arsenal C2.** `publish-example.yml` publishes the example jar to [Arsenal C2](https://arsenalc2.com) (AC2) as
+the TAKX plugin `dev.atakreactive.takx.example`, in the `user_rixau` namespace: each same-repo pull request to `alpha`,
+a pull request that bumps `example/version.txt` to `rc`, and the bumped version on `main` to `release`
+([`156-example-on-ac2.md`](docs/decisions/156-example-on-ac2.md)). Install it with AC2's TAKX client, once the
+owner has shared it with you or made a channel public; members of the namespace can also download the jar from the
+portal and drop it on TAKX's map. Remove a hand-installed `plugin.takx-reactive-example-*.jar` first: the client
+won't replace a jar it didn't install.
+
+**The runtime does not come from AC2 yet.** AC2 hosts only jars that declare a plugin, and installs a jar under a
+name of its own, while TAKX finds the runtime by its file name (`plugin.takx-reactive-runtime-<v>.jar`); that is
+[JAMMS-US/arsenal-c2#402](https://github.com/JAMMS-US/arsenal-c2/issues/402). Until it lands:
+- **If you use AC2's TAKX client, you already have the runtime:** the client runs on it.
+- Otherwise, download `plugin.takx-reactive-runtime-0.1.0.jar` from AC2's public
+  [`/api/client/runtime`](https://arsenalc2.com/api/client/runtime) (Maven Central's bytes, sha256
+  `b63bb1fe4bb7666ecca38e17d178091e7d22015fa366b102a70bf23aad5ff01b`, served under the right name), or take Maven
+  Central's [`takx-runtime-0.1.0.jar`](https://repo1.maven.org/maven2/dev/atakreactive/takx-runtime/0.1.0/takx-runtime-0.1.0.jar)
+  and **rename it to `plugin.takx-reactive-runtime-0.1.0.jar`**: under any other name the example doesn't load (#148).
+- Keep exactly one runtime jar in `plugins/`. Two (`-0.1.0` and `-0.1.1`) make the dependency ambiguous, and every
+  plugin on the runtime fails to load. Any `0.1.x` runtime runs a `0.1.x` example
+  ([`9-runtime-compatibility-rule.md`](docs/decisions/9-runtime-compatibility-rule.md)).
 
 ![The example's Map page docked in TAKX, after the demo checks dropped a marker and drew a circle](docs/images/example-map-page.png)
 
@@ -767,6 +795,8 @@ Windows (`scripts/windows-smoke.ps1`).
 - **Example previews:** `publish-example.yml` builds the example jar and the release runtime for pull requests that
   touch them, as a workflow artifact and a pre-release `example-preview-pr<N>`, replaced on each push and deleted when
   the PR closes ([`105-example-previews-on-github-releases.md`](docs/decisions/105-example-previews-on-github-releases.md)).
+  The same workflow publishes the example jar to Arsenal C2 (`alpha`, `rc`, `release`, as atak-reactive does) once the
+  `ARSENAL_TOKEN` secret exists ([`156-example-on-ac2.md`](docs/decisions/156-example-on-ac2.md)).
 - **Decisions:** every significant choice is recorded in [docs/decisions/](docs/decisions/).
 - Work for 0.1.0 targets the `release/0.1.0` branch; the roadmap is [#1](https://github.com/rixau/takx-reactive/issues/1).
 
