@@ -3,14 +3,14 @@
   "contract": "JM-getRuntimeVersion",
   "cases": [
     {
-      "name": "runtime 0.1.0",
+      "name": "runtime 0.1.1",
       "args": [],
-      "returns": "0.1.0",
+      "returns": "0.1.1",
       "sdk": {
         "call": "getVersionInfo",
         "args": [],
         "result": {
-          "runtime": "0.1.0"
+          "runtime": "0.1.1"
         },
         "partial": true
       }
