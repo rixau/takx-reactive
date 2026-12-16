@@ -2,8 +2,8 @@ name: Test
 
 on:
   push:
-    branches: [main, release/0.1.0]
-  # Every pull request, not just those targeting main or release/0.1.0. With a
+    branches: [main, 'release/**']
+  # Every pull request, not just those targeting main or a release branch. With a
   # branch filter a stacked PR (one based on another review branch) reports no
   # checks at all, which reads identically to "checks passed" in the UI.
   pull_request:
