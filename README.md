@@ -640,6 +640,13 @@ The harness is in `example/` ([example/PERF.md](example/PERF.md)).
   later. The cause is TAKX's handling of every pinned panel, not JavaFX
   ([`8-popout-snap-back.md`](docs/decisions/8-popout-snap-back.md)); 0.1.0 doesn't work around it. Unpin the panel
   first to pop it out.
+- **HiDPI is a page zoom.** When TAKX is scaled by its look and feel (GNOME at 200%: FlatLaf's 2x, Java2D at 1x),
+  the runtime zooms the WebView by FlatLaf's scale, so text and layout match TAKX and stay crisp.
+  `window.devicePixelRatio` and `resolution` media queries follow JavaFX's own GTK scale, not the zoom: 2 on GNOME at
+  200% (right), but 1 with only `-Dflatlaf.uiScale=2`, where bitmaps picked by `srcset` or `image-set` come in at 1x
+  and are upscaled. `-Dtakx.reactive.zoom.<plugin id>=1.5` overrides the zoom for one
+  plugin. Tested on Linux (GNOME/X11 at 200%, `-Dflatlaf.uiScale`, `GDK_SCALE`, `-Dsun.java2d.uiScale`); Windows
+  scaling is untested ([`155-hidpi-zoom.md`](docs/decisions/155-hidpi-zoom.md)).
 - **Writes are "accepted", not "applied"**, as on ATAK. A page that reads right after writing may see the old value.
 - **`localStorage` written in roughly the last second before TAKX exits can be lost**: WebKit flushes it on a timer.
 - **CPU under load** (above): at 500 moving items the React panel costs TAKX about 64 points of one core, against

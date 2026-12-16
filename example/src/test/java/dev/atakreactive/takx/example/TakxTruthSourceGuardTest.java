@@ -47,9 +47,11 @@ class TakxTruthSourceGuardTest
      * Single JDK types TakxTruth may import outside {@link #JDK_PACKAGES} (#52: the theme's ground truth is Swing's
      * {@code UIManager}, read on the EDT). None of them loads code by name in what TakxTruth may call: the look and
      * feel setters that do ({@code setLookAndFeel}, {@code createLookAndFeel}, {@code getUI}) are refused below.
+     * {@code JScrollBar} (#155): the UI scale's ground truth is a scroll bar's width as TAKX's look and feel sizes it;
+     * creating one installs the look and feel's own UI delegate for it, nothing from takx-reactive.
      */
     static final Set<String> JDK_TYPES = Set.of("javax.swing.UIManager", "javax.swing.SwingUtilities", "java.awt.Color",
-            "java.awt.Font");
+            "java.awt.Font", "javax.swing.JScrollBar");
     /** java.lang types that reach other code by name or loader. */
     private static final Set<String> FORBIDDEN_JAVA_LANG = Set.of("Class", "ClassLoader", "Module", "ModuleLayer",
             "Runtime", "ProcessBuilder", "StackWalker", "Thread", "ThreadLocal", "InheritableThreadLocal", "System");

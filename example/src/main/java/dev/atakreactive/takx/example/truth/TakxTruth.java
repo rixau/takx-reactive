@@ -40,6 +40,7 @@ import gov.takx.api.preferences.IUserPreferenceManager;
 import gov.takx.platform.preferences.PreferencesNode;
 import gov.takx.platform.preferences.UserPreferenceEntry;
 
+import javax.swing.JScrollBar;
 import javax.swing.UIManager;
 import java.awt.Color;
 import java.awt.Font;
@@ -81,6 +82,8 @@ import java.util.function.Consumer;
  * <li>theme (#52): {@code theme} = {@code {"dark":..,"tokens":{"--takx-…":"…"}}}, read from Swing's {@code UIManager}
  * with this file's own copy of the token table and formats (docs/decisions/52-close-dropdown-and-theme.md), never
  * from the runtime;</li>
+ * <li>UI scale (#155): {@code uiScale} = how many Swing px TAKX draws per unscaled px, measured on a Swing
+ * {@code JScrollBar} ({@link #uiScaleOnEdt}), for the {@code ui-scale} check (docs/decisions/155-hidpi-zoom.md);</li>
  * <li>shapes (#48): {@link #shape} describes the shape map object with a uid as TAKX holds it (kind, owner tag,
  * geometry, colours), for checks made after the page created it; {@link #addForeignShape} puts a circle on the map
  * the way TAKX's own shape service does, without the bridge, so the page can check that it is not the plugin's.</li>
@@ -204,6 +207,7 @@ public final class TakxTruth
         }
         if (preferences != null) out.put("coordinateFormat", coordinateFormat());
         out.put("theme", themeOnEdt());
+        out.put("uiScale", uiScaleOnEdt());
         if (explorers != null) out.put("mapGroups", mapGroups());
         return out;
     }
@@ -551,6 +555,44 @@ public final class TakxTruth
     {
         if (p == null || !p.isValid()) return "null";
         return "{\"lat\":" + p.getLatitude() + ",\"lng\":" + p.getLongitude() + "}";
+    }
+
+    // --- UI scale (#155)
+
+    /**
+     * FlatLaf's default font size in Swing px when TAKX is not scaled, on GNOME (11 pt at 96 DPI): the fallback basis
+     * when the look and feel has no {@code ScrollBar.width}.
+     */
+    static final float FONT_PX_AT_1X = 15f;
+
+    /**
+     * TAKX's UI scale as Swing draws it: a vertical {@code JScrollBar}'s preferred width in Swing px over
+     * {@code UIManager}'s {@code ScrollBar.width}, the unscaled width the look and feel asks for. FlatLaf scales every
+     * size by its user scale (from the desktop's font DPI, or {@code -Dflatlaf.uiScale}), so this is the scale TAKX's
+     * own components are drawn at, measured on a Swing component, not read from FlatLaf's scale API (which the
+     * runtime uses). A Java2D scale ({@code GDK_SCALE}, {@code -Dsun.java2d.uiScale}) is already in every Swing px, so
+     * it isn't in this number. Without {@code ScrollBar.width}: the default font's size over 15 px. JSON
+     * {@code {"scale":..,"fontPx":..,"basis":..}}. EDT.
+     */
+    static String uiScaleOnEdt()
+    {
+        Font f = UIManager.getFont("defaultFont");
+        if (f == null) f = UIManager.getFont("Label.font");
+        final float px = f == null ? FONT_PX_AT_1X : f.getSize2D();
+        final int base = UIManager.getInt("ScrollBar.width");
+        final double scale;
+        final String basis;
+        if (base > 0)
+        {
+            final int w = new JScrollBar(JScrollBar.VERTICAL).getPreferredSize().width;
+            scale = (double) w / base;
+            basis = "JScrollBar " + w + " Swing px / ScrollBar.width " + base;
+        } else
+        {
+            scale = px / FONT_PX_AT_1X;
+            basis = "defaultFont / " + FONT_PX_AT_1X + " px";
+        }
+        return "{\"scale\":" + scale + ",\"fontPx\":" + px + ",\"basis\":" + json(basis) + "}";
     }
 
     // --- theme (#52)
