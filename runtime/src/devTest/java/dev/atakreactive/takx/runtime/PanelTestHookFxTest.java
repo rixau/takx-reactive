@@ -221,6 +221,7 @@ class PanelTestHookFxTest
         assertEquals("hookweb", p.get("panel"));
         assertEquals(Boolean.TRUE, p.get("loaded"));
         assertEquals(panel.origin(), p.get("origin"));
+        assertEquals(panel.uiZoom(), p.get("zoom"));
         assertFalse(String.valueOf(p.get("location")).contains(panel.pageUrl()), "the asset server's token is shortened");
     }
 

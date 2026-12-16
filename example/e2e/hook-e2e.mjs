@@ -93,7 +93,7 @@ async function driveThroughTheHook() {
     const p = list.find((x) => x.plugin === 'takx-reactive-example' && x.panel === 'web');
     expect(p, `no takx-reactive-example/web in ${JSON.stringify(list)}`);
     expect(p.loaded && p.compatible, JSON.stringify(p));
-    return `${list.length} panel(s); example/web bridges ${p.bridges.join(',')}`;
+    return `${list.length} panel(s); example/web bridges ${p.bridges.join(',')}, zoom ${p.zoom}`;
   });
   await check('hook-eval', () => {
     // The bridge is injected before React has rendered: wait for the heading like any test would.

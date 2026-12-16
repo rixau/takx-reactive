@@ -425,7 +425,7 @@ takx-reactive hook screenshot <plugin>[/<panel>] <file.png>
 | op | Fields | Value |
 |---|---|---|
 | `ping` | | `{version, runtime, build, pid, panels}` |
-| `panels` | | `[{plugin, panel, loaded, location, origin, paused, injections, bridges, compatible}]`, every live panel (`location` with the asset server's token shortened) |
+| `panels` | | `[{plugin, panel, loaded, location, origin, paused, injections, bridges, compatible, zoom}]`, every live panel (`location` with the asset server's token shortened; `zoom`: the WebView's UI scale, #155, so a screenshot is CSS px × zoom) |
 | `wait` | `plugin`, `panel`?, `selector`? or `until`? | Waits until the panel exists and its page has loaded with its bridges injected (`takxready` sent): the panel's entry. Then, if given, until `document.querySelector(selector)` finds an element (no value) or the function body `until` returns a truthy value (that value). |
 | `eval` | `plugin`, `panel`?, `script` | `script` runs as a function body in the page (`return ...`); a promise is awaited. The value as `JSON.stringify` makes it; `undefined` gives no `value`. |
 | `click` | `plugin`, `panel`?, `selector` | `element.click()` (the handlers a person's click reaches), after scrolling it into view: `true`. |

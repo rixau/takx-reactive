@@ -65,7 +65,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * <ul>
  * <li>{@code ping}: the runtime version, the pid and the number of panels.</li>
  * <li>{@code panels}: every live panel: {@code {plugin, panel, loaded, location, origin, paused, injections, bridges,
- * compatible}} ({@code location} with the asset server's session token shortened).</li>
+ * compatible, zoom}} ({@code location} with the asset server's session token shortened).</li>
  * <li>{@code wait} ({@code selector}? or {@code until}?): waits until the panel exists and its page has loaded with its
  * bridges injected ({@code takxready} sent), then, if given, until {@code document.querySelector(selector)} finds an
  * element or the script {@code until} returns a truthy value (the value is the answer).</li>
@@ -630,7 +630,8 @@ final class PanelTestHook implements AutoCloseable
                 .nullableString("location", SessionToken.redact(loc)).string("origin", p.origin())
                 .bool("paused", p.isPaused()).number("injections", p.injections(), 0)
                 .value("bridges", new ArrayList<Object>(p.bridgeNames()))
-                .bool("compatible", p.compatibility().compatible()).fields();
+                .bool("compatible", p.compatibility().compatible())
+                .number("zoom", p.uiZoom(), 1).fields(); // #155: screenshot px = CSS px x zoom
     }
 
     /** The panel a request names, or null if it doesn't exist (yet). Throws for an ambiguous or invalid name. */
