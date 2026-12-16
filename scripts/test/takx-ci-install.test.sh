@@ -18,6 +18,7 @@ bad() { FAILS=$((FAILS + 1)); echo "FAIL $1"; sed 's/^/     | /' "$W/log" 2>/dev
 expect_rc() { if [ "$2" = "$3" ]; then ok "$1: exit $2"; else bad "$1: exit $2, wanted $3"; fi; }
 check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 tree() { (cd "$1" && find . -printf '%p %y %s %T@ %m\n' | LC_ALL=C sort && find . -type f -exec sha256sum {} + | LC_ALL=C sort); }
+files() { zstd -dc "$1" | tar -tvf - | awk '$1 ~ /^-/ {print $6}' | sed 's|^\./||' | LC_ALL=C sort; }
 members() { zstd -dc "$1" | tar -tf - | sed 's|^\./||; s|/$||' | grep -v '^\.\?$' | LC_ALL=C sort; }
 
 # --- a made-up install
@@ -39,6 +40,14 @@ echo log >"$S/takx.log"; echo old >"$S/takx.log.1"; echo lck >"$S/takx.log.lck";
 echo uuid >"$S/nodeUUID.txt"
 echo manual >"$S/docs/manual.zip"; echo x >"$S/docs/sub/x.txt"; echo lib >"$S/lib/fake-takx-lib.jar"
 ln -s lib/fake-takx-lib.jar "$S/inside-link"
+# The owner's TAKX's memory and crashes: a heap dump on OOM (no HeapDumpPath: the working directory, the install root),
+# core files, crash and JIT replay logs, recordings; at the root and deeper. And what must not be taken for them: a
+# directory named core, and jars whose names start with core.
+mkdir -p "$S/lib/sub" "$S/modules/fake/core/main"
+dumps=(java_pid4242.hprof core core.1234 replay_pid42.log rec.jfr crash.mdmp java_pid4242.hprof.1
+  lib/sub/java_pid7.hprof lib/sub/core docs/core.77 lib/hs_err_pid3.log lib/sub/replay_pid8.log)
+for f in "${dumps[@]}"; do echo "secret in memory" >"$S/$f"; done
+echo module >"$S/modules/fake/core/main/fake-takx-core-1.0.jar"; echo x >"$S/lib/core.jar"; echo x >"$S/lib/core-1.0.jar"
 { echo '# made-up stock plugins'
   (cd "$S/plugins" && sha256sum plugin.fake-takx-stock-1.0.jar plugin.fake-takx-other-2.0.jar); } >"$W/baseline.txt"
 export TAKX_BASELINE=$W/baseline.txt
@@ -52,6 +61,10 @@ tree "$S" >"$W/src.before"
 members "$W/a.tar.zst" >"$W/members"
 check "the owner's logs, crash dumps, node identity and installer records are left out" \
   '! grep -q -E "^(takx\.log.*|hs_err_pid42\.log|nodeUUID\.txt|\.install4j/(installation\.log|inst_jre\.cfg))$" "$W/members"'
+check "no heap dump, core file, crash or replay log or recording, at the root or deeper" \
+  '! files "$W/a.tar.zst" | grep -q -E "(^|/)(java_pid[^/]*|core|core\.[0-9]+|replay_pid[^/]*|hs_err_pid[^/]*|[^/]*\.jfr|[^/]*\.mdmp)$"'
+check "a directory named core and core*.jar files are kept" \
+  'grep -qx modules/fake/core/main/fake-takx-core-1.0.jar "$W/members" && grep -qx lib/core.jar "$W/members" && grep -qx lib/core-1.0.jar "$W/members"'
 check "plugins/ holds only the stock plugins" \
   '[ "$(grep "^plugins/." "$W/members" | paste -sd" ")" = "plugins/plugin.fake-takx-other-2.0.jar plugins/plugin.fake-takx-stock-1.0.jar" ]'
 check "the rest of the install is in (launcher, JRE, platform jar, docs, symlink)" \
@@ -75,7 +88,7 @@ printf '# leave these out\ndocs\nlib/*.jar   # a glob\n\n' >"$W/drop"
 "$SCRIPT" pack --from "$S" --drop "$W/drop" --out "$W/d.tar.zst" >"$W/log" 2>&1; expect_rc "pack --drop" $? 0
 members "$W/d.tar.zst" >"$W/members"
 check "--drop leaves out each line's paths and keeps the rest" \
-  '! grep -q "^docs" "$W/members" && ! grep -q "^lib/." "$W/members" && grep -qx jre/bin/java "$W/members"'
+  '! grep -q "^docs" "$W/members" && ! grep -q "^lib/[^/]*\.jar$" "$W/members" && grep -qx lib/sub "$W/members" && grep -qx jre/bin/java "$W/members"'
 printf 'docs\nno-such-dir\n' >"$W/drop-stale"
 "$SCRIPT" pack --from "$S" --drop "$W/drop-stale" --out "$W/s.tar.zst" >"$W/log" 2>&1; expect_rc "a drop line that matches nothing" $? 1
 check "a stale drop list writes nothing and says which line" '[ ! -e "$W/s.tar.zst" ] && grep -q "no-such-dir. matches nothing" "$W/log"'
@@ -85,6 +98,11 @@ printf '../outside\n' >"$W/drop-up"
 printf 'conf\n' >"$W/drop-conf"
 "$SCRIPT" pack --from "$S" --drop "$W/drop-conf" --out "$W/c.tar.zst" >"$W/log" 2>&1; expect_rc "a drop list that removes what a session needs" $? 1
 check "...writes nothing" '[ ! -e "$W/c.tar.zst" ] && grep -q "no conf/DefaultProgramProperties.xml" "$W/log"'
+# A dump under an innocent name is caught by its contents: pack fails and writes nothing.
+{ printf 'JAVA PROFILE 1.0.2\0'; head -c 2000000 /dev/zero; } >"$S/lib/innocent.bin"
+"$SCRIPT" pack --from "$S" --out "$W/h.tar.zst" >"$W/log" 2>&1; expect_rc "pack with a heap dump under another name" $? 1
+check "...writes nothing and says why" '[ ! -e "$W/h.tar.zst" ] && grep -q "contents are a heap dump" "$W/log"'
+rm "$S/lib/innocent.bin"
 mv "$S/plugins/plugin.fake-takx-other-2.0.jar" "$W/away.jar"
 "$SCRIPT" pack --from "$S" --out "$W/m.tar.zst" >"$W/log" 2>&1; expect_rc "pack with a stock plugin missing" $? 1
 mv "$W/away.jar" "$S/plugins/plugin.fake-takx-other-2.0.jar"
@@ -102,6 +120,16 @@ vfail "the installer's log" 'echo x >"$V/.install4j/installation.log"' 'rm "$V/.
 vfail "a plugin that isn't stock" 'echo x >"$V/plugins/plugin.owners-own-0.1.jar"' 'rm "$V/plugins/plugin.owners-own-0.1.jar"'
 vfail "a changed stock plugin" 'echo y >>"$V/plugins/plugin.fake-takx-stock-1.0.jar"' 'echo stock1 >"$V/plugins/plugin.fake-takx-stock-1.0.jar"'
 vfail "a missing stock plugin" 'mv "$V/plugins/plugin.fake-takx-stock-1.0.jar" "$W/s1"' 'mv "$W/s1" "$V/plugins/plugin.fake-takx-stock-1.0.jar"'
+for f in java_pid1.hprof core core.99 replay_pid1.log x.jfr x.mdmp java_pid1.hprof.2 lib/sub/java_pid2.hprof lib/sub/core lib/core.5 lib/hs_err_pid1.log; do
+  vfail "a dump or crash file: $f" "echo x >\"\$V/$f\"" "rm \"\$V/$f\""
+done
+big() { { printf "$1"; head -c 2000000 /dev/zero; } >"$V/lib/renamed.bin"; }
+vfail "a heap dump under another name (by content)" 'big "JAVA PROFILE 1.0.2\0"' 'rm "$V/lib/renamed.bin"'
+vfail "a flight recording under another name (by content)" 'big "FLR\0"' 'rm "$V/lib/renamed.bin"'
+vfail "an ELF core file under another name (by content)" 'big "\177ELF\2\1\1\0\0\0\0\0\0\0\0\0\4\0"' 'rm "$V/lib/renamed.bin"'
+big "\177ELF\2\1\1\0\0\0\0\0\0\0\0\0\3\0"
+"$SCRIPT" verify "$V" >"$W/log" 2>&1; expect_rc "verify: a large ELF shared library is not a core file" $? 0
+rm "$V/lib/renamed.bin"
 vfail "a symlink out of the install" 'ln -s /etc/passwd "$V/out-link"' 'rm "$V/out-link"'
 vfail "a relative symlink out of the install" 'ln -s ../../etc "$V/lib/up-link"' 'rm "$V/lib/up-link"'
 vfail "another TAKX version's platform jar" 'echo other >"$V/load/platform-5.8.0.jar"' 'echo platform >"$V/load/platform-5.8.0.jar"'
@@ -109,6 +137,14 @@ vfail "no launcher" 'chmod -x "$V/TAKX"' 'chmod +x "$V/TAKX"'
 vfail "a JRE that doesn't run" 'printf "#!/bin/sh\nexit 1\n" >"$V/jre/bin/java"' 'printf "#!/bin/sh\nexit 0\n" >"$V/jre/bin/java"'
 vfail "no vmoptions" 'mv "$V/common.vmoptions" "$W/vm"' 'mv "$W/vm" "$V/common.vmoptions"'
 "$SCRIPT" verify "$V" >"$W/log" 2>&1; expect_rc "verify passes again after every undo" $? 0
+
+# --- takx-session.sh's isolated copy leaves out the same dump and crash files
+for p in $(sed -n "s/^DUMP_NAMES=(\(.*\))$/\1/p" "$SCRIPT" | tr -d "'"); do
+  check "takx-session.sh's isolated copy leaves out $p too" "grep -qF -- \"--exclude='$p'\" \"$REPO/scripts/takx-session.sh\""
+done
+for p in ./core './core.[0-9]*'; do
+  check "takx-session.sh's isolated copy leaves out $p too" "grep -qF -- \"--exclude='$p'\" \"$REPO/scripts/takx-session.sh\""
+done
 
 # --- status and fetch: the pin
 "$SCRIPT" status >"$W/log" 2>&1; expect_rc "status with nothing pinned (as committed)" $? 3

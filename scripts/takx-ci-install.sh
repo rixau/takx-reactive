@@ -49,7 +49,32 @@ sha_of() { sha256sum "$1" | cut -d' ' -f1; }
 # (the same as an isolated session's copy, plus the installer's own records, which name the owner's paths).
 OWNER_EXCLUDES=(--exclude='./*.log' --exclude='./*.log.[0-9]*' --exclude='./*.log.lck' --exclude='./hs_err_pid*'
   --exclude='./nodeUUID.txt' --exclude='./.install4j/installation.log' --exclude='./.install4j/inst_jre.cfg'
-  --exclude='./plugins/*')
+  --exclude='./plugins/*' --exclude='./core' --exclude='./core.[0-9]*')
+# The JVM's and the kernel's crash and diagnostic files, at any depth (tar patterns matched against each name's last
+# component). TAKX's JVM options turn on -XX:+HeapDumpOnOutOfMemoryError with no HeapDumpPath, so after an OOM a heap
+# dump of the owner's running TAKX (its connections, credentials, positions) lands in its working directory, the
+# install root, as do hs_err_pid*.log, the JIT's replay_pid*.log and the kernel's core dumps. scripts/takx-session.sh's
+# isolated copy leaves out the same (its iso_prepare; scripts/test/takx-ci-install.test.sh checks both lists agree).
+DUMP_NAMES=('*.hprof' '*.hprof.*' 'java_pid*' 'hs_err_pid*' 'replay_pid*' '*.jfr' '*.mdmp')
+DUMP_EXCLUDES=(--no-anchored)
+for p in "${DUMP_NAMES[@]}"; do DUMP_EXCLUDES+=(--exclude="$p"); done
+DUMP_EXCLUDES+=(--anchored)
+# find(1) tests for the same names, plus core files (core, core.<pid>) at any depth; files only, since a directory
+# may be named core.
+dump_find() {
+  local p args=()
+  for p in "${DUMP_NAMES[@]}"; do args+=(-o -name "$p"); done
+  find "$1" -regextype posix-extended -type f \( -regex '.*/core(\.[0-9]+)?' "${args[@]}" \) "${@:2}"
+}
+# dump_by_content DIR: files over 1 MiB that are a heap dump ("JAVA PROFILE"), a flight recording ("FLR\0") or an ELF
+# core file (e_type 4), whatever their name. A dump of a JVM is never smaller.
+dump_by_content() {
+  local f h
+  while IFS= read -r -d '' f; do
+    h=$(head -c 18 "$f" | od -An -tx1 -v | tr -d ' \n')
+    case $h in 4a4156412050524f46494c45*|464c5200*) echo x ;; 7f454c46????????????????????????0400) echo x ;; esac
+  done < <(find "$1" -type f -size +1M -print0)
+}
 
 # baseline_jars: "<sha256> <name>" of every stock plugin.
 baseline_jars() { grep -v -E '^[[:space:]]*(#|$)' "$BASELINE" | awk '{print $1, $2}'; }
@@ -85,8 +110,12 @@ verify() {
     baseline_jars | awk -v n="$name" '$2 == n {f = 1} END {exit !f}' || echo "$name"; done | grep -c . || true)
   [ "$got" = 0 ] || bad "plugins/ has $got file(s) that aren't stock plugins"
   # Nothing of the owner's.
-  got=$(find "$d" -maxdepth 1 \( -name '*.log' -o -name '*.log.[0-9]*' -o -name '*.log.lck' -o -name 'hs_err_pid*' -o -name nodeUUID.txt \) | grep -c . || true)
-  [ "$got" = 0 ] || bad "$got top-level log, crash dump or node identity file(s) (the owner's)"
+  got=$(find "$d" -maxdepth 1 \( -name '*.log' -o -name '*.log.[0-9]*' -o -name '*.log.lck' -o -name nodeUUID.txt \) | grep -c . || true)
+  [ "$got" = 0 ] || bad "$got top-level log or node identity file(s) (the owner's)"
+  got=$(dump_find "$d" -print | grep -c . || true)
+  [ "$got" = 0 ] || bad "$got heap dump, core dump, crash log or JVM recording file(s) by name (the owner's TAKX's memory or crash)"
+  got=$(dump_by_content "$d" | grep -c . || true)
+  [ "$got" = 0 ] || bad "$got file(s) whose contents are a heap dump, core dump or flight recording (the owner's TAKX's memory)"
   for f in .install4j/installation.log .install4j/inst_jre.cfg; do [ ! -e "$d/$f" ] || bad "$f is there (names the owner's paths)"; done
   # No symlink that leaves the install.
   got=0
@@ -100,7 +129,7 @@ verify() {
 }
 
 pack() {
-  local from=${TAKX_HOME:-/opt/TAKX} drop="" out="" stage excl=() line n sha name
+  local from=${TAKX_HOME:-/opt/TAKX} drop="" out="" stage excl=() line n sha name f
   while [ $# -gt 0 ]; do
     case $1 in
       --from) from=${2:?--from needs a directory}; shift 2 ;;
@@ -129,8 +158,13 @@ pack() {
   fi
   stage=$(mktemp -d "$(dirname "$out")/.takx-ci-install.XXXXXX"); TMPS+=("$stage")
   mkdir "$stage/install"
-  tar -C "$from" --anchored --no-wildcards-match-slash "${OWNER_EXCLUDES[@]}" "${excl[@]+"${excl[@]}"}" -cf - . |
+  tar -C "$from" --anchored --no-wildcards-match-slash "${OWNER_EXCLUDES[@]}" "${DUMP_EXCLUDES[@]}" "${excl[@]+"${excl[@]}"}" -cf - . |
     tar -C "$stage/install" -xf -
+  # Core files below the root (tar can't tell a core file from a directory named core). Their directories keep the
+  # install's mtimes, so the archive stays reproducible.
+  while IFS= read -r -d '' f; do
+    rm -f -- "$f"; touch -r "$from/$(dirname "${f#"$stage/install/"}")" "$(dirname "$f")"
+  done < <(dump_find "$stage/install" -print0)
   mkdir -p "$stage/install/plugins"
   while read -r sha name; do
     cp -p "$from/plugins/$name" "$stage/install/plugins/$name" 2>/dev/null || die "pack: stock plugin $name missing in $from/plugins"

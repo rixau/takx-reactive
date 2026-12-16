@@ -1746,10 +1746,14 @@ iso_prepare() {
   hook_dir_create "$WORK/hook" || return 1
   [ -f "$CLASSIC_STATE_DIR/handover" ] &&
     warn "a classic hand-over is in progress or blocked ($(tr '\n' ' ' <"$CLASSIC_STATE_DIR/handover")): its command may change $SRC_HOME while it is copied"
-  # Everything but what is the owner's: the top-level logs and crash dumps, nodeUUID.txt (the owner's TAKX node identity)
-  # and plugins/, where only the baseline and the --jars go (a classic session may have jars under test there now).
+  # Everything but what is the owner's: the top-level logs and core dumps, nodeUUID.txt (the owner's TAKX node identity),
+  # plugins/, where only the baseline and the --jars go (a classic session may have jars under test there now), and at
+  # any depth the JVM's heap dumps, crash and replay logs and recordings (TAKX dumps its heap on an OOM into its working
+  # directory, the install). The same list as scripts/takx-ci-install.sh's DUMP_NAMES (its test checks they agree).
   if ! tar -C "$SRC_HOME" --anchored --no-wildcards-match-slash --exclude='./*.log' --exclude='./*.log.[0-9]*' --exclude='./*.log.lck' \
-    --exclude='./hs_err_pid*' --exclude='./nodeUUID.txt' --exclude='./plugins/*' -cf - . | tar -C "$dst" -xf -; then
+    --exclude='./nodeUUID.txt' --exclude='./plugins/*' --exclude='./core' --exclude='./core.[0-9]*' \
+    --no-anchored --exclude='*.hprof' --exclude='*.hprof.*' --exclude='java_pid*' --exclude='hs_err_pid*' --exclude='replay_pid*' \
+    --exclude='*.jfr' --exclude='*.mdmp' --anchored -cf - . | tar -C "$dst" -xf -; then
     log "could not copy $SRC_HOME to $dst"; return 1
   fi
   for name in "${!BASE_SHA[@]}"; do
