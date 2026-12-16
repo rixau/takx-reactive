@@ -13,6 +13,8 @@
 | `publish-example-ac2.sh <jar> --version <v> --channel <c>` | Pushes the example jar (or, once Arsenal C2 hosts library jars, the runtime jar) to Arsenal C2 for `publish-example.yml`'s `ac2` job (#156): atak-reactive's release names (`<v>` on `release`, `<v>-<channel>.<commit time>[.pr.<N>]` otherwise), `--dry-run` for AC2's `dryRun=1`, `--timestamp`, `--pr`. Refuses unknown options, any file name but `plugin.takx-reactive-{example,runtime}-<v>.jar`, and malformed values before any request. Env: `ARSENAL_TOKEN`, `ARSENAL_ORG`, optional `ARSENAL_PLUGIN`, `ARSENAL_NOTES`, `ARSENAL_URL`. The same bytes AC2 already holds (by sha256) are not an error; on `release`, other bytes already under `<v>` are, and so is an error-level lint. |
 | `test-publish-example-ac2.sh` | Tests it against `test/fake-arsenal.py`, a local stand-in for AC2's upload API (CI: `publish-example-scripts`). |
 | `test-publish-example.sh` | Tests the two scripts above on made-up jars and a stub `gh` (CI: `publish-example-scripts`). |
+| `takx-ci-install.sh` | The TAKX install CI runs on (#150): `pack` (owner: a full install, read-only, into a reproducible `.tar.zst` without what is the owner's: logs, node identity, installer records, and at any depth heap dumps, core files, JVM crash and replay logs and recordings; `verify` also rejects a heap dump, recording or core file by its contents, whatever its name), `verify DIR`, `fetch --dest DIR` (CI: the pinned archive from the private release), `status` (exit 3 while nothing is pinned). See "TAKX in CI". `test/takx-ci-install.test.sh` tests it on a made-up install and a stub `gh`. |
+| `takx-ci-e2e.sh` | The `takx-e2e` CI job's suites (`hook`, `hook-release`, `example-all`), each an isolated session on the install at `$TAKX_HOME`, with output fit for a public log. See "TAKX in CI". |
 | `x-host-window.py` | Keeps a never-mapped window open on the owner's display for the session's Xephyr to draw into (#126; needs only python3 and libX11). |
 | `check-local-consumer.sh` | Builds a plugin outside the repo against the jars `./gradlew publishToMavenLocal` installed (#71); `--example` builds the example plugin that way. |
 | `check-license.sh` | The license publish gate (#100, per component since #109): exits 1 while any component in `license.txt` (`java=`, `sdk=`, `cli=`) is `PENDING`, or the POMs, package.json, the licence texts (`LICENSE`, `sdk/LICENSE`, `cli/LICENSE`), npm tarballs or jars (bridge, runtime, example) disagree with it; `--warn` prints the problems and exits 0. CI runs it strictly. `test-check-license.sh` tests it, the Gradle publish guard and the npm hooks, on the checkout and on copies switched to `PENDING` or broken. |
@@ -304,6 +306,67 @@ App plugins don't auto-start after a TAKX restart (spike FINDINGS, gotcha 10). T
 - `ProgramProperties.xml`, the user-changes file, node `rx/program_user_changes`, merged over it. This is the file TAKX itself writes.
 
 Both work (checked in TAKX); the script writes the entries into the session's `ProgramProperties.xml`. It also writes `LocalProgramProperties.xml` up front, because when TAKX has to create that file it deletes every `ProgramProperties*` file first.
+
+### TAKX in CI (#150)
+
+The `takx-e2e` job in `.github/workflows/test.yml` loads the runtime in a real TAKX on a GitHub-hosted `ubuntu-latest`
+runner, through `--isolated` sessions on Xvfb. **It is inert until the owner uploads an install** (below): until then
+it reports `TAKX e2e skipped` as a notice and passes.
+
+```sh
+TAKX_HOME=/path/to/install scripts/takx-ci-e2e.sh [--out DIR] [hook] [hook-release] [example-all]
+```
+
+| Suite | What | Session time (4 vCPUs) |
+|---|---|---|
+| `hook` | `example/e2e/run-hook-e2e.sh --no-build`: the example driven only through the dev runtime's panel test hook (14 checks) | ~31 s |
+| `hook-release` | `run-hook-e2e.sh --release --no-build`: the release runtime refuses the hook | ~29 s |
+| `example-all` | the example's own checks, `--checks all` (Test page, stub-bridge rerun, demo pages, panel lifecycle; 155 checks), release runtime | ~320 s, of which `test-page-stub-bridge` takes ~230 s |
+
+The whole job is about 10-11 minutes (the build, ~1-2 min; the install download, ~360 MB; the three sessions, ~6.5 min),
+in parallel with the other jobs. Measured in a container like the runner (Ubuntu 24.04, 4 CPUs, 6 GB, no TAKX
+installed, no TAKX running, no desktop): all three suites pass, the isolated checks report nothing shared and no
+violation, and the container's peak memory was 2.5 GB.
+
+**What a runner needs.**
+- **The install**, anywhere (`TAKX_HOME`; it is only read, a read-only mount works): a TAKX 5.8.0 Linux install
+  without what is the owner's (`takx-ci-install.sh pack`). No `/opt/TAKX`, no owner TAKX and no owner display are
+  assumed: with none running, the session's owner-side checks record empty manifests and report `unchanged`.
+  It can't be cut much: TAKX's module loader refuses to start when a jar a module names is missing, so even another
+  platform's natives must stay, and leaving out the install's map resources still passes every check but makes TAKX
+  log dozens of missing-file errors (a different TAKX than users run). `pack --drop FILE` exists for leaving out what
+  has no runtime role (the measured list for 5.8.0 is in #150's decision record, kept private like the jar list).
+- **An X server and libraries** on top of Ubuntu 24.04: `xvfb xauth x11-utils jq` for the session, GTK 3
+  (`libgtk-3-0t64`) for JavaFX's glass, `libasound2t64`, Mesa's software GL (`libgl1 libglx-mesa0 libgl1-mesa-dri`) for
+  TAKX's globe, `fontconfig fonts-dejavu-core`, and `libxtst6 libxi6 libxrender1 libxxf86vm1`. The job installs
+  whichever the runner lacks. Under Mesa TAKX logs one shader error from its offscreen render service; TAKX logs the
+  same on a desktop GPU, and no check depends on it.
+- **Memory and disk:** ~2.5 GB per TAKX (`-Xmx3g`), ~0.6 GB of disk per session's copy plus the install. Java 17 and
+  Node 22 only to build the jars and the CLI; TAKX runs on its own JRE.
+
+**Public logs.** CI logs of this repo are public, and TAKX's own logs name its internals (#140). `takx-ci-e2e.sh` prints
+the sessions' console lines with every line naming something on the private TAKX jar list removed (and only the verdict
+lines without the list), the failed checks and the test command's output the same way, and TAKX's `takx.log`,
+`error.log` and `output.log` only as line and error counts. To read them, rerun the suite locally. **Never** cache the
+install or upload it, or a session's output folder, as an artifact: a public repo's artifacts are public, and its
+caches can be restored by fork PRs' workflows.
+
+**Fork PRs** never run the job (it needs `CI_SDK_TOKEN`, and the install must not sit next to unreviewed code);
+`jar-jobs-deferred` mentions it.
+
+**Turning it on (owner).** The install is TAKX's and not public, so these steps are the owner's: whether TAKX's terms
+allow storing an install in a private GitHub release and running it on GitHub's runners is the owner's call (#150).
+1. On the TAKX machine, from a clean checkout of this repo:
+   `scripts/takx-ci-install.sh pack --from /opt/TAKX --out /tmp/takx-install-5.8.0-linux-x64.tar.zst`
+   (~30 s; it reads `/opt/TAKX` only and prints the archive's sha256 and the upload command).
+2. `gh release upload takx-5.8.0 /tmp/takx-install-5.8.0-linux-x64.tar.zst -R rixau/tak-ci-resources`
+3. Optionally try it before pinning: `scripts/takx-ci-install.sh fetch --dest /tmp/takx-ci --sha256 <sha256>`, then
+   `TAKX_HOME=/tmp/takx-ci scripts/takx-ci-e2e.sh hook`.
+4. Pin it: set `SHA256="<sha256>"` in `scripts/takx-ci-install.sh` in a PR. That PR's own `takx-e2e` run is the first
+   real one. No new secret: `CI_SDK_TOKEN` already reads that release.
+
+A TAKX upgrade repeats the steps with the new version's names (`TAG`, `ASSET` and the platform jar in the script, and
+`takx-baseline.txt`).
 
 ## Headless results channel
 
