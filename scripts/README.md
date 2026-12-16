@@ -314,6 +314,24 @@ scripts/takx-session.sh --jar runtime/build/libs/plugin.takx-reactive-runtime-0.
   --app 'dev.atakreactive.takx.example/takx-reactive Example' --expect takx-reactive-example --checks demo --runs 2
 ```
 
+### HiDPI sessions (`--checks ui-scale`, #155)
+
+The Test page's `ui-scale` check (also a set of its own) requires the page's CSS px to be TAKX's UI scale in Swing px
+([`155-hidpi-zoom.md`](../docs/decisions/155-hidpi-zoom.md)). A session's private display has no XSETTINGS, so its
+TAKX is at 1x whatever the desktop says. To run it as on GNOME/X11 at 200%, hand TAKX to a command that publishes
+GNOME's settings on the session's display with `x-settings.py` (`--dpi 192 --window-scale 2`, the default; `--dpi 96
+--window-scale 1` for 100%) and starts TAKX itself. For FlatLaf or Java2D scaling alone, pass
+`-J-Dflatlaf.uiScale=2` or `-J-Dsun.java2d.uiScale=2` (or `env GDK_SCALE=2`) to `./TAKX` instead. Never pass these to
+the owner's TAKX.
+
+```sh
+scripts/takx-session.sh --jar runtime/build/libs/plugin.takx-reactive-runtime-0.1.0.jar \
+  --jar example/build/libs/plugin.takx-reactive-example-0.1.0.jar \
+  --app 'dev.atakreactive.takx.example/takx-reactive Example' --expect takx-reactive-example --checks ui-scale \
+  --hand-over 'echo "Xft.dpi: 192" | xrdb -merge; python3 scripts/x-settings.py & sleep 1;
+    cd "$TAKX_HOME" && ./TAKX "-J-Dprojectdata.dir=$TAKX_PROJECTDATA_DIR" &'
+```
+
 ### The example's watchdog
 
 The example's checks (`HeadlessChecks`) always end in a results file, so a hang shows as `FAIL (exit 1)` with a reason, not `NO-RESULTS`:
