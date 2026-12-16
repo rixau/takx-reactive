@@ -134,6 +134,23 @@ read -r usable psi avail reserve < <(iso_mem_state)
 [ "$reserve" -gt 1990000 ] && [ "$reserve" -le 2000000 ] && [ "$usable" = $((avail - reserve)) ] &&
   ok "the memory gate reserves the peak less the RSS of each of the 2 running isolated TAKX ($reserve MB), not the install's" || bad "reserve $reserve usable $usable avail $avail"
 
+# hook_dir_create / hook_dir_classic / hook_dir_remove (#150): the panel test hook's directory is the session's own,
+# mode 700 whatever the umask; a classic session's is <out>/hook unless the socket path would be too long.
+load hook_dir_create hook_dir_classic hook_dir_remove
+HOOK_DIR=""
+(umask 000 && hook_dir_create "$WORK/hookdir/hook") && HOOK_DIR=$WORK/hookdir/hook
+[ "$(stat -c %a "$WORK/hookdir/hook")" = 700 ] && ok "the hook dir is mode 700 even with umask 000" || bad "hook dir mode $(stat -c %a "$WORK/hookdir/hook")"
+OUT=$WORK/o; mkdir -p "$OUT"; HOOK_DIR=""
+hook_dir_classic && [ "$HOOK_DIR" = "$WORK/o/hook" ] && ok "a classic session's hook dir is <out>/hook" || bad "classic hook dir $HOOK_DIR"
+OUT=$WORK/$(printf 'x%.0s' $(seq 90)); mkdir -p "$OUT"; HOOK_DIR=""
+TMPDIR=$WORK hook_dir_classic && [[ $HOOK_DIR == "$WORK"/takx-hook.* ]] && [ "$(stat -c %a "$HOOK_DIR")" = 700 ] &&
+  ok "a long --out gets a short temp hook dir (a socket path has ~107 bytes)" || bad "long out: $HOOK_DIR"
+touch "$HOOK_DIR/hook.json"; hook_dir_remove; [ ! -e "$HOOK_DIR" ] && ok "hook_dir_remove removes it" || bad "hook dir left"
+grep -q 'TAKX_REACTIVE_TEST_HOOK="$HOOK_DIR"' "$SESSION" && [ "$(grep -c 'TAKX_REACTIVE_TEST_HOOK="$HOOK_DIR"' "$SESSION")" = 5 ] &&
+  grep -q -- '-u TAKX_REACTIVE_TEST_HOOK' "$SESSION" &&
+  ok "the hook dir goes to both session TAKX launches, the copy's JVM wrapper, --cmd and --hand-over; never the owner's TAKX" ||
+  bad "TAKX_REACTIVE_TEST_HOOK wiring: $(grep -c 'TAKX_REACTIVE_TEST_HOOK="$HOOK_DIR"' "$SESSION")"
+
 echo
 echo "takx-session-isolated.test: $PASS passed, $FAILS failed"
 [ "$FAILS" = 0 ]

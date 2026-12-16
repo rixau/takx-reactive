@@ -91,6 +91,9 @@ public final class ReactiveRuntime
                     System.getProperty(HTTP2_LOADER_PROPERTY), System.getProperty("java.version"),
                     Thread.currentThread().getName());
         }
+        // The panel test hook (#150): only if asked for, and only in a dev build; a release build logs and refuses.
+        // Starts on its own thread, so the EDT creating the first panel never waits for it.
+        TestHookGate.startIfAsked();
     }
 
     /**

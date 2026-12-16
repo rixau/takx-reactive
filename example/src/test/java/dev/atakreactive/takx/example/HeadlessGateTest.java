@@ -51,6 +51,15 @@ class HeadlessGateTest
         assertEquals("/r", HeadlessGate.resultsDir(env("TAKX_REACTIVE_RESULTS_DIR", "/r")));
     }
 
+    /** #150: a session driving the example through the panel test hook runs none of its checks. */
+    @Test
+    void theNoneSetRunsNothingAsInAnInteractiveRun()
+    {
+        final Map<String, String> e = env("TAKX_REACTIVE_RESULTS_DIR", "/r", "TAKX_REACTIVE_CHECKS", "none");
+        assertNull(HeadlessGate.checkSet(e));
+        assertNull(HeadlessGate.bridgeVersionOverride(e, "0.1.0"));
+    }
+
     @Test
     void bridgeVersionIsFakedOnlyInAWrongBridgeSession()
     {

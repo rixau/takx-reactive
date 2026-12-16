@@ -1,0 +1,864 @@
+package dev.atakreactive.takx.runtime;
+
+import javafx.application.Platform;
+import javafx.embed.swing.SwingFXUtils;
+import javafx.scene.image.WritableImage;
+import javafx.scene.web.WebView;
+
+import javax.imageio.ImageIO;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.StandardProtocolFamily;
+import java.net.UnixDomainSocketAddress;
+import java.nio.channels.Channels;
+import java.nio.channels.ServerSocketChannel;
+import java.nio.channels.SocketChannel;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFileAttributes;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.security.MessageDigest;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * The panel test hook (#150): lets a test outside the page list a TAKX's takx-reactive panels and run script in, read
+ * and click them, with no test code in the plugin under test. <b>Dev builds only</b>: this class is compiled from
+ * {@code src/devOnly/java} into {@code takx-runtime-dev} and never into the release jar, and {@link TestHookGate}
+ * refuses to start it in a release build.
+ * <p>
+ * <b>Transport and authentication.</b> A Unix domain socket, {@code <dir>/hook.sock}, in a directory that must be the
+ * current user's and closed to everyone else (mode {@code 0700}; the hook creates it so if it doesn't exist and refuses
+ * one with any group or other permission, a symlink, or another owner). The socket is {@code 0600}. Next to it,
+ * {@code hook.json} ({@code 0600}, written to a temporary file and renamed) holds {@code {version, pid, runtime,
+ * socket, token, startedAt}}: a random 32-byte token generated at each start, which every request must carry. No TCP
+ * port, so nothing a web page can reach and nothing another user can connect to; the token also keeps out a process
+ * that is handed the socket path without {@code hook.json}. Linux and other POSIX systems only: on a file system
+ * without POSIX permissions the hook is not opened.
+ * <p>
+ * <b>Protocol.</b> One JSON object per line each way, any number of requests per connection, answered in order.
+ * Request: {@code {"token", "op", "id"?, "plugin"?, "panel"?, "timeoutMs"?, ...}}. Answer: {@code {"id"?, "ok": true,
+ * "value"?}} or {@code {"id"?, "ok": false, "error": <code>, "message"}}. A wrong or missing token is answered
+ * {@code unauthorized}, logged, and the connection closed. Operations:
+ * <ul>
+ * <li>{@code ping}: the runtime version, the pid and the number of panels.</li>
+ * <li>{@code panels}: every live panel: {@code {plugin, panel, loaded, location, origin, paused, injections, bridges,
+ * compatible}} ({@code location} with the asset server's session token shortened).</li>
+ * <li>{@code wait} ({@code selector}? or {@code until}?): waits until the panel exists and its page has loaded with its
+ * bridges injected ({@code takxready} sent), then, if given, until {@code document.querySelector(selector)} finds an
+ * element or the script {@code until} returns a truthy value (the value is the answer).</li>
+ * <li>{@code eval} ({@code script}): runs {@code script} as the body of a function in the page ({@code return} gives
+ * the value), so {@code "return document.title"}; a promise is awaited. The value comes back as JSON (what
+ * {@code JSON.stringify} makes of it; {@code undefined} is no {@code value}). A JavaScript exception is
+ * {@code js-error} with its message.</li>
+ * <li>{@code click} ({@code selector}): {@code element.click()}, the same handlers a person's click reaches; refused
+ * ({@code element-disabled}) for a disabled element.</li>
+ * <li>{@code text} ({@code selector}): the element's {@code innerText}.</li>
+ * <li>{@code fill} ({@code selector}, {@code value}): sets an input's, textarea's or select's value the way typing
+ * does (through the native setter, then {@code input} and {@code change}), so React's controlled inputs see it.</li>
+ * <li>{@code screenshot}: the panel's WebView as a PNG, {@code {width, height, png: <base64>}}.</li>
+ * </ul>
+ * {@code click}, {@code text} and {@code fill} wait for the element to exist ({@code no-element} at the deadline).
+ * <b>Panels</b> are named as {@link ReactivePanel} knows them: {@code plugin} is its owner and {@code panel} its
+ * {@link ReactivePanel#panelName()}; {@code panel} may be left out when the plugin has exactly one.
+ * <p>
+ * <b>Threads and timeouts.</b> The hook has its own threads (an acceptor and one per connection, at most
+ * {@link #MAX_CONNECTIONS}); it never runs anything on the EDT. Page work runs on the JavaFX thread through
+ * {@link Platform#runLater}, one short task at a time (a promise or a condition is polled, never waited for on the
+ * JavaFX thread). Every request has a deadline, {@code timeoutMs} (default {@value #DEFAULT_TIMEOUT_MS}, at most
+ * {@value #MAX_TIMEOUT_MS}): a JavaFX thread that doesn't run the task by then is answered {@code fx-thread-timeout},
+ * a condition or promise that isn't met by then {@code timeout}, so a hung page fails a test instead of hanging it.
+ */
+final class PanelTestHook implements AutoCloseable
+{
+    static final int VERSION = 1;
+    static final String SOCKET = "hook.sock";
+    static final String STATE = "hook.json";
+    static final long DEFAULT_TIMEOUT_MS = 30_000;
+    static final long MAX_TIMEOUT_MS = 120_000;
+    static final int MAX_CONNECTIONS = 8;
+    /** Longest request line accepted (a long script fits). */
+    static final int MAX_LINE = 4 * 1024 * 1024;
+    private static final long POLL_MS = 25;
+    private static final Set<PosixFilePermission> DIR_MODE = PosixFilePermissions.fromString("rwx------");
+    private static final Set<PosixFilePermission> FILE_MODE = PosixFilePermissions.fromString("rw-------");
+
+    private static volatile PanelTestHook running;
+
+    private final Path dir;
+    private final Path socket;
+    private final Path state;
+    private final SessionToken token;
+    private final byte[] tokenBytes;
+    private final ServerSocketChannel server;
+    private final Semaphore slots = new Semaphore(MAX_CONNECTIONS);
+    private final AtomicBoolean closed = new AtomicBoolean();
+    private final AtomicLong ids = new AtomicLong();
+    /** Where a pending promise's outcome is kept in the page: a random, non-enumerable property of window. */
+    private final String pendingKey;
+
+    private PanelTestHook(Path dir, Path socket, Path state, SessionToken token, ServerSocketChannel server)
+    {
+        this.dir = dir;
+        this.socket = socket;
+        this.state = state;
+        this.token = token;
+        this.tokenBytes = token.value().getBytes(StandardCharsets.US_ASCII);
+        this.server = server;
+        this.pendingKey = "__takxTestHook_" + SessionToken.random().value().substring(0, 12).replace('-', '_');
+    }
+
+    /** {@link TestHookGate}: opens the hook on a thread of its own; logs why if it can't. Returns at once. */
+    static void startInBackground(String dir, String from)
+    {
+        final Thread t = new Thread(() -> {
+            try
+            {
+                open(Path.of(dir), from);
+            } catch (IOException | RuntimeException e)
+            {
+                ReactiveRuntime.log.warn("[takx-reactive] panel test hook not opened ({}={}): {}", from, dir,
+                        e.getMessage());
+            }
+        }, "takx-reactive-test-hook-start");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** The hook of this JVM, or null. */
+    static PanelTestHook running()
+    {
+        return running;
+    }
+
+    /**
+     * Opens the hook in {@code dir}: checks or creates the directory, binds the socket, writes {@code hook.json} and
+     * starts accepting. One per JVM.
+     */
+    static synchronized PanelTestHook open(Path dir, String from) throws IOException
+    {
+        if (running != null) throw new IOException("the panel test hook is already open in " + running.dir);
+        if (!FileSystems.getDefault().supportedFileAttributeViews().contains("posix"))
+        {
+            throw new IOException("the panel test hook needs a file system with POSIX permissions (Linux)");
+        }
+        final Path d = dir.toAbsolutePath().normalize();
+        if (Files.notExists(d, LinkOption.NOFOLLOW_LINKS))
+        {
+            Files.createDirectory(d, PosixFilePermissions.asFileAttribute(DIR_MODE));
+            Files.setPosixFilePermissions(d, DIR_MODE); // the umask may have taken bits away; never adds any
+        }
+        checkPrivateDir(d);
+        final Path sock = d.resolve(SOCKET);
+        if (Files.exists(sock, LinkOption.NOFOLLOW_LINKS))
+        {
+            // A TAKX that ran earlier in the same session (--runs 2) left it. Only ever a socket is removed.
+            final PosixFileAttributes a = Files.readAttributes(sock, PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!a.isOther()) throw new IOException(sock + " exists and is not a socket");
+            Files.delete(sock);
+        }
+        final ServerSocketChannel server = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
+        final PanelTestHook hook;
+        try
+        {
+            server.bind(UnixDomainSocketAddress.of(sock));
+            Files.setPosixFilePermissions(sock, FILE_MODE);
+            hook = new PanelTestHook(d, sock, d.resolve(STATE), SessionToken.random(), server);
+            hook.writeState();
+        } catch (IOException | RuntimeException e)
+        {
+            server.close();
+            Files.deleteIfExists(sock);
+            throw e;
+        }
+        running = hook;
+        final Thread acceptor = new Thread(hook::acceptLoop, "takx-reactive-test-hook");
+        acceptor.setDaemon(true);
+        acceptor.start();
+        Runtime.getRuntime().addShutdownHook(new Thread(hook::close, "takx-reactive-test-hook-close"));
+        ReactiveRuntime.log.warn("[takx-reactive] DEV BUILD: panel test hook listening on {} ({}; #150); token in {}",
+                sock, from, hook.state);
+        return hook;
+    }
+
+    /** {@code dir} is a real directory (not a symlink) of the current user, with no group or other permissions. */
+    static void checkPrivateDir(Path d) throws IOException
+    {
+        final PosixFileAttributes a = Files.readAttributes(d, PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!a.isDirectory()) throw new IOException(d + " is not a directory (symlinks are refused)");
+        final String me = System.getProperty("user.name");
+        if (me == null || !me.equals(a.owner().getName()))
+        {
+            throw new IOException(d + " belongs to " + a.owner().getName() + ", not to " + me);
+        }
+        final Set<PosixFilePermission> open = EnumSet.noneOf(PosixFilePermission.class);
+        for (PosixFilePermission p : a.permissions())
+        {
+            if (!p.name().startsWith("OWNER_")) open.add(p);
+        }
+        if (!open.isEmpty())
+        {
+            throw new IOException(d + " is open to others (" + PosixFilePermissions.toString(a.permissions())
+                    + "); it must be mode 700");
+        }
+    }
+
+    private void writeState() throws IOException
+    {
+        final String json = Json.obj().number("version", VERSION, 0)
+                .number("pid", ProcessHandle.current().pid(), 0)
+                .string("runtime", ReactiveRuntime.version())
+                .string("build", ReactiveRuntime.isReleaseBuild() ? "release" : "dev")
+                .string("socket", socket.toString())
+                .string("token", token.value())
+                .string("startedAt", Instant.now().toString())
+                .text() + "\n";
+        final Path tmp = dir.resolve(STATE + ".tmp");
+        Files.deleteIfExists(tmp);
+        Files.write(Files.createFile(tmp, PosixFilePermissions.asFileAttribute(FILE_MODE)),
+                json.getBytes(StandardCharsets.UTF_8), StandardOpenOption.WRITE);
+        Files.move(tmp, state, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    Path socket()
+    {
+        return socket;
+    }
+
+    Path stateFile()
+    {
+        return state;
+    }
+
+    /** Stops accepting and removes the socket and {@code hook.json} (if they are still this hook's). Idempotent. */
+    @Override
+    public void close()
+    {
+        if (!closed.compareAndSet(false, true)) return;
+        try
+        {
+            server.close();
+        } catch (IOException ignored)
+        {
+            // closing
+        }
+        try
+        {
+            Files.deleteIfExists(socket);
+            if (Files.exists(state) && Files.readString(state).contains("\"" + token.value() + "\"")) Files.delete(state);
+        } catch (IOException ignored)
+        {
+            // best effort; the session removes the directory anyway
+        }
+        synchronized (PanelTestHook.class)
+        {
+            if (running == this) running = null;
+        }
+    }
+
+    private void acceptLoop()
+    {
+        while (!closed.get())
+        {
+            final SocketChannel ch;
+            try
+            {
+                ch = server.accept();
+            } catch (IOException e)
+            {
+                if (!closed.get()) ReactiveRuntime.log.warn("[takx-reactive] panel test hook: accept failed", e);
+                return;
+            }
+            if (!slots.tryAcquire())
+            {
+                try (ch; OutputStream out = Channels.newOutputStream(ch))
+                {
+                    out.write((error(null, "busy", "more than " + MAX_CONNECTIONS + " connections").text() + "\n")
+                            .getBytes(StandardCharsets.UTF_8));
+                } catch (IOException ignored)
+                {
+                    // the client went away
+                }
+                continue;
+            }
+            final Thread t = new Thread(() -> {
+                try
+                {
+                    serve(ch);
+                } finally
+                {
+                    slots.release();
+                }
+            }, "takx-reactive-test-hook-conn");
+            t.setDaemon(true);
+            t.start();
+        }
+    }
+
+    private void serve(SocketChannel ch)
+    {
+        try (ch; InputStream in = Channels.newInputStream(ch); OutputStream out = Channels.newOutputStream(ch))
+        {
+            while (!closed.get())
+            {
+                final String line = readLine(in);
+                if (line == null) return;
+                if (line.isBlank()) continue;
+                final Reply r = handle(line);
+                out.write((r.json + "\n").getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                if (r.close) return;
+            }
+        } catch (IOException e)
+        {
+            // the client went away, or sent a line that is too long (answered below where possible)
+        }
+    }
+
+    /** One line without its newline, or null at the end of the stream. */
+    static String readLine(InputStream in) throws IOException
+    {
+        final ByteArrayOutputStream b = new ByteArrayOutputStream();
+        int c;
+        while ((c = in.read()) >= 0)
+        {
+            if (c == '\n') return b.toString(StandardCharsets.UTF_8);
+            if (b.size() >= MAX_LINE) throw new IOException("request line longer than " + MAX_LINE + " bytes");
+            b.write(c);
+        }
+        return b.size() == 0 ? null : b.toString(StandardCharsets.UTF_8);
+    }
+
+    record Reply(String json, boolean close)
+    {
+    }
+
+    /** One request line in, one answer out. Any thread but the JavaFX thread and the EDT (it may wait for both). */
+    Reply handle(String line)
+    {
+        final Map<String, Object> req;
+        try
+        {
+            final Object o = Json.parse(line);
+            if (!(o instanceof Map<?, ?> m)) return new Reply(error(null, "bad-request", "a request is a JSON object").text(), true);
+            @SuppressWarnings("unchecked") final Map<String, Object> mm = (Map<String, Object>) m;
+            req = mm;
+        } catch (Json.ParseException e)
+        {
+            return new Reply(error(null, "bad-request", "not JSON: " + e.getMessage()).text(), true);
+        }
+        final Object id = req.get("id");
+        final Object id1 = id instanceof String || id instanceof Double ? id : null;
+        if (!authorized(req.get("token")))
+        {
+            ReactiveRuntime.log.warn("[takx-reactive] panel test hook: refused a request with a {} token",
+                    req.get("token") == null ? "missing" : "wrong");
+            return new Reply(error(id1, "unauthorized", "missing or wrong token").text(), true);
+        }
+        final long t0 = System.nanoTime();
+        final String op = req.get("op") instanceof String s ? s : "";
+        Json.Obj answer;
+        try
+        {
+            final long timeout = timeoutOf(req.get("timeoutMs"));
+            final long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout);
+            final Object value = run(op, req, timeout, deadline);
+            answer = Json.obj();
+            if (id1 != null) answer.value("id", id1);
+            answer.bool("ok", true);
+            if (value != Undefined.VALUE) answer.value("value", value);
+        } catch (HookError e)
+        {
+            answer = error(id1, e.code, e.getMessage());
+        } catch (RuntimeException e)
+        {
+            ReactiveRuntime.log.warn("[takx-reactive] panel test hook: {} failed", op, e);
+            answer = error(id1, "internal", String.valueOf(e));
+        }
+        if (!"ping".equals(op))
+        {
+            ReactiveRuntime.log.info("[takx-reactive] panel test hook: {} {}{} -> {} ({} ms)", op,
+                    req.get("plugin") instanceof String p ? p : "",
+                    req.get("panel") instanceof String n ? "/" + n : "",
+                    Boolean.TRUE.equals(answer.fields().get("ok")) ? "ok" : answer.fields().get("error"),
+                    (System.nanoTime() - t0) / 1_000_000);
+        }
+        return new Reply(answer.text(), false);
+    }
+
+    private boolean authorized(Object given)
+    {
+        if (!(given instanceof String s)) return false;
+        return MessageDigest.isEqual(s.getBytes(StandardCharsets.UTF_8), tokenBytes);
+    }
+
+    static long timeoutOf(Object v) throws HookError
+    {
+        if (v == null) return DEFAULT_TIMEOUT_MS;
+        if (!(v instanceof Double d) || d.isNaN() || d < 1 || d != Math.floor(d))
+        {
+            throw new HookError("bad-request", "timeoutMs must be a whole number of milliseconds, at least 1");
+        }
+        return (long) Math.min(d, MAX_TIMEOUT_MS);
+    }
+
+    static Json.Obj error(Object id, String code, String message)
+    {
+        final Json.Obj o = Json.obj();
+        if (id != null) o.value("id", id);
+        return o.bool("ok", false).string("error", code).string("message", SessionToken.redact(message));
+    }
+
+    /** An operation's expected failure: answered as {@code {ok: false, error: code, message}}. */
+    static final class HookError extends Exception
+    {
+        final String code;
+
+        HookError(String code, String message)
+        {
+            super(message, null, false, false);
+            this.code = code;
+        }
+    }
+
+    /** No {@code value} in the answer (JavaScript's {@code undefined}, or an operation with nothing to return). */
+    enum Undefined
+    {
+        VALUE
+    }
+
+    // --- operations
+
+    private Object run(String op, Map<String, Object> req, long timeout, long deadline) throws HookError
+    {
+        return switch (op)
+        {
+            case "ping" -> Json.obj().number("version", VERSION, 0).string("runtime", ReactiveRuntime.version())
+                    .string("build", "dev").number("pid", ProcessHandle.current().pid(), 0)
+                    .number("panels", PanelRegistry.snapshot().size(), 0).fields();
+            case "panels" -> panels();
+            case "wait" -> waitFor(req, timeout, deadline);
+            case "eval" -> eval(ready(req), string(req, "script"), timeout, deadline);
+            case "click" -> element(req, "click", null, timeout, deadline);
+            case "text" -> element(req, "text", null, timeout, deadline);
+            case "fill" -> element(req, "fill", string(req, "value"), timeout, deadline);
+            case "screenshot" -> screenshot(ready(req), timeout, deadline);
+            default -> throw new HookError("bad-request", "unknown op '" + op + "' (ping, panels, wait, eval, click, "
+                    + "text, fill, screenshot)");
+        };
+    }
+
+    private static String string(Map<String, Object> req, String key) throws HookError
+    {
+        if (req.get(key) instanceof String s) return s;
+        throw new HookError("bad-request", key + " (a string) is required");
+    }
+
+    static List<Object> panels()
+    {
+        final List<Object> out = new ArrayList<>();
+        for (ReactivePanel p : PanelRegistry.snapshot()) out.add(describe(p));
+        return out;
+    }
+
+    private static Map<String, Object> describe(ReactivePanel p)
+    {
+        final String loc = p.bridgeLocation();
+        return Json.obj().string("plugin", p.owner()).string("panel", p.panelName()).bool("loaded", loc != null)
+                .nullableString("location", SessionToken.redact(loc)).string("origin", p.origin())
+                .bool("paused", p.isPaused()).number("injections", p.injections(), 0)
+                .value("bridges", new ArrayList<Object>(p.bridgeNames()))
+                .bool("compatible", p.compatibility().compatible()).fields();
+    }
+
+    /** The panel a request names, or null if it doesn't exist (yet). Throws for an ambiguous or invalid name. */
+    static ReactivePanel find(Map<String, Object> req) throws HookError
+    {
+        final String plugin = string(req, "plugin");
+        final Object panelName = req.get("panel");
+        if (panelName != null && !(panelName instanceof String)) throw new HookError("bad-request", "panel must be a string");
+        final List<ReactivePanel> matches = new ArrayList<>();
+        for (ReactivePanel p : PanelRegistry.snapshot())
+        {
+            if (p.owner().equals(plugin) && (panelName == null || p.panelName().equals(panelName))) matches.add(p);
+        }
+        if (matches.size() > 1)
+        {
+            final List<String> names = new ArrayList<>();
+            for (ReactivePanel p : matches) names.add(p.panelName());
+            throw new HookError("ambiguous-panel", plugin + " has " + matches.size() + " panels " + names
+                    + "; name one with \"panel\"");
+        }
+        return matches.isEmpty() ? null : matches.get(0);
+    }
+
+    private static String label(Map<String, Object> req)
+    {
+        return req.get("plugin") + (req.get("panel") instanceof String n ? "/" + n : "");
+    }
+
+    /** The named panel, which must exist and have a WebView. */
+    private static ReactivePanel ready(Map<String, Object> req) throws HookError
+    {
+        final ReactivePanel p = find(req);
+        if (p == null)
+        {
+            final List<String> known = new ArrayList<>();
+            for (ReactivePanel q : PanelRegistry.snapshot()) known.add(q.owner() + "/" + q.panelName());
+            throw new HookError("no-panel", "no live panel " + label(req) + "; panels: " + known);
+        }
+        if (p.webView() == null) throw new HookError("not-loaded", label(req) + " has no WebView yet; use wait first");
+        return p;
+    }
+
+    private Object waitFor(Map<String, Object> req, long timeout, long deadline) throws HookError
+    {
+        final Object selector = req.get("selector");
+        final Object until = req.get("until");
+        if (selector != null && !(selector instanceof String)) throw new HookError("bad-request", "selector must be a string");
+        if (until != null && !(until instanceof String)) throw new HookError("bad-request", "until must be a string");
+        if (selector != null && until != null) throw new HookError("bad-request", "give selector or until, not both");
+        final String condition = selector != null
+                ? "return document.querySelector(" + Js.string((String) selector) + ") !== null;"
+                : (String) until;
+        String waitingFor = "the panel " + label(req);
+        String last = null;
+        int polled = 0;
+        while (true)
+        {
+            final ReactivePanel p = find(req);
+            if (p != null && !p.isDestroyed() && p.webView() != null && p.bridgeLocation() != null)
+            {
+                if (condition == null) return describe(p);
+                waitingFor = selector != null ? "an element matching " + selector : "the condition to be truthy";
+                try
+                {
+                    final Object v = eval(p, condition, timeout, deadline);
+                    if (truthy(v)) return selector != null ? Undefined.VALUE : v;
+                    last = null;
+                } catch (HookError e)
+                {
+                    // Out of time in a poll: a timeout if the condition was already being polled, else the thread's.
+                    if ("fx-thread-timeout".equals(e.code) && (polled == 0 || remainingMs(deadline) > 0)) throw e;
+                    if (!"fx-thread-timeout".equals(e.code)) last = e.code + ": " + e.getMessage(); // reloading?
+                }
+                polled++;
+            } else if (p != null)
+            {
+                waitingFor = "the page of " + label(req) + " to load";
+            }
+            if (remainingMs(deadline) <= 0)
+            {
+                throw new HookError("timeout", "waited " + timeout + " ms for " + waitingFor
+                        + (last != null ? " (last: " + last + ")" : ""));
+            }
+            sleep(Math.min(50, Math.max(1, remainingMs(deadline))));
+        }
+    }
+
+    static boolean truthy(Object v)
+    {
+        if (v == null || v == Undefined.VALUE) return false;
+        if (v instanceof Boolean b) return b;
+        if (v instanceof Double d) return d != 0 && !d.isNaN();
+        if (v instanceof String s) return !s.isEmpty();
+        return true;
+    }
+
+    /** The script for {@code click}, {@code text} and {@code fill}: a function body that throws a tagged error. */
+    static String elementScript(String what, String selector, String value)
+    {
+        final String find = "var el = document.querySelector(" + Js.string(selector) + ");\n"
+                + "if (!el) throw {hook: 'no-element', message: 'no element matches ' + " + Js.string(selector) + "};\n";
+        return switch (what)
+        {
+            case "click" -> find
+                    + "if (el.disabled) throw {hook: 'element-disabled', message: " + Js.string(selector + " is disabled") + "};\n"
+                    + "if (el.scrollIntoView) el.scrollIntoView({block: 'center', inline: 'center'});\n"
+                    + "el.click();\nreturn true;";
+            case "text" -> find + "return el.innerText !== undefined ? el.innerText : el.textContent;";
+            case "fill" -> find
+                    + "var proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype\n"
+                    + "  : el instanceof HTMLSelectElement ? HTMLSelectElement.prototype\n"
+                    + "  : el instanceof HTMLInputElement ? HTMLInputElement.prototype : null;\n"
+                    + "if (!proto) throw {hook: 'not-an-input', message: " + Js.string(selector + " is not an input, textarea or select") + "};\n"
+                    + "if (el.disabled || el.readOnly) throw {hook: 'element-disabled', message: " + Js.string(selector + " is disabled or read-only") + "};\n"
+                    + "if (el.focus) el.focus();\n"
+                    + "Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, " + Js.string(value) + ");\n"
+                    + "el.dispatchEvent(new Event('input', {bubbles: true}));\n"
+                    + "el.dispatchEvent(new Event('change', {bubbles: true}));\n"
+                    + "return el.value;";
+            default -> throw new IllegalArgumentException(what);
+        };
+    }
+
+    private Object element(Map<String, Object> req, String what, String value, long timeout, long deadline)
+            throws HookError
+    {
+        final String script = elementScript(what, string(req, "selector"), value);
+        HookError missing = null;
+        while (true)
+        {
+            try
+            {
+                return eval(ready(req), script, timeout, deadline);
+            } catch (HookError e)
+            {
+                // A poll that runs out of time after the element was seen missing: the element is what's missing.
+                if ("fx-thread-timeout".equals(e.code) && missing != null) throw missing;
+                // Waits for the element, as a person waits for it to appear; anything else fails at once.
+                if (!"no-element".equals(e.code) || remainingMs(deadline) <= POLL_MS) throw e;
+                missing = e;
+            }
+            sleep(50);
+        }
+    }
+
+    /** {@code body} wrapped so that it runs as a function and its outcome comes back as one JSON string. */
+    String wrap(String body, long id)
+    {
+        final String key = Js.string(pendingKey);
+        return "(function () {\n"
+                + "var enc = function (v) {\n"
+                + "  if (v === undefined) return '{\"ok\":true}';\n"
+                + "  try { var s = JSON.stringify(v); } catch (e) {\n"
+                + "    return JSON.stringify({ok: false, error: 'not-json', message: String(e && e.message || e)}); }\n"
+                + "  return s === undefined ? '{\"ok\":true}' : '{\"ok\":true,\"value\":' + s + '}';\n"
+                + "};\n"
+                + "var fail = function (e) {\n"
+                + "  if (e && typeof e === 'object' && typeof e.hook === 'string')\n"
+                + "    return JSON.stringify({ok: false, error: e.hook, message: String(e.message)});\n"
+                + "  var m = e && e.message !== undefined ? e.message : e;\n"
+                + "  return JSON.stringify({ok: false, error: 'js-error', message: (e && e.name ? e.name + ': ' : '') + String(m)});\n"
+                + "};\n"
+                + "try {\n"
+                + "  var v = (function () {\n" + body + "\n  })();\n"
+                + "  if (v && typeof v.then === 'function') {\n"
+                + "    if (!Object.prototype.hasOwnProperty.call(window, " + key + "))\n"
+                + "      Object.defineProperty(window, " + key + ", {value: {}, enumerable: false});\n"
+                + "    var store = window[" + key + "];\n"
+                + "    store['" + id + "'] = null;\n"
+                + "    v.then(function (r) { store['" + id + "'] = enc(r); }, function (e) { store['" + id + "'] = fail(e); });\n"
+                + "    return '{\"pending\":true}';\n"
+                + "  }\n"
+                + "  return enc(v);\n"
+                + "} catch (e) { return fail(e); }\n"
+                + "})()";
+    }
+
+    private String pollScript(long id)
+    {
+        final String key = Js.string(pendingKey);
+        return "(function () { var s = window[" + key + "];\n"
+                + "if (!s || !Object.prototype.hasOwnProperty.call(s, '" + id + "'))\n"
+                + "  return '{\"ok\":false,\"error\":\"page-changed\",\"message\":\"the page was reloaded or left before the promise settled\"}';\n"
+                + "var r = s['" + id + "']; if (r === null) return null; delete s['" + id + "']; return r; })()";
+    }
+
+    /** Runs {@code body} in the panel's page and returns its value (JSON-decoded), awaiting a promise. */
+    Object eval(ReactivePanel p, String body, long timeout, long deadline) throws HookError
+    {
+        final long id = ids.incrementAndGet();
+        final String script = wrap(body, id);
+        String raw = onFx(() -> execute(p, script), timeout, deadline);
+        Map<String, Object> r = decode(raw);
+        if (Boolean.TRUE.equals(r.get("pending")))
+        {
+            final String poll = pollScript(id);
+            while (true)
+            {
+                if (remainingMs(deadline) <= 0)
+                {
+                    Platform.runLater(() -> {
+                        final WebView v = p.webView();
+                        if (v != null) try
+                        {
+                            v.getEngine().executeScript("(function () { var s = window[" + Js.string(pendingKey)
+                                    + "]; if (s) delete s['" + id + "']; })()");
+                        } catch (RuntimeException ignored)
+                        {
+                            // the page is gone
+                        }
+                    });
+                    throw new HookError("timeout", "the script's promise did not settle within " + timeout + " ms");
+                }
+                sleep(POLL_MS);
+                try
+                {
+                    raw = onFx(() -> execute(p, poll), timeout, deadline);
+                } catch (HookError e)
+                {
+                    if (!"fx-thread-timeout".equals(e.code) || remainingMs(deadline) > 0) throw e;
+                    raw = null; // out of time while polling: answered as the promise's timeout above
+                }
+                if (raw != null)
+                {
+                    r = decode(raw);
+                    break;
+                }
+            }
+        }
+        if (!Boolean.TRUE.equals(r.get("ok")))
+        {
+            throw new HookError(r.get("error") instanceof String c ? c : "js-error", String.valueOf(r.get("message")));
+        }
+        return r.containsKey("value") ? r.get("value") : Undefined.VALUE;
+    }
+
+    /** JavaFX thread. */
+    private static String execute(ReactivePanel p, String script) throws HookError
+    {
+        final WebView v = p.webView();
+        if (v == null || p.isDestroyed()) throw new HookError("no-panel", p.owner() + "/" + p.panelName() + " was destroyed");
+        final Object o;
+        try
+        {
+            o = v.getEngine().executeScript(script);
+        } catch (RuntimeException e) // netscape.javascript.JSException: a syntax error in the script
+        {
+            throw new HookError("js-error", String.valueOf(e.getMessage()));
+        }
+        return o instanceof String s ? s : null;
+    }
+
+    private static Map<String, Object> decode(String raw) throws HookError
+    {
+        if (raw == null) throw new HookError("internal", "the page returned nothing (no document loaded?)");
+        try
+        {
+            if (Json.parse(raw) instanceof Map<?, ?> m)
+            {
+                @SuppressWarnings("unchecked") final Map<String, Object> mm = (Map<String, Object>) m;
+                return mm;
+            }
+        } catch (Json.ParseException e)
+        {
+            // below
+        }
+        throw new HookError("internal", "the page returned something that isn't the hook's JSON");
+    }
+
+    private Object screenshot(ReactivePanel p, long timeout, long deadline) throws HookError
+    {
+        final WritableImage img = onFx(() -> {
+            final WebView v = p.webView();
+            if (v == null) throw new HookError("no-panel", "the panel was destroyed");
+            return v.snapshot(null, null);
+        }, timeout, deadline);
+        final ByteArrayOutputStream png = new ByteArrayOutputStream();
+        try
+        {
+            ImageIO.write(SwingFXUtils.fromFXImage(img, null), "png", png);
+        } catch (IOException e)
+        {
+            throw new HookError("internal", "could not encode the screenshot: " + e.getMessage());
+        }
+        final Map<String, Object> out = new LinkedHashMap<>();
+        out.put("width", img.getWidth());
+        out.put("height", img.getHeight());
+        out.put("png", Base64.getEncoder().encodeToString(png.toByteArray()));
+        return out;
+    }
+
+    // --- the JavaFX thread
+
+    /** A task that may throw a {@link HookError}. */
+    interface FxTask<T>
+    {
+        T call() throws HookError;
+    }
+
+    /**
+     * Runs {@code task} on the JavaFX thread and waits for it until {@code deadline}. If it hasn't run by then, it is
+     * answered {@code fx-thread-timeout}, and skipped if it runs later. Never called on the JavaFX thread or the EDT.
+     */
+    static <T> T onFx(FxTask<T> task, long timeout, long deadline) throws HookError
+    {
+        if (Platform.isFxApplicationThread()) throw new IllegalStateException("the hook never waits on the JavaFX thread");
+        final CompletableFuture<T> f = new CompletableFuture<>();
+        final AtomicBoolean abandoned = new AtomicBoolean();
+        Platform.runLater(() -> {
+            if (abandoned.get()) return;
+            try
+            {
+                f.complete(task.call());
+            } catch (Throwable t)
+            {
+                f.completeExceptionally(t);
+            }
+        });
+        try
+        {
+            return f.get(Math.max(1, remainingMs(deadline)), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e)
+        {
+            abandoned.set(true);
+            throw new HookError("fx-thread-timeout", "the JavaFX thread did not run the request within " + timeout
+                    + " ms (blocked or busy)");
+        } catch (ExecutionException e)
+        {
+            if (e.getCause() instanceof HookError h) throw h;
+            throw new HookError("internal", String.valueOf(e.getCause()));
+        } catch (InterruptedException e)
+        {
+            Thread.currentThread().interrupt();
+            throw new HookError("internal", "interrupted");
+        }
+    }
+
+    /** {@link #onFx} for a {@link Callable}, for tests. */
+    static <T> T onFx(Callable<T> c, long timeoutMs) throws HookError
+    {
+        return onFx(() -> {
+            try
+            {
+                return c.call();
+            } catch (HookError e)
+            {
+                throw e;
+            } catch (Exception e)
+            {
+                throw new HookError("internal", String.valueOf(e));
+            }
+        }, timeoutMs, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs));
+    }
+
+    private static long remainingMs(long deadline)
+    {
+        return TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+    }
+
+    private static void sleep(long ms) throws HookError
+    {
+        try
+        {
+            Thread.sleep(ms);
+        } catch (InterruptedException e)
+        {
+            Thread.currentThread().interrupt();
+            throw new HookError("internal", "interrupted");
+        }
+    }
+}

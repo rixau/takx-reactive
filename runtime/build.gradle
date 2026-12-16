@@ -87,6 +87,16 @@ def devOnlyResources = 'src/devOnly/resources'
 def devWaitEntry = 'dev/atakreactive/takx/runtime/devwait/'
 sourceSets.dev.resources.srcDir(devOnlyResources)
 if (!releaseBuild) sourceSets.main.resources.srcDir(devOnlyResources)
+// The panel test hook (#150, PanelTestHook) is dev-build code only, the same way: src/devOnly/java is compiled into the
+// dev jar always and into the main jar only in a dev build, so a release jar never contains it (checkBuildStamps). Its
+// tests (src/devTest/java) run only in a dev build; the release build's tests check that it is refused and absent.
+def devOnlyJava = 'src/devOnly/java'
+def testHookEntry = 'dev/atakreactive/takx/runtime/PanelTestHook'
+sourceSets.dev.java.srcDir(devOnlyJava)
+if (!releaseBuild) {
+    sourceSets.main.java.srcDir(devOnlyJava)
+    sourceSets.test.java.srcDir('src/devTest/java')
+}
 
 // One runtime jar for Linux and Windows (docs/decisions/102-one-runtime-jar-for-linux-and-windows.md). lib/ keeps
 // the six `linux` jars unchanged and adds, per module, a "Windows overlay" jar holding exactly the entries of the `win`
@@ -335,7 +345,18 @@ def checkBuildStamps = tasks.register('checkBuildStamps') {
             if (waitPage != expectedPage) {
                 throw new GradleException("${jarFile.name} (${mode}) has the dev-server waiting page files ${waitPage}, expected ${expectedPage}")
             }
+            // The panel test hook (#150): in every dev jar, in no release jar.
+            def hookClasses = new java.util.jar.JarFile(jarFile).withCloseable { j ->
+                j.entries().toList().findAll { it.name.startsWith(testHookEntry) }*.name
+            }
+            if (mode == 'dev' && !hookClasses.contains(testHookEntry + '.class')) {
+                throw new GradleException("${jarFile.name} (dev) lacks the panel test hook (${testHookEntry}.class)")
+            }
+            if (mode == 'release' && hookClasses) {
+                throw new GradleException("${jarFile.name} (release) contains the panel test hook: ${hookClasses}")
+            }
             logger.lifecycle("${jarFile.name}: TAKX-Reactive-Build: ${stamp}, dev-server waiting page: ${waitPage ? 'yes' : 'no'}, " +
+                "panel test hook: ${hookClasses ? 'yes' : 'no'}, " +
                 "OpenJFX for linux and win (${jarFile.length().intdiv(1024 * 1024)} MB)")
         }
     }
@@ -363,7 +384,7 @@ publishing {
             artifact(tasks.named('javadocJar')) { classifier = 'javadoc' }
             rootProject.takxPom(pom, 'takx-reactive runtime (dev build)',
                 'Dev build of dev.atakreactive:takx-runtime: honours the dev-server URL override used by ' +
-                '`takx-reactive dev`. Never install it in a fielded TAKX. Installed under the release name, ' +
+                '`takx-reactive dev`, and opens the panel test hook when asked (#150). Never install it in a fielded TAKX. Installed under the release name, ' +
                 'plugin.takx-reactive-runtime-<version>.jar.')
         }
     }

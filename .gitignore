@@ -19,3 +19,6 @@ Thumbs.db
 
 # Python wheels (e.g. from `pip download`) never belong in the repo
 *.whl
+
+# The private decision log (rixau/takx-reactive-decisions), cloned here by agents; never committed
+/.decisions/

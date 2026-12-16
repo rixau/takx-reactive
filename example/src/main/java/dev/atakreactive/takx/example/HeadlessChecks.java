@@ -58,6 +58,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * {@code popout} only runs the pop-out diagnosis; {@code bridges} only runs {@link BridgeChecks};
  * {@code dropdown} only runs the {@code closeDropdown} checks ({@link LifecycleChecks#closeDropdownChecks}, #52).</li>
  * <li>{@code perf}, {@code perf-scenario}, {@code perf-compare}: the Perf harness ({@link PerfChecks}, #103).</li>
+ * <li>{@code none}: nothing runs and nothing is written, as in an interactive run; for a session that drives the
+ * example from outside through the dev runtime's panel test hook (#150, {@code example/e2e/}).</li>
  * <li>{@code test-page}: only the Test page's checks (#32, {@code example/web/src/checks/testPage.ts}), each
  * reported as {@code test-page:<id>} (pass, or skip with its reason until Phase 3 adds the bridge method), plus
  * {@code test-page-ran} ({@link TestPageVerdict}).</li>

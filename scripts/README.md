@@ -2,7 +2,7 @@
 
 | File | What |
 |---|---|
-| `takx-session.sh` | The only way agents touch TAKX on this machine (runbook #2, "TAKX lock"). `--isolated` runs on a copy of the install beside the owner's TAKX, several at once (#150). |
+| `takx-session.sh` | The only way agents touch TAKX on this machine (runbook #2, "TAKX lock"). `--isolated` runs on a copy of the install beside the owner's TAKX, several at once (#150). Every session gives the dev runtime's panel test hook a private directory (`TAKX_REACTIVE_TEST_HOOK`, #150). |
 | `takx-baseline.txt` | The stock plugins in `/opt/TAKX/plugins` (`sha256sum` format). Every session resets `plugins/` to exactly this set. |
 | `generate-takx-jar-manifest.sh` | Writes the private TAKX jar list the scaffold's jar guard reads without a TAKX install (#88, #140) from a real install, read-only, into the gitignored `takx/` (or `--out FILE`). `--check` compares instead of writing, without printing the list. Run it after a TAKX upgrade, then upload the file to the `takx-<version>` release of the private `rixau/tak-ci-resources` and update its sha256 in `download-takx-jar.sh`. Never commit it ([decisions/112](../docs/decisions/112-takx-jar-list-private.md)). |
 | `check-takx-leaks.sh [list]` | Fails if any tracked file names what the private TAKX jar list names (jars with or without version, package directories in slash or dotted form), apart from the compile jars, their packages and `build.gradle`'s Maven dependencies (#140). Prints files and counts only. CI runs it in `release-check` with the downloaded list. |
@@ -223,6 +223,7 @@ The command gets these in its environment. `build --install`, `dev` and anything
 | `TAKX_REACTIVE_NO_UPDATE_CHECK=1` | Skip the npm update check (#70). |
 | `TAKX_REACTIVE_HANDOVER=1` | Informational: the command runs inside a hand-over session. It must not change behaviour (the point is to test the real path). |
 | `TAKX_REACTIVE_RESULTS_DIR`, `TAKX_REACTIVE_CHECKS`, `TAKX_SESSION_DIR`, `TAKX_SESSION_DEADLINE`, `TAKX_REACTIVE_RUN`/`_RUNS`/`_ATTEMPT` | The results channel (below). Start TAKX **with the CLI's environment passed through**, so the plugins in it see these and write their results. |
+| `TAKX_REACTIVE_TEST_HOOK` | The panel test hook's directory (below). Passed through like the rest, so a dev runtime in the TAKX the command starts opens its hook there, and the command can drive panels with `takx-reactive hook`. |
 
 And:
 
@@ -316,6 +317,7 @@ How a plugin reports checks when a session runs it. The JSON is the result; scre
 | `TAKX_REACTIVE_RUN`, `TAKX_REACTIVE_RUNS` | Which TAKX start of the session this is (1-based) and how many there are (`--runs`; 1 and 1 by default). |
 | `TAKX_REACTIVE_ATTEMPT` | 1, or 2 in the retry after a lost display. |
 | `TAKX_SESSION_DEADLINE` | When the session's cap is hit, in epoch seconds. A plugin should have written its results before then. |
+| `TAKX_REACTIVE_TEST_HOOK` | The session's panel test hook directory (see "The panel test hook" below). Read by the runtime, not by plugins. |
 
 **Output.** One file per plugin, `<results dir>/<id>.json`, where `<id>` is the plugin's results id (`[A-Za-z0-9._-]+`) and is what the session's `--expect` names. Write it to a temporary file in the same directory and rename it into place, so the script never reads a partial file. Shape:
 
@@ -339,6 +341,8 @@ Optionally, keep `<results dir>/<id>.json.partial` (same shape) up to date as ch
 **Verdict.** The session waits until every expected file exists, or the cap is hit. It fails if any check is `fail` (exit 1), or if an expected file is missing or invalid, or no check at all passed while there were expected or present results files (exit 2). The same rule applies to a `--cmd`-only session: if any results file exists, at least one check must pass; with no results files at all, it is judged by the command's exit code alone.
 
 ### The example plugin's Test page (`--checks test-page`)
+
+A session with `--checks none` runs none of the example's checks and gets no results file from it, as in an interactive run: for a test that drives it from outside through the panel test hook (`example/e2e/`, see "The panel test hook").
 
 The example plugin (results id `takx-reactive-example`) runs its Test page headlessly (#32, `example/web/src/checks/testPage.ts`) in the set `test-page` and as part of `all`. Each Test page check is reported on its own as `test-page:<id>`, with the page's status: `pass`, `fail`, or `skip` with its reason. Until Phase 3 adds a bridge method, the checks that need it skip with `bridge has no <method> (Phase 3)`, and checks that depend on them with `needs <id>, which skipped: <reason>`; they start running as soon as the method exists, with no edit to the page.
 
@@ -375,6 +379,45 @@ The example's checks (`HeadlessChecks`) always end in a results file, so a hang 
 - If the panel doesn't dock within 30 s, `runtime-initialised-once` fails with the same diagnosis and a dump, and the checks that need a panel (plugin stop/start, lifecycle, the TAKX restart) are skipped instead of stopping the app through a stuck EDT.
 - `IImmutableAppInstance.stop()`/`start()` (which wait for TAKX's EDT) are given 20 s each.
 - `<id>.json.partial` is rewritten after every check.
+
+## The panel test hook (#150)
+
+A test that drives a plugin's panel from outside, with no test code in the plugin under test, uses the **panel test hook** of the dev runtime (`takx-runtime-dev`). Every session (classic and `--isolated`, `--cmd` and `--hand-over`) creates a private directory for it and sets `TAKX_REACTIVE_TEST_HOOK=<dir>` for its TAKX, its `--cmd` and its hand-over command (never for the owner's TAKX): an isolated session's is `<slot>/work/hook` (removed with the work dir, also by the slot watchdog), a classic session's `<out>/hook` (a short temp dir if `--out` is too long for a socket path; removed in cleanup). The session log names it (`panel test hook: TAKX_REACTIVE_TEST_HOOK=...`).
+
+**What the runtime does with it.** A dev runtime, at its first panel, on a thread of its own: creates the directory (mode 700) if it doesn't exist, refuses it (one log line, nothing opened) if it is a symlink, isn't the user's or has any group or other permission, binds `<dir>/hook.sock` (mode 600) and writes `<dir>/hook.json` (mode 600, written to a temporary file and renamed): `{version: 1, pid, runtime, build: "dev", socket, token, startedAt}`. The token is 32 random bytes, new at each TAKX start. A later TAKX start in the same session (`--runs 2`) replaces the socket and the token. On exit it removes both. **A release runtime** logs `TAKX_REACTIVE_TEST_HOOK is set but this runtime is a release build: the panel test hook exists only in takx-runtime-dev, so nothing is opened` and has no hook code at all (`checkBuildStamps` fails a release jar that contains `PanelTestHook`). `-Dtakx.reactive.testHook=<dir>` works too and wins over the variable.
+
+**Why a Unix socket**, not a loopback TCP port: only the session's user can reach it (the directory is 700, the socket 600), a web page can't reach it at all, and there is no port to find or to collide with (an isolated TAKX has no network inputs or outputs, #165; the hook needs none). The token is checked as well, so a process given only the socket path can't drive it. Linux and other POSIX systems only.
+
+**The client.** `takx-reactive hook <op>` (the CLI, `cli/src/commands/hook.ts`, `cli/src/hook/client.ts`) reads `TAKX_REACTIVE_TEST_HOOK` (or `--hook <dir>`), refuses a directory that isn't the user's or is open to others, waits (up to `--timeout`, default 30 s) until `hook.json` names a live TAKX whose hook answers, sends one request and prints the answer's value as JSON (`--raw`: a string as is; `--json`: the whole answer). Exit 0; 1 when the operation fails (`hook <op>: <error>: <message>` on stderr); 2 when no hook answers.
+
+```sh
+takx-reactive hook ping
+takx-reactive hook panels
+takx-reactive hook wait <plugin>[/<panel>] [--selector <css> | --until <js function body>]
+takx-reactive hook eval <plugin>[/<panel>] <js function body>
+takx-reactive hook click | text <plugin>[/<panel>] <css selector>
+takx-reactive hook fill <plugin>[/<panel>] <css selector> <value>
+takx-reactive hook screenshot <plugin>[/<panel>] <file.png>
+```
+
+**The protocol**, for a client in another language: connect to `socket` from `hook.json`; send one JSON object per line, get one per line, in order, any number per connection (at most 8 connections at once). Request: `{"token", "op", "id"?, "plugin"?, "panel"?, "timeoutMs"?, ...}`; answer: `{"id"?, "ok": true, "value"?}` or `{"id"?, "ok": false, "error", "message"}`. A wrong or missing token gets `unauthorized`, is logged, and the connection is closed.
+
+| op | Fields | Value |
+|---|---|---|
+| `ping` | | `{version, runtime, build, pid, panels}` |
+| `panels` | | `[{plugin, panel, loaded, location, origin, paused, injections, bridges, compatible}]`, every live panel (`location` with the asset server's token shortened) |
+| `wait` | `plugin`, `panel`?, `selector`? or `until`? | Waits until the panel exists and its page has loaded with its bridges injected (`takxready` sent): the panel's entry. Then, if given, until `document.querySelector(selector)` finds an element (no value) or the function body `until` returns a truthy value (that value). |
+| `eval` | `plugin`, `panel`?, `script` | `script` runs as a function body in the page (`return ...`); a promise is awaited. The value as `JSON.stringify` makes it; `undefined` gives no `value`. |
+| `click` | `plugin`, `panel`?, `selector` | `element.click()` (the handlers a person's click reaches), after scrolling it into view: `true`. |
+| `text` | `plugin`, `panel`?, `selector` | The element's `innerText`. |
+| `fill` | `plugin`, `panel`?, `selector`, `value` | Sets an input's, textarea's or select's value through the native setter, then `input` and `change`, as typing does (React's controlled inputs see it): the new value. |
+| `screenshot` | `plugin`, `panel`? | `{width, height, png: <base64>}` of the panel's WebView. |
+
+`panel` may be left out when the plugin has exactly one panel (`ambiguous-panel` otherwise). `click`, `text` and `fill` wait for the element. Errors: `unauthorized`, `bad-request`, `no-panel`, `ambiguous-panel`, `not-loaded`, `no-element`, `element-disabled`, `not-an-input`, `js-error` (with the exception's name and message), `not-json` (a value `JSON.stringify` can't write), `page-changed` (the page reloaded before a promise settled), `timeout` (a condition or promise not met in time), `fx-thread-timeout` (the JavaFX thread didn't run the request in time: blocked or busy), `busy`, `internal`.
+
+**Threads and timeouts.** The hook's own threads accept and serve connections; it never runs anything on the EDT. Page work is a short task on the JavaFX thread (`Platform.runLater`), one at a time: a promise or a condition is polled (every 25-50 ms), never waited for on the JavaFX thread. Each request has a deadline, `timeoutMs` (default 30000, at most 120000); a task the JavaFX thread hasn't run by then is skipped if it runs later. The client waits for the answer up to the timeout plus 5 s.
+
+**The example, driven only through the hook** (`example/e2e/`): `run-hook-e2e.sh` builds the dev runtime, the example and the CLI, and runs an isolated session with `--checks none` (the example runs none of its own checks) and `hook-e2e.mjs` as `--cmd`: the panel waited for and listed, the hook directory's modes, `eval` (a value, an object, a promise), a nav click and the page it shows, `text`, `fill` into a React input, a screenshot, a JavaScript error, a never-settling promise answered `timeout` in bounded time, an unknown panel, a raw request with a wrong token refused, back to Home. It writes `hook-e2e.json` to the results channel. `run-hook-e2e.sh --release` installs the release runtime instead and checks that TAKX's log has the refusal, the directory stays empty and the client exits 2.
 
 ## Probe plugin
 

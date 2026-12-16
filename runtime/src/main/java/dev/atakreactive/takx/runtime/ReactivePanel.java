@@ -167,6 +167,8 @@ public final class ReactivePanel extends JPanel
 
         // Only after initializeSceneGraphClasses above: the WebView initialises Node on the FX thread (#41).
         webViewQueuedAfterSceneGraphInit = ReactiveRuntime.sceneGraphInitialized();
+        // The panel test hook's registry (#150): dev builds only; a release build never registers a panel.
+        if (!RuntimeBuildInfo.RELEASE) PanelRegistry.add(this);
         Platform.runLater(this::createWebView);
     }
 
@@ -581,6 +583,7 @@ public final class ReactivePanel extends JPanel
             injector.release(); // again, after createWebView has certainly finished attaching
         });
         assets.close();
+        if (!RuntimeBuildInfo.RELEASE) PanelRegistry.remove(this);
         PanelNames.release(owner, panelName);
         ReactiveRuntime.panelDestroyed();
         ReactiveRuntime.log.info("[takx-reactive] {}: panel destroyed (paused {}x, resumed {}x)", owner, pauses,
