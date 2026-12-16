@@ -45,12 +45,12 @@ Jars land in `lib/build/libs/`, `runtime/build/libs/` and `example/build/libs/`.
 
 ### Testing in TAKX
 
-`scripts/takx-session.sh` is the only way to run TAKX for tests on a machine with a TAKX install (one session at a time, under a lock; [`scripts/README.md`](../scripts/README.md)). It runs the session's TAKX on a private X server, not on your desktop ([#126](https://github.com/rixau/takx-reactive/issues/126)). **Install Xvfb there: `sudo apt install xvfb`.** Without it, sessions fall back to Xephyr in a never-mapped window, and without that to your desktop, with a loud warning. `TAKX_SESSION_DISPLAY=real` runs a session on your desktop on purpose, for debugging.
+`scripts/takx-session.sh` is the only way to run TAKX for tests on a machine with a TAKX install ([`scripts/README.md`](../scripts/README.md)). With `--isolated` ([#150](https://github.com/rixau/takx-reactive/issues/150)) it runs on its own copy of the install, beside your TAKX, which it never stops, and up to three sessions run at once. Without it, a session takes a lock, stops your TAKX and restarts it afterwards, one session at a time. It runs the session's TAKX on a private X server, not on your desktop ([#126](https://github.com/rixau/takx-reactive/issues/126)). **Install Xvfb there: `sudo apt install xvfb`.** Without it, sessions fall back to Xephyr in a never-mapped window, and without that to your desktop, with a loud warning. `TAKX_SESSION_DISPLAY=real` runs a session on your desktop on purpose, for debugging.
 
 The example's Test page, headless, with the jars built above:
 
 ```sh
-scripts/takx-session.sh --jar runtime/build/libs/plugin.takx-reactive-runtime-0.1.0.jar \
+scripts/takx-session.sh --isolated --jar runtime/build/libs/plugin.takx-reactive-runtime-0.1.0.jar \
   --jar example/build/libs/plugin.takx-reactive-example-0.1.0.jar \
   --app 'dev.atakreactive.takx.example/takx-reactive Example' --expect takx-reactive-example --checks test-page
 ```

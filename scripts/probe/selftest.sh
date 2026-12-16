@@ -13,6 +13,8 @@
 #            handover-leftovers handover-leftovers-takx cmd-leftovers
 #            private-display private-display-lost private-owner-wm private-owner-crash private-real private-usage
 #            private-group-kill private-leftover-mismatch private-startup-kill
+#            isolated isolated-parallel isolated-beside-classic isolated-kill isolated-kill-all isolated-handover
+#            isolated-handover-foreign isolated-slots isolated-usage isolated-runs isolated-sweep
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 S=${TAKX_SESSION_SCRIPT:-scripts/takx-session.sh}
@@ -1025,13 +1027,21 @@ cat >"\$pd/ProgramProperties.xml" <<'XML'
 <node name="apps"><map/><node name="configuration"><map><entry key="$APP" value="start"/></map></node></node></node></node></root></preferences>
 XML
 pdarg="-J-Dprojectdata.dir=\$TAKX_PROJECTDATA_DIR"
+if [ "\$mode" = foreign ]; then
+  # A stand-in for a TAKX started from outside the isolated copy (a CLI ignoring TAKX_HOME): a process named java whose
+  # command line has TAKX's main class, waiting on a fifo. Never a real TAKX: one from the real install would rewrite
+  # /tmp/jcommoncommo under the owner's TAKX.
+  mkfifo "\$XDG_STATE_HOME/fifo"; ln -s /bin/bash "\$XDG_STATE_HOME/java"
+  "\$XDG_STATE_HOME/java" -c 'read -r -t 120 _ <>"\$0"' "\$XDG_STATE_HOME/fifo" "-Dprojectdata.dir=\$TAKX_PROJECTDATA_DIR" install4j.org.jboss.modules.Main_TAKX &
+  echo "started a foreign TAKX \$!"; sleep 3; kill -0 \$! 2>/dev/null && echo "foreign TAKX \$! still running" || echo "foreign TAKX \$! is gone"; exit 0
+fi
 case \$mode in owner-data|hang) echo touched >"\$owner_pd/$HANDOVER_MARK.txt" ;; esac
 [ "\$mode" = owner-data ] && pdarg="-J-Dtakx.reactive.selftest=no-projectdata-override"
 extra=""; [ "\$mode" = marked ] && extra=-J-Dtakx.reactive.fake=1
 launch=setsid; [ "\$mode" = group ] && launch=""
 (cd "\$TAKX_HOME" && \$launch ./TAKX \$extra "\$pdarg" </dev/null >"\$XDG_STATE_HOME/takx.out" 2>&1 &)
 # Its own TAKX only: the one on \$TAKX_PROJECTDATA_DIR (a CLI test's fake TAKX may be running too, scenario fake-takx).
-own_takx() { local p; for p in \$(pgrep -u "\$(id -u)" -f -- '$PATTERN'); do tr '\\0' '\\n' </proc/\$p/cmdline | grep -qx -- "-Dprojectdata.dir=\$1" && echo \$p; done; }
+own_takx() { local p; for p in \$(pgrep -u "\$(id -u)" -f -- 'install4j\.org\.jboss\.modules\.Main_TAKX'); do [ "\$(cat /proc/\$p/comm)" = java ] || continue; tr '\\0' '\\n' </proc/\$p/cmdline | grep -qx -- "-Dprojectdata.dir=\$1" && echo \$p; done; }
 want_pd=\$TAKX_PROJECTDATA_DIR; [ "\$mode" = owner-data ] && want_pd=\$(dirname "\$owner_pd")
 t=0; until pid=\$(own_takx "\$want_pd"); [ -n "\$pid" ]; do sleep 0.2; t=\$((t + 1)); [ \$t -ge 150 ] && { echo "no TAKX"; exit 3; }; done
 echo "started TAKX \$pid"
@@ -1387,6 +1397,214 @@ scenario_runs_usage() {
   $S --hold --runs 2; expect_rc runs-usage-hold $? 64
 }
 
+# Isolated sessions (#150): a copy of the install, in one of a few slots, beside the owner's TAKX, which they never stop.
+ISO_SLOTS=${TAKX_SLOTS_DIR:-/tmp/takx-reactive.slots}
+# A --cmd that reports what the session's TAKX looks like from outside.
+ISO_CMD='echo "home=$TAKX_HOME slot=$TAKX_REACTIVE_ISOLATED"; echo "classic=$(pgrep -f -- "^[^ ]*/java .*install4j\.org\.jboss\.modules\.Main_TAKX" | tr "\n" " ")"; echo "takx=$TAKX_PID argv0=$(tr "\0" "\n" </proc/$TAKX_PID/cmdline | head -n1) oom=$(cat /proc/$TAKX_PID/oom_score_adj)"'
+owner_takx_pids() { pgrep -f -- "$PATTERN" | while read -r p; do tr '\0' ' ' </proc/"$p"/cmdline 2>/dev/null | grep -q -- '-Dprojectdata.dir=/usr/local/TAKX -classpath' && echo "$p"; done | paste -sd' '; }
+# owner_beside NAME: the owner's TAKX pids, if it runs. Isolated scenarios don't start it (a --hold would): they run beside
+# it when it runs, and check it is left exactly as it was.
+owner_beside() {
+  local p; p=$(owner_takx_pids)
+  if [ -n "$p" ]; then echo "ok   $1: running beside the owner's TAKX ($p)" >&2; else echo "note $1: the owner's TAKX is not running; nothing to run beside" >&2; fi
+  echo "$p"
+}
+owner_same() { [ "$2" = "$(owner_takx_pids)" ] && ok "$1: the owner's TAKX left as it was (${2:-not running})" || bad "$1: owner's TAKX '$2' -> '$(owner_takx_pids)'"; }
+iso_takx() { grep -o 'TAKX started (pid [0-9]*' "$ROOT/$1/session.log" 2>/dev/null | grep -o '[0-9]*$'; }
+iso_common() { # iso_common NAME [DIR]: what must hold after every isolated session
+  local name=$1 d=$ROOT/${2:-$1} sd p left=""
+  sd=$(jq -r '.isolated.slotDir // empty' "$d/summary.json" 2>/dev/null)
+  [ -n "$sd" ] || { bad "$name: no isolated slot in summary.json"; return; }
+  jq -e '.isolated.violations == [] and .isolated.sharedFiles == [] and .isolated.fixedPorts == []' "$d/summary.json" >/dev/null &&
+    ok "$name: no isolation violation, no shared file, no fixed port" || bad "$name: isolated $(jq -c .isolated "$d/summary.json")"
+  # not-checked only for a hand-over whose command never ran a TAKX from the copy.
+  jq -e '.isolated.checks."takx-settings" == "own" or (.isolated.checks."takx-settings" == "not-checked" and .handover.takxStarts == 0)' "$d/summary.json" >/dev/null &&
+    ok "$name: its TAKX ran on its own ProjectData, user.home, tmpdir, HOME and TMPDIR (read from the process)" || bad "$name: takx-settings $(jq -r '.isolated.checks."takx-settings"' "$d/summary.json")"
+  jq -e '.isolated.checks | to_entries | all(.value != "CHANGED" and .value != "NOT-OWN" and (.value != "not-checked" or .key == "takx-settings"))' "$d/summary.json" >/dev/null &&
+    ok "$name: owner's side $(jq -c .isolated.checks "$d/summary.json")" || bad "$name: owner's side $(jq -c .isolated.checks "$d/summary.json")"
+  for p in $(iso_takx "${2:-$1}"); do kill -0 "$p" 2>/dev/null && left="$left $p"; done
+  [ -z "$left" ] && ok "$name: the copy's TAKX stopped" || bad "$name: TAKX$left still running"
+  [ ! -e "$sd/work" ] && ok "$name: the slot's work dir (copy, home, tmpdir) removed" || bad "$name: $sd/work left behind"
+  flock -n "$sd.lock" true && ok "$name: slot $sd free" || bad "$name: slot $sd still held"
+  jq -e '.isolated.checks."install-plugins" | startswith("unchanged") or startswith("changed-by-a-classic")' "$d/summary.json" >/dev/null &&
+    ok "$name: the install's plugins/ not touched (whatever the owner has there)" || bad "$name: install plugins/ $(jq -r '.isolated.checks."install-plugins"' "$d/summary.json")"
+  ! grep -q -e 'lock acquired' -e 'stopping a TAKX this session did not start' "$d/session.log" &&
+    ok "$name: never took the global lock or stopped a TAKX it didn't start" || bad "$name: took the global lock or stopped another TAKX"
+  private_common "$name" "${2:-$1}"
+}
+
+scenario_isolated() {
+  note "isolated: a probe session on a copy of the install, beside the owner's TAKX, which keeps running; the copy's TAKX is invisible to the classic pattern"
+  local d=$ROOT/isolated before t
+  before=$(owner_beside isolated)
+  $S --isolated "${PROBE[@]}" --cmd "$ISO_CMD" --out "$d"
+  expect_rc isolated $? 0
+  owner_same isolated "$before"
+  t=$(iso_takx isolated)
+  grep -q "^home=$ISO_SLOTS/[0-9]*/work/takx slot=[0-9]" "$d/cmd.out" && ok "isolated: --cmd got the copy as TAKX_HOME" || bad "isolated: $(head -n1 "$d/cmd.out")"
+  grep -q '^classic=' "$d/cmd.out" && ! grep '^classic=' "$d/cmd.out" | grep -qw "$t" && ok "isolated: the classic process pattern doesn't match its TAKX $t" || bad "isolated: $(grep '^classic=' "$d/cmd.out")"
+  grep -q "argv0=.*/work/takx/jre/bin/java-takx-isolated oom=1000" "$d/cmd.out" && ok "isolated: renamed argv[0], oom_score_adj 1000" || bad "isolated: $(grep '^takx=' "$d/cmd.out")"
+  grep -q '\[takx-probe\] started' "$d/takx.log" && ok "isolated: probe auto-started (the copy's takx.log)" || bad "isolated: probe start not in takx.log"
+  grep -q '^tmp/jcommoncommo/.*libcommoncommojni.so f' "$d/isolated/private-dirs.txt" && ok "isolated: jcommoncommo extracted into the slot's own tmpdir" || bad "isolated: no private jcommoncommo"
+  grep -q '/work/tmp/jcommoncommo/.*libcommoncommojni.so' "$d/isolated/"takx-*.txt && ! grep -q '^/tmp/jcommoncommo' "$d/isolated/"takx-*.txt &&
+    ok "isolated: its TAKX mapped the private libcommoncommojni.so, not /tmp/jcommoncommo's" || bad "isolated: mapping of libcommoncommojni.so"
+  iso_common isolated
+}
+
+scenario_isolated_parallel() {
+  note "isolated-parallel: two isolated sessions started together overlap in different slots and displays; both pass beside the owner's TAKX"
+  local before a b; before=$(owner_beside isolated-parallel)
+  $S --isolated "${PROBE[@]}" --cmd 'sleep 20' --out "$ROOT/iso-par-a" >"$ROOT/iso-par-a.out" 2>&1 & a=$!
+  $S --isolated "${PROBE[@]}" --cmd 'sleep 20' --out "$ROOT/iso-par-b" >"$ROOT/iso-par-b.out" 2>&1 & b=$!
+  wait $a; local rca=$?; wait $b; local rcb=$?
+  expect_rc isolated-parallel-a $rca 0; expect_rc isolated-parallel-b $rcb 0
+  local ta tb sa sb da db
+  ta=$(awk '/TAKX ready/ {print $2; exit}' "$ROOT/iso-par-a/session.log")
+  tb=$(awk '/TAKX ready/ {print $2; exit}' "$ROOT/iso-par-b/session.log")
+  sa=$(jq .isolated.slot "$ROOT/iso-par-a/summary.json"); sb=$(jq .isolated.slot "$ROOT/iso-par-b/summary.json")
+  da=$(jq -r '.display.sessionDisplays[0]' "$ROOT/iso-par-a/summary.json"); db=$(jq -r '.display.sessionDisplays[0]' "$ROOT/iso-par-b/summary.json")
+  [ "$sa" != "$sb" ] && [ "$da" != "$db" ] && ok "isolated-parallel: slots $sa and $sb, displays $da and $db" || bad "isolated-parallel: slots $sa/$sb displays $da/$db"
+  # Both TAKX were up at the same time: each one's ready line comes before the other's test command ended (20 s sleep).
+  local ea eb
+  ea=$(awk '/test command exited/ {print $2; exit}' "$ROOT/iso-par-a/session.log"); eb=$(awk '/test command exited/ {print $2; exit}' "$ROOT/iso-par-b/session.log")
+  [[ "$ta" < "$eb" && "$tb" < "$ea" ]] && ok "isolated-parallel: the two TAKX ran at the same time (ready $ta/$tb, commands ended $ea/$eb)" || bad "isolated-parallel: no overlap (ready $ta/$tb, ended $ea/$eb)"
+  owner_same isolated-parallel "$before"
+  iso_common isolated-parallel-a iso-par-a; iso_common isolated-parallel-b iso-par-b
+}
+
+scenario_isolated_beside_classic() {
+  note "isolated-beside-classic: a classic session stops and restarts the owner's TAKX while an isolated session runs; neither touches the other's TAKX"
+  local i c ti
+  $S --isolated "${PROBE[@]}" --cmd 'sleep 75' --cap 300 --out "$ROOT/iso-classic-i" >"$ROOT/iso-classic-i.out" 2>&1 & i=$!
+  wait_for "$ROOT/iso-classic-i/session.log" 'running test command' 120 || bad "isolated-beside-classic: isolated session never got ready"
+  ti=$(iso_takx iso-classic-i)
+  $S "${PROBE[@]}" --restore always --out "$ROOT/iso-classic-c" >"$ROOT/iso-classic-c.out" 2>&1; c=$?
+  kill -0 "$ti" 2>/dev/null && ok "isolated-beside-classic: the isolated TAKX $ti survived the classic session" || bad "isolated-beside-classic: isolated TAKX $ti gone"
+  wait $i; expect_rc isolated-beside-classic-isolated $? 0; expect_rc isolated-beside-classic-classic $c 0
+  ! grep -q "pid $ti\b" "$ROOT/iso-classic-c/session.log" && ok "isolated-beside-classic: the classic session never acted on the isolated TAKX" || bad "isolated-beside-classic: classic session mentions pid $ti"
+  jq -e '.isolated.classicActivity.lockHeld' "$ROOT/iso-classic-i/summary.json" >/dev/null && ok "isolated-beside-classic: the isolated session saw the classic session ($(jq -c .isolated.checks "$ROOT/iso-classic-i/summary.json"))" ||
+    bad "isolated-beside-classic: classic activity not seen"
+  baseline_ok isolated-beside-classic
+  iso_common isolated-beside-classic iso-classic-i
+}
+
+iso_kill_setup() { # iso_kill_setup NAME DIR: a hanging isolated session in a pool of its own (one slot), SIGKILLed once it waits for results
+  TAKX_SLOTS_DIR=$ROOT/slots-$1 TAKX_SESSION_SLOTS=1 setsid $S --isolated "${PROBE[@]}" --checks hang --cap 300 --out "$ROOT/$2" >"$ROOT/$2.out" 2>&1 &
+  ISO_KILL_PID=$!
+  wait_for "$ROOT/$2/session.log" 'waiting for results' 120 || bad "$1: session never got to the results wait"
+}
+scenario_isolated_kill() {
+  note "isolated-kill: SIGKILL of an isolated session's process group: its slot watchdog stops the copy's TAKX, removes the work dir and frees the slot; the next session in the slot passes"
+  local t d=$ROOT/slots-isolated-kill/1 t0
+  iso_kill_setup isolated-kill iso-kill-a
+  t=$(iso_takx iso-kill-a)
+  kill -KILL -- "-$ISO_KILL_PID"; t0=$SECONDS
+  local i=0; while { kill -0 "$t" 2>/dev/null || [ -e "$d/work" ]; } && [ $i -lt 90 ]; do sleep 0.5; i=$((i + 1)); done
+  ! kill -0 "$t" 2>/dev/null && [ ! -e "$d/work" ] && ok "isolated-kill: TAKX $t stopped and work dir removed $((SECONDS - t0))s after the SIGKILL" || bad "isolated-kill: TAKX $t or $d/work left"
+  flock -w 5 "$d.lock" true && ok "isolated-kill: slot free" || bad "isolated-kill: slot still held"
+  private_gone iso-kill-a 5
+  TAKX_SLOTS_DIR=$ROOT/slots-isolated-kill TAKX_SESSION_SLOTS=1 $S --isolated "${PROBE[@]}" --lock-wait 30 --out "$ROOT/iso-kill-b"
+  expect_rc isolated-kill-next $? 0
+  ! grep -q -e 'leftover TAKX' -e 'work dir an earlier session left' "$ROOT/iso-kill-b/session.log" && ok "isolated-kill: the next session found nothing left over" || bad "isolated-kill: the next session found leftovers"
+  iso_common isolated-kill-next iso-kill-b
+}
+scenario_isolated_kill_all() {
+  note "isolated-kill-all: the session and both its watchdogs SIGKILLed: the next session in the slot stops the leftover TAKX by the slot's marker, reaps the display and removes the work dir"
+  local t w d=$ROOT/slots-isolated-kill-all/1
+  iso_kill_setup isolated-kill-all iso-killall-a
+  t=$(iso_takx iso-killall-a)
+  w=$(pgrep -f -- "takx-session-(slot-)?watchdog [0-9]+:[0-9]+ .*$ROOT/(slots-isolated-kill-all|iso-killall-a)" | tr '\n' ' ')
+  # shellcheck disable=SC2086
+  kill -KILL -- "-$ISO_KILL_PID" $w; sleep 1
+  kill -0 "$t" 2>/dev/null && [ -e "$d/work" ] && ok "isolated-kill-all: TAKX $t and the work dir left behind, as wanted" || bad "isolated-kill-all: nothing left to clean (watchdogs $w)"
+  TAKX_SLOTS_DIR=$ROOT/slots-isolated-kill-all TAKX_SESSION_SLOTS=1 $S --isolated "${PROBE[@]}" --lock-wait 30 --out "$ROOT/iso-killall-b"
+  expect_rc isolated-kill-all-next $? 0
+  grep -q "stopping a leftover TAKX .*(pid $t)" "$ROOT/iso-killall-b/session.log" && ok "isolated-kill-all: the next session stopped the leftover TAKX $t" || bad "isolated-kill-all: leftover TAKX not stopped by the next session"
+  grep -q 'removing the work dir an earlier session left' "$ROOT/iso-killall-b/session.log" && ok "isolated-kill-all: and removed the leftover work dir" || bad "isolated-kill-all: leftover work dir not removed"
+  ! kill -0 "$t" 2>/dev/null && ok "isolated-kill-all: TAKX $t gone" || bad "isolated-kill-all: TAKX $t still running"
+  private_gone iso-killall-a
+  iso_common isolated-kill-all-next iso-killall-b
+}
+
+scenario_isolated_runs() {
+  note "isolated-runs: --runs 2 on the copy; the memory gate is checked before each TAKX start"
+  local d=$ROOT/isolated-runs before; before=$(owner_beside isolated-runs)
+  $S --isolated "${PROBE[@]}" --runs 2 --out "$d"
+  expect_rc isolated-runs $? 0
+  [ "$(grep -c 'room for one more' "$d/session.log")" -ge 3 ] && ok "isolated-runs: the memory gate before the copy and before each of the 2 TAKX starts" ||
+    bad "isolated-runs: $(grep -c 'room for one more' "$d/session.log") memory gate lines"
+  jq -e '.runsCompleted == 2' "$d/summary.json" >/dev/null && ok "isolated-runs: 2/2 runs" || bad "isolated-runs: $(jq .runsCompleted "$d/summary.json") runs"
+  owner_same isolated-runs "$before"; iso_common isolated-runs
+}
+
+scenario_isolated_sweep() {
+  note "isolated-sweep: a dead session (and its watchdogs) left its TAKX in slot 2; the next session takes slot 1 and cleans slot 2 up"
+  local pool=$ROOT/slots-isolated-sweep h a t w
+  mkdir -p "$pool" && chmod 700 "$pool"
+  (exec 9>>"$pool/1.lock"; flock 9; exec sleep 120) & h=$! # slot 1 busy, so the doomed session takes slot 2
+  sleep 0.5
+  TAKX_SLOTS_DIR=$pool TAKX_SESSION_SLOTS=2 setsid $S --isolated "${PROBE[@]}" --checks hang --cap 300 --out "$ROOT/iso-sweep-a" >"$ROOT/iso-sweep-a.out" 2>&1 & a=$!
+  wait_for "$ROOT/iso-sweep-a/session.log" 'waiting for results' 120 || bad "isolated-sweep: the first session never got to the results wait"
+  t=$(iso_takx iso-sweep-a)
+  w=$(pgrep -f -- "takx-session-(slot-)?watchdog [0-9]+:[0-9]+ .*$ROOT/(slots-isolated-sweep|iso-sweep-a)" | tr '\n' ' ')
+  # shellcheck disable=SC2086
+  kill -KILL -- "-$a" $w; kill "$h"; wait "$h" 2>/dev/null; sleep 3
+  kill -0 "$t" 2>/dev/null && [ -e "$pool/2/work" ] && ok "isolated-sweep: TAKX $t and the work dir left in slot 2, as wanted" || bad "isolated-sweep: nothing left in slot 2"
+  TAKX_SLOTS_DIR=$pool TAKX_SESSION_SLOTS=2 $S --isolated "${PROBE[@]}" --lock-wait 30 --out "$ROOT/iso-sweep-b"
+  expect_rc isolated-sweep-next $? 0
+  [ "$(jq .isolated.slot "$ROOT/iso-sweep-b/summary.json")" = 1 ] && grep -q 'slot 2 is free but an earlier session left things in it' "$ROOT/iso-sweep-b/session.log" &&
+    grep -q "stopping a leftover TAKX .*(pid $t)" "$ROOT/iso-sweep-b/session.log" && ok "isolated-sweep: the session in slot 1 stopped slot 2's leftover TAKX $t" || bad "isolated-sweep: slot 2 not swept"
+  ! kill -0 "$t" 2>/dev/null && [ ! -e "$pool/2/work" ] && ok "isolated-sweep: TAKX $t gone, slot 2's work dir removed" || bad "isolated-sweep: TAKX $t or $pool/2/work left"
+  private_gone iso-sweep-a
+  iso_common isolated-sweep-next iso-sweep-b
+}
+
+scenario_isolated_handover() {
+  note "isolated-handover: the fake CLI gets the copy as TAKX_HOME, installs the probe there and starts the copy's TAKX; /opt/TAKX and the owner's TAKX are untouched"
+  local cli d=$ROOT/isolated-handover before; cli=$(fake_cli); before=$(owner_beside isolated-handover)
+  $S --isolated --hand-over "$cli ok '$JAR' '$OWNER_PD'" --expect takx-probe --out "$d"
+  expect_rc isolated-handover $? 0
+  grep -q "TAKX_HOME=$ISO_SLOTS/[0-9]*/work/takx " "$d/handover.out" && ok "isolated-handover: the command got the copy as TAKX_HOME" || bad "isolated-handover: $(head -n1 "$d/handover.out")"
+  jq -e '.handover.takxStarts == 1 and .handover.violations == [] and .handover.commandExit == 0' "$d/summary.json" >/dev/null &&
+    ok "isolated-handover: one TAKX, from the copy, on the throw-away ProjectData" || bad "isolated-handover: $(jq -c .handover "$d/summary.json")"
+  [ ! -e "/opt/TAKX/$HANDOVER_MARK-backup" ] && [ ! -e "/opt/TAKX/plugins/.$HANDOVER_MARK-replaced" ] && ok "isolated-handover: nothing the command did landed in /opt/TAKX" || bad "isolated-handover: /opt/TAKX changed"
+  owner_same isolated-handover "$before"
+  iso_common isolated-handover
+}
+scenario_isolated_handover_foreign() {
+  note "isolated-handover-foreign: a TAKX the command starts outside its copy is SIGKILLed and fails the session"
+  local cli d=$ROOT/isolated-handover-foreign; cli=$(fake_cli)
+  $S --isolated --hand-over "$cli foreign '$JAR' '$OWNER_PD'" --out "$d"
+  expect_rc isolated-handover-foreign $? 1
+  local f; f=$(grep -o 'started a foreign TAKX [0-9]*' "$d/handover.out" | grep -o '[0-9]*$')
+  jq -e '.handover.violations | any(test("outside its isolated copy .*SIGKILLed"))' "$d/summary.json" >/dev/null && [ -n "$f" ] && ! kill -0 "$f" 2>/dev/null &&
+    ok "isolated-handover-foreign: the foreign TAKX $f was SIGKILLed, a violation" || bad "isolated-handover-foreign: $(jq -c .handover.violations "$d/summary.json"); $(grep foreign "$d/handover.out")"
+  iso_common isolated-handover-foreign
+}
+
+scenario_isolated_slots() {
+  note "isolated-slots: with every slot busy, or too little memory, a session waits --lock-wait and exits 4 without starting TAKX"
+  local p=$ROOT/slots-isolated-slots before; mkdir -p "$p"; chmod 700 "$p"; before=$(owner_beside isolated-slots)
+  flock "$p/1.lock" sleep 8 & local h=$!; sleep 0.5
+  TAKX_SLOTS_DIR=$p TAKX_SESSION_SLOTS=1 $S --isolated "${PROBE[@]}" --lock-wait 3 --out "$ROOT/iso-slots-busy" 2>"$ROOT/iso-slots-busy.err"
+  expect_rc isolated-slots-busy $? 4
+  grep -q 'SLOT TIMEOUT' "$ROOT/iso-slots-busy.err" && [ ! -e "$ROOT/iso-slots-busy" ] && ok "isolated-slots: slot timeout reported, nothing started" || bad "isolated-slots: $(tail -n1 "$ROOT/iso-slots-busy.err")"
+  wait $h
+  TAKX_SLOTS_DIR=$p TAKX_SESSION_SLOTS=1 TAKX_ISOLATED_PEAK_MB=99999999 $S --isolated "${PROBE[@]}" --lock-wait 3 --out "$ROOT/iso-slots-mem"
+  expect_rc isolated-slots-memory $? 4
+  grep -q 'not enough memory' "$ROOT/iso-slots-mem/session.log" && ! grep -q 'TAKX started' "$ROOT/iso-slots-mem/session.log" && [ ! -e "$p/1/work" ] &&
+    ok "isolated-slots: too little memory reported, no TAKX started, nothing left" || bad "isolated-slots: memory wait"
+  owner_same isolated-slots "$before"
+}
+
+scenario_isolated_usage() {
+  note "isolated-usage: --isolated with --hold or --restore, a bad slot count or heap size is refused"
+  $S --isolated --hold; expect_rc isolated-usage-hold $? 64
+  $S --isolated --restore never "${PROBE[@]}" --out "$ROOT/iu-1"; expect_rc isolated-usage-restore $? 64
+  TAKX_SESSION_SLOTS=0 $S --isolated "${PROBE[@]}" --out "$ROOT/iu-2"; expect_rc isolated-usage-slots $? 64
+  TAKX_ISOLATED_XMX=lots $S --isolated "${PROBE[@]}" --out "$ROOT/iu-3"; expect_rc isolated-usage-xmx $? 64
+}
+
 SCENARIOS=("$@")
 [ ${#SCENARIOS[@]} -gt 0 ] || SCENARIOS=(pass fail cap concurrent lock-timeout crash interrupt stale-out no-expect skip-only two-docs crash-owner cmd-skip waiter-dirty hold
   runs runs-fail runs-cap runs-interrupt runs-usage runs-sigkill-first runs-takx-dies dump dump-sigquit external-term log-rotation
@@ -1394,7 +1612,8 @@ SCENARIOS=("$@")
   display-frozen display-frozen-cap handover handover-crash handover-left-running handover-owner-data handover-session-killed handover-usage fake-takx handover-marked handover-install-edit handover-install-stuck handover-install-dir handover-after-blocked
   handover-leftovers handover-leftovers-takx cmd-leftovers
   private-display private-display-lost private-owner-wm private-owner-crash private-real private-usage
-  private-group-kill private-leftover-mismatch private-startup-kill)
+  private-group-kill private-leftover-mismatch private-startup-kill
+  isolated isolated-parallel isolated-beside-classic isolated-kill isolated-kill-all isolated-handover isolated-handover-foreign isolated-slots isolated-usage isolated-runs isolated-sweep)
 for s in "${SCENARIOS[@]}"; do "scenario_${s//-/_}"; done
 # The display scenarios run with --restore never; put the owner's TAKX back on the real display.
 case " ${SCENARIOS[*]} " in *" display-"*|*" start-fail-display-ok "*|*" private-owner-"*) owner_back_to_desktop; x_kill; ensure_owner_takx ;; esac

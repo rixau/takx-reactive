@@ -51,12 +51,24 @@ function checkTestGuard(path: string, what: string, env: NodeJS.ProcessEnv): voi
 }
 
 /**
+ * The argv[0] file name of a TAKX JVM that `scripts/takx-session.sh --isolated` runs from its
+ * own copy of the install (#150): `<copy>/jre/bin/java-takx-isolated`, renamed so that classic
+ * sessions never count it as the owner's TAKX.
+ */
+export const ISOLATED_JAVA = 'java-takx-isolated';
+
+/**
  * Internal: whether a command line (`/proc/<pid>/cmdline`, NULs joined with spaces) is a
- * TAKX JVM started from `home` (argv[0] is `<home>/jre/bin/java`, running TAKX's main
- * class), honouring {@link FAKE_TAKX_MARKER}. Exported for tests; use {@link findTakxJvms}.
+ * TAKX JVM started from `home` (argv[0] is `<home>/jre/bin/java`, or `<home>/jre/bin/`
+ * {@link ISOLATED_JAVA} for an isolated session's copy, running TAKX's main class),
+ * honouring {@link FAKE_TAKX_MARKER}. Both names are tied to `home`: pointed at a copy, the
+ * CLI never matches the install's TAKX, and pointed at the install, never a copy's.
+ * Exported for tests; use {@link findTakxJvms}.
  */
 export function takxJvmCmdlineMatcher(home: string, env: NodeJS.ProcessEnv = process.env): (cmdline: string) => boolean {
-  const prefixes = [...new Set([resolve(home), real(home)])].map((h) => `${join(h, 'jre', 'bin', 'java')} `);
+  const prefixes = [...new Set([resolve(home), real(home)])].flatMap((h) =>
+    ['java', ISOLATED_JAVA].map((j) => `${join(h, 'jre', 'bin', j)} `),
+  );
   const wantFake = testRoot(env) !== undefined;
   return (cmdline) =>
     prefixes.some((p) => cmdline.startsWith(p)) &&
