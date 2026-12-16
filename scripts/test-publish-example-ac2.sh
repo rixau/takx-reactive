@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Tests for scripts/publish-example-ac2.sh (#156) against a local stand-in for Arsenal C2's upload API
+# (scripts/test/fake-arsenal.py): no network, no token, no TAKX. Checks what the script sends (query, auth header,
+# fields before the file, the file name) and how it reads each answer: a publish, a dry run, a re-push AC2 already
+# holds, a refusal, error and warning lints. And that it refuses unknown options and malformed values before any
+# request. CI: test.yml's publish-example-scripts job.
+
+SRC="$(cd "$(dirname "$0")/.." && pwd)"
+PUB="$SRC/scripts/publish-example-ac2.sh"
+T=$(mktemp -d)
+SERVER_PID=""
+cleanup() { [ -z "$SERVER_PID" ] || kill "$SERVER_PID" 2>/dev/null || true; rm -rf "$T"; }
+trap cleanup EXIT
+PASS=0; FAILS=0
+ok() { echo "ok: $1"; PASS=$((PASS + 1)); }
+bad() { echo "FAIL: $1"; FAILS=$((FAILS + 1)); }
+
+F="$T/fake"; mkdir -p "$F"
+python3 "$SRC/scripts/test/fake-arsenal.py" "$F" & SERVER_PID=$!
+for _ in $(seq 1 50); do [ -f "$F/port" ] && break; sleep 0.1; done
+[ -f "$F/port" ] || { echo "fake Arsenal C2 did not start"; exit 1; }
+PORT=$(cat "$F/port")
+export ARSENAL_URL="http://127.0.0.1:$PORT/api"
+export ARSENAL_TOKEN="test-token-7f3a"
+export ARSENAL_ORG="user_rixau"
+unset ARSENAL_PLUGIN ARSENAL_NOTES GITHUB_STEP_SUMMARY
+
+J="$T/jars"; mkdir -p "$J"
+printf 'PK example' > "$J/plugin.takx-reactive-example-0.1.0.jar"
+printf 'PK runtime' > "$J/plugin.takx-reactive-runtime-0.2.0.jar"
+printf 'PK other' > "$J/takx-runtime-0.2.0.jar"
+EX="$J/plugin.takx-reactive-example-0.1.0.jar"
+RT="$J/plugin.takx-reactive-runtime-0.2.0.jar"
+
+# answer <status> <json>: what the fake answers next.
+answer() { echo "$1" > "$F/status"; printf '%s' "$2" > "$F/response"; rm -f "$F/request.json"; }
+published() {  # published <channel> [lints json]
+    answer 201 "{\"version\":{\"packageName\":\"dev.atakreactive.takx.example\",\"versionCode\":null,\"release\":\"3\",\"channel\":\"$1\",\"releaseCreated\":true,\"artifactId\":\"takx-jar-civ-5.8.0\",\"lints\":${2:-[]}},\"filename\":\"x.jar\"}"
+}
+# run <label> <expect: ok|fail[:text]> <args...>: runs the script, checks its exit and (for fail:) its output.
+run() {
+    local label="$1" expect="$2"; shift 2
+    local log="$T/out.log" rc=0
+    rm -f "$F/request.json"
+    "$PUB" "$@" > "$log" 2>&1 || rc=$?
+    case "$expect" in
+        ok) [ "$rc" = 0 ] && ok "$label" || bad "$label: exit $rc: $(tail -3 "$log" | tr '\n' ' ')" ;;
+        fail*) local want="${expect#fail}"; want="${want#:}"
+               if [ "$rc" != 0 ] && { [ -z "$want" ] || grep -qF -- "$want" "$log"; }; then ok "$label"
+               else bad "$label: exit $rc: $(tail -3 "$log" | tr '\n' ' ')"; fi ;;
+    esac
+}
+req() { jq -r "$1" "$F/request.json"; }
+field() { jq -r --arg n "$1" '[.fields[] | select(.[0] == $n) | .[1]] | if length == 0 then "<none>" else .[0] end' "$F/request.json"; }
+no_request() { [ ! -f "$F/request.json" ] && ok "  ...and nothing was sent" || bad "  ...a request was sent"; }
+
+# --- Refused before any request -------------------------------------------------------------------------------
+answer 201 '{}'
+run "unknown option refused" "fail:unknown option --dryrun" "$EX" --version 0.1.0 --channel alpha --timestamp 1700000000 --dryrun; no_request
+run "a second jar refused" "fail:one jar per push" "$EX" "$RT" --version 0.1.0 --channel release; no_request
+run "channel outside AC2's set refused" "fail:is not alpha, beta, rc or release" "$EX" --version 0.1.0 --channel nightly; no_request
+run "version that is not x.y.z refused" "fail:is not MAJOR.MINOR.PATCH" "$EX" --version '0.1.0$(id)' --channel release; no_request
+run "file name for another version refused" "fail:is neither" "$EX" --version 0.1.1 --channel release; no_request
+run "runtime under Maven's name refused (#148)" "fail:is neither" "$J/takx-runtime-0.2.0.jar" --version 0.2.0 --channel release; no_request
+run "pre-release channel without a timestamp refused" "fail:--timestamp is required on alpha" "$EX" --version 0.1.0 --channel alpha --pr 12; no_request
+run "non-numeric PR refused" "fail:is not a pull request number" "$EX" --version 0.1.0 --channel alpha --timestamp 1700000000 --pr '12;x'; no_request
+run "a PR on release refused" "fail:never publishes to release" "$EX" --version 0.1.0 --channel release --pr 12; no_request
+run "missing jar refused" "fail:is not a file" "$J/plugin.takx-reactive-example-9.9.9.jar" --version 9.9.9 --channel release; no_request
+ARSENAL_ORG='user_rixau&dryRun=0' run "org carrying a query refused" "fail:is not a namespace id" "$EX" --version 0.1.0 --channel release; no_request
+ARSENAL_TOKEN='' run "no token refused (dry runs need one too)" "fail:ARSENAL_TOKEN is not set" "$EX" --version 0.1.0 --channel alpha --timestamp 1700000000 --dry-run; no_request
+ARSENAL_PLUGIN='Dev.Example' run "plugin name AC2 would refuse" "fail:is not a lowercase package name" "$EX" --version 0.1.0 --channel release; no_request
+
+# --- What is sent -----------------------------------------------------------------------------------------------
+published alpha
+run "PR preview dry run" ok "$EX" --version 0.1.0 --channel alpha --timestamp 1700000000 --pr 12 --dry-run
+[ "$(req '.path')" = /api/upload ] && ok "  ...POST /api/upload" || bad "  ...path $(req '.path')"
+[ "$(req '.query | map(join("=")) | join("&")')" = 'org=user_rixau&dryRun=1' ] && ok "  ...org and dryRun=1 in the query" || bad "  ...query $(req '.query')"
+[ "$(req '.authorization')" = "Bearer test-token-7f3a" ] && ok "  ...bearer token" || bad "  ...auth $(req '.authorization')"
+[ "$(field channel)" = alpha ] && ok "  ...channel alpha" || bad "  ...channel $(field channel)"
+[ "$(field releaseName)" = 0.1.0-alpha.1700000000.pr.12 ] && ok "  ...release name 0.1.0-alpha.1700000000.pr.12" || bad "  ...release name $(field releaseName)"
+[ "$(field plugin)" = dev.atakreactive.takx.example ] && ok "  ...plugin dev.atakreactive.takx.example" || bad "  ...plugin $(field plugin)"
+[ "$(field promote)" = '<none>' ] && [ "$(field makeCurrent)" = '<none>' ] && ok "  ...no promote or makeCurrent (AC2 refuses both)" || bad "  ...sent promote/makeCurrent"
+[ "$(req '.file.name') $(req '.file.filename') $(req '.file.type')" = "artifact plugin.takx-reactive-example-0.1.0.jar application/java-archive" ] \
+    && ok "  ...the jar as artifact, under its own name" || bad "  ...file $(req '.file')"
+[ "$(req '.file.sha256')" = "$(sha256sum "$EX" | cut -d' ' -f1)" ] && ok "  ...the jar's bytes" || bad "  ...file bytes differ"
+[ "$(req '.fields_after_file | length')" = 0 ] && ok "  ...every field before the file" || bad "  ...fields after the file: $(req '.fields_after_file')"
+grep -q "would publish dev.atakreactive.takx.example release 3" "$T/out.log" && ok "  ...reports what would be published" || bad "  ...output: $(cat "$T/out.log")"
+! grep -q test-token-7f3a "$T/out.log" && ok "  ...token not printed" || bad "  ...token printed"
+
+published rc
+run "release candidate" ok "$EX" --version 0.1.0 --channel rc --timestamp 1700000001 --pr 13
+[ "$(req '.query | map(join("=")) | join("&")')" = 'org=user_rixau' ] && ok "  ...no dryRun on a real push" || bad "  ...query $(req '.query')"
+[ "$(field releaseName)" = 0.1.0-rc.1700000001.pr.13 ] && ok "  ...release name 0.1.0-rc.1700000001.pr.13" || bad "  ...release name $(field releaseName)"
+grep -q "^published " "$T/out.log" && ok "  ...reports published" || bad "  ...output: $(cat "$T/out.log")"
+
+published release
+run "release" ok "$EX" --version 0.1.0 --channel release --timestamp 1700000002
+[ "$(field releaseName)" = 0.1.0 ] && ok "  ...release name is the bare version" || bad "  ...release name $(field releaseName)"
+
+published release
+ARSENAL_NOTES='<etc/passwd and @file' run "notes starting with < sent as text" ok "$EX" --version 0.1.0 --channel release
+[ "$(field releaseNotes)" = '<etc/passwd and @file' ] && ok "  ...verbatim, not read as a file" || bad "  ...notes $(field releaseNotes)"
+
+published alpha
+run "runtime jar (for when AC2 hosts library jars, #402)" ok "$RT" --version 0.2.0 --channel alpha --timestamp 1700000003 --pr 12 --dry-run
+[ "$(req '.file.filename')" = plugin.takx-reactive-runtime-0.2.0.jar ] && ok "  ...under exactly its TAKX name" || bad "  ...filename $(req '.file.filename')"
+[ "$(field plugin)" = dev.atakreactive.takx.runtime ] && ok "  ...as plugin dev.atakreactive.takx.runtime" || bad "  ...plugin $(field plugin)"
+[ "$(field releaseName)" = 0.2.0-alpha.1700000003.pr.12 ] && ok "  ...release name from the runtime's version" || bad "  ...release name $(field releaseName)"
+
+# --- How answers are read ---------------------------------------------------------------------------------------
+answer 409 '{"error":"artifact_already_exists","detail":{},"hint":"x"}'
+run "re-push of the same bytes is not an error" ok "$EX" --version 0.1.0 --channel alpha --timestamp 1700000000 --pr 12
+grep -q "already on Arsenal C2" "$T/out.log" && ok "  ...says so" || bad "  ...output: $(cat "$T/out.log")"
+answer 409 '{"error":"release_variant_taken","detail":{},"hint":"x"}'
+run "rebuild of a commit already published is not an error" ok "$EX" --version 0.1.0 --channel release
+answer 409 '{"error":"release_name_taken","detail":{}}'
+run "other conflicts fail" "fail:release_name_taken" "$EX" --version 0.1.0 --channel release
+answer 422 '{"error":"not_a_takx_plugin","hint":"Push the plugin jar itself, not a library it uses."}'
+run "AC2 refusing a library jar fails, with its reason (#402 today)" "fail:not_a_takx_plugin" "$RT" --version 0.2.0 --channel alpha --timestamp 1700000003 --dry-run
+answer 401 '{"error":"unauthenticated"}'
+run "a bad token fails" "fail:HTTP 401" "$EX" --version 0.1.0 --channel release
+published alpha '[{"level":"warn","code":"takx_developer_key","message":"Signed with the TAKX developer key."}]'
+run "warning lint is an annotation, not a failure" ok "$EX" --version 0.1.0 --channel alpha --timestamp 1700000000 --dry-run
+grep -q "::warning title=takx_developer_key::" "$T/out.log" && ok "  ...as ::warning" || bad "  ...output: $(cat "$T/out.log")"
+published alpha '[{"level":"error","code":"wont_load_takx","message":"This MIL jar is not signed."}]'
+run "error lint fails" "fail:::error title=wont_load_takx::" "$EX" --version 0.1.0 --channel alpha --timestamp 1700000000 --dry-run
+ARSENAL_URL="http://127.0.0.1:9/api" run "unreachable AC2 fails" "fail:the request to" "$EX" --version 0.1.0 --channel release
+
+echo "test-publish-example-ac2: $PASS passed, $FAILS failed"
+[ "$FAILS" = 0 ]
