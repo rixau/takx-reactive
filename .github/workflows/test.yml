@@ -88,6 +88,15 @@ jobs:
       - name: License wiring tests (the checkout, and copies switched to PENDING and to other ids)
         run: scripts/test-check-license.sh
 
+  # takx-session.sh --isolated (#150): what needs no TAKX install (usage, slots, disabling TAKX's network defaults, which
+  # processes a classic and an isolated session count as TAKX). The rest runs against a real TAKX in scripts/probe/selftest.sh.
+  takx-session-isolated:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test takx-session.sh's isolated mode (no TAKX needed)
+        run: scripts/test/takx-session-isolated.test.sh
+
   # publish-example.yml's guard (no TAKX jar at any depth, no token) and its release script (no release while
   # license.txt's java= is PENDING, never on another commit's tag), on made-up jars and a stub gh (#105). No secrets.
   publish-example-scripts:
