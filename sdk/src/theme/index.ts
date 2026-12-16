@@ -9,7 +9,8 @@ import { useEffect, useState } from 'react';
 
 /**
  * Every token the runtime sets, in order. Colours are `#rrggbb` (or `#rrggbbaa` when not opaque),
- * `--takx-font-family` is `"<family>", sans-serif` and `--takx-font-size` is `<n>px`. The runtime's
+ * `--takx-font-family` is `"<family>", sans-serif` and `--takx-font-size` is `<n>px` in CSS px (TAKX's font size
+ * over the page zoom when TAKX is scaled, so it can have up to two decimals). The runtime's
  * ThemeTokens.TOKENS lists the same names (a runtime test compares them).
  */
 export const THEME_TOKENS = [

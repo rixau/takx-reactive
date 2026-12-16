@@ -53,6 +53,8 @@ final class BridgeInjector
     private volatile String injectedLocation; // location of the page currently holding the bridge, or null
     private NavigationPolicy policy; // FX thread
     private volatile boolean detached;
+    /** The panel's page zoom (#155): the theme's font size is sent in CSS px, its Swing px divided by this. */
+    private volatile double zoom = 1;
     private volatile Runnable pageLoadingHook;
 
     BridgeInjector(String owner, Object bridge)
@@ -103,7 +105,7 @@ final class BridgeInjector
         // The theme tokens as a user style sheet before the first load, so the page's first paint already has them
         // (#52); the injection then also sets them on <html> with the dark/light class (applyThemeNow).
         final ThemeTokens.Snapshot theme = ThemeWatcher.current();
-        if (theme != null) setUserStyleSheet(eng, theme);
+        if (theme != null) setUserStyleSheet(eng, theme.atZoom(zoom));
         eng.getLoadWorker().stateProperty().addListener((obs, old, state) -> {
             if (state == Worker.State.SUCCEEDED)
             {
@@ -308,11 +310,12 @@ final class BridgeInjector
      */
     void applyTheme(ThemeTokens.Snapshot theme)
     {
-        final String script = Objects.requireNonNull(theme, "theme").script();
+        final ThemeTokens.Snapshot t = Objects.requireNonNull(theme, "theme").atZoom(zoom);
+        final String script = t.script();
         Platform.runLater(() -> {
             final WebEngine eng = engine;
             if (eng == null || detached) return;
-            setUserStyleSheet(eng, theme);
+            setUserStyleSheet(eng, t);
             if (injectedLocation != null) runThemeScript(eng, script);
         });
     }
@@ -336,7 +339,19 @@ final class BridgeInjector
         final String location = eng.getLocation();
         if (location == null || location.isEmpty() || location.startsWith("about:")
                 || !policy.allows(NavigationPolicy.Action.NAVIGATE, location)) return;
-        runThemeScript(eng, theme.script());
+        runThemeScript(eng, theme.atZoom(zoom).script());
+    }
+
+    /**
+     * The panel's page zoom changed (#155; EDT, ReactivePanel): from now on the theme's font size is in CSS px at
+     * {@code z}, and the current theme is re-sent to the page. Returns at once.
+     */
+    void setZoom(double z)
+    {
+        if (z == zoom) return;
+        zoom = z;
+        final ThemeTokens.Snapshot theme = ThemeWatcher.current();
+        if (theme != null) applyTheme(theme);
     }
 
     private void runThemeScript(WebEngine eng, String script)

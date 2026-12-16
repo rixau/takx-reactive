@@ -110,4 +110,22 @@ class ThemeTokensTest
         while (name.find()) sdk.add(name.group(1));
         assertEquals(ThemeTokens.TOKENS.stream().map(ThemeTokens.Token::name).toList(), sdk);
     }
+
+    /** #155: a zoomed page gets the font size in CSS px; nothing else changes. */
+    @Test
+    void atZoomPutsTheFontSizeInCssPx()
+    {
+        final ThemeTokens.Snapshot s = new ThemeTokens.Snapshot(java.util.Map.of("--takx-color-background", "#101010",
+                "--takx-font-size", "29px"), true);
+        assertEquals("14.5px", s.atZoom(2).tokens().get("--takx-font-size"));
+        assertEquals("#101010", s.atZoom(2).tokens().get("--takx-color-background"));
+        assertEquals(true, s.atZoom(2).dark());
+        assertEquals("19.33px", s.atZoom(1.5).tokens().get("--takx-font-size"));
+        assertEquals(s, s.atZoom(1));
+        final ThemeTokens.Snapshot none = new ThemeTokens.Snapshot(java.util.Map.of("--takx-color-background", "#101010"), false);
+        assertEquals(none, none.atZoom(2));
+        assertEquals("15px", ThemeTokens.px(15.0));
+        assertEquals("15px", ThemeTokens.px(14.999));
+        assertEquals("14.5px", ThemeTokens.px(14.5));
+    }
 }
