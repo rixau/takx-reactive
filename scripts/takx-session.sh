@@ -1738,6 +1738,10 @@ iso_sweep() {
   done
 }
 
+# The JVM's heap dumps, crash and replay logs and recordings: left out of an isolated copy at any depth. The same list
+# as scripts/takx-ci-install.sh's DUMP_NAMES (its test checks they agree).
+ISO_DUMP_NAMES=('*.hprof' '*.hprof.*' 'java_pid*' 'hs_err_pid*' 'replay_pid*' '*.jfr' '*.mdmp')
+
 # iso_prepare: the session's copy of the install in $WORK/takx, and its isolation environment. TAKX_HOME points at the copy afterwards.
 iso_prepare() {
   local t0 dst=$WORK/takx name j f
@@ -1749,13 +1753,16 @@ iso_prepare() {
   # Everything but what is the owner's: the top-level logs and core dumps, nodeUUID.txt (the owner's TAKX node identity),
   # plugins/, where only the baseline and the --jars go (a classic session may have jars under test there now), and at
   # any depth the JVM's heap dumps, crash and replay logs and recordings (TAKX dumps its heap on an OOM into its working
-  # directory, the install). The same list as scripts/takx-ci-install.sh's DUMP_NAMES (its test checks they agree).
+  # directory, the install): ISO_DUMP_NAMES, removed after the copy.
   if ! tar -C "$SRC_HOME" --anchored --no-wildcards-match-slash --exclude='./*.log' --exclude='./*.log.[0-9]*' --exclude='./*.log.lck' \
     --exclude='./nodeUUID.txt' --exclude='./plugins/*' --exclude='./core' --exclude='./core.[0-9]*' \
-    --no-anchored --exclude='*.hprof' --exclude='*.hprof.*' --exclude='java_pid*' --exclude='hs_err_pid*' --exclude='replay_pid*' \
-    --exclude='*.jfr' --exclude='*.mdmp' --anchored -cf - . | tar -C "$dst" -xf -; then
+    -cf - . | tar -C "$dst" -xf -; then
     log "could not copy $SRC_HOME to $dst"; return 1
   fi
+  # Files only: the JRE has a directory legal/jdk.jfr/, and a module directory is named core.
+  local dn=() p
+  for p in "${ISO_DUMP_NAMES[@]}"; do dn+=(-o -name "$p"); done
+  find "$dst" -type f \( -false "${dn[@]}" \) -delete || { log "could not clear dump files from $dst"; return 1; }
   for name in "${!BASE_SHA[@]}"; do
     if ! cp "$SRC_HOME/plugins/$name" "$dst/plugins/$name" 2>/dev/null || [ "$(sha_of "$dst/plugins/$name")" != "${BASE_SHA[$name]}" ]; then
       log "baseline jar missing or changed: $SRC_HOME/plugins/$name (sha256 differs from $BASELINE)"; return 1

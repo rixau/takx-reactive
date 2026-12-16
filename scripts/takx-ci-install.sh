@@ -50,17 +50,13 @@ sha_of() { sha256sum "$1" | cut -d' ' -f1; }
 OWNER_EXCLUDES=(--exclude='./*.log' --exclude='./*.log.[0-9]*' --exclude='./*.log.lck' --exclude='./hs_err_pid*'
   --exclude='./nodeUUID.txt' --exclude='./.install4j/installation.log' --exclude='./.install4j/inst_jre.cfg'
   --exclude='./plugins/*' --exclude='./core' --exclude='./core.[0-9]*')
-# The JVM's and the kernel's crash and diagnostic files, at any depth (tar patterns matched against each name's last
-# component). TAKX's JVM options turn on -XX:+HeapDumpOnOutOfMemoryError with no HeapDumpPath, so after an OOM a heap
+# The JVM's and the kernel's crash and diagnostic files, at any depth, files only (a directory may share a name: the JRE
+# has legal/jdk.jfr/, and a module directory is named core). TAKX's JVM options turn on -XX:+HeapDumpOnOutOfMemoryError with no HeapDumpPath, so after an OOM a heap
 # dump of the owner's running TAKX (its connections, credentials, positions) lands in its working directory, the
 # install root, as do hs_err_pid*.log, the JIT's replay_pid*.log and the kernel's core dumps. scripts/takx-session.sh's
 # isolated copy leaves out the same (its iso_prepare; scripts/test/takx-ci-install.test.sh checks both lists agree).
 DUMP_NAMES=('*.hprof' '*.hprof.*' 'java_pid*' 'hs_err_pid*' 'replay_pid*' '*.jfr' '*.mdmp')
-DUMP_EXCLUDES=(--no-anchored)
-for p in "${DUMP_NAMES[@]}"; do DUMP_EXCLUDES+=(--exclude="$p"); done
-DUMP_EXCLUDES+=(--anchored)
-# find(1) tests for the same names, plus core files (core, core.<pid>) at any depth; files only, since a directory
-# may be named core.
+# find(1) tests for those names, plus core files (core, core.<pid>) at any depth; files only.
 dump_find() {
   local p args=()
   for p in "${DUMP_NAMES[@]}"; do args+=(-o -name "$p"); done
@@ -158,10 +154,10 @@ pack() {
   fi
   stage=$(mktemp -d "$(dirname "$out")/.takx-ci-install.XXXXXX"); TMPS+=("$stage")
   mkdir "$stage/install"
-  tar -C "$from" --anchored --no-wildcards-match-slash "${OWNER_EXCLUDES[@]}" "${DUMP_EXCLUDES[@]}" "${excl[@]+"${excl[@]}"}" -cf - . |
+  tar -C "$from" --anchored --no-wildcards-match-slash "${OWNER_EXCLUDES[@]}" "${excl[@]+"${excl[@]}"}" -cf - . |
     tar -C "$stage/install" -xf -
-  # Core files below the root (tar can't tell a core file from a directory named core). Their directories keep the
-  # install's mtimes, so the archive stays reproducible.
+  # Dump and crash files at any depth, removed here rather than by tar, which can't tell a file from a directory of the
+  # same name. Their directories keep the install's mtimes, so the archive stays reproducible.
   while IFS= read -r -d '' f; do
     rm -f -- "$f"; touch -r "$from/$(dirname "${f#"$stage/install/"}")" "$(dirname "$f")"
   done < <(dump_find "$stage/install" -print0)

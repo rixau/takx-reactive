@@ -47,6 +47,8 @@ mkdir -p "$S/lib/sub" "$S/modules/fake/core/main"
 dumps=(java_pid4242.hprof core core.1234 replay_pid42.log rec.jfr crash.mdmp java_pid4242.hprof.1
   lib/sub/java_pid7.hprof lib/sub/core docs/core.77 lib/hs_err_pid3.log lib/sub/replay_pid8.log)
 for f in "${dumps[@]}"; do echo "secret in memory" >"$S/$f"; done
+mkdir -p "$S/jre/legal/jdk.jfr" "$S/jre/legal/jdk.management.jfr"
+echo notice >"$S/jre/legal/jdk.jfr/LICENSE"; echo notice >"$S/jre/legal/jdk.management.jfr/LICENSE"
 echo module >"$S/modules/fake/core/main/fake-takx-core-1.0.jar"; echo x >"$S/lib/core.jar"; echo x >"$S/lib/core-1.0.jar"
 { echo '# made-up stock plugins'
   (cd "$S/plugins" && sha256sum plugin.fake-takx-stock-1.0.jar plugin.fake-takx-other-2.0.jar); } >"$W/baseline.txt"
@@ -65,6 +67,8 @@ check "no heap dump, core file, crash or replay log or recording, at the root or
   '! files "$W/a.tar.zst" | grep -q -E "(^|/)(java_pid[^/]*|core|core\.[0-9]+|replay_pid[^/]*|hs_err_pid[^/]*|[^/]*\.jfr|[^/]*\.mdmp)$"'
 check "a directory named core and core*.jar files are kept" \
   'grep -qx modules/fake/core/main/fake-takx-core-1.0.jar "$W/members" && grep -qx lib/core.jar "$W/members" && grep -qx lib/core-1.0.jar "$W/members"'
+check "directories named like a dump (the JRE's legal/jdk.jfr/) are kept with their files" \
+  'grep -qx jre/legal/jdk.jfr/LICENSE "$W/members" && grep -qx jre/legal/jdk.management.jfr/LICENSE "$W/members"'
 check "plugins/ holds only the stock plugins" \
   '[ "$(grep "^plugins/." "$W/members" | paste -sd" ")" = "plugins/plugin.fake-takx-other-2.0.jar plugins/plugin.fake-takx-stock-1.0.jar" ]'
 check "the rest of the install is in (launcher, JRE, platform jar, docs, symlink)" \
@@ -139,9 +143,8 @@ vfail "no vmoptions" 'mv "$V/common.vmoptions" "$W/vm"' 'mv "$W/vm" "$V/common.v
 "$SCRIPT" verify "$V" >"$W/log" 2>&1; expect_rc "verify passes again after every undo" $? 0
 
 # --- takx-session.sh's isolated copy leaves out the same dump and crash files
-for p in $(sed -n "s/^DUMP_NAMES=(\(.*\))$/\1/p" "$SCRIPT" | tr -d "'"); do
-  check "takx-session.sh's isolated copy leaves out $p too" "grep -qF -- \"--exclude='$p'\" \"$REPO/scripts/takx-session.sh\""
-done
+check "takx-session.sh's isolated copy leaves out the same dump and crash names (ISO_DUMP_NAMES = DUMP_NAMES)" \
+  '[ -n "$(sed -n "s/^DUMP_NAMES=(\(.*\))$/\1/p" "$SCRIPT")" ] && [ "$(sed -n "s/^DUMP_NAMES=(\(.*\))$/\1/p" "$SCRIPT")" = "$(sed -n "s/^ISO_DUMP_NAMES=(\(.*\))$/\1/p" "$REPO/scripts/takx-session.sh")" ]'
 for p in ./core './core.[0-9]*'; do
   check "takx-session.sh's isolated copy leaves out $p too" "grep -qF -- \"--exclude='$p'\" \"$REPO/scripts/takx-session.sh\""
 done
