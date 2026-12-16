@@ -3,6 +3,7 @@ package dev.atakreactive.takx.runtime;
 import javafx.application.Platform;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import javax.swing.SwingUtilities;
@@ -61,8 +62,7 @@ class PanelTestHookFxTest
     @BeforeAll
     static void openTheHookAndAPanel() throws Exception
     {
-        // Linux and other POSIX systems only (the hook refuses a file system without POSIX permissions).
-        assumeTrue(FileSystems.getDefault().supportedFileAttributeViews().contains("posix"), "POSIX only");
+        if (!POSIX) return; // each test is skipped, with the reason (onlyOnPosix)
         // A short path: a Unix socket's path is limited to ~107 bytes. The hook creates the directory itself (0700).
         parent = Files.createTempDirectory("takx-hook-test-");
         dir = parent.resolve("hook");
@@ -70,6 +70,16 @@ class PanelTestHookFxTest
         token = (String) ((Map<?, ?>) Json.parse(Files.readString(dir.resolve(PanelTestHook.STATE)))).get("token");
         panel = onEdt(() -> ReactivePanel.builder(OWNER, PanelTestHookFxTest.class).webRoot("hookweb")
                 .bridge(new TestBridge()).consoleSink((o, p_, m, s, l) -> { }).build());
+    }
+
+    /** Linux and other POSIX systems only: the hook refuses a file system without POSIX permissions (Windows). */
+    private static final boolean POSIX = FileSystems.getDefault().supportedFileAttributeViews().contains("posix");
+
+    @BeforeEach
+    void onlyOnPosix()
+    {
+        assumeTrue(POSIX, "the panel test hook is POSIX-only (a Unix socket in a mode 700 directory); not on "
+                + System.getProperty("os.name"));
     }
 
     @AfterAll
