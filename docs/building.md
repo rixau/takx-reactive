@@ -55,6 +55,15 @@ scripts/takx-session.sh --isolated --jar runtime/build/libs/plugin.takx-reactive
   --app 'dev.atakreactive.takx.example/takx-reactive Example' --expect takx-reactive-example --checks test-page
 ```
 
+Driving a panel from outside, with no test code in the plugin, goes through the dev runtime's panel test hook
+([#150](https://github.com/rixau/takx-reactive/issues/150); README, "End-to-end tests: the panel test hook"). The
+example, driven only through the hook in an isolated session:
+
+```sh
+example/e2e/run-hook-e2e.sh             # dev runtime: 14 checks through `takx-reactive hook`
+example/e2e/run-hook-e2e.sh --release   # release runtime: the hook is refused, nothing is opened
+```
+
 
 ## Using the artifacts from a plugin outside this repo
 

@@ -1,0 +1,116 @@
+import { writeFileSync } from 'node:fs';
+import { isAbsolute, resolve } from 'node:path';
+import { defineCommand } from '../lib/command';
+import { CliError, UsageError } from '../lib/errors';
+import { findHook, HOOK_ENV, HookUnreachable, parseTarget, request, type HookAnswer } from '../hook/client';
+
+/**
+ * `takx-reactive hook`: drives a takx-reactive panel from outside TAKX through the dev runtime's panel test hook
+ * (#150), for end-to-end tests: no test code in the plugin. Prints the answer's value as JSON on stdout.
+ */
+const OPS = ['ping', 'panels', 'wait', 'eval', 'click', 'text', 'fill', 'screenshot'] as const;
+type Op = (typeof OPS)[number];
+/** Positionals after the op: the target (if any), then the op's own. */
+const ARITY: Record<Op, { target: boolean; args: string[] }> = {
+  ping: { target: false, args: [] },
+  panels: { target: false, args: [] },
+  wait: { target: true, args: [] },
+  eval: { target: true, args: ['script'] },
+  click: { target: true, args: ['selector'] },
+  text: { target: true, args: ['selector'] },
+  fill: { target: true, args: ['selector', 'value'] },
+  screenshot: { target: true, args: ['file'] },
+};
+const DEFAULT_TIMEOUT_MS = 30_000;
+/** Exit code when no hook answers (as opposed to 1, an operation that failed). */
+export const EXIT_NO_HOOK = 2;
+
+export const hook = defineCommand({
+  name: 'hook',
+  summary: 'Drive a panel from a test through the dev runtime panel test hook',
+  usage: [
+    'hook ping | panels',
+    'hook wait <plugin>[/<panel>] [--selector <css> | --until <js>]',
+    'hook eval <plugin>[/<panel>] <js function body>',
+    'hook click | text <plugin>[/<panel>] <css selector>',
+    'hook fill <plugin>[/<panel>] <css selector> <value>',
+    'hook screenshot <plugin>[/<panel>] <file.png>',
+  ],
+  flags: {
+    hook: { type: 'path', value: '<dir>', description: `The hook's directory (default: $${HOOK_ENV})` },
+    timeout: { type: 'string', value: '<ms>', description: `Give up after this long (default ${DEFAULT_TIMEOUT_MS}), waiting for the hook included` },
+    selector: { type: 'string', value: '<css>', description: 'wait: until an element matches' },
+    until: { type: 'string', value: '<js>', description: 'wait: until this function body returns a truthy value' },
+    raw: { type: 'boolean', description: 'Print a string value as is, not as JSON' },
+    json: { type: 'boolean', description: 'Print the whole answer ({ok, value} or {ok, error, message})' },
+  },
+  maxPositionals: 4,
+  details: [
+    'Needs a TAKX running the dev runtime (takx-runtime-dev) started with',
+    `${HOOK_ENV}=<dir> (or -Dtakx.reactive.testHook=<dir>); scripts/takx-session.sh sets it for its TAKX`,
+    'and passes it to --cmd and --hand-over commands. A release runtime refuses it.',
+    'Panels are named by plugin id and panel name, as `hook panels` lists them; the panel may be left',
+    'out when the plugin has one. eval runs a function body in the page (`return document.title`), awaits',
+    'a promise, and prints the value as JSON. click, text and fill wait for the element first.',
+    `Exit 0 on success, 1 when the operation fails (its error code on stderr), ${EXIT_NO_HOOK} when no hook answers.`,
+  ],
+  async run({ flags, positionals, cwd, env, log }) {
+    const [opName, ...rest] = positionals;
+    if (!opName) throw new UsageError(`Name an operation: ${OPS.join(', ')}.`);
+    if (!(OPS as readonly string[]).includes(opName)) throw new UsageError(`Unknown operation "${opName}" (${OPS.join(', ')}).`);
+    const op = opName as Op;
+    const spec = ARITY[op];
+    const want = (spec.target ? 1 : 0) + spec.args.length;
+    if (rest.length !== want) {
+      throw new UsageError(`hook ${op} takes ${spec.target ? '<plugin>[/<panel>]' : ''}${spec.args.map((a) => ` <${a}>`).join('')}`.trimEnd() + '.');
+    }
+    if ((flags.selector !== undefined || flags.until !== undefined) && op !== 'wait') {
+      throw new UsageError('--selector and --until are for wait.');
+    }
+    if (flags.selector !== undefined && flags.until !== undefined) throw new UsageError('Give --selector or --until, not both.');
+    let timeout = DEFAULT_TIMEOUT_MS;
+    if (flags.timeout !== undefined) {
+      if (!/^\d+$/.test(flags.timeout) || Number(flags.timeout) < 1) throw new UsageError(`--timeout must be a number of milliseconds, not "${flags.timeout}".`);
+      timeout = Number(flags.timeout);
+    }
+    const dir = flags.hook ?? (env[HOOK_ENV] ? (isAbsolute(env[HOOK_ENV]!) ? env[HOOK_ENV]! : resolve(cwd, env[HOOK_ENV]!)) : undefined);
+    if (!dir) throw new UsageError(`No hook directory: pass --hook <dir> or set ${HOOK_ENV}.`);
+
+    const req: Record<string, unknown> = { op };
+    let i = 0;
+    if (spec.target) {
+      try {
+        Object.assign(req, parseTarget(rest[i++]!));
+      } catch (e) {
+        throw new UsageError((e as Error).message);
+      }
+    }
+    const file = op === 'screenshot' ? resolve(cwd, rest[i]!) : undefined;
+    if (op !== 'screenshot') for (const a of spec.args) req[a] = rest[i++];
+    if (flags.selector !== undefined) req.selector = flags.selector;
+    if (flags.until !== undefined) req.until = flags.until;
+
+    const deadline = Date.now() + timeout;
+    let answer: HookAnswer;
+    try {
+      const ep = await findHook(dir, deadline);
+      answer = await request(ep, req, Math.max(1, deadline - Date.now()));
+    } catch (e) {
+      if (e instanceof HookUnreachable) throw new CliError(e.message, EXIT_NO_HOOK);
+      throw e;
+    }
+    if (answer.ok && file !== undefined) {
+      const v = answer.value as { png: string; width: number; height: number };
+      writeFileSync(file, Buffer.from(v.png, 'base64'));
+      answer = { ...answer, value: { file, width: v.width, height: v.height } };
+    }
+    if (flags.json) {
+      log.out(JSON.stringify(answer));
+      return answer.ok ? 0 : 1;
+    }
+    if (!answer.ok) throw new CliError(`hook ${op}: ${answer.error}: ${answer.message}`);
+    if (answer.value === undefined) return 0;
+    log.out(flags.raw && typeof answer.value === 'string' ? answer.value : JSON.stringify(answer.value));
+    return 0;
+  },
+});

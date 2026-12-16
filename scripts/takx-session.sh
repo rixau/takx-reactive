@@ -138,6 +138,11 @@ Isolated (#150):
                       (summary.json "isolated"). A memory gate before every TAKX start. Works with --runs, --cmd and
                       --hand-over (the command gets the copy as TAKX_HOME); not --hold or --restore.
 
+Panel test hook (#150):
+  Every session gives its TAKX, --cmd and --hand-over command TAKX_REACTIVE_TEST_HOOK=<dir>, a private directory (mode
+  700) of the session's. A dev runtime (takx-runtime-dev) opens its panel test hook there (a Unix socket and hook.json);
+  `takx-reactive hook <op>` finds it through the variable. A release runtime ignores it.
+
 Hold:
   --hold              Take the lock, reset plugins to the baseline and start TAKX (the owner's ProjectData)
                       for manual use, with no cap. Ends when TAKX is closed, Enter/Ctrl-C is pressed in this
@@ -350,6 +355,26 @@ stop_takx() {
 # Every start of the owner's TAKX (post-session restart, --hold, a waiter giving up) goes through here and
 # is refused unless no TAKX is running and plugins/ is exactly the baseline after a reset: the owner's
 # TAKX must never load a jar under test, and never runs on the owner's ProjectData with one.
+# The panel test hook's directory (#150): private to the session (mode 700), so only the session's user reaches the
+# socket a dev runtime opens in it. A Unix socket's path is limited (~107 bytes), so a long --out uses a temp dir. An
+# isolated session's is in its work dir (removed with it, also by the slot watchdog).
+HOOK_DIR=""
+hook_dir_create() {
+  (umask 077 && mkdir -p "$1") && chmod 700 "$1" || { log "cannot create the panel test hook's directory $1"; return 1; }
+  HOOK_DIR=$1
+}
+hook_dir_classic() {
+  local d=$OUT/hook
+  if [ $((${#d} + 10)) -gt 100 ]; then
+    d=$(mktemp -d "${TMPDIR:-/tmp}/takx-hook.XXXXXX") || { log "cannot create a directory for the panel test hook"; return 1; }
+  fi
+  hook_dir_create "$d"
+}
+hook_dir_remove() {
+  if [ -n "$HOOK_DIR" ] && [ -d "$HOOK_DIR" ]; then rm -rf -- "$HOOK_DIR"; fi
+  return 0
+}
+
 launch_takx() {
   local kind=$1 t0 pid
   # The owner's TAKX always runs on the owner's display with the owner's environment, never on the private one (#126).
@@ -369,16 +394,18 @@ launch_takx() {
     # JVM wrapper), and first in line for the OOM killer, so memory pressure never picks the owner's TAKX.
     (cd "$TAKX_HOME" || exit 1; { echo 1000 >/proc/self/oom_score_adj; } 2>/dev/null; exec env --default-signal=INT,TERM,HUP "${ISO_UNSET[@]}" "${ISO_ENV[@]}" \
       TAKX_REACTIVE_RESULTS_DIR="$RESULTS_DIR" TAKX_REACTIVE_CHECKS="$CHECKS" TAKX_SESSION_DIR="$OUT" TAKX_REACTIVE_RUN="$RUN" \
-      TAKX_REACTIVE_RUNS="$RUNS" TAKX_REACTIVE_ATTEMPT="$ATTEMPT" TAKX_SESSION_DEADLINE="$DEADLINE" setsid ./TAKX "-J-Dprojectdata.dir=$DATA_DIR" \
-      </dev/null >>"$OUT/launcher.out" 2>&1 8>&- 9>&-) &
+      TAKX_REACTIVE_RUNS="$RUNS" TAKX_REACTIVE_ATTEMPT="$ATTEMPT" TAKX_SESSION_DEADLINE="$DEADLINE" TAKX_REACTIVE_TEST_HOOK="$HOOK_DIR" \
+      setsid ./TAKX "-J-Dprojectdata.dir=$DATA_DIR" </dev/null >>"$OUT/launcher.out" 2>&1 8>&- 9>&-) &
   elif [ "$kind" = session ]; then
     # Every run of a session uses the session's own ProjectData; nothing else is ever passed here.
     (cd "$TAKX_HOME" && exec env --default-signal=INT,TERM,HUP TAKX_REACTIVE_RESULTS_DIR="$RESULTS_DIR" TAKX_REACTIVE_CHECKS="$CHECKS" \
-      TAKX_SESSION_DIR="$OUT" TAKX_REACTIVE_RUN="$RUN" TAKX_REACTIVE_RUNS="$RUNS" TAKX_REACTIVE_ATTEMPT="$ATTEMPT" TAKX_SESSION_DEADLINE="$DEADLINE" setsid ./TAKX "-J-Dprojectdata.dir=$DATA_DIR" \
+      TAKX_SESSION_DIR="$OUT" TAKX_REACTIVE_RUN="$RUN" TAKX_REACTIVE_RUNS="$RUNS" TAKX_REACTIVE_ATTEMPT="$ATTEMPT" TAKX_SESSION_DEADLINE="$DEADLINE" \
+      TAKX_REACTIVE_TEST_HOOK="$HOOK_DIR" setsid ./TAKX "-J-Dprojectdata.dir=$DATA_DIR" \
       </dev/null >>"$OUT/launcher.out" 2>&1 9>&-) &
   else
     (cd "$TAKX_HOME" && exec env --default-signal=INT,TERM,HUP -u TAKX_REACTIVE_RESULTS_DIR -u TAKX_REACTIVE_CHECKS -u TAKX_SESSION_DIR \
-      -u TAKX_REACTIVE_RUN -u TAKX_REACTIVE_RUNS -u TAKX_REACTIVE_ATTEMPT -u TAKX_SESSION_DEADLINE setsid ./TAKX </dev/null >/dev/null 2>&1 9>&-) &
+      -u TAKX_REACTIVE_RUN -u TAKX_REACTIVE_RUNS -u TAKX_REACTIVE_ATTEMPT -u TAKX_SESSION_DEADLINE -u TAKX_REACTIVE_TEST_HOOK \
+      setsid ./TAKX </dev/null >/dev/null 2>&1 9>&-) &
   fi
   t0=$(now)
   while [ $(($(now) - t0)) -lt 30 ]; do
@@ -1483,7 +1510,7 @@ run_handover() {
   (exec env --default-signal=INT,TERM,HUP "${iso[@]+"${iso[@]}"}" TAKX_HOME="$TAKX_HOME" TAKX_PROJECTDATA_DIR="$DATA_DIR" XDG_STATE_HOME="$OUT/handover/state" \
     TAKX_REACTIVE_HANDOVER=1 TAKX_REACTIVE_NO_UPDATE_CHECK=1 TAKX_SESSION_DIR="$OUT" TAKX_REACTIVE_RESULTS_DIR="$RESULTS_DIR" \
     TAKX_REACTIVE_CHECKS="$CHECKS" TAKX_REACTIVE_RUN=1 TAKX_REACTIVE_RUNS=1 TAKX_REACTIVE_ATTEMPT=1 TAKX_SESSION_DEADLINE="$DEADLINE" \
-    setsid bash -c "$HANDOVER_CMD" </dev/null >"$OUT/handover.out" 2>&1 9>&-) &
+    TAKX_REACTIVE_TEST_HOOK="$HOOK_DIR" setsid bash -c "$HANDOVER_CMD" </dev/null >"$OUT/handover.out" 2>&1 9>&-) &
   CMD_PID=$!; CMD_PGID=$CMD_PID; CMD_WHAT="hand-over command"
   while kill -0 "$CMD_PID" 2>/dev/null; do
     if ! handover_watch; then log "killing the hand-over command: it ran a TAKX it must not (see the violation above)"; kill_cmd; break; fi
@@ -1716,6 +1743,7 @@ iso_prepare() {
   local t0 dst=$WORK/takx name j f
   t0=$(date +%s%N)
   mkdir -p "$dst" "$WORK"/{home,tmp,cache,config,share,state,jvm/bin} && chmod 700 "$WORK" || { log "cannot create $WORK"; return 1; }
+  hook_dir_create "$WORK/hook" || return 1
   [ -f "$CLASSIC_STATE_DIR/handover" ] &&
     warn "a classic hand-over is in progress or blocked ($(tr '\n' ' ' <"$CLASSIC_STATE_DIR/handover")): its command may change $SRC_HOME while it is copied"
   # Everything but what is the owner's: the top-level logs and crash dumps, nodeUUID.txt (the owner's TAKX node identity)
@@ -1738,7 +1766,7 @@ iso_prepare() {
   (cd "$dst/plugins" && sha256sum ./*.jar) >"$OUT/plugins-isolated.txt" 2>/dev/null
   ISO_ENV=(HOME="$WORK/home" TMPDIR="$WORK/tmp" XDG_CACHE_HOME="$WORK/cache" XDG_CONFIG_HOME="$WORK/config" XDG_DATA_HOME="$WORK/share"
     XDG_STATE_HOME="$WORK/state" INSTALL4J_JAVA_HOME_OVERRIDE="$WORK/jvm" INSTALL4J_NO_DB=true GSETTINGS_BACKEND=memory NO_AT_BRIDGE=1
-    TAKX_REACTIVE_ISOLATED="$SLOT")
+    TAKX_REACTIVE_ISOLATED="$SLOT" TAKX_REACTIVE_TEST_HOOK="$HOOK_DIR")
   # The copy's JVM options: its own heap cap, ProjectData, user.home (Java takes it from the password database, not
   # $HOME; JavaFX's WebView keeps its storage under it), java.io.tmpdir and the slot's marker. Never -Dinstance: TAKX
   # then reads instance-suffixed preference files, which ignore the auto-start entries. The session also passes
@@ -1983,7 +2011,7 @@ run_cmd() {
   [ "$ISOLATED" = 1 ] && iso=(TAKX_HOME="$TAKX_HOME" TAKX_REACTIVE_ISOLATED="$SLOT")
   (exec env --default-signal=INT,TERM,HUP "${iso[@]+"${iso[@]}"}" TAKX_SESSION_DIR="$OUT" TAKX_REACTIVE_RESULTS_DIR="$RESULTS_DIR" TAKX_REACTIVE_CHECKS="$CHECKS" \
     TAKX_REACTIVE_RUN="$RUN" TAKX_REACTIVE_RUNS="$RUNS" TAKX_REACTIVE_ATTEMPT="$ATTEMPT" TAKX_SESSION_DEADLINE="$DEADLINE" TAKX_PID="$TAKX_PID" \
-    setsid bash -c "$CMD" </dev/null >"$out" 2>&1 9>&-) &
+    TAKX_REACTIVE_TEST_HOOK="$HOOK_DIR" setsid bash -c "$CMD" </dev/null >"$out" 2>&1 9>&-) &
   CMD_PID=$!; CMD_PGID=$CMD_PID; CMD_WHAT="test command$RUN_TAG"
   while kill -0 "$CMD_PID" 2>/dev/null; do
     if [ "$(time_left)" -le 0 ]; then
@@ -2273,6 +2301,7 @@ cleanup() {
   (cd "$PLUGINS_DIR" && sha256sum ./*.jar) >"$OUT/plugins-after.txt" 2>/dev/null
   restore_owner_prefs
   if [ "$KEEP_DATA" = 0 ] && [ -d "$DATA_DIR" ]; then rm -rf "$DATA_DIR"; fi
+  hook_dir_remove
   if [ "$RESTORE" = always ] || { [ "$RESTORE" = auto ] && [ "$OWNER_WAS_RUNNING" = 1 ]; }; then
     TAKX_PID=""
     local waiters
@@ -2480,6 +2509,9 @@ reset_plugins || exit "$EXIT_ENV"
 install_jars || exit "$EXIT_ENV"
 fi
 seed_data || { log "could not seed $DATA_DIR"; exit "$EXIT_ENV"; }
+# The panel test hook's directory (#150); an isolated session made it in its work dir.
+if [ "$ISOLATED" = 0 ]; then hook_dir_classic || exit "$EXIT_ENV"; fi
+log "panel test hook: TAKX_REACTIVE_TEST_HOOK=$HOOK_DIR (a dev runtime opens its socket there; takx-reactive hook finds it)"
 log "apps to start (${APP_MODE}): ${APPS[*]:-none}; expected results: ${EXPECTS[*]:-none}; checks: $CHECKS"
 
 # One run = start TAKX on the session's ProjectData, run --cmd, wait for the results. Between runs TAKX is

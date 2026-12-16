@@ -205,7 +205,8 @@ new namespace was needed:
 | Runtime, dev build | `dev.atakreactive:takx-runtime-dev` | installed **instead of** the release runtime, for `dev` only |
 
 **`takx-runtime-dev` must never be installed in a fielded TAKX.** It honours the dev-server override, which the
-release build ignores ([`7-release-build.md`](docs/decisions/7-release-build.md)). Both builds install under the same
+release build ignores ([`7-release-build.md`](docs/decisions/7-release-build.md)), and it can open the panel test hook
+(see [Testing](#end-to-end-tests-the-panel-test-hook)), which the release build doesn't contain. Both builds install under the same
 name, so one replaces the other: two runtimes in one `plugins/` folder would load JavaFX twice. A dev runtime's
 manifest says `TAKX-Reactive-Build: dev`, and TAKX logs it as a dev build at start.
 
@@ -728,6 +729,40 @@ Test page, or run it headless through `scripts/takx-session.sh` (example in
 **`scripts/takx-session.sh`** is the only way this repo's tooling runs TAKX: one session at a time under a lock, on a
 throw-away ProjectData and a private X display (install Xvfb: `sudo apt install xvfb`), with `plugins/` restored
 afterwards. See [scripts/README.md](scripts/README.md).
+
+### End-to-end tests: the panel test hook
+
+A test outside TAKX can list a TAKX's takx-reactive panels and run script in, read and click them, with no test code
+in the plugin under test, through the **panel test hook** of the dev runtime (`takx-runtime-dev`, [#150](https://github.com/rixau/takx-reactive/issues/150)).
+
+- **Asking for it.** Start TAKX with `TAKX_REACTIVE_TEST_HOOK=<dir>` in its environment (or
+  `-Dtakx.reactive.testHook=<dir>`). `scripts/takx-session.sh` does that for the TAKX it starts and passes the same
+  variable to `--cmd` and `--hand-over` commands. The runtime creates `<dir>` (mode 700) if needed, or refuses one that
+  isn't yours or is open to others, and puts a Unix socket (`hook.sock`, 0600) and `hook.json` (0600: socket path, a
+  random token for this TAKX start, pid) in it. No TCP port; every request carries the token. Linux only.
+- **A release runtime refuses it**: it logs `TAKX_REACTIVE_TEST_HOOK is set but this runtime is a release build` and
+  opens nothing. The hook's code isn't in the release jar at all (the build checks that).
+- **Using it.** `takx-reactive hook <op>` (the CLI) finds the hook through the variable (or `--hook <dir>`), waits for
+  it while TAKX starts, and prints the answer's value as JSON:
+
+  ```sh
+  takx-reactive hook panels                                         # [{plugin, panel, loaded, location, ...}]
+  takx-reactive hook wait my-plugin --selector '#app' --timeout 120000
+  takx-reactive hook eval my-plugin/web 'return document.title'     # a function body; a promise is awaited
+  takx-reactive hook click my-plugin '#save'                        # element.click(), after waiting for it
+  takx-reactive hook text my-plugin '#status' --raw
+  takx-reactive hook fill my-plugin '#name' 'Alice'                  # works with React's controlled inputs
+  takx-reactive hook screenshot my-plugin shot.png
+  ```
+
+  Panels are named by plugin id and panel name, as `ReactivePanel` knows them (`builder(owner, ...)`, `panelName(...)`,
+  default the web root); the panel can be left out when the plugin has one. Everything runs on the JavaFX thread, never
+  the EDT, and every request has a timeout (default 30 s, at most 120 s), so a hung page is a test failure
+  (`fx-thread-timeout`, `timeout`), not a hung test. Exit codes: 0, 1 (the operation failed; its error code on stderr),
+  2 (no hook answered). The wire protocol (one JSON line each way) is in
+  [scripts/README.md](scripts/README.md#the-panel-test-hook-150).
+- **Example.** `example/e2e/run-hook-e2e.sh` runs the example plugin in an isolated session with the dev runtime and
+  drives it only through the hook (`example/e2e/hook-e2e.mjs`); `--release` checks that a release runtime refuses it.
 
 **Windows.** [docs/windows-smoke-test.md](docs/windows-smoke-test.md) is the kit for running the Test page in TAKX on
 Windows (`scripts/windows-smoke.ps1`).

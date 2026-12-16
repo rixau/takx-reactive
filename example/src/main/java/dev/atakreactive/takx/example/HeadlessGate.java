@@ -13,6 +13,11 @@ final class HeadlessGate
     static final String CHECKS = "TAKX_REACTIVE_CHECKS";
     static final String DEFAULT_SET = "all";
     static final String SET_WRONG_BRIDGE = "wrong-bridge-version";
+    /**
+     * A session that drives the example only from outside, through the dev runtime's panel test hook (#150,
+     * {@code example/e2e/}): the plugin runs no checks and writes nothing, exactly as in an interactive run.
+     */
+    static final String SET_NONE = "none";
 
     private HeadlessGate()
     {
@@ -25,11 +30,15 @@ final class HeadlessGate
         return dir == null || dir.isBlank() ? null : dir;
     }
 
-    /** The check set to run, or null for an interactive run. A session without a set name runs {@code all}. */
+    /**
+     * The check set to run, or null for an interactive run (or the set {@code none}). A session without a set name
+     * runs {@code all}.
+     */
     static String checkSet(Map<String, String> env)
     {
         if (resultsDir(env) == null) return null;
         final String set = env.get(CHECKS);
+        if (SET_NONE.equals(set)) return null;
         return set == null || set.isBlank() ? DEFAULT_SET : set;
     }
 

@@ -1,0 +1,200 @@
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer, type Server, type Socket } from 'node:net';
+import { join } from 'node:path';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { parseTarget } from '../src/hook/client';
+import { cleanupAll, runCliAsync, tempDir } from './testkit';
+
+// The client side of the panel test hook (#150). A fake hook here speaks the runtime's protocol (one JSON line each
+// way, the token in every request); the runtime's side is tested against real JavaFX in PanelTestHookFxTest.
+afterAll(cleanupAll);
+
+const TOKEN = 'T'.repeat(43);
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+
+interface Fake {
+  dir: string;
+  requests: Record<string, unknown>[];
+  server: Server;
+}
+const servers: Server[] = [];
+afterEach(() => {
+  for (const s of servers.splice(0)) s.close();
+});
+
+/** A hook directory (mode 700) with a fake hook in it; `writeState: false` leaves hook.json out until later. */
+function fakeHook(opts: { writeState?: boolean; answer?: (r: Record<string, unknown>) => unknown } = {}): Fake {
+  const dir = join(tempDir('takx-hook-'), 'h');
+  mkdirSync(dir, { mode: 0o700 });
+  const socket = join(dir, 'hook.sock');
+  const requests: Record<string, unknown>[] = [];
+  const answer =
+    opts.answer ??
+    ((r: Record<string, unknown>) => {
+      switch (r.op) {
+        case 'ping':
+          return { ok: true, value: { runtime: '0.2.0' } };
+        case 'panels':
+          return { ok: true, value: [{ plugin: 'my-plugin', panel: 'web', loaded: true }] };
+        case 'text':
+          return { ok: true, value: 'Settings' };
+        case 'screenshot':
+          return { ok: true, value: { width: 2, height: 1, png: PNG.toString('base64') } };
+        case 'eval':
+          if (r.script === 'huge') return { ok: false, error: 'too-large', message: 'a request line is at most 4194304 bytes' };
+          return r.script === 'throw' ? { ok: false, error: 'js-error', message: 'Error: boom' } : { ok: true, value: { a: [1] } };
+        default:
+          return { ok: true };
+      }
+    });
+  const server = createServer((c: Socket) => {
+    let buf = '';
+    c.setEncoding('utf-8');
+    c.on('data', (d: string) => {
+      buf += d;
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const r = JSON.parse(buf.slice(0, nl));
+        buf = buf.slice(nl + 1);
+        if (r.op !== 'ping') requests.push(r);
+        if (r.token !== TOKEN) {
+          c.end(`${JSON.stringify({ ok: false, error: 'unauthorized', message: 'wrong token' })}\n`);
+          return;
+        }
+        c.write(`${JSON.stringify(answer(r))}\n`);
+      }
+    });
+  });
+  server.listen(socket);
+  servers.push(server);
+  if (opts.writeState !== false) writeState(dir);
+  return { dir, requests, server };
+}
+
+function writeState(dir: string, token = TOKEN): void {
+  writeFileSync(join(dir, 'hook.json'), JSON.stringify({ version: 1, pid: process.pid, runtime: '0.2.0', socket: join(dir, 'hook.sock'), token }), { mode: 0o600 });
+}
+
+const hook = (dir: string, ...args: string[]) => runCliAsync(['hook', ...args, '--hook', dir]);
+
+describe('takx-reactive hook', () => {
+  it('sends the token, the op and the panel, and prints the value as JSON', async () => {
+    const f = fakeHook();
+    const r = await hook(f.dir, 'eval', 'my-plugin/web', 'return 1', '--timeout', '5000');
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toBe('{"a":[1]}\n');
+    expect(f.requests).toEqual([{ op: 'eval', plugin: 'my-plugin', panel: 'web', script: 'return 1', token: TOKEN, timeoutMs: expect.any(Number) }]);
+    expect(f.requests[0]!.timeoutMs as number).toBeLessThanOrEqual(5000);
+  });
+
+  it('panels, text --raw, wait --selector, click and fill', async () => {
+    const f = fakeHook();
+    expect((await hook(f.dir, 'panels')).stdout).toBe('[{"plugin":"my-plugin","panel":"web","loaded":true}]\n');
+    expect((await hook(f.dir, 'text', 'my-plugin', '#nav-settings', '--raw')).stdout).toBe('Settings\n');
+    expect((await hook(f.dir, 'text', 'my-plugin', '#nav-settings')).stdout).toBe('"Settings"\n');
+    const w = await hook(f.dir, 'wait', 'my-plugin', '--selector', '#x');
+    expect(w.status).toBe(0);
+    expect(w.stdout).toBe('');
+    await hook(f.dir, 'click', 'my-plugin', '#nav-settings');
+    await hook(f.dir, 'fill', 'my-plugin/web', '#name', 'HOOK-1');
+    expect(f.requests.map((q) => [q.op, q.plugin, q.panel, q.selector, q.value])).toEqual([
+      ['panels', undefined, undefined, undefined, undefined],
+      ['text', 'my-plugin', undefined, '#nav-settings', undefined],
+      ['text', 'my-plugin', undefined, '#nav-settings', undefined],
+      ['wait', 'my-plugin', undefined, '#x', undefined],
+      ['click', 'my-plugin', undefined, '#nav-settings', undefined],
+      ['fill', 'my-plugin', 'web', '#name', 'HOOK-1'],
+    ]);
+  });
+
+  it('an operation that fails exits 1 with its error code; --json prints the whole answer', async () => {
+    const f = fakeHook();
+    const r = await hook(f.dir, 'eval', 'my-plugin', 'throw');
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('hook eval: js-error: Error: boom');
+    // A request the runtime refuses as too large is a failed operation (1), not a missing hook (2).
+    const big = await hook(f.dir, 'eval', 'my-plugin', 'huge');
+    expect(big.status).toBe(1);
+    expect(big.stderr).toContain('too-large');
+    const j = await hook(f.dir, 'eval', 'my-plugin', 'throw', '--json');
+    expect(j.status).toBe(1);
+    expect(JSON.parse(j.stdout)).toEqual({ ok: false, error: 'js-error', message: 'Error: boom' });
+  });
+
+  it('screenshot writes the PNG', async () => {
+    const f = fakeHook();
+    const out = join(tempDir(), 'shot.png');
+    const r = await hook(f.dir, 'screenshot', 'my-plugin', out);
+    expect(r.status, r.stderr).toBe(0);
+    expect(readFileSync(out)).toEqual(PNG);
+    expect(JSON.parse(r.stdout)).toEqual({ file: out, width: 2, height: 1 });
+  });
+
+  it('waits for a hook that appears later (TAKX still starting)', async () => {
+    const f = fakeHook({ writeState: false });
+    setTimeout(() => writeState(f.dir), 700);
+    const r = await hook(f.dir, 'panels', '--timeout', '10000');
+    expect(r.status, r.stderr).toBe(0);
+  });
+
+  it('no hook: exit 2 at the timeout, naming the dev runtime', async () => {
+    const dir = join(tempDir('takx-hook-'), 'none');
+    const t0 = Date.now();
+    const r = await hook(dir, 'panels', '--timeout', '800');
+    expect(r.status).toBe(2);
+    expect(Date.now() - t0).toBeLessThan(10_000);
+    expect(r.stderr).toContain('takx-runtime-dev');
+  });
+
+  it('a hook.json of a TAKX that exited is not used', async () => {
+    const f = fakeHook({ writeState: false });
+    writeFileSync(join(f.dir, 'hook.json'), JSON.stringify({ pid: 2 ** 22 + 12345, socket: join(f.dir, 'hook.sock'), token: TOKEN }), { mode: 0o600 });
+    const r = await hook(f.dir, 'panels', '--timeout', '600');
+    expect(r.status).toBe(2);
+    expect(f.requests).toEqual([]);
+  });
+
+  it('refuses a hook directory others can reach, and sends it nothing', async () => {
+    const f = fakeHook();
+    chmodSync(f.dir, 0o755);
+    const r = await hook(f.dir, 'panels', '--timeout', '600');
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('open to others');
+    expect(f.requests).toEqual([]);
+  });
+
+  it('a wrong token is refused by the hook', async () => {
+    const f = fakeHook({ writeState: false });
+    writeState(f.dir, 'W'.repeat(43));
+    const r = await hook(f.dir, 'panels', '--timeout', '800');
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('unauthorized');
+  });
+
+  it('takes the directory from TAKX_REACTIVE_TEST_HOOK', async () => {
+    const f = fakeHook();
+    const r = await runCliAsync(['hook', 'panels'], { env: { TAKX_REACTIVE_TEST_HOOK: f.dir } });
+    expect(r.status, r.stderr).toBe(0);
+  });
+
+  it('usage errors', async () => {
+    const f = fakeHook();
+    for (const args of [['hook'], ['hook', 'nope'], ['hook', 'eval', 'my-plugin'], ['hook', 'click', 'BAD/x', '#a'],
+      ['hook', 'panels', '--selector', '#a'], ['hook', 'wait', 'p', '--selector', 'a', '--until', 'b'], ['hook', 'panels', '--timeout', 'x']]) {
+      const r = await runCliAsync([...args, '--hook', f.dir]);
+      expect(r.status, args.join(' ')).toBe(1);
+    }
+    const none = await runCliAsync(['hook', 'panels']);
+    expect(none.status).toBe(1);
+    expect(none.stderr).toContain('TAKX_REACTIVE_TEST_HOOK');
+    expect(f.requests).toEqual([]);
+    expect(existsSync(f.dir)).toBe(true);
+  });
+
+  it('parseTarget', () => {
+    expect(parseTarget('my-plugin')).toEqual({ plugin: 'my-plugin' });
+    expect(parseTarget('my-plugin/web-2')).toEqual({ plugin: 'my-plugin', panel: 'web-2' });
+    expect(() => parseTarget('My/x')).toThrow();
+    expect(() => parseTarget('a/b/c')).toThrow();
+  });
+});

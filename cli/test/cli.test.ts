@@ -7,7 +7,7 @@ import { cleanupAll, CLI_DIR, REPO_VERSION, runCli } from './testkit';
 afterAll(cleanupAll);
 
 const BANNER = `takx-reactive v${REPO_VERSION}`;
-const COMMANDS = ['init', 'dev', 'build', 'preflight'];
+const COMMANDS = ['init', 'dev', 'build', 'preflight', 'hook'];
 /** The CLI's line in license.txt (`cli=<SPDX id>`, docs/decisions/109-licenses.md). */
 const componentLicense = () =>
   /^cli=(\S+)\s*$/m.exec(readFileSync(join(CLI_DIR, '..', 'license.txt'), 'utf-8'))?.[1] ?? '<no cli= line>';
