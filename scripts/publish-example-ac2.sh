@@ -112,14 +112,21 @@ error_code() { jq -r '.error? // empty' "$BODY" 2>/dev/null || true; }
 
 if [ "$STATUS" = 409 ]; then
     case "$(error_code)" in
-        # A re-run of the publish job pushes the same bytes again.
+        # AC2 matched these exact bytes (sha256) to a build it holds: a re-run of the publish job. The same artifact.
         artifact_already_exists)
-            echo "::notice title=already on Arsenal C2::$NAME is already published, byte for byte; nothing new to push."
+            echo "::notice title=already on Arsenal C2::$NAME is already published, byte for byte (same sha256); nothing new to push."
             exit 0 ;;
-        # A rebuild of the same commit has new bytes under the same release name, and a release holds one jar per
-        # TAKX-Flavor and minimum TAKX: that version of this commit is already there.
+        # The release already holds a jar for this TAKX-Flavor and minimum TAKX, and it is NOT these bytes (same
+        # bytes would be artifact_already_exists, which AC2 checks first, by sha256). On a pre-release channel the
+        # release name carries the commit time, so it is a rebuild of the same commit: that commit is already there.
+        # On `release` the name is the bare version, so the jar there may be another commit's build (a bump pushed
+        # to main, then the owner's run from a later main): AC2 <v> and GitHub example-v<v> would differ. Fail.
         release_variant_taken)
-            echo "::notice title=already on Arsenal C2::release $RELEASE_NAME already holds a $KIND jar for this flavor and minimum TAKX; not replacing it."
+            if [ "$CHANNEL" = release ]; then
+                echo "::error title=Arsenal C2 already has a different $VERSION::release $RELEASE_NAME on $ARSENAL_ORG already holds a $KIND jar with different bytes (AC2 found no build with this sha256), possibly built from another commit. Nothing was replaced. Bump the version (example/version.txt, or version.txt for the runtime) to publish this build."
+                exit 1
+            fi
+            echo "::notice title=already on Arsenal C2::release $RELEASE_NAME already holds a $KIND jar of this commit for this flavor and minimum TAKX; not replacing it."
             exit 0 ;;
     esac
 fi

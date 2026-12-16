@@ -113,8 +113,17 @@ run "runtime jar (for when AC2 hosts library jars, #402)" ok "$RT" --version 0.2
 answer 409 '{"error":"artifact_already_exists","detail":{},"hint":"x"}'
 run "re-push of the same bytes is not an error" ok "$EX" --version 0.1.0 --channel alpha --timestamp 1700000000 --pr 12
 grep -q "already on Arsenal C2" "$T/out.log" && ok "  ...says so" || bad "  ...output: $(cat "$T/out.log")"
-answer 409 '{"error":"release_variant_taken","detail":{},"hint":"x"}'
-run "rebuild of a commit already published is not an error" ok "$EX" --version 0.1.0 --channel release
+# What AC2 answers when it holds these exact bytes (it compares sha256 across the plugin), on release too.
+answer 409 '{"error":"artifact_already_exists","detail":{"artifactId":"takx-jar-civ-5.8.0","release":"3","versionName":"0.1.0","platform":"takx","flavor":"CIV","minTakx":"5.8.0"},"hint":"x"}'
+run "release: the same artifact already on AC2 is not an error" ok "$EX" --version 0.1.0 --channel release
+grep -q "same sha256" "$T/out.log" && ok "  ...says it is the same bytes" || bad "  ...output: $(cat "$T/out.log")"
+# What AC2 answers when the release holds a jar of this variant with other bytes.
+VARIANT='{"error":"release_variant_taken","detail":{"artifactId":"takx-jar-civ-5.8.0","release":"3","versionName":"0.1.0","platform":"takx","flavor":"CIV","minTakx":"5.8.0"},"hint":"x"}'
+answer 409 "$VARIANT"
+run "pre-release: a rebuild of a commit already published is not an error" ok "$EX" --version 0.1.0 --channel alpha --timestamp 1700000000 --pr 12
+answer 409 "$VARIANT"
+run "release: a different build already under <v> fails, asking for a bump" "fail:Bump the version" "$EX" --version 0.1.0 --channel release
+grep -q "::error title=Arsenal C2 already has a different 0.1.0::" "$T/out.log" && ok "  ...as an ::error" || bad "  ...output: $(cat "$T/out.log")"
 answer 409 '{"error":"release_name_taken","detail":{}}'
 run "other conflicts fail" "fail:release_name_taken" "$EX" --version 0.1.0 --channel release
 answer 422 '{"error":"not_a_takx_plugin","hint":"Push the plugin jar itself, not a library it uses."}'

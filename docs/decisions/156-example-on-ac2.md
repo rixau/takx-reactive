@@ -10,7 +10,7 @@
   | Same-repo PR | `alpha` | `<example version>-alpha.<commit time>.pr.<N>` |
   | PR that bumps `example/version.txt` | `rc` | `<version>-rc.<commit time>.pr.<N>` |
   | Push to `main` that bumps `example/version.txt` | `release` | `<version>` |
-  | Owner's `workflow_dispatch` on `main`, dry-run off | `release` | `<version>` (a re-push AC2 already holds is a notice) |
+  | Owner's `workflow_dispatch` on `main`, dry-run off | `release` | `<version>` (the same bytes already there: a notice; other bytes: fails, bump the version) |
   | `workflow_dispatch` dry run | `release`, as a dry run (`dryRun=1`) | `<version>` |
 
   `<commit time>` is the built commit's `git log -1 --format=%ct`, so later pushes sort higher across PRs as well as
@@ -155,7 +155,8 @@ Draft, for the owner to pass to AC2 (a comment on JAMMS-US/arsenal-c2#402 or a n
   already needs a version bump merged to `main`, or the owner's own dispatch.
 - **AC2 `release` only by the owner's hand, like the GitHub release.** Not chosen: the ticket asks for atak-reactive's
   scheme, where merging the bump publishes; an AC2 release can be yanked, and it carries no runtime, so none of #109's
-  redistribution questions about the ~86 MB runtime apply to it. The hand-run still works (a re-push is a notice).
+  redistribution questions about the ~86 MB runtime apply to it. The hand-run's `ac2` job fails if AC2 already
+  has other bytes under `<v>` (see Consequences).
 - **The suffix in `@PluginSpecification.version`**, so AC2 shows `0.1.0-pr12` for a preview. Not done here: it is
   `example/` code (#155 works there in parallel), and `105-*` kept it out of what TAKX parses. See Consequences.
 - **The `arsenal` CLI.** Not used, as in atak-reactive: it is one HTTP call, and the script is testable against a
@@ -173,8 +174,14 @@ Draft, for the owner to pass to AC2 (a comment on JAMMS-US/arsenal-c2#402 or a n
 - **A hand-installed example blocks the client's install:** a `plugin.takx-reactive-example-*.jar` (GitHub preview,
   CLI) holds the same family, and the AC2 client refuses with `family_conflict` until it is removed. The README says
   so.
-- **A rebuild of an already-published commit is a notice, not a replacement** (`release_variant_taken` and
-  `artifact_already_exists` both exit 0): the first build of a commit is the one on AC2.
+- **What AC2 already holds** (review round 1): `artifact_already_exists` means AC2 matched these exact bytes by
+  sha256, so it exits 0 on every channel. `release_variant_taken` means the release already has a jar of this
+  flavor and minimum TAKX with *other* bytes (AC2 checks the sha256 first; its refusal carries no digest). On
+  `alpha`/`rc` the release name carries the commit time, so that is a rebuild of the same commit, and it exits 0
+  with a notice. On `release` the name is the bare version, so it may be another commit's build (a bump pushed to
+  `main`, then the owner's run from a later `main`), and AC2 `<v>` would differ from GitHub's `example-v<v>`: it
+  **fails**, asking for a version bump. So the owner's hand-run after a bump push fails its `ac2` job unless the
+  jar is byte-identical (Gradle jars aren't reproducible today); the GitHub release job is unaffected.
 - **Turning the runtime on:** set `vars.AC2_PUBLISH_RUNTIME=true` once AC2 hosts library jars (#402, items 1–3
   above). Before that, it fails the `ac2` job with AC2's `not_a_takx_plugin`.
 - Each AC2 push of an alpha is ~0.5 MB (the example only).
