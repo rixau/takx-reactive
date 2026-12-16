@@ -50,8 +50,8 @@ Jars land in `lib/build/libs/`, `runtime/build/libs/` and `example/build/libs/`.
 The example's Test page, headless, with the jars built above:
 
 ```sh
-scripts/takx-session.sh --isolated --jar runtime/build/libs/plugin.takx-reactive-runtime-0.1.0.jar \
-  --jar example/build/libs/plugin.takx-reactive-example-0.1.0.jar \
+scripts/takx-session.sh --isolated --jar runtime/build/libs/plugin.takx-reactive-runtime-0.2.0.jar \
+  --jar example/build/libs/plugin.takx-reactive-example-0.2.0.jar \
   --app 'dev.atakreactive.takx.example/takx-reactive Example' --expect takx-reactive-example --checks test-page
 ```
 
@@ -81,19 +81,19 @@ repositories {
     mavenCentral()
 }
 dependencies {
-    implementation 'dev.atakreactive:takx-bridge:0.1.0'
-    compileOnly 'dev.atakreactive:takx-runtime:0.1.0'
+    implementation 'dev.atakreactive:takx-bridge:0.2.0'
+    compileOnly 'dev.atakreactive:takx-runtime:0.2.0'
     compileOnly files(/* platform-5.8.0.jar, takkernel-engine/shared-9.11.5.jar from /opt/TAKX */)
 }
 jar { from({ configurations.runtimeClasspath.collect { zipTree(it) } }) { exclude 'META-INF/**' } }
 ```
 
-and its web app's `package.json`: `"@takx-reactive/sdk": "file:<checkout>/sdk/takx-reactive-sdk-0.1.0.tgz"`.
+and its web app's `package.json`: `"@takx-reactive/sdk": "file:<checkout>/sdk/takx-reactive-sdk-0.2.0.tgz"`.
 
 In TAKX, install either runtime jar from `~/.m2` as `plugins/plugin.takx-reactive-runtime-<v>.jar`, never both: the dev build replaces the release one. Its manifest says `TAKX-Reactive-Build: dev` and TAKX logs it as a dev build at start.
 
 ## CI
 
-`.github/workflows/test.yml` runs on every pull request and on pushes to `main` and `release/0.1.0`. The SDK, CLI and example web jobs need nothing private. `runtime-compile` runs the runtime's JavaFX tests under `xvfb-run`. `lib-compile`, `runtime-compile` and `example-build` download the TAKX jars with the `CI_SDK_TOKEN` secret, so they skip on fork PRs; `jar-jobs-deferred` reports the skip there.
+`.github/workflows/test.yml` runs on every pull request and on pushes to `main` and every `release/**` branch. The SDK, CLI and example web jobs need nothing private. `runtime-compile` runs the runtime's JavaFX tests under `xvfb-run`. `lib-compile`, `runtime-compile` and `example-build` download the TAKX jars with the `CI_SDK_TOKEN` secret, so they skip on fork PRs; `jar-jobs-deferred` reports the skip there.
 
 `sdk-tests` also runs the **SDK API parity check** (`cd sdk && npm run build && npm run parity`). It compares the built `sdk/dist/index.d.ts` with the `dist/index.d.ts` of `@atak-reactive/sdk`, pinned to an exact version in `sdk/package.json` (its tarball's integrity is in `sdk/package-lock.json`): every export's name, kind and signature, and the members of interfaces, object types and stores. It fails on any difference that `sdk/parity-allowlist.json` doesn't explain, and on any allowlist entry that no longer matches a difference. Each entry names a category (`android-only`, `deferred`, `takx-only`, `signature`, `behaviour`), a reason and its decision file; `npm run parity -- --list` prints every difference. To bump the reference, `npm install --save-dev --save-exact @atak-reactive/sdk@<version>` in `sdk/`, run the check, then port or allowlist each new difference and remove the stale entries ([`decisions/31-sdk-parity-check.md`](decisions/31-sdk-parity-check.md)).

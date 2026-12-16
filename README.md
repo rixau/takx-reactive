@@ -77,7 +77,7 @@ takx-reactive init my-plugin --package com.acme.myplugin --yes
 ```
 
 ```
-takx-reactive v0.1.0
+takx-reactive v0.2.0
 ▸ Packing the SDK from <checkout>/sdk
 ▸ Scaffolding My Plugin in my-plugin
 ✓ Wrote 26 files
@@ -85,7 +85,7 @@ takx-reactive v0.1.0
   Plugin id:         com.acme.myplugin
   Plugin class:      com.acme.myplugin.MyPlugin
   Dev port:          5545
-Local mode: dev.atakreactive:*:0.1.0 from ~/.m2, the SDK from web/vendor/takx-reactive-sdk-0.1.0.tgz.
+Local mode: dev.atakreactive:*:0.2.0 from ~/.m2, the SDK from web/vendor/takx-reactive-sdk-0.2.0.tgz.
 ```
 
 This writes a standalone Gradle project: a plugin class that docks a `ReactivePanel`, a React 19 + Vite app in `web/`
@@ -128,7 +128,7 @@ port. It changes nothing. On a TAKX without the runtime, it fails, and says how 
 
 ```
 ✗ Runtime plugin: No plugin.takx-reactive-runtime-*.jar in /opt/TAKX/plugins; plugins that need it fail to deploy.
-  Fix: Install plugin.takx-reactive-runtime-0.1.0.jar (dev.atakreactive:takx-runtime) into /opt/TAKX/plugins.
+  Fix: Install plugin.takx-reactive-runtime-0.2.0.jar (dev.atakreactive:takx-runtime) into /opt/TAKX/plugins.
 ✗ Preflight failed (1 failed, 0 warnings).
 ```
 
@@ -137,7 +137,7 @@ port. It changes nothing. On a TAKX without the runtime, it fails, and says how 
 With TAKX closed, copy the release runtime (once per TAKX) and your plugin into its `plugins/` folder:
 
 ```sh
-cp ../takx-reactive/runtime/build/libs/plugin.takx-reactive-runtime-0.1.0.jar /opt/TAKX/plugins/
+cp ../takx-reactive/runtime/build/libs/plugin.takx-reactive-runtime-0.2.0.jar /opt/TAKX/plugins/
 cp build/libs/plugin.com.acme.myplugin-0.1.0.jar /opt/TAKX/plugins/
 ```
 
@@ -650,7 +650,7 @@ The harness is in `example/` ([example/PERF.md](example/PERF.md)).
 `example/` is a TAKX plugin built on takx-reactive, to try the SDK by hand and to copy from: its pages are short, use
 only `@takx-reactive/sdk` exports and colour everything with the `--takx-*` theme tokens
 (`example/web/src/pages/`). Build it with `./gradlew :example:jar` and install
-`example/build/libs/plugin.takx-reactive-example-0.1.0.jar` with the release runtime as in step 4 above (each pull
+`example/build/libs/plugin.takx-reactive-example-0.2.0.jar` with the release runtime as in step 4 above (each pull
 request's example preview has both jars). Then start "takx-reactive Example" in TAKX's Plugins panel.
 
 ![The example's Map page docked in TAKX, after the demo checks dropped a marker and drew a circle](docs/images/example-map-page.png)
