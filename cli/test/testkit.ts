@@ -42,7 +42,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PROJECT_MARKER, type ProjectConfig } from '../src/lib/project';
-import { FAKE_TAKX_MARKER, findTakxJvms, TEST_ROOT_ENV } from '../src/lib/takxHome';
+import { FAKE_TAKX_MARKER, findTakxJvms, ISOLATED_JAVA, TEST_ROOT_ENV } from '../src/lib/takxHome';
 import { NO_UPDATE_CHECK_ENV } from '../src/lib/updateCheck';
 import { writeRuntimeJar, zipBytes } from './fixtures/runtimeJar';
 
@@ -150,6 +150,11 @@ export interface FakeTakxOptions {
   projectDataParent?: string | null;
   /** Jars (or any files) to put in `plugins/`, name → content. */
   plugins?: Record<string, string>;
+  /**
+   * Start the JVM as an isolated session's copy does (#150): argv[0] is
+   * `<home>/jre/bin/java-takx-isolated` instead of `<home>/jre/bin/java`.
+   */
+  isolated?: boolean;
 }
 
 export interface FakeTakx {
@@ -214,7 +219,7 @@ for a in "$@"; do
     *) app+=("$a") ;;
   esac
 done
-exec -a "$D/jre/bin/java" bash "$D/.fake/jvm.sh" ${FAKE_TAKX_MARKER} "\${jvm[@]}" -classpath "$D/load" install4j.org.jboss.modules.Main_TAKX "\${app[@]}"
+exec -a "$D/jre/bin/$(cat "$D/.fake/argv0")" bash "$D/.fake/jvm.sh" ${FAKE_TAKX_MARKER} "\${jvm[@]}" -classpath "$D/load" install4j.org.jboss.modules.Main_TAKX "\${app[@]}"
 `;
 
 const JVM = `# Fake TAKX JVM (cli/test/testkit.ts). argv[0] is <home>/jre/bin/java, so its command
@@ -275,7 +280,7 @@ function realUid(pid: number): number | null {
  * independent of `takxJvmCmdlineMatcher`/`findTakxJvms` (the code under test): it reads
  * `/proc/<pid>/cmdline` itself and requires
  * - `home` to be inside TEMP_ROOT (a kit temp dir, never /opt/TAKX),
- * - argv[0] to be exactly `<home>/jre/bin/java`,
+ * - argv[0] to be exactly `<home>/jre/bin/java` (or `<home>/jre/bin/java-takx-isolated`, `isolated`),
  * - argv[1] to be `<home>/.fake/jvm.sh` and argv[2] FAKE_TAKX_MARKER (where the fake
  *   launcher's `exec -a <java> bash jvm.sh <marker> ...` puts them),
  * - the process to belong to the current user,
@@ -285,7 +290,7 @@ export function isOwnFakeJvm(pid: number, home: string): boolean {
   if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid || pid === process.ppid) return false;
   if (!home.startsWith(`${TEMP_ROOT}/`) || home.split('/').includes('..')) return false;
   const argv = readArgv(pid);
-  if (!argv || argv[0] !== join(home, 'jre', 'bin', 'java')) return false;
+  if (!argv || ![join(home, 'jre', 'bin', 'java'), join(home, 'jre', 'bin', ISOLATED_JAVA)].includes(argv[0]!)) return false;
   if (argv[1] !== join(home, '.fake', 'jvm.sh') || argv[2] !== FAKE_TAKX_MARKER) return false;
   if (typeof process.getuid === 'function' && realUid(pid) !== process.getuid()) return false;
   return true;
@@ -304,6 +309,7 @@ export function makeFakeTakx(opts: FakeTakxOptions = {}): FakeTakx {
   mkdirSync(join(home, 'jre', 'bin'), { recursive: true });
   writeFileSync(eventLog, '');
   writeFileSync(join(fakeDir, 'jvm.sh'), JVM);
+  writeFileSync(join(fakeDir, 'argv0'), opts.isolated ? ISOLATED_JAVA : 'java');
 
   const launcher = join(home, 'TAKX');
   if (opts.launcher !== false) {

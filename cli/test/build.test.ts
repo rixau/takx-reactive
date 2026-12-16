@@ -310,6 +310,31 @@ describe('build --install', () => {
     expect(t.jvmPids()).toHaveLength(1);
   });
 
+  it('an isolated session\'s copy (#150): stops the running TAKX with its renamed argv[0], installs, and starts it again', async () => {
+    const t = makeFakeTakx({ isolated: true });
+    t.addRuntime(REPO_VERSION);
+    const pid = await t.start();
+    const p = makeBuildableProject();
+    const env = { TAKX_REACTIVE_START_TIMEOUT: '10000', TAKX_REACTIVE_STOP_TIMEOUT: '10000' };
+    const r = runCli(['build', '--install', '--yes'], { cwd: p.root, takx: t, env });
+    expect(r.status, r.stderr).toBe(0);
+    expect(t.events()).toContain(`sigterm pid=${pid}`);
+    expect(t.plugins()).toContain(JAR);
+    expect(t.jvmPids()).toHaveLength(1);
+    expect(t.jvmPids()[0]).not.toBe(pid);
+    const pid2 = t.jvmPids()[0]!;
+    expect(readFileSync(`/proc/${pid2}/cmdline`, 'utf-8').split('\0')[0]).toBe(join(t.home, 'jre', 'bin', 'java-takx-isolated'));
+  });
+
+  it('an isolated session\'s copy (#150): --start finds the TAKX it started', () => {
+    const t = makeFakeTakx({ isolated: true });
+    t.addRuntime(REPO_VERSION);
+    const p = makeBuildableProject();
+    const r = runCli(['build', '--install', '--start'], { cwd: p.root, takx: t, env: { TAKX_REACTIVE_START_TIMEOUT: '10000' } });
+    expect(r.status, r.stderr).toBe(0);
+    expect(t.jvmPids()).toHaveLength(1);
+  });
+
   it('a restart that fails after a good install says the plugin is installed', async () => {
     const t = takxWithRuntime();
     await t.start();

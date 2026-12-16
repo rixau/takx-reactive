@@ -22,7 +22,11 @@ expect_rc() { if [ "$2" = "$3" ]; then ok "$1: exit $2"; else bad "$1: exit $2, 
 # A stand-in install: the script checks only that its launcher is executable before it takes a slot.
 mkdir -p "$WORK/takx" && printf '#!/bin/sh\nexit 1\n' >"$WORK/takx/TAKX" && chmod +x "$WORK/takx/TAKX"
 touch "$WORK/a.jar"
-export TAKX_HOME=$WORK/takx TAKX_STATE_DIR=$WORK/state TAKX_LOCK_FILE=$WORK/lock TAKX_SESSION_ROOT=$WORK/sessions
+# Every path the script could touch is a throw-away one, so even a broken usage rule never reaches the machine's real
+# slot pool, lock, state, sessions, quarantine or hand-over snapshot.
+export TAKX_HOME=$WORK/takx TAKX_STATE_DIR=$WORK/state TAKX_LOCK_FILE=$WORK/lock TAKX_SESSION_ROOT=$WORK/sessions \
+  TAKX_SLOTS_DIR=$WORK/slots-usage TAKX_QUARANTINE_DIR=$WORK/quarantine TAKX_HANDOVER_DIR=$WORK/handover \
+  TAKX_SPIKE_HOME=$WORK/spike TAKX_SESSION_DISPLAY=real TAKX_LOCK_WAIT=2 TAKX_SESSION_CAP=20
 ARGS=(--jar "$WORK/a.jar" --app 'a.b/C' --expect c)
 
 # --- usage
@@ -31,7 +35,9 @@ ARGS=(--jar "$WORK/a.jar" --app 'a.b/C' --expect c)
 TAKX_SESSION_SLOTS=0 "$SESSION" --isolated "${ARGS[@]}" >"$WORK/log" 2>&1; expect_rc "TAKX_SESSION_SLOTS=0" $? 64
 TAKX_SESSION_SLOTS=17 "$SESSION" --isolated "${ARGS[@]}" >"$WORK/log" 2>&1; expect_rc "TAKX_SESSION_SLOTS=17" $? 64
 TAKX_ISOLATED_XMX='3g -Dx=y' "$SESSION" --isolated "${ARGS[@]}" >"$WORK/log" 2>&1; expect_rc "TAKX_ISOLATED_XMX with an extra option" $? 64
-TAKX_ISOLATED_MIN_MEM_MB=lots "$SESSION" --isolated "${ARGS[@]}" >"$WORK/log" 2>&1; expect_rc "TAKX_ISOLATED_MIN_MEM_MB=lots" $? 64
+TAKX_ISOLATED_PEAK_MB=lots "$SESSION" --isolated "${ARGS[@]}" >"$WORK/log" 2>&1; expect_rc "TAKX_ISOLATED_PEAK_MB=lots" $? 64
+TAKX_ISOLATED_HEADROOM_MB=-1 "$SESSION" --isolated "${ARGS[@]}" >"$WORK/log" 2>&1; expect_rc "TAKX_ISOLATED_HEADROOM_MB=-1" $? 64
+[ ! -e "$WORK/slots-usage" ] && [ ! -e "$WORK/state" ] && ok "a refused usage creates nothing, not even in the throw-away dirs" || bad "a refused usage created state"
 
 # --- every slot busy: exit 4 after --lock-wait, nothing created, the global lock never taken
 mkdir -m 700 "$WORK/slots"
@@ -119,6 +125,14 @@ ISOLATED=1 SLOT_DIR=$WORK/slot1
 [ "$(takx_pids | tr '\n' ' ')" = "$iso1 " ] && ok "an isolated session counts only its slot's TAKX" || bad "slot1 pids: $(takx_pids | tr '\n' ' ')"
 SLOT_DIR=$WORK/slot
 [ -z "$(takx_pids)" ] && ok "a slot dir that is a prefix of another matches nothing" || bad "prefix matched: $(takx_pids)"
+
+# iso_mem_state: every running isolated TAKX (any slot: the two fakes with a marker, not the install's) reserves what it
+# may still grow by, ISO_PEAK less its RSS, out of MemAvailable.
+load iso_mem_state
+ISO_PEAK=1000000
+read -r usable psi avail reserve < <(iso_mem_state)
+[ "$reserve" -gt 1990000 ] && [ "$reserve" -le 2000000 ] && [ "$usable" = $((avail - reserve)) ] &&
+  ok "the memory gate reserves the peak less the RSS of each of the 2 running isolated TAKX ($reserve MB), not the install's" || bad "reserve $reserve usable $usable avail $avail"
 
 echo
 echo "takx-session-isolated.test: $PASS passed, $FAILS failed"

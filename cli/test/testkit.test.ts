@@ -88,6 +88,35 @@ describe('fake TAKX install', () => {
       fake.killAll();
     });
 
+    it('an isolated copy\'s TAKX (renamed argv[0], #150) is TAKX only for that copy, never for /opt/TAKX, and the reverse', async () => {
+      const copy = makeFakeTakx({ isolated: true });
+      const pid = await copy.start();
+      const cmdline = readFileSync(`/proc/${pid}/cmdline`, 'utf-8').replace(/\0+$/, '').split('\0').join(' ');
+      expect(cmdline.startsWith(`${copy.home}/jre/bin/java-takx-isolated `)).toBe(true);
+      const guarded = { [TEST_ROOT_ENV]: TEMP_ROOT };
+      expect(findTakxJvms(copy.home, guarded)).toEqual([pid]);
+      expect(takxJvmCmdlineMatcher(copy.home, guarded)(cmdline)).toBe(true);
+      const other = makeFakeTakx();
+      expect(takxJvmCmdlineMatcher(other.home, guarded)(cmdline)).toBe(false);
+      expect(findTakxJvms(other.home, guarded)).toEqual([]);
+      const ownerJvm = '/opt/TAKX/jre/bin/java -splash:x -ea -classpath /opt/TAKX/load install4j.org.jboss.modules.Main_TAKX';
+      const copyJvm = '/tmp/takx-reactive.slots/1/work/takx/jre/bin/java-takx-isolated -Dtakx.reactive.isolated=/tmp/takx-reactive.slots/1 -classpath x install4j.org.jboss.modules.Main_TAKX';
+      const saved = process.env[TEST_ROOT_ENV];
+      delete process.env[TEST_ROOT_ENV];
+      try {
+        // Pointed at the copy: its own renamed TAKX, never the owner's; pointed at /opt/TAKX: never a copy's.
+        expect(takxJvmCmdlineMatcher('/tmp/takx-reactive.slots/1/work/takx', {})(copyJvm)).toBe(true);
+        expect(takxJvmCmdlineMatcher('/tmp/takx-reactive.slots/1/work/takx', {})(ownerJvm)).toBe(false);
+        expect(takxJvmCmdlineMatcher('/tmp/takx-reactive.slots/2/work/takx', {})(copyJvm)).toBe(false);
+        expect(takxJvmCmdlineMatcher('/opt/TAKX', {})(copyJvm)).toBe(false);
+        expect(takxJvmCmdlineMatcher('/opt/TAKX', {})('/opt/TAKX/jre/bin/java-takx-isolated -cp x install4j.org.jboss.modules.Main_TAKX')).toBe(true);
+        expect(takxJvmCmdlineMatcher('/opt/TAKX', {})('/opt/TAKX/jre/bin/java-takx-isolatedX -cp x install4j.org.jboss.modules.Main_TAKX')).toBe(false);
+      } finally {
+        process.env[TEST_ROOT_ENV] = saved;
+      }
+      copy.killAll();
+    });
+
     it("another user's TAKX is never returned (uid filter)", async () => {
       const fake = makeFakeTakx();
       const pid = await fake.start();
