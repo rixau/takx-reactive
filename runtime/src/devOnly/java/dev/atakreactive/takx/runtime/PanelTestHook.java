@@ -90,6 +90,9 @@ import java.util.concurrent.atomic.AtomicLong;
  * JavaFX thread). Every request has a deadline, {@code timeoutMs} (default {@value #DEFAULT_TIMEOUT_MS}, at most
  * {@value #MAX_TIMEOUT_MS}): a JavaFX thread that doesn't run the task by then is answered {@code fx-thread-timeout},
  * a condition or promise that isn't met by then {@code timeout}, so a hung page fails a test instead of hanging it.
+ * A connection is closed, freeing its slot, if it doesn't send an authenticated request within
+ * {@link #authTimeoutMs} (10 s), sits idle longer than {@link #idleTimeoutMs} (60 s) between requests, or doesn't read
+ * an answer within {@link #writeTimeoutMs} (30 s). A request line over {@link #MAX_LINE} is answered {@code too-large}.
  */
 final class PanelTestHook implements AutoCloseable
 {
@@ -102,6 +105,17 @@ final class PanelTestHook implements AutoCloseable
     /** Longest request line accepted (a long script fits). */
     static final int MAX_LINE = 4 * 1024 * 1024;
     private static final long POLL_MS = 25;
+    /**
+     * How long a connection may take to send its first (authenticated) request, how long it may then sit idle between
+     * requests, and how long writing one answer may take (a client that stops reading). Past it the connection is
+     * closed and its slot freed, so a hung or leaking client can't hold the {@link #MAX_CONNECTIONS} slots. Running a
+     * request is bounded by its own {@code timeoutMs}. Not final: tests shorten them.
+     */
+    static volatile long authTimeoutMs = 10_000;
+    static volatile long idleTimeoutMs = 60_000;
+    static volatile long writeTimeoutMs = 30_000;
+    /** How much of a request over {@link #MAX_LINE} is read and dropped so its answer can be delivered. */
+    static final long MAX_DISCARD = 64L * 1024 * 1024;
     private static final Set<PosixFilePermission> DIR_MODE = PosixFilePermissions.fromString("rwx------");
     private static final Set<PosixFilePermission> FILE_MODE = PosixFilePermissions.fromString("rw-------");
 
@@ -114,6 +128,8 @@ final class PanelTestHook implements AutoCloseable
     private final byte[] tokenBytes;
     private final ServerSocketChannel server;
     private final Semaphore slots = new Semaphore(MAX_CONNECTIONS);
+    /** Open connections, for the reaper. */
+    private final Set<Conn> conns = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicLong ids = new AtomicLong();
     /** Where a pending promise's outcome is kept in the page: a random, non-enumerable property of window. */
@@ -197,22 +213,32 @@ final class PanelTestHook implements AutoCloseable
         final Thread acceptor = new Thread(hook::acceptLoop, "takx-reactive-test-hook");
         acceptor.setDaemon(true);
         acceptor.start();
+        final Thread reaper = new Thread(hook::reapLoop, "takx-reactive-test-hook-reaper");
+        reaper.setDaemon(true);
+        reaper.start();
         Runtime.getRuntime().addShutdownHook(new Thread(hook::close, "takx-reactive-test-hook-close"));
         ReactiveRuntime.log.warn("[takx-reactive] DEV BUILD: panel test hook listening on {} ({}; #150); token in {}",
                 sock, from, hook.state);
         return hook;
     }
 
-    /** {@code dir} is a real directory (not a symlink) of the current user, with no group or other permissions. */
+    /**
+     * {@code dir} is a real directory (not a symlink) of the current user, with no group or other permissions. The
+     * owner is compared by numeric uid, not by name ({@code user.name} can be overridden with {@code -Duser.name}).
+     */
     static void checkPrivateDir(Path d) throws IOException
+    {
+        checkPrivateDir(d, -1);
+    }
+
+    /** @param myUid the uid the directory must have, or -1 for this process's (tests pass another one) */
+    static void checkPrivateDir(Path d, int myUid) throws IOException
     {
         final PosixFileAttributes a = Files.readAttributes(d, PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
         if (!a.isDirectory()) throw new IOException(d + " is not a directory (symlinks are refused)");
-        final String me = System.getProperty("user.name");
-        if (me == null || !me.equals(a.owner().getName()))
-        {
-            throw new IOException(d + " belongs to " + a.owner().getName() + ", not to " + me);
-        }
+        final int owner = (Integer) Files.getAttribute(d, "unix:uid", LinkOption.NOFOLLOW_LINKS);
+        final int me = myUid >= 0 ? myUid : processUid(d);
+        if (owner != me) throw new IOException(d + " belongs to uid " + owner + ", not to this process's uid " + me);
         final Set<PosixFilePermission> open = EnumSet.noneOf(PosixFilePermission.class);
         for (PosixFilePermission p : a.permissions())
         {
@@ -222,6 +248,23 @@ final class PanelTestHook implements AutoCloseable
         {
             throw new IOException(d + " is open to others (" + PosixFilePermissions.toString(a.permissions())
                     + "); it must be mode 700");
+        }
+    }
+
+    /**
+     * This process's effective uid, as the file system sees it: the owner of a file it creates. Java has no API for the
+     * uid; a probe file in {@code d} (deleted at once) gives it on any POSIX system. A directory the process can't
+     * create a file in can't hold its socket either, so failing here refuses it.
+     */
+    static int processUid(Path d) throws IOException
+    {
+        final Path probe = Files.createTempFile(d, ".uid-probe-", "", PosixFilePermissions.asFileAttribute(FILE_MODE));
+        try
+        {
+            return (Integer) Files.getAttribute(probe, "unix:uid", LinkOption.NOFOLLOW_LINKS);
+        } finally
+        {
+            Files.deleteIfExists(probe);
         }
     }
 
@@ -317,27 +360,114 @@ final class PanelTestHook implements AutoCloseable
         }
     }
 
-    private void serve(SocketChannel ch)
+    /** One connection and the time by which its current read or write must finish ({@code Long.MAX_VALUE}: none). */
+    private static final class Conn
     {
-        try (ch; InputStream in = Channels.newInputStream(ch); OutputStream out = Channels.newOutputStream(ch))
+        final SocketChannel ch;
+        volatile long deadline = Long.MAX_VALUE;
+        volatile String waitingFor = "";
+
+        Conn(SocketChannel ch)
         {
-            while (!closed.get())
-            {
-                final String line = readLine(in);
-                if (line == null) return;
-                if (line.isBlank()) continue;
-                final Reply r = handle(line);
-                out.write((r.json + "\n").getBytes(StandardCharsets.UTF_8));
-                out.flush();
-                if (r.close) return;
-            }
-        } catch (IOException e)
+            this.ch = ch;
+        }
+
+        void expect(String what, long ms)
         {
-            // the client went away, or sent a line that is too long (answered below where possible)
+            waitingFor = what;
+            deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(ms);
+        }
+
+        void busy()
+        {
+            deadline = Long.MAX_VALUE;
         }
     }
 
-    /** One line without its newline, or null at the end of the stream. */
+    /** Closes connections past their deadline; their thread then fails its read or write and frees the slot. */
+    private void reapLoop()
+    {
+        while (!closed.get())
+        {
+            final long now = System.nanoTime();
+            for (Conn c : conns)
+            {
+                if (c.deadline != Long.MAX_VALUE && now - c.deadline > 0)
+                {
+                    ReactiveRuntime.log.info("[takx-reactive] panel test hook: closing a connection that took too long "
+                            + "{}", c.waitingFor);
+                    c.busy();
+                    try
+                    {
+                        c.ch.close();
+                    } catch (IOException ignored)
+                    {
+                        // closed anyway
+                    }
+                }
+            }
+            try
+            {
+                Thread.sleep(50);
+            } catch (InterruptedException e)
+            {
+                return;
+            }
+        }
+    }
+
+    private void serve(SocketChannel ch)
+    {
+        final Conn conn = new Conn(ch);
+        conns.add(conn);
+        try (ch; InputStream in = new java.io.BufferedInputStream(Channels.newInputStream(ch), 64 * 1024);
+             OutputStream out = Channels.newOutputStream(ch))
+        {
+            boolean authenticated = false;
+            while (!closed.get())
+            {
+                if (authenticated) conn.expect("to send its next request", idleTimeoutMs);
+                else conn.expect("to send an authenticated request", authTimeoutMs);
+                Reply r;
+                try
+                {
+                    final String line = readLine(in);
+                    if (line == null) return;
+                    if (line.isBlank()) continue;
+                    conn.busy();
+                    r = handle(line);
+                } catch (LineTooLong e)
+                {
+                    // Read and drop the rest of the line (still under the read deadline), so the client, which writes
+                    // the whole request before it reads, gets the answer instead of a broken pipe.
+                    discardLine(in);
+                    r = new Reply(error(null, "too-large", e.getMessage()).text(), true);
+                }
+                conn.expect("to read an answer", writeTimeoutMs);
+                out.write((r.json + "\n").getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                if (r.close) return;
+                authenticated = true; // every answer that keeps the connection open answered an authorized request
+            }
+        } catch (IOException e)
+        {
+            // the client went away, or the reaper closed a connection past its deadline
+        } finally
+        {
+            conns.remove(conn);
+        }
+    }
+
+    /** A request line longer than {@link #MAX_LINE}. */
+    static final class LineTooLong extends IOException
+    {
+        LineTooLong()
+        {
+            super("a request line is at most " + MAX_LINE + " bytes");
+        }
+    }
+
+    /** One line without its newline, or null at the end of the stream. Throws {@link LineTooLong} past MAX_LINE. */
     static String readLine(InputStream in) throws IOException
     {
         final ByteArrayOutputStream b = new ByteArrayOutputStream();
@@ -345,10 +475,20 @@ final class PanelTestHook implements AutoCloseable
         while ((c = in.read()) >= 0)
         {
             if (c == '\n') return b.toString(StandardCharsets.UTF_8);
-            if (b.size() >= MAX_LINE) throw new IOException("request line longer than " + MAX_LINE + " bytes");
+            if (b.size() >= MAX_LINE) throw new LineTooLong();
             b.write(c);
         }
         return b.size() == 0 ? null : b.toString(StandardCharsets.UTF_8);
+    }
+
+    /** Reads up to the end of the line (or of the stream), at most {@link #MAX_DISCARD} bytes. */
+    static void discardLine(InputStream in) throws IOException
+    {
+        int c;
+        for (long n = 0; n < MAX_DISCARD && (c = in.read()) >= 0; n++)
+        {
+            if (c == '\n') return;
+        }
     }
 
     record Reply(String json, boolean close)

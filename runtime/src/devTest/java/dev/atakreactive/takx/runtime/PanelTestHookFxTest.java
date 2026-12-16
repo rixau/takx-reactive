@@ -359,4 +359,114 @@ class PanelTestHookFxTest
         fails("unauthorized", ask(Json.obj().string("token", old).string("op", "ping").text()));
         ok(op("ping"));
     }
+
+    /** #168 review: the owner is checked by uid, so an overridden user.name neither lets a stranger's dir in nor ours out. */
+    @Test
+    void theDirectoryOwnerIsCheckedByUidNotByName() throws Exception
+    {
+        final String name = System.getProperty("user.name");
+        try
+        {
+            System.setProperty("user.name", "somebody-else");
+            PanelTestHook.checkPrivateDir(dir); // still ours by uid
+        } finally
+        {
+            System.setProperty("user.name", name);
+        }
+        final int me = PanelTestHook.processUid(dir);
+        assertEquals(me, (int) (Integer) Files.getAttribute(dir, "unix:uid"));
+        assertTrue(assertThrows(IOException.class, () -> PanelTestHook.checkPrivateDir(dir, me + 1)).getMessage()
+                .contains("belongs to uid " + me));
+        try (Stream<Path> files = Files.list(dir))
+        {
+            assertTrue(files.noneMatch(f -> f.getFileName().toString().startsWith(".uid-probe")), "the probe is deleted");
+        }
+    }
+
+    private static SocketChannel connectRaw() throws IOException
+    {
+        final SocketChannel ch = SocketChannel.open(StandardProtocolFamily.UNIX);
+        ch.connect(UnixDomainSocketAddress.of(dir.resolve(PanelTestHook.SOCKET)));
+        return ch;
+    }
+
+    /**
+     * #168 review: a client that never authenticates, one that goes idle after a request, and one that never reads its
+     * answer each hold a slot only until their deadline; with all 8 slots held a 9th client gets {@code busy}, and once
+     * they are closed it is served.
+     */
+    @Test
+    void silentIdleAndNonReadingConnectionsFreeTheirSlots() throws Exception
+    {
+        loaded();
+        final long auth = PanelTestHook.authTimeoutMs, idle = PanelTestHook.idleTimeoutMs, write = PanelTestHook.writeTimeoutMs;
+        PanelTestHook.authTimeoutMs = 1_500;
+        PanelTestHook.idleTimeoutMs = 1_500;
+        PanelTestHook.writeTimeoutMs = 1_500;
+        final List<SocketChannel> held = new java.util.ArrayList<>();
+        try
+        {
+            for (int i = 0; i < 6; i++) held.add(connectRaw()); // never send anything
+            final SocketChannel idleOne = connectRaw(); // one good request, then silence
+            held.add(idleOne);
+            Channels.newOutputStream(idleOne).write(("{\"token\":\"" + token + "\",\"op\":\"ping\"}\n").getBytes(StandardCharsets.UTF_8));
+            assertTrue(PanelTestHook.readLine(Channels.newInputStream(idleOne)).contains("\"ok\":true"));
+            final SocketChannel deaf = connectRaw(); // asks for ~16 MB and never reads it
+            held.add(deaf);
+            Channels.newOutputStream(deaf).write(("{\"token\":\"" + token + "\",\"op\":\"eval\",\"plugin\":\"" + OWNER
+                    + "\",\"script\":\"return 'x'.repeat(16000000)\"}\n").getBytes(StandardCharsets.UTF_8));
+            Thread.sleep(300);
+            fails("busy", ask(Json.obj().string("token", token).string("op", "ping").text()));
+            final long t0 = System.nanoTime();
+            Map<String, Object> r;
+            do
+            {
+                Thread.sleep(100);
+                r = ask(Json.obj().string("token", token).string("op", "ping").text());
+            } while (!Boolean.TRUE.equals(r.get("ok")) && System.nanoTime() - t0 < TimeUnit.SECONDS.toNanos(20));
+            ok(r);
+            // The answer was being written to the deaf client: that took the write deadline after the eval.
+            assertTrue(System.nanoTime() - t0 < TimeUnit.SECONDS.toNanos(15), "slots freed by the deadlines");
+            for (SocketChannel c : held) assertEquals(-1, readOrEnd(c), "the hook closed it");
+        } finally
+        {
+            PanelTestHook.authTimeoutMs = auth;
+            PanelTestHook.idleTimeoutMs = idle;
+            PanelTestHook.writeTimeoutMs = write;
+            for (SocketChannel c : held) c.close();
+        }
+    }
+
+    /** -1 once the peer has closed (after draining whatever it sent). */
+    private static int readOrEnd(SocketChannel c) throws IOException
+    {
+        final java.nio.ByteBuffer b = java.nio.ByteBuffer.allocate(1 << 20);
+        int n;
+        try
+        {
+            while ((n = c.read(b)) > 0) b.clear();
+        } catch (IOException reset)
+        {
+            return -1;
+        }
+        return n;
+    }
+
+    /** #168 review: a request over 4 MB is answered too-large (an operation that failed), not dropped (no hook). */
+    @Test
+    void anOversizedRequestIsAnsweredTooLarge() throws Exception
+    {
+        try (SocketChannel ch = connectRaw())
+        {
+            final OutputStream out = Channels.newOutputStream(ch);
+            final String body = "x".repeat(PanelTestHook.MAX_LINE + 10);
+            out.write(("{\"token\":\"" + token + "\",\"op\":\"eval\",\"plugin\":\"" + OWNER + "\",\"script\":\"" + body
+                    + "\"}\n").getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            final Map<?, ?> a = (Map<?, ?>) Json.parse(PanelTestHook.readLine(Channels.newInputStream(ch)));
+            assertEquals(Boolean.FALSE, a.get("ok"));
+            assertEquals("too-large", a.get("error"));
+        }
+        ok(op("ping")); // the hook is fine
+    }
 }

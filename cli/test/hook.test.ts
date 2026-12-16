@@ -41,6 +41,7 @@ function fakeHook(opts: { writeState?: boolean; answer?: (r: Record<string, unkn
         case 'screenshot':
           return { ok: true, value: { width: 2, height: 1, png: PNG.toString('base64') } };
         case 'eval':
+          if (r.script === 'huge') return { ok: false, error: 'too-large', message: 'a request line is at most 4194304 bytes' };
           return r.script === 'throw' ? { ok: false, error: 'js-error', message: 'Error: boom' } : { ok: true, value: { a: [1] } };
         default:
           return { ok: true };
@@ -111,6 +112,10 @@ describe('takx-reactive hook', () => {
     const r = await hook(f.dir, 'eval', 'my-plugin', 'throw');
     expect(r.status).toBe(1);
     expect(r.stderr).toContain('hook eval: js-error: Error: boom');
+    // A request the runtime refuses as too large is a failed operation (1), not a missing hook (2).
+    const big = await hook(f.dir, 'eval', 'my-plugin', 'huge');
+    expect(big.status).toBe(1);
+    expect(big.stderr).toContain('too-large');
     const j = await hook(f.dir, 'eval', 'my-plugin', 'throw', '--json');
     expect(j.status).toBe(1);
     expect(JSON.parse(j.stdout)).toEqual({ ok: false, error: 'js-error', message: 'Error: boom' });
