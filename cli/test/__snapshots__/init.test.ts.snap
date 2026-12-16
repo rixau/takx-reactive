@@ -159,7 +159,7 @@ plugins {
 }
 
 // The plugin's version: the jar name and @PluginSpecification's version (TakxReactiveBuildInfo.VERSION).
-version = '<version>'
+version = '0.1.0'
 
 apply from: 'takx-reactive.gradle'
 

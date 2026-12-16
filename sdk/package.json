@@ -1,6 +1,6 @@
 {
   "name": "@takx-reactive/sdk",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "TypeScript SDK and React hooks for building TAKX plugin UIs with a typed bridge to TAKX.",
   "license": "MIT",
   "type": "module",

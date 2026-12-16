@@ -50,8 +50,8 @@ Jars land in `lib/build/libs/`, `runtime/build/libs/` and `example/build/libs/`.
 The example's Test page, headless, with the jars built above:
 
 ```sh
-scripts/takx-session.sh --isolated --jar runtime/build/libs/plugin.takx-reactive-runtime-0.1.0.jar \
-  --jar example/build/libs/plugin.takx-reactive-example-0.1.0.jar \
+scripts/takx-session.sh --isolated --jar runtime/build/libs/plugin.takx-reactive-runtime-0.2.0.jar \
+  --jar example/build/libs/plugin.takx-reactive-example-0.2.0.jar \
   --app 'dev.atakreactive.takx.example/takx-reactive Example' --expect takx-reactive-example --checks test-page
 ```
 
@@ -81,14 +81,14 @@ repositories {
     mavenCentral()
 }
 dependencies {
-    implementation 'dev.atakreactive:takx-bridge:0.1.0'
-    compileOnly 'dev.atakreactive:takx-runtime:0.1.0'
+    implementation 'dev.atakreactive:takx-bridge:0.2.0'
+    compileOnly 'dev.atakreactive:takx-runtime:0.2.0'
     compileOnly files(/* platform-5.8.0.jar, takkernel-engine/shared-9.11.5.jar from /opt/TAKX */)
 }
 jar { from({ configurations.runtimeClasspath.collect { zipTree(it) } }) { exclude 'META-INF/**' } }
 ```
 
-and its web app's `package.json`: `"@takx-reactive/sdk": "file:<checkout>/sdk/takx-reactive-sdk-0.1.0.tgz"`.
+and its web app's `package.json`: `"@takx-reactive/sdk": "file:<checkout>/sdk/takx-reactive-sdk-0.2.0.tgz"`.
 
 In TAKX, install either runtime jar from `~/.m2` as `plugins/plugin.takx-reactive-runtime-<v>.jar`, never both: the dev build replaces the release one. Its manifest says `TAKX-Reactive-Build: dev` and TAKX logs it as a dev build at start.
 
