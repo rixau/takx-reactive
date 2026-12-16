@@ -1,6 +1,6 @@
 // Map items: snapshot, stream, metadata, icons (#26), ported from @atak-reactive/sdk@0.5.1 with the same names and
 // signatures. Plain functions: they call the bridge with callBridge() and throw a BridgeUnavailableError when it
-// can't answer. Hooks and stores use callBridgeOr instead (docs/decisions/25-missing-bridge-methods.md).
+// can't answer. Hooks and stores use callBridgeOr instead (#25).
 // Phase 3 bridge methods these need: see the list at the top of ./core.ts.
 import type { MapItemData, MarkerIconOptions } from '../types';
 import { callBridge } from './native';
@@ -30,7 +30,7 @@ export function getPluginMarkers(): MapItemData[] {
 /**
  * Asks TAKX to push `mapItemsChanged` events. `mapItemStore` (and the map-item hooks) start and stop the stream
  * themselves; call this only when listening with `on('mapItemsChanged', ...)` directly. Accepted, not applied
- * (docs/decisions/0000-write-contract-sync.md).
+ * (BHV-TX-04).
  */
 export function startMapItemStream(): void {
   callBridge('startMapItemStream');
@@ -43,7 +43,7 @@ export function stopMapItemStream(): void {
 
 /**
  * Sets a string metadata value on an item. `true` means the write was accepted, not applied: the item's change
- * arrives later through the item stream (docs/decisions/0000-write-contract-sync.md).
+ * arrives later through the item stream (BHV-TX-04).
  */
 export function setItemMeta(uid: string, key: string, value: string): boolean {
   return callBridge('setItemMeta', uid, key, value) === 'true';
@@ -68,7 +68,7 @@ export function getItemMeta(uid: string, key: string): string | null {
 
 /**
  * Changes a marker's icon. `true` means the change was accepted, not applied
- * (docs/decisions/0000-write-contract-sync.md).
+ * (BHV-TX-04).
  */
 export function setMarkerIcon(uid: string, options: MarkerIconOptions): boolean {
   return callBridge('setMarkerIcon', uid, JSON.stringify(options)) === 'true';

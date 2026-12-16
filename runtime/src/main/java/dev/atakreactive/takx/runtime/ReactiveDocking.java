@@ -11,7 +11,7 @@ import java.net.URL;
  * Docks a {@link ReactivePanel} into TAKX. Panels are <b>pinned by default</b>: in flap (auto-hide) mode TAKX
  * collapses the panel around clicks inside the WebView (spike FINDINGS, "Observed but not root-caused"), while
  * pinned mode was stable for every interaction. Moving between dock states only pauses and resumes the panel
- * (see {@link ReactivePanel}); docs/decisions/8-popout-snap-back.md explains why a pinned panel's pop-out button
+ * (see {@link ReactivePanel}); #8 explains why a pinned panel's pop-out button
  * re-docks it.
  */
 public final class ReactiveDocking

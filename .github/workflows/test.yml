@@ -43,7 +43,7 @@ jobs:
         working-directory: sdk
         run: npm test
       # Public API vs the pinned @atak-reactive/sdk (sdk/package.json), with sdk/parity-allowlist.json for the
-      # intentional differences. Needs no secrets, so it runs on fork PRs (docs/decisions/31-sdk-parity-check.md).
+      # intentional differences. Needs no secrets, so it runs on fork PRs (#31).
       - name: SDK API parity with @atak-reactive/sdk
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: sdk
@@ -67,7 +67,7 @@ jobs:
           npm run typecheck
           npm test
 
-  # The license publish gate (#100), per component since #109 (docs/decisions/109-licenses.md): java=GPL-3.0-only,
+  # The license publish gate (#100), per component since #109: java=GPL-3.0-only,
   # sdk=MIT, cli=MIT. Strict, as a publish runs it: a POM, package.json, licence text or npm tarball that disagrees
   # with license.txt fails the PR. Generating the POMs needs no TAKX jar, so this also runs on fork PRs; the jars'
   # META-INF/LICENSE is tested in runtime-compile, which has the jars.
@@ -87,6 +87,20 @@ jobs:
         run: scripts/check-license.sh
       - name: License wiring tests (the checkout, and copies switched to PENDING and to other ids)
         run: scripts/test-check-license.sh
+
+  # The decision log is private (#161): nothing in the tree is, or links into, a decision log.
+  decision-log-private:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: No decision log in the tree
+        run: |
+          if git ls-files | grep -E '^(docs/decisions|\.decisions)/'; then
+            echo "The decision log is private (#161): remove these files." >&2; exit 1
+          fi
+          if git grep -nIE 'docs/decisions/|\.decisions/' -- ':!.github/workflows/test.yml' ':!.gitignore'; then
+            echo "Cite the issue (#N) instead of a decision file (#161)." >&2; exit 1
+          fi
 
   # publish-example.yml's guard (no TAKX jar at any depth, no token) and its release script (no release while
   # license.txt's java= is PENDING, never on another commit's tag), on made-up jars and a stub gh (#105). No secrets.
@@ -122,7 +136,7 @@ jobs:
         working-directory: example/web
         run: npm test
 
-  # The release-readiness check (#101, docs/decisions/101-release-check.md) for everything that needs no TAKX jar:
+  # The release-readiness check (#101) for everything that needs no TAKX jar:
   # versions, the built SDK's and CLI's stamps, a non-local init scaffold's coordinates, and the npm tarballs'
   # contents. Runs on fork PRs too. The jar stamps are checked in lib-compile, runtime-compile and example-build
   # (`scripts/check-release.sh bridge-jar|runtime-jars|example-jar`); publish.yml runs the registry checks first (scripts/README.md).
@@ -146,7 +160,7 @@ jobs:
           (cd sdk && npm ci && npm run build)
           (cd cli && npm ci && npm run build)
       # The private TAKX jar list (not a jar), so that `pack` checks the npm packages for what it names
-      # (docs/decisions/112-takx-jar-list-private.md). Fork PRs get no secret: there `pack` checks only that no list
+      # (#112). Fork PRs get no secret: there `pack` checks only that no list
       # ships, and says so.
       - name: Download the TAKX jar list
         if: >-
@@ -211,10 +225,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
       # The runtime's tests run real JavaFX (WebViews loading from the asset server, and the EDT -> FX
-      # threading test), so they need an X server (docs/decisions/6-ci-xvfb-runtime-tests.md).
+      # threading test), so they need an X server (#6).
       - name: Install xvfb
         run: command -v xvfb-run || (sudo apt-get update && sudo apt-get install -y xvfb)
-      # Debug-only features exist only in a dev build (docs/decisions/7-release-build.md). Test them in a dev build
+      # Debug-only features exist only in a dev build (#7). Test them in a dev build
       # first; the release build below (the default) runs every test again and proves they are ignored there.
       - name: Test the runtime's dev build
         run: xvfb-run -a ./gradlew :runtime:test -PtakxReactiveDevBuild=true
@@ -225,7 +239,7 @@ jobs:
           JAR=runtime/build/libs/plugin.takx-reactive-runtime-$(tr -d '[:space:]' < version.txt).jar  # release; not -dev/-sources/-javadoc (#71)
           unzip -p "$JAR" META-INF/MANIFEST.MF | tr -d '\r' | grep -qx 'TAKX-Reactive-Build: release' \
             || { echo "::error::$JAR is not stamped as a release build"; exit 1; }
-      # One runtime jar for Linux and Windows (docs/decisions/102-one-runtime-jar-for-linux-and-windows.md): lib/ is
+      # One runtime jar for Linux and Windows (#102): lib/ is
       # the six linux jars plus the Windows overlays of graphics, media and web, with each OS's natives, and nothing
       # else (no TAKX jars). checkBuildStamps checks the same for both jars inside `build`; this checks the jars as
       # shipped, release and dev.
@@ -262,7 +276,7 @@ jobs:
             echo "$JAR: $(( $(stat -c %s "$JAR") / 1048576 )) MB, OpenJFX for linux and win, with notices"
           done
       # The runtime's version is the other half of the bridge/runtime compatibility check
-      # (docs/decisions/9-runtime-compatibility-rule.md), for the release and the dev jar. Part of the release check (#101).
+      # (#9), for the release and the dev jar. Part of the release check (#101).
       - name: Runtime jars report the version in version.txt
         run: scripts/check-release.sh runtime-jars
       - name: Runtime jar declares jdk.jsobject
@@ -270,7 +284,7 @@ jobs:
           JAR=runtime/build/libs/plugin.takx-reactive-runtime-$(tr -d '[:space:]' < version.txt).jar  # release; not -dev/-sources/-javadoc (#71)
           unzip -p "$JAR" dev/atakreactive/takx/runtime/ReactiveRuntime.class | grep -aq 'jdk.jsobject' \
             || { echo "::error::ReactiveRuntime has no @LibraryDependency(\"jdk.jsobject\")"; exit 1; }
-      # The artifacts a plugin outside the repo consumes (docs/decisions/71-local-publishing.md): installed into
+      # The artifacts a plugin outside the repo consumes (#71): installed into
       # ~/.m2 only, never a remote repository. `:runtime:build` above already ran checkBuildStamps on both jars.
       - name: Publish to Maven local and check the published artifacts
         run: |
@@ -326,7 +340,7 @@ jobs:
           cli/test/scaffold-build.sh --self-check
       # Last, so it runs whichever step failed. A JVM that crashes in native code (JavaFX/WebKit) leaves only an exit
       # code in the Gradle log; its hs_err file (native frames, threads, recent events) is the evidence (#119,
-      # docs/decisions/119-webkit-deferred-open-crash.md). Test JVMs, and the child JVMs some tests start, write it to
+      # #119). Test JVMs, and the child JVMs some tests start, write it to
       # their working directory (runtime/). Log files only: never the TAKX jars.
       - name: Keep JVM crash logs
         if: ${{ failure() }}
@@ -339,7 +353,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
-  # The runtime's tests on Windows (#102, docs/decisions/102-one-runtime-jar-for-linux-and-windows.md). The test
+  # The runtime's tests on Windows (#102). The test
   # classpath is the jar's own lib/ set (the linux jars plus the Windows overlays), so this is the Windows half of
   # "one runtime jar for both": JavaFX must pick Windows glass, a Windows pipeline and WebKit's DLL from the overlay
   # (OpenJfxPlatformFxTest), and every FX test must pass on it. A test that can't run on Windows is skipped with a
@@ -413,7 +427,7 @@ jobs:
   # - scripts/windows-smoke.ps1 on Windows PowerShell 5.1 and on PowerShell 7, end to end against a fake TAKX folder
   #   (scripts/test/windows-smoke.test.ps1): every verdict, plugins\ put back byte-identical after every outcome
   #   (including a run killed halfway, then -Restore), the owner's ProjectData watched, the jars just built accepted;
-  # - the CLI commands 0.1.0 supports on Windows (docs/decisions/107-windows-cli-scope.md) for real: init --local,
+  # - the CLI commands 0.1.0 supports on Windows (#107) for real: init --local,
   #   build (gradlew.bat, real Gradle) and preflight; dev and build --install refuse.
   windows-smoke-kit:
     runs-on: windows-latest
@@ -546,7 +560,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
-  # The CLI's tests on Windows (#107, docs/decisions/107-windows-cli-scope.md): the ones for the commands 0.1.0
+  # The CLI's tests on Windows (#107): the ones for the commands 0.1.0
   # supports there. Needs no TAKX jar, so it runs on fork PRs too. The others drive a fake TAKX through /proc and
   # bash, as dev and build --install do on Linux.
   cli-windows:

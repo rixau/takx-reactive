@@ -203,7 +203,7 @@ gradle.taskGraph.whenReady { graph ->
 }
 `;
 
-// The runtime jar for `dev`: the dev build of the runtime (71-local-publishing.md) at the project's takxReactive.version,
+// The runtime jar for `dev`: the dev build of the runtime (#71) at the project's takxReactive.version,
 // resolved with the project's own repositories. Nothing in the build changes.
 const DEV_RUNTIME_INIT_SCRIPT = `// Written by takx-reactive dev: resolves dev.atakreactive:takx-runtime-dev at takxReactive.version.
 gradle.rootProject { p ->

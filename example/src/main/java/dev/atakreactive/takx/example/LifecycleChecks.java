@@ -272,7 +272,7 @@ final class LifecycleChecks
                 false, MouseEvent.BUTTON1));
     }
 
-    // --- closeDropdown (#52, BHV-HO-21, docs/decisions/29-panel-hooks.md item 2)
+    // --- closeDropdown (#52, BHV-HO-21, #29 item 2)
 
     /** Waits until the JavaFX thread and then the EDT have run everything queued before this call, twice over. */
     private static void drain(ReactivePanel p) throws Exception
@@ -380,7 +380,7 @@ final class LifecycleChecks
             final Step close = afterClose(p, w, fromFx(p, b, 1), 1_500);
             expectConsistent(close);
             final boolean stillOut = onEdt(() -> !inMainWindow(p));
-            // TAKX 5.8's hide/toggle leave an externalized dockable alone (docs/decisions/52-close-dropdown-and-theme.md):
+            // TAKX 5.8's hide/toggle leave an externalized dockable alone (#52):
             // the window stays, nothing churns, and nothing is re-docked.
             expect(close.showing() && stillOut && close.pauses() == 0 && close.resumes() == 0,
                     "popped out: " + close.summary() + (stillOut ? ", still out" : ", re-docked"));
@@ -718,7 +718,7 @@ final class LifecycleChecks
         return m.values().stream().mapToInt(Integer::intValue).sum();
     }
 
-    // --- pop-out diagnosis (check set "popout"): docs/decisions/8-popout-snap-back.md
+    // --- pop-out diagnosis (check set "popout"): #8
 
     /**
      * Why a popped-out panel re-docks: the same pop-out for a pinned and an unpinned ReactivePanel, and for a plain

@@ -28,11 +28,11 @@ what it didn't".
 ## Get the jars
 
 You need `plugin.takx-reactive-runtime-<v>.jar` (the release build, about 86 MB, which also runs on Windows, see
-`docs/decisions/102-one-runtime-jar-for-linux-and-windows.md`) and `plugin.takx-reactive-example-<v>.jar`.
+#102) and `plugin.takx-reactive-example-<v>.jar`.
 
 **There may be no GitHub release to download yet.** Previews became pre-releases (`example-preview-pr<N>`) only once
-the licence was set (#141, `docs/decisions/109-licenses.md`); until then they were workflow artifacts only
-(`docs/decisions/105-example-previews-on-github-releases.md`). If a PR's comment links a pre-release, download both
+the licence was set (#141, #109); until then they were workflow artifacts only
+(#105). If a PR's comment links a pre-release, download both
 jars from it; otherwise use option A or option B.
 
 ### A. From a workflow run (recommended)
@@ -131,7 +131,7 @@ throw-away ProjectData), `-Checks all` (every check set, not just the Test page)
     added or replaced since are left, and reported.
   - **Your preference files** are never overwritten at this point, because they may hold settings you made since. A
     difference from the copy taken before the run is reported, with the copy's path.
-- **Your ProjectData is never used.** As in a Linux session (`docs/decisions/4-takx-session-throwaway-projectdata.md`),
+- **Your ProjectData is never used.** As in a Linux session (#4),
   TAKX starts with `-J-Dprojectdata.dir=<out>\takx-data`, a fresh ProjectData that the script seeds with
   `LocalProgramProperties.xml` and the example's auto-start entry, and deletes at the end. Your `ProgramProperties.xml`
   and `LocalProgramProperties.xml` are backed up and put back if anything changed them. A list of every file in your
@@ -244,7 +244,7 @@ The `windows-smoke-kit` job (`.github/workflows/test.yml`) runs on `windows-late
 
   After every outcome of a run, `plugins\` is byte-identical to before (after `-Restore`, except for what you changed since), your ProjectData is unchanged or reported, and no TAKX
   process is left. The jars the job just built pass the script's checks.
-- **The CLI on Windows** (`docs/decisions/107-windows-cli-scope.md`): `init --local`, `build` (real Gradle through
+- **The CLI on Windows** (#107): `init --local`, `build` (real Gradle through
   `gradlew.bat`), and `preflight` against a stand-in install with the runtime just built. `dev` and `build --install`
   refuse there.
 - **The runtime's tests** (`runtime-windows`, #102): JavaFX picks Windows glass, a Windows pipeline and WebKit's DLL

@@ -1,7 +1,7 @@
 name: Publish
 
 # Publishes a release: the jars to Maven Central, then the SDK and CLI to npm, then the v<version> tag and GitHub
-# release (#104, docs/decisions/104-publish-workflow.md; the owner's steps are in docs/releasing.md).
+# release (#104; the owner's steps are in docs/releasing.md).
 #
 # Only a workflow_dispatch with dry-run unticked, fired by the repository owner from main or a release/* branch, can
 # publish, and every job that holds a publishing secret runs in the `release` environment, which needs the owner's

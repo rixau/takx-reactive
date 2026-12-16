@@ -6,7 +6,7 @@ import { takxShippedJarNames } from '../src/lib/jarCheck';
 import { CLI_DIR, tempDir } from './testkit';
 
 // The TAKX jar list that takx-reactive.gradle's jar guard reads where there is no TAKX install (#88, #140;
-// docs/decisions/88-takx-jar-manifest.md, 112-takx-jar-list-private.md). It describes TAKX's internals, so it is
+// #88, #112). It describes TAKX's internals, so it is
 // private: it lives on the takx-5.8.0 release of rixau/tak-ci-resources and never in this repo or an npm package.
 // Everything here uses synthetic jars ("fake-takx-*"), never TAKX's real names.
 const REPO = join(CLI_DIR, '..');

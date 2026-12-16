@@ -5,7 +5,7 @@ import { classNameFor, type PluginNames, validateId, validateName, validatePacka
 
 /**
  * The upgrade manifest: what `init` wrote, so a re-run can tell an untouched generated file from one the author
- * edited. Committed with the project. Format and rules: docs/decisions/73-init-upgrade.md.
+ * edited. Committed with the project. Format and rules: #73.
  */
 export const MANIFEST_PATH = '.takx-reactive/manifest.json';
 

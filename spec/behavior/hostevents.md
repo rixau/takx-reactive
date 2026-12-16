@@ -1,7 +1,7 @@
 # Host event bus behaviour (BHV-HE)
 
 TAKX-only; replaces atak-reactive's intents (BHV-CO-25..27, Android-only). The full design, reasons and rejected
-options are in `docs/decisions/30-host-event-bus.md`; these clauses are its testable rules. #51 builds the Java side.
+options are in #30; these clauses are its testable rules. #51 builds the Java side.
 
 ### BHV-HE-01 — Topic grammar
 - **Rule:** A topic is `<namespace>/<name>`, at most 200 characters. The namespace follows the runtime's plugin-id

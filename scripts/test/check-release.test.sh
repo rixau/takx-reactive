@@ -29,7 +29,7 @@ trap 'rm -rf "$WORK"' EXIT
 # --------------------------------------------------------------------------------------------------- stand-in jars
 
 # The stand-ins carry the root LICENSE as META-INF/LICENSE, as the real jars do once license.txt's java= is real
-# (docs/decisions/109-licenses.md); NO_LICENSE=1 leaves it out.
+# (#109); NO_LICENSE=1 leaves it out.
 add_license() { [ -n "${NO_LICENSE:-}" ] || { mkdir -p "$1/META-INF" && cp "$REPO/LICENSE" "$1/META-INF/LICENSE"; }; }
 
 # fake_bridge_jar <jar> <bridge version> <takx version> [<extra class dir to merge>]
@@ -264,7 +264,7 @@ fresh; rm "$FX/sdk/dist/index.d.ts"
 expect_fail "the SDK lacks its types" pack "sdk's npm package is missing dist/index.d.ts"
 fresh; setjson "$FX/cli/package.json" 'j.version = "0.0.9"'
 expect_fail "the CLI packs another version" pack "cli packs version \"0.0.9\""
-# Per-component licences (docs/decisions/109-licenses.md): the fixture is licensed as the checkout is. pending <c>
+# Per-component licences (#109): the fixture is licensed as the checkout is. pending <c>
 # switches one component back, as scripts/set-license.sh <c> PENDING leaves it.
 pending() {
   sed -i "s/^$1=.*/$1=PENDING/" "$FX/license.txt"

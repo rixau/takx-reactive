@@ -11,7 +11,7 @@ import { hmrOverHttp, type HmrPollOptions } from './hmrPoll';
 import { DEV_HOST, devUrl, portTakenError, releasePort } from './port';
 
 /**
- * Running the project's own Vite (docs/decisions/76-vite-from-the-project.md): `dev` loads
+ * Running the project's own Vite (#76): `dev` loads
  * `vite` from `web/node_modules` and starts it in-process through Vite's JS API,
  * `createServer({ configFile: web/vite.config.ts, plugins: [hmrOverHttp()] })`. So the
  * author's config (React plugin, aliases) applies unchanged, the CLI adds the long-poll HMR

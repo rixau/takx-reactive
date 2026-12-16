@@ -5,7 +5,7 @@ import { type PluginNames } from './names';
 
 /**
  * Renders `templates/plugin/**` (plus `templates/self-check/**` with the self-check overlay, and the Gradle wrapper
- * copied from the repo by tsup) into a file list. Rules (docs/decisions/72-init-scaffold.md):
+ * copied from the repo by tsup) into a file list. Rules (#72):
  *
  * - A `.tmpl` file is text: `{{key}}` is replaced from the variables (an unknown key is an error) and the suffix is
  *   dropped. Every other file is copied byte for byte.
@@ -27,7 +27,7 @@ export interface TemplateVars {
 }
 
 /**
- * Who owns a generated file (docs/decisions/73-init-upgrade.md). `cli`: the CLI replaces it on a re-run of `init`
+ * Who owns a generated file (#73). `cli`: the CLI replaces it on a re-run of `init`
  * while the author hasn't edited it. `author`: written once, never rewritten.
  */
 export type FileOwner = 'cli' | 'author';

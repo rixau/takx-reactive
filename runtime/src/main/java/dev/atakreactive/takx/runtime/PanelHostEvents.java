@@ -7,7 +7,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 
 /**
- * One panel's page on the host event bus (docs/decisions/30-host-event-bus.md, Phase 3 steps 1-2): its subscribed
+ * One panel's page on the host event bus (#30, Phase 3 steps 1-2): its subscribed
  * topics, its flood buckets, its refusal log, and its delivery.
  * <ul>
  *   <li><b>Threads.</b> {@link #publish}, {@link #subscribe}, {@link #unsubscribe} and {@link #pageLoading} run on the

@@ -1,13 +1,13 @@
 /**
  * The object the takx-reactive runtime injects as `window._takx` (Java: `dev.atakreactive.takx.bridge.TakxBridge`).
  *
- * Every method is synchronous and runs on TAKX's JavaFX thread (docs/decisions/0000-write-contract-sync.md). Names
+ * Every method is synchronous and runs on TAKX's JavaFX thread (BHV-TX-04). Names
  * and string-marshalled signatures match `@atak-reactive/sdk`'s `NativeBridge`: JSON in and out as strings, `'null'`
  * for no value, `'true'`/`'false'` for results. A write's `'true'` means "accepted", not "applied".
  *
  * Split by domain so each Phase 3 ticket can find its methods; `NativeBridge` combines them. Only `CoreBridge`
  * exists on the Java side before Phase 3: the SDK calls every other method through `callBridge` (bridge/native.ts),
- * which fails with a `BridgeMethodMissingError` while the injected bridge lacks it (docs/decisions/25-sdk-port-scope.md).
+ * which fails with a `BridgeMethodMissingError` while the injected bridge lacks it (#25).
  */
 
 /** Version handshake and event subscription (#9). On every bridge since 0.1.0. */
@@ -104,7 +104,7 @@ export interface CotBridge {
 
 /**
  * Phase 3 "Core host functions": TAKX's coordinate display preference. Conversions and distance are pure TypeScript
- * (`sdk/src/geo/`, docs/decisions/28-coordinates-in-typescript.md), so the bridge has no conversion methods.
+ * (`sdk/src/geo/`, #28), so the bridge has no conversion methods.
  */
 export interface CoordsBridge {
   /** A `CoordinateFormat`: one of `dd`, `dm`, `dms`, `mgrs`, `utm`. */
@@ -121,7 +121,7 @@ export interface DropdownBridge {
  * Phase 3 "Host event bus" (#30), the TAKX replacement for Android intents. The runtime routes events between
  * every panel and Java listener in TAKX and delivers them to a page as `window.__atakBridge.emit('__takxHostEvent',
  * {topic, payload, from, panel, self})`. Rules (topic grammar, who may publish where, limits) and the Java plan:
- * docs/decisions/30-host-event-bus.md.
+ * #30.
  */
 export interface HostEventsBridge {
   /**

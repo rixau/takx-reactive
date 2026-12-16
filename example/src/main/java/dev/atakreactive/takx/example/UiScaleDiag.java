@@ -10,7 +10,7 @@ import java.awt.Toolkit;
 
 /**
  * Where TAKX's UI scale comes from, for the {@code ui-scale} check's detail and the decision log (#155,
- * docs/decisions/155-hidpi-zoom.md). Diagnostics only: the check compares against {@code TakxTruth}'s reading, never
+ * #155). Diagnostics only: the check compares against {@code TakxTruth}'s reading, never
  * against these values.
  */
 final class UiScaleDiag
@@ -44,7 +44,7 @@ final class UiScaleDiag
                 + ", LaF " + UIManager.getLookAndFeel().getClass().getName();
     }
 
-    /** The runtime's zoom; "none" on a runtime before #155 (the "before" numbers in the decision file). */
+    /** The runtime's zoom; "none" on a runtime before #155 (the "before" numbers in #155). */
     private static String zoom(ReactivePanel panel)
     {
         try

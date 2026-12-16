@@ -11,7 +11,7 @@ import java.util.Objects;
  * One asset server per (plugin id, web root), shared by the panels showing that bundle and kept for the rest of the
  * TAKX run, so the origin (and the page's localStorage) stays the same across the plugin's stop and start. Its port
  * is saved in the plugin's data folder, so the origin also survives a TAKX restart while that port is free
- * (docs/decisions/6-asset-server-per-plugin.md).
+ * (#6).
  * <p>
  * A server is never replaced while a panel holds it. An id held by another class loader (another plugin, or a
  * second copy of the jar) is refused; with no panels left, a new class loader is a reload and takes the server over

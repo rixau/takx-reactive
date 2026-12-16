@@ -9,7 +9,7 @@ import java.util.Objects;
 
 /**
  * Location and camera: the self position, the map centre, panning; the implementation behind {@link LocationBridge}
- * (spec/contract/location.yaml), owned by #45. Decisions: docs/decisions/45-location-camera-coords.md. TAKX is reached
+ * (spec/contract/location.yaml), owned by #45. Decisions: #45. TAKX is reached
  * through {@link LocationTakx} ({@link LocationTakxServices} in TAKX), so the logic here is testable without TAKX's
  * native-backed geometry classes.
  * <ul>
@@ -135,7 +135,7 @@ final class LocationDomain
 
     /**
      * The camera distance, in metres, that gives web map zoom level {@code zoom} at {@code lat} in a view with
-     * {@code view}'s field of view and pixel height (docs/decisions/45-location-camera-coords.md). TAKX turns a camera
+     * {@code view}'s field of view and pixel height (#45). TAKX turns a camera
      * distance {@code d} into metres per pixel as {@code 2·d·tan(fov/2) / height} ({@code MapSceneModel.gsd}, which
      * {@code GlobeViewController.goTo(lat, lng, zoom)} applies), so {@code d = mpp·(height/2) / tan(fov/2)}. TAKX
      * clamps the result to its own limits.

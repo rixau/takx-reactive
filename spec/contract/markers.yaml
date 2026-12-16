@@ -3,7 +3,7 @@ interface: MarkersBridge
 summary: >-
   Point markers the plugin creates and changes. Every method is a write: input is validated on the JavaFX thread,
   a target lookup (when the result reports one) is a read hop, and the change itself is queued to the EDT, so a
-  uid or 'true' means "accepted", not "applied" (docs/decisions/0000-write-contract-sync.md, BHV-TX-04). Markers are
+  uid or 'true' means "accepted", not "applied" (BHV-TX-04). Markers are
   owned by the plugin id (BHV-TX-11) for getPluginMarkers and removal; destroy() removes those its panel created.
 ticket: "#46"
 
@@ -55,7 +55,7 @@ methods:
     sdk: [removeMarker]
     behaviors: [BHV-MI-03, BHV-MI-10, BHV-MI-34, BHV-TX-11]
     fixture: methods/removeMarker.json
-    atak: "JM-removeMarker removed ANY map item by uid (BHV-MI-10). TAKX removes only this plugin's markers, as #27 decided for removeShape (docs/decisions/43-takx-spec.md)"
+    atak: "JM-removeMarker removed ANY map item by uid (BHV-MI-10). TAKX removes only this plugin's markers, as #27 decided for removeShape (#43)"
 
   - id: JM-setMarkerIcon
     signature: "setMarkerIcon(uid: string, optionsJson: string): string"
@@ -67,7 +67,7 @@ methods:
     side_effects: [ "a mapItemsChanged update for the uid while the stream runs; its iconUri equals the given URI" ]
     errors: "never throws"
     threading: "as updateMarker"
-    takx_api: "gov.takx.api.mapobject.IMapObject.setIconImage(URI), read back with getIconImageURI(); resetIconImage() for the type's default. TAKX resolves the schemes in IIconMapObject.PROTOCOL_SCHEME_* (shell, vfs, file, jar); there is no tint API (the only other setter, setExternalIconImage(BufferedImage), drops the URI). Decided by #46 (docs/decisions/46-markers-and-map-items.md): asset://<path> is the plugin jar's resource <path> as a jar: URI; other schemes TAKX can't load are refused; iconColor is ignored. Parity behaviour entry."
+    takx_api: "gov.takx.api.mapobject.IMapObject.setIconImage(URI), read back with getIconImageURI(); resetIconImage() for the type's default. TAKX resolves the schemes in IIconMapObject.PROTOCOL_SCHEME_* (shell, vfs, file, jar); there is no tint API (the only other setter, setExternalIconImage(BufferedImage), drops the URI). Decided by #46: asset://<path> is the plugin jar's resource <path> as a jar: URI; other schemes TAKX can't load are refused; iconColor is ignored. Parity behaviour entry."
     sdk: [setMarkerIcon]
     behaviors: [BHV-MI-05, BHV-MI-06, BHV-MI-09]
     fixture: methods/setMarkerIcon.json

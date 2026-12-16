@@ -21,7 +21,7 @@ bus (`behavior/hostevents.md`).
 ### BHV-CO-02 — The CoT stream is reference-counted per page
 - **Rule:** `startCotStream` increments and attaches TAKX's CoT listener on 0 → 1; `stopCotStream` decrements, never
   below 0, and detaches at 0. Extra stops are harmless. `pageLoading` and `destroy()` reset it to 0 (BHV-TX-06).
-- **TAKX:** the reset fixes defect BHV-CO-30 (`27-shapes-and-cot-port.md`). TAKX's listener attaches synchronously on
+- **TAKX:** the reset fixes defect BHV-CO-30 (#27). TAKX's listener attaches synchronously on
   the EDT, so atak-reactive's service-connect races don't apply.
 - **Verify:** start, start, stop → events; stop → none; stop → no error.
 - **Refs:** JM-startCotStream, JM-stopCotStream
@@ -31,7 +31,7 @@ bus (`behavior/hostevents.md`).
   buffered by uid (a later one replaces an earlier one) and flushed on a debounce or a deadline, whichever first;
   the batch is swapped out atomically (BHV-TX-09). Order within a batch is unspecified.
 - **TAKX:** atak-reactive had a debounce only (defect BHV-HI-15) and could lose an event during a flush (BHV-HI-02).
-  Fixed by `27-shapes-and-cot-port.md`; #44 builds the batcher, #49 uses it.
+  Fixed by #27; #44 builds the batcher, #49 uses it.
 - **Verify:** 3 events for uid A and 1 for B within 50 ms → one array of 2, A carrying the last values. 50 events/s
   for 5 s → at least one batch per deadline.
 - **Refs:** EV-cotReceived
@@ -68,7 +68,7 @@ bus (`behavior/hostevents.md`).
   is sent; of `detail` only `contact` and `__group` are read, each key an attribute with the value stringified.
   `time`, top-level `callsign`/`team` and other detail children are ignored. Version `'2.0'`.
 - **TAKX:** atak-reactive read `stale` as a 32-bit int, so an epoch value (its own test page's `Date.now()+300000`)
-  wrapped into garbage (defect BHV-CO-07). Fixed by `27-shapes-and-cot-port.md`: the SDK warns above 1e9 and the host
+  wrapped into garbage (defect BHV-CO-07). Fixed by #27: the SDK warns above 1e9 and the host
   refuses. #49 implements, and fixes the Test page's `send-cot-internal` to send seconds.
 - **Verify:** `spec/fixtures/methods/sendCot.json`: `stale: 300` → `'true'`; `stale: 1767225600000` → `'invalid stale: 1767225600000'`.
 - **Refs:** JM-sendCot, JM-sendCotToContacts, TY-CotEventData
@@ -94,14 +94,14 @@ bus (`behavior/hostevents.md`).
 - **Rule:** The event goes only to the network, addressed to the uids in the JSON array, and is never processed
   locally. An empty array or a non-array → `'invalid contact uids'`. Otherwise the result encoding of BHV-CO-08.
 - **TAKX:** `ICotEventSender.sendEvent(CotEvent, Collection<String>)`. If #49 can't make it work, the method returns
-  `'contact sending not available'` and the export moves to the parity allowlist (`27-shapes-and-cot-port.md`).
+  `'contact sending not available'` and the export moves to the parity allowlist (#27).
 - **Verify:** `sendCotToContacts(valid,'["a"]')` → `'true'`; `'[]'` → `'invalid contact uids'`.
 - **Refs:** JM-sendCotToContacts
 
 ### BHV-CO-10 — SDK send wrappers collapse results to boolean
 - **Rule:** The SDK's `sendCot`/`sendCotToContacts` return `result === 'true'`; any error string is `false`. Both warn
   once when `stale` > 1e9.
-- **TAKX:** the warning is `27-shapes-and-cot-port.md`'s.
+- **TAKX:** the warning is #27's.
 - **Verify:** `spec/fixtures/methods/sendCot.json`.
 - **Refs:** JM-sendCot, JM-sendCotToContacts
 
@@ -116,7 +116,7 @@ bus (`behavior/hostevents.md`).
 - **Rule:** `cotStore` starts the stream once with its first subscriber (filtered or raw), again on every
   `takxready` while it has subscribers, and stops it once when the last leaves, only if a start reached a bridge. The
   cache keeps the latest event per uid and is never evicted. `subscribe` calls back synchronously.
-- **TAKX:** `27-shapes-and-cot-port.md` item 4.
+- **TAKX:** #27 item 4.
 - **Verify:** `__tests__/cot.test.ts`.
 - **Refs:** JM-startCotStream, JM-stopCotStream
 
@@ -129,7 +129,7 @@ bus (`behavior/hostevents.md`).
 
 ### BHV-CO-28 — useCotEvent calls the latest callback
 - **Rule:** `useCotEvent(cb)` calls the latest render's callback, once per entry, with one subscription for its life.
-- **TAKX:** atak-reactive kept the first render's callback; fixed by `27-shapes-and-cot-port.md` item 5. Its intent
+- **TAKX:** atak-reactive kept the first render's callback; fixed by #27 item 5. Its intent
   half is Android-only.
 - **Verify:** `__tests__/cot.test.ts`.
 - **Refs:** EV-cotReceived
@@ -145,8 +145,8 @@ bus (`behavior/hostevents.md`).
 ### BHV-CO-30 — Host CoT state resets on page load
 - **Rule:** `pageLoading` resets the CoT stream count and drops the pending batch (BHV-TX-06), so a reload can't leak
   the old page's start.
-- **TAKX:** atak-reactive defect (the count only grew across reloads). Fixed by `26-core-mapitems-port.md` and
-  `27-shapes-and-cot-port.md`; #44 builds the reset, #49 relies on it. Its contacts and chat halves are deferred.
+- **TAKX:** atak-reactive defect (the count only grew across reloads). Fixed by #26 and
+  #27; #44 builds the reset, #49 relies on it. Its contacts and chat halves are deferred.
 - **Verify:** Start the stream, reload twice, stop once from the new page: no more events.
 - **Refs:** JM-startCotStream
 
@@ -165,6 +165,6 @@ bus (`behavior/hostevents.md`).
 | BHV-CO-22 | sendChatMessage is fire-and-forget | Deferred: chat |
 | BHV-CO-23 | History and conversation reads | Deferred: chat |
 | BHV-CO-24 | chatStore loads history once | Deferred: chat (its defect is not ported) |
-| BHV-CO-25 | registerAction | Android-only: intents, replaced by the host event bus (`30-host-event-bus.md`) |
+| BHV-CO-25 | registerAction | Android-only: intents, replaced by the host event bus (#30) |
 | BHV-CO-26 | intentReceived payload | Android-only: intents, replaced by `__takxHostEvent` |
 | BHV-CO-27 | sendBroadcast extras encoding | Android-only: intents, replaced by `publishHostEvent` |

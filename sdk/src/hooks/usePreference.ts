@@ -1,5 +1,5 @@
 // usePreference (#26), ported from @atak-reactive/sdk@0.5.1.
-// Rule (docs/decisions/25-missing-bridge-methods.md): never throw a bridge error from render, an effect or the
+// Rule (#25): never throw a bridge error from render, an effect or the
 // setter; reads go through callBridgeOr and are repeated on takxready and dropDownVisible true (hooks/resync.ts).
 import { useEffect, useState, useCallback } from 'react';
 import { on, off } from '../events';
@@ -17,7 +17,7 @@ function readPreference(key: string): string | null {
  * Reactive: updates on changes from any source (this plugin, other plugins, TAKX settings).
  *
  * The setter updates the value optimistically and sends the write, which means "accepted", not "applied"
- * (docs/decisions/0000-write-contract-sync.md). When the bridge can't take the write (no `setPreference`, or not
+ * (BHV-TX-04). When the bridge can't take the write (no `setPreference`, or not
  * injected yet) it logs a warning and leaves the value unchanged instead of throwing. The value is null when the
  * bridge can't answer (probe with `isSupported('getPreference')`).
  */

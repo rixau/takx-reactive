@@ -5,14 +5,14 @@ import { CliError } from './errors';
 /**
  * The project marker: `takx-reactive.json` at the plugin project's root, written by
  * `init` and committed. Every command finds the project by walking up to it.
- * Shape and rules: docs/decisions/70-project-marker.md.
+ * Shape and rules: #70.
  */
 export const PROJECT_MARKER = 'takx-reactive.json';
 
 /** The marker format version this CLI reads and writes. */
 export const PROJECT_SCHEMA_VERSION = 1;
 
-/** Plugin id rule from 6-asset-server-per-plugin.md (the asset server's owner id). */
+/** Plugin id rule from #6 (the asset server's owner id). */
 export const PLUGIN_ID_PATTERN = /^[a-z0-9._-]{1,64}$/;
 
 export interface ProjectConfig {

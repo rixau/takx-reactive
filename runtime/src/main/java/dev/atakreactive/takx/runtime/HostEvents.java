@@ -6,7 +6,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * An app plugin's Java handle on the host event bus, bound to its plugin id (docs/decisions/30-host-event-bus.md,
+ * An app plugin's Java handle on the host event bus, bound to its plugin id (#30,
  * Phase 3 step 3). Get one with {@link ReactiveRuntime#hostEvents(String)}, close it in the plugin's {@code stop()}.
  *
  * <pre>{@code

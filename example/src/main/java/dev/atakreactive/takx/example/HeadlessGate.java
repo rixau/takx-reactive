@@ -44,7 +44,7 @@ final class HeadlessGate
 
     /**
      * A version on {@code v}'s major.minor with another patch: the runtime accepts it
-     * (docs/decisions/9-runtime-compatibility-rule.md), the SDK must not (it compares exactly).
+     * (#9), the SDK must not (it compares exactly).
      */
     static String sameLineOtherVersion(String v)
     {

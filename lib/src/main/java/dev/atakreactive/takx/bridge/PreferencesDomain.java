@@ -15,7 +15,7 @@ import java.util.prefs.Preferences;
  * The plugin's preference store: the implementation behind {@link PreferencesBridge} (spec/contract/preferences.yaml),
  * owned by #50. WebKit calls it on the JavaFX thread through the interface's default methods.
  * <p>
- * <b>Store</b> ({@link PreferencesStore}, docs/decisions/50-plugin-preference-store.md): the plugin's own node in
+ * <b>Store</b> ({@link PreferencesStore}, #50): the plugin's own node in
  * TAKX's user preferences, so the page reaches no other key, and the store is saved with TAKX's user preferences.
  * Values cross as strings ({@link PreferencesValues}, BHV-HO-37).
  * <p>

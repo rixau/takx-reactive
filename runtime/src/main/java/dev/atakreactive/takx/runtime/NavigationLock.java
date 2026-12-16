@@ -11,7 +11,7 @@ import java.net.URL;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Keeps a WebView on its page's origin (rixau/atak-reactive#94, docs/decisions/7-navigation-lock.md). Three layers,
+ * Keeps a WebView on its page's origin (rixau/atak-reactive#94, #7). Three layers,
  * all deciding with {@link NavigationPolicy}:
  * <ol>
  *   <li><b>WebKit's navigation policy.</b> JavaFX has no public "should override URL loading" hook, but its

@@ -2,7 +2,7 @@ domain: preferences
 interface: PreferencesBridge
 summary: >-
   String preferences in a store owned by the plugin: the node takx-reactive/<plugin id>/preferences of TAKX's user
-  preferences, saved with them, so it persists across TAKX restarts (docs/decisions/50-plugin-preference-store.md).
+  preferences, saved with them, so it persists across TAKX restarts (#50).
   One plugin can't read or clobber another's keys, or TAKX's, through the bridge. Keys and values are arbitrary
   strings, including hostile ones, within what TAKX can store (key up to 80 characters, value up to 8192, XML 1.0
   characters). Typed values TAKX stores read back as strings (BHV-HO-37).

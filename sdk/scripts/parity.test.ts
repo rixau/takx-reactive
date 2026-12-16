@@ -112,11 +112,8 @@ export { type GeoPoint, type EventMap, store, on, find };
 });
 
 describe('check', () => {
-  const repoRoot = dir;
-  fs.mkdirSync(path.join(dir, 'docs', 'decisions'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'docs', 'decisions', '1-x.md'), '# x\n');
-  const decision = 'docs/decisions/1-x.md';
-  const opts = { repoRoot, takxExports: new Set(['on', 'store', 'store.subscribe']), atakExports: new Set(['on', 'gone']) };
+  const decision = '#1';
+  const opts = { takxExports: new Set(['on', 'store', 'store.subscribe']), atakExports: new Set(['on', 'gone']) };
   const diffs: Difference[] = [
     { type: 'missing', key: 'gone', atak: 'function () => void' },
     { type: 'extra', key: 'mine', takx: 'function () => void' },
@@ -262,7 +259,7 @@ describe('check', () => {
       [],
       {
         entries: [
-          { export: 'x', category: 'deferred', reason: 'why', decision: 'docs/decisions/404-nope.md' },
+          { export: 'x', category: 'deferred', reason: 'why', decision: 'notes/404-nope.md' /* a path, not an issue */ },
           { export: 'x', category: 'nonsense', reason: '', decision },
           entry({ export: 'y', category: 'signature', takx: 'only ours' }),
           entry({ export: 'notours', category: 'behaviour' }),

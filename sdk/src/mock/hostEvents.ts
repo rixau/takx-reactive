@@ -29,7 +29,7 @@ function refuse(topic: string, reason: string): string {
  * Loops published events back to this page, as the runtime does for a single panel: only topics the page has
  * subscribed to, delivered on a later task (never inside `publishHostEvent`), with the runtime's checks and refusal
  * reasons (topic, `takx/` namespace, one complete JSON value, size, count and byte rate). It can't check namespace ownership: outside TAKX there's no plugin id,
- * so every namespace counts as the page's own. docs/decisions/30-host-event-bus.md.
+ * so every namespace counts as the page's own. #30.
  */
 export const hostEventsMock: HostEventsBridge = {
   publishHostEvent(topic: string, payloadJson: string) {

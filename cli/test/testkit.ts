@@ -10,7 +10,7 @@
  *   outside tests nothing in the CLI treats it as TAKX. The home path also contains a
  *   space, which keeps the unscoped `TAKX_PATTERN` in scripts/takx-session.sh (whose
  *   first token must end in /java) from matching it until that script excludes the
- *   marker itself (docs/decisions/70-cli-conventions.md §7).
+ *   marker itself (#70 §7).
  * - Running the **built** CLI (`dist/index.cjs`, what npm publishes) with a clean
  *   environment: no update check, HOME in a temp dir, TAKX_HOME at the fake install (or
  *   at a missing temp path), and a guard that makes any TAKX home outside the temp

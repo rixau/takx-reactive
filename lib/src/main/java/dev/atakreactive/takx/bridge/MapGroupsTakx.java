@@ -20,7 +20,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * {@link MapGroupsHost} on TAKX 5.8's Explorer (docs/decisions/47-map-groups-spike.md): the default explorer of
+ * {@link MapGroupsHost} on TAKX 5.8's Explorer (#47): the default explorer of
  * {@code IExplorerManagerDelegate}; the tree from its root ({@code Home}) down through {@code getChildren}; user groups
  * from {@code createManualGroup}, marked not to be saved with TAKX's Explorer state; removal with
  * {@code removeExplorable}; item visibility with {@code IMapObject.setVisible} (TAKX groups have none). Owned group

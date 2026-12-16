@@ -5,7 +5,7 @@ import { createMockBridge } from './setup';
 
 const sdkDir = join(__dirname, '..', '..');
 const repoVersion = readFileSync(join(sdkDir, '..', 'version.txt'), 'utf-8').trim();
-/** The SDK's line in license.txt (`sdk=<SPDX id>`, docs/decisions/109-licenses.md). */
+/** The SDK's line in license.txt (`sdk=<SPDX id>`, #109). */
 const componentLicense = () =>
   /^sdk=(\S+)\s*$/m.exec(readFileSync(join(sdkDir, '..', 'license.txt'), 'utf-8'))?.[1] ?? '<no sdk= line>';
 
@@ -28,7 +28,7 @@ describe('SDK version', () => {
     expect(pkg.version, 'update sdk/package.json to match version.txt').toBe(repoVersion);
   });
 
-  // license.txt holds each component's licence (docs/decisions/109-licenses.md); npm needs sdk's in package.json.
+  // license.txt holds each component's licence (#109); npm needs sdk's in package.json.
   it('package.json license matches license.txt (sdk=)', () => {
     const license = componentLicense();
     const pkg = JSON.parse(readFileSync(join(sdkDir, 'package.json'), 'utf-8'));

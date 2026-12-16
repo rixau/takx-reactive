@@ -38,7 +38,7 @@ Four parts, all versioned together from `version.txt`:
 
 Calls from the page are synchronous, as in atak-reactive. Reads run on TAKX's UI thread (the Swing EDT) while the
 JavaFX thread waits, with a timeout. Writes are queued to the EDT and return at once, so **a write's return value
-means "accepted", not "applied"** ([`0000-write-contract-sync.md`](docs/decisions/0000-write-contract-sync.md)).
+means "accepted", not "applied"** (BHV-TX-04).
 During `dev`, Vite serves the page and hot reload runs over HTTP long-polling, because the WebView has no WebSockets.
 
 ## Prerequisites
@@ -57,7 +57,7 @@ During `dev`, Vite serves the page and hot reload runs over HTTP long-polling, b
 
 Nothing is on npm or Maven Central yet, so build the jars into `~/.m2` and run the CLI from the checkout. `init --local`
 makes a plugin that builds against those jars and a packed copy of the SDK
-([`71-local-publishing.md`](docs/decisions/71-local-publishing.md)). With a TAKX install at `/opt/TAKX`:
+(#71). With a TAKX install at `/opt/TAKX`:
 
 ```sh
 git clone -b release/0.1.0 https://github.com/rixau/takx-reactive.git
@@ -90,7 +90,7 @@ Local mode: dev.atakreactive:*:0.1.0 from ~/.m2, the SDK from web/vendor/takx-re
 
 This writes a standalone Gradle project: a plugin class that docks a `ReactivePanel`, a React 19 + Vite app in `web/`
 using `@takx-reactive/sdk`, the Gradle wrapper, and `takx-reactive.gradle`, which holds the build logic the CLI owns
-([`72-init-scaffold.md`](docs/decisions/72-init-scaffold.md)). TAKX tells apps apart by the Java package, so pass your
+(#72). TAKX tells apps apart by the Java package, so pass your
 own `--package`; without it `init` uses a placeholder and warns. Re-running `init` in the project upgrades the
 CLI-owned files in place and never rewrites yours. `--dry-run` shows what it would do.
 
@@ -112,7 +112,7 @@ stdout. `takxReactive.buildWeb=false` in `gradle.properties` builds without Node
 The TAKX check reads what TAKX ships from the TAKX install, jar by jar. On a machine without one, it can read a TAKX
 jar list instead (`takxReactive.takxJarList=<path>` in `gradle.properties` or `-P`, or `TAKX_JAR_LIST`). The list
 describes TAKX's internals, so it isn't published: it lives in a private repository that this repo's CI reads
-([`112-takx-jar-list-private.md`](docs/decisions/112-takx-jar-list-private.md)). With neither, the jar still builds,
+(#112). With neither, the jar still builds,
 checked only against the three TAKX jars it compiles against, and the build prints a `TAKX jar guard: NOT CHECKED`
 warning saying what wasn't checked and how to enable it.
 
@@ -162,7 +162,7 @@ takx-reactive dev
   once instead of moving.
 - TAKX doesn't auto-start app plugins. With your agreement (asked once per project, or `--autostart`), `dev` adds one
   auto-start entry for this plugin to your ProjectData's `ProgramProperties.xml` while TAKX is stopped, after backing
-  the file up ([`76-autostart.md`](docs/decisions/76-autostart.md)).
+  the file up (#76).
 
 Ctrl-C stops Vite and leaves TAKX running, **with the dev runtime still installed**. Put the release runtime back with:
 
@@ -192,7 +192,7 @@ at the published SDK.
 
 ## Package names
 
-The npm and Maven names don't match ([`0000-package-names.md`](docs/decisions/0000-package-names.md)). npm uses the
+The npm and Maven names don't match (#1). npm uses the
 `@takx-reactive` scope. The jars use the `dev.atakreactive` Maven namespace that atak-reactive already verified, so no
 new namespace was needed:
 
@@ -205,7 +205,7 @@ new namespace was needed:
 | Runtime, dev build | `dev.atakreactive:takx-runtime-dev` | installed **instead of** the release runtime, for `dev` only |
 
 **`takx-runtime-dev` must never be installed in a fielded TAKX.** It honours the dev-server override, which the
-release build ignores ([`7-release-build.md`](docs/decisions/7-release-build.md)). Both builds install under the same
+release build ignores (#7). Both builds install under the same
 name, so one replaces the other: two runtimes in one `plugins/` folder would load JavaFX twice. A dev runtime's
 manifest says `TAKX-Reactive-Build: dev`, and TAKX logs it as a dev build at start.
 
@@ -305,7 +305,7 @@ a plain browser. Where a function behaves differently on TAKX, its `behaviour` e
 ### The host event bus
 
 TAKX has no Android intents, so takx-reactive replaces `sendBroadcast` and `useIntent` with a bus between plugins
-([`30-host-event-bus.md`](docs/decisions/30-host-event-bus.md)). A topic is `<plugin id>/<name>`. A page may publish
+(#30). A topic is `<plugin id>/<name>`. A page may publish
 on its own plugin's namespace, and on another plugin's `<id>/inbox/...`; `takx/...` belongs to the runtime. Every plugin
 can subscribe to every exact topic (no wildcards), so don't put secrets in a payload; `event.from` names the
 publisher. Events are delivered asynchronously, to the publisher
@@ -368,7 +368,7 @@ can start after it, so check for `window._takx` at startup too (the SDK does).
 ## Custom bridges
 
 Your plugin's own Java logic reaches the page through custom bridges: any object of a named public class, registered
-under a name of your choice ([`10-custom-bridge-names.md`](docs/decisions/10-custom-bridge-names.md)). The page calls
+under a name of your choice (#10). The page calls
 its public methods on the JavaFX thread, and Java pushes events back with `ReactivePanel.emit`.
 
 **Example: a track simulator.** Java side:
@@ -480,7 +480,7 @@ export function TrackSim() {
 }
 ```
 
-Rules ([`10-custom-bridge-names.md`](docs/decisions/10-custom-bridge-names.md)):
+Rules (#10):
 - The name is always the one you give; it is never derived from the class. It must be a JS identifier, not a browser
   global and not reserved: `_takx`, `_takxPanel`, `_atak`, `__atakBridge` and anything starting `_takx`, `__takx` or
   `__atak`. A bad or duplicate name throws from `addBridge`.
@@ -517,13 +517,13 @@ panel.destroy();
 - **The plugin id** passed to `builder` keys the page's origin and its WebView storage
   (`<ProjectData>/takx-reactive/<id>/`). `localStorage` survives plugin stop/start and TAKX restarts, and plugins never
   share it. Changing the id starts with empty storage.
-- **Lifecycle** ([`8-panel-lifecycle.md`](docs/decisions/8-panel-lifecycle.md)): leaving the screen pauses the panel
+- **Lifecycle** (#8): leaving the screen pauses the panel
   (events dropped, page kept); only the plugin destroys it. `panel.pause()` / `panel.resume()` hold it paused.
   `destroy()` is EDT-only and idempotent.
 - **Gradle:** the scaffold's `takx-reactive.gradle` adds `takx-bridge` with `implementation` and `takx-runtime` with
   `compileOnly`. To wire it by hand, see [docs/building.md](docs/building.md#using-the-artifacts-from-a-plugin-outside-this-repo).
 
-The runtime locks the panel down ([`7-*.md`](docs/decisions/)):
+The runtime locks the panel down (#7):
 - **Build the bundle with relative URLs (Vite `base: './'`).** Every request must carry the asset server's per-session
   token as its first path segment, so root-absolute URLs (`/assets/...`, Vite's default) get 403. The scaffold sets it
   and `preflight` checks it.
@@ -531,7 +531,7 @@ The runtime locks the panel down ([`7-*.md`](docs/decisions/)):
 - The page can't navigate, redirect, post forms or open windows outside its own origin. External links are blocked,
   not opened in a browser.
 - A CSP limits scripts, styles, fetch/XHR and frames to the page's origin, with no inline or `eval`'d scripts (inline
-  styles are allowed). One known gap is recorded in [`7-csp.md`](docs/decisions/7-csp.md).
+  styles are allowed). One known gap is recorded in #7.
 - `ReactivePanel.pageUrl()` contains the token: log `origin()` instead.
 
 ## Differences from atak-reactive
@@ -539,7 +539,7 @@ The runtime locks the panel down ([`7-*.md`](docs/decisions/)):
 The SDK keeps `@atak-reactive/sdk`'s export names and signatures wherever TAKX supports the feature. CI's parity check
 compares the two SDKs' type declarations and fails on any difference that
 [`sdk/parity-allowlist.json`](sdk/parity-allowlist.json) doesn't explain
-([`31-sdk-parity-check.md`](docs/decisions/31-sdk-parity-check.md)); `cd sdk && npm run parity -- --list` prints
+(#31); `cd sdk && npm run parity -- --list` prints
 them all.
 
 - **`window._takx`, not `window._atak`.** The SDK reads only `_takx`. The event channel keeps atak-reactive's
@@ -629,16 +629,16 @@ The harness is in `example/` ([example/PERF.md](example/PERF.md)).
   works around the WebSockets gap with long-polling; your app can't use WebSockets.
 - **The HTTP/2 loader flag is process-wide.** The runtime turns off JavaFX WebKit's HTTP/2 loader for the whole TAKX
   process, so any other plugin's JavaFX WebView gets HTTP/1.1 too
-  ([`6-http2-loader-flag.md`](docs/decisions/6-http2-loader-flag.md)).
+  (#6).
 - **Two plugins bundling their own JavaFX would likely clash.** That is inferred, not tested, and it is why the shared
   runtime exists. `preflight` reports plugins that bundle JavaFX.
 - **OpenJFX internals.** The navigation lock uses a private WebKit hook (a test fails if an OpenJFX upgrade changes
   it; release builds refuse to show the page without it), and the runtime works around an OpenJFX 21.0.5 crash on
-  destroy ([`119-webkit-deferred-open-crash.md`](docs/decisions/119-webkit-deferred-open-crash.md)).
+  destroy (#119).
 - **Pop-out snaps back.** The scaffold docks panels pinned (flap mode collapsed around clicks in the WebView). A
   pinned panel that is popped out goes back into the dock on the first click that moves focus to it, about 100 ms
   later. The cause is TAKX's handling of every pinned panel, not JavaFX
-  ([`8-popout-snap-back.md`](docs/decisions/8-popout-snap-back.md)); 0.1.0 doesn't work around it. Unpin the panel
+  (#8); 0.1.0 doesn't work around it. Unpin the panel
   first to pop it out.
 - **HiDPI is a page zoom.** When TAKX is scaled by its look and feel (GNOME at 200%: FlatLaf's 2x, Java2D at 1x),
   the runtime zooms the WebView by FlatLaf's scale, so text and layout match TAKX and stay crisp.
@@ -646,7 +646,7 @@ The harness is in `example/` ([example/PERF.md](example/PERF.md)).
   200% (right), but 1 with only `-Dflatlaf.uiScale=2`, where bitmaps picked by `srcset` or `image-set` come in at 1x
   and are upscaled. `-Dtakx.reactive.zoom.<plugin id>=1.5` overrides the zoom for one
   plugin. Tested on Linux (GNOME/X11 at 200%, `-Dflatlaf.uiScale`, `GDK_SCALE`, `-Dsun.java2d.uiScale`); Windows
-  scaling is untested ([`155-hidpi-zoom.md`](docs/decisions/155-hidpi-zoom.md)).
+  scaling is untested (#155).
 - **Writes are "accepted", not "applied"**, as on ATAK. A page that reads right after writing may see the old value.
 - **`localStorage` written in roughly the last second before TAKX exits can be lost**: WebKit flushes it on a timer.
 - **CPU under load** (above): at 500 moving items the React panel costs TAKX about 64 points of one core, against
@@ -663,7 +663,7 @@ request's example preview has both jars). Then start "takx-reactive Example" in 
 **From Arsenal C2.** `publish-example.yml` publishes the example jar to [Arsenal C2](https://arsenalc2.com) (AC2) as
 the TAKX plugin `dev.atakreactive.takx.example`, in the `user_rixau` namespace: each same-repo pull request to `alpha`,
 a pull request that bumps `example/version.txt` to `rc`, and the bumped version on `main` to `release`
-([`156-example-on-ac2.md`](docs/decisions/156-example-on-ac2.md)). Install it with AC2's TAKX client, once the
+(#156). Install it with AC2's TAKX client, once the
 owner has shared it with you or made a channel public; members of the namespace can also download the jar from the
 portal and drop it on TAKX's map. Remove a hand-installed `plugin.takx-reactive-example-*.jar` first: the client
 won't replace a jar it didn't install.
@@ -679,7 +679,7 @@ name of its own, while TAKX finds the runtime by its file name (`plugin.takx-rea
   and **rename it to `plugin.takx-reactive-runtime-0.1.0.jar`**: under any other name the example doesn't load (#148).
 - Keep exactly one runtime jar in `plugins/`. Two (`-0.1.0` and `-0.1.1`) make the dependency ambiguous, and every
   plugin on the runtime fails to load. Any `0.1.x` runtime runs a `0.1.x` example
-  ([`9-runtime-compatibility-rule.md`](docs/decisions/9-runtime-compatibility-rule.md)).
+  (#9).
 
 ![The example's Map page docked in TAKX, after the demo checks dropped a marker and drew a circle](docs/images/example-map-page.png)
 
@@ -701,7 +701,7 @@ instead of its controls. TAKX 5.8 files a marker under the Explorer group of its
 has no effect, so the Map page's Hide/Show acts on `Friendly`, where its `a-f-G` markers are, and changes only the
 plugin's own markers there. Its button follows the markers' real visibility. The group the page creates stays empty,
 since no call puts an item into a group, and the page says so
-([`47-map-groups-spike.md`](docs/decisions/47-map-groups-spike.md)).
+(#47).
 
 The `demo` check set drives these pages headlessly, through their own buttons, and checks each result against TAKX
 itself ([scripts/README.md](scripts/README.md#the-example-plugins-demo-pages---checks-demo)); `cd example/web && npm
@@ -735,17 +735,17 @@ Windows (`scripts/windows-smoke.ps1`).
 ## Compatibility
 
 - **TAKX 5.8.x only.** CI compiles against TAKX 5.8.0's jars. Other TAKX versions are after the MVP
-  ([`0000-takx-5.8-only.md`](docs/decisions/0000-takx-5.8-only.md)).
+  (#1).
 - **Bridge ↔ runtime:** a plugin's bridge works with an installed runtime of the **same major.minor** (`0.1.x` with any
   `0.1.x`). On a mismatch the panel shows an error page instead of the plugin's page, and logs both versions
-  ([`9-runtime-compatibility-rule.md`](docs/decisions/9-runtime-compatibility-rule.md)). The SDK and bridge ship in the
+  (#9). The SDK and bridge ship in the
   same plugin, and the SDK warns once if their versions differ.
 - **Linux:** tested in TAKX 5.8.0 on Linux x64, through the example's Test page.
 - **Windows:** one runtime jar carries JavaFX for Linux and Windows x64
-  ([`102-one-runtime-jar-for-linux-and-windows.md`](docs/decisions/102-one-runtime-jar-for-linux-and-windows.md)). CI
+  (#102). CI
   runs the runtime's tests, and the CLI's `init`, `build` and `preflight`, on Windows. **Nobody has run it in a real
   TAKX on Windows yet**: that is the owner's smoke test ([#113](https://github.com/rixau/takx-reactive/issues/113)). `dev` and `build --install` are **Linux only** in
-  0.1.0 and refuse on Windows ([`107-windows-cli-scope.md`](docs/decisions/107-windows-cli-scope.md)). Windows on ARM
+  0.1.0 and refuse on Windows (#107). Windows on ARM
   isn't supported.
 - **macOS:** not tested.
 - JDK 17+, Node.js 22+, React 18+ (the scaffold uses React 19).
@@ -756,13 +756,13 @@ Windows (`scripts/windows-smoke.ps1`).
   [docs/building.md](docs/building.md).
 - **Releasing:** [docs/releasing.md](docs/releasing.md). `publish.yml` publishes the jars to Maven Central, then the
   npm packages, then the tag; only the owner can start a real run, and pull requests that touch the publishing files run it as a dry run
-  ([`104-publish-workflow.md`](docs/decisions/104-publish-workflow.md)).
+  (#104).
 - **Example previews:** `publish-example.yml` builds the example jar and the release runtime for pull requests that
   touch them, as a workflow artifact and a pre-release `example-preview-pr<N>`, replaced on each push and deleted when
-  the PR closes ([`105-example-previews-on-github-releases.md`](docs/decisions/105-example-previews-on-github-releases.md)).
+  the PR closes (#105).
   The same workflow publishes the example jar to Arsenal C2 (`alpha`, `rc`, `release`, as atak-reactive does) once the
-  `ARSENAL_TOKEN` secret exists ([`156-example-on-ac2.md`](docs/decisions/156-example-on-ac2.md)).
-- **Decisions:** every significant choice is recorded in [docs/decisions/](docs/decisions/).
+  `ARSENAL_TOKEN` secret exists (#156).
+- **Decisions:** each significant choice is explained in the issue or pull request that made it (the `#N` references throughout).
 - Work for 0.1.0 targets the `release/0.1.0` branch; the roadmap is [#1](https://github.com/rixau/takx-reactive/issues/1).
 
 ## License
@@ -778,7 +778,7 @@ This repository is split by component:
 
 The runtime jar bundles OpenJFX and its native libraries under their own licences; their notices are in the jar under
 `META-INF/`. How each component's licence is set and checked:
-[`109-licenses.md`](docs/decisions/109-licenses.md).
+#109.
 
 *Not affiliated with or endorsed by the TAK Product Center or the U.S. Government. "TAK" and "TAKX" are used only to
 describe compatibility.*

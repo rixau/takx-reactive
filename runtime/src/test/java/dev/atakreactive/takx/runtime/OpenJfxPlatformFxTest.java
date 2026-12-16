@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * The runtime ships one OpenJFX for Linux and Windows: the six {@code linux} jars plus a Windows overlay of the
- * entries only the {@code win} jars have (#102, docs/decisions/102-one-runtime-jar-for-linux-and-windows.md). The
+ * entries only the {@code win} jars have (#102). The
  * test classpath is that same set, so this checks, on whichever OS runs it, that JavaFX picks this OS's glass and
  * pipeline from the right jar and that WebKit's natives load (a WebView runs script). CI runs it on Linux (xvfb) and
  * on windows-latest.

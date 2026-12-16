@@ -20,7 +20,7 @@ import type { Plugin, ViteDevServer } from 'vite';
  *   never stops: if the page is still there {@link RELOAD_GRACE_MS} after a reload (the reload
  *   was cancelled or didn't happen), it starts over. A reload that fails because the server went
  *   away again is the runtime's to recover (a dev build's waiting page,
- *   docs/decisions/77-dev-server-reconnect.md).
+ *   #77).
  * - `GET /__hmr_poll/poll?ping=1` answers 204: Vite's `vite-ping` reconnect probe.
  * - An inline classic script, first in `<head>`, replaces `window.WebSocket` for Vite's own
  *   `vite-hmr`/`vite-ping` sockets only, so Vite's client runs unchanged.

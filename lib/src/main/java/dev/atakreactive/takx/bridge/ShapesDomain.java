@@ -15,7 +15,7 @@ import java.util.function.Predicate;
 
 /**
  * Shapes: polylines and polygons, circles, ellipses, rectangles (the plugin's own, BHV-TX-11): the implementation
- * behind {@link ShapesBridge} (spec/contract/shapes.yaml), owned by #48. Decisions: docs/decisions/48-shapes-on-takx.md.
+ * behind {@link ShapesBridge} (spec/contract/shapes.yaml), owned by #48. Decisions: #48.
  * <ul>
  * <li>Each {@code add*} validates on the JavaFX thread ({@link ShapeArgs}), answers the uid at once and creates on the
  * EDT ({@link BridgeCalls#create}). A caller's uid already on the map is refused with a read hop; the create task

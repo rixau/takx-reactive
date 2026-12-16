@@ -10,7 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** The map groups rules of #47 (docs/decisions/47-map-groups-spike.md), one test per rule, on a fake Explorer. */
+/** The map groups rules of #47, one test per rule, on a fake Explorer. */
 class MapGroupsDomainTest
 {
     private static MapItem item(String uid, String owner)

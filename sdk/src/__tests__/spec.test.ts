@@ -1,4 +1,4 @@
-// Coverage check for the TAKX spec (spec/, docs/decisions/43-takx-spec.md): every NativeBridge method and every
+// Coverage check for the TAKX spec (spec/, #43): every NativeBridge method and every
 // AtakEventMap event (plus the host event channel) has exactly one contract entry whose signature matches
 // sdk/src/types/bridge.ts, a TAKX API mapping, behaviour clauses that exist, and a golden fixture; every
 // atak-reactive clause is accounted for; and every fixture value type-checks against the SDK's own types.

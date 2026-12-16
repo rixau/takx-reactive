@@ -93,7 +93,7 @@ describe('init: the generated tree', () => {
     }
   });
 
-  it('writes no TAKX jar list: it is private (#140, docs/decisions/112-takx-jar-list-private.md)', () => {
+  it('writes no TAKX jar list: it is private (#140, #112)', () => {
     const { dir } = scaffold();
     const all = tree(dir);
     expect(all.filter((f) => f.startsWith('gradle/takx-reactive/') || /takx-jars/.test(f))).toEqual([]);

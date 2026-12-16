@@ -13,7 +13,7 @@ public final class HostEventRefusedException extends IllegalArgumentException
     HostEventRefusedException(String topic, String reason)
     {
         super("host event " + HostEventRules.forLog(topic, HostEventRules.MAX_TOPIC_LENGTH) + " refused: " + reason
-                + " (docs/decisions/30-host-event-bus.md)");
+                + " (#30)");
         this.topic = topic;
         this.reason = reason;
     }

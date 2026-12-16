@@ -2,12 +2,12 @@ name: Publish example
 
 # Builds the example TAKX plugin jar, with the release runtime jar it installs with, for every PR that touches the
 # example, the bridge, the runtime or the SDK, and for example releases
-# (docs/decisions/105-example-previews-on-github-releases.md), and publishes the example jar to Arsenal C2 (AC2), the way
-# rixau/atak-reactive publishes its example APK (docs/decisions/156-example-on-ac2.md).
+# (#105), and publishes the example jar to Arsenal C2 (AC2), the way
+# rixau/atak-reactive publishes its example APK (#156).
 #
 # **While license.txt's java= is PENDING, nothing here creates a GitHub release of any kind** (orchestrator, PR #128
-# round 1; docs/decisions/100-license-source.md). The runtime bundles OpenJFX, WebKit, GStreamer and the MSVC runtime;
-# #109 set the Java side to GPL-3.0-only and recorded what redistributing them needs (docs/decisions/109-licenses.md).
+# round 1; #100). The runtime bundles OpenJFX, WebKit, GStreamer and the MSVC runtime;
+# #109 set the Java side to GPL-3.0-only and recorded what redistributing them needs (#109).
 # A PR gets a pre-release only when its base branch is licensed too, so the PR that sets the licence doesn't release
 # itself: pre-releases start with the PRs after it.
 #
@@ -33,7 +33,7 @@ name: Publish example
 # is 'true': AC2 refuses library jars until JAMMS-US/arsenal-c2#402 lands.
 #
 # Fork PRs never build or publish: they get no secrets, and the build compiles against the private TAKX jars
-# (docs/decisions/0000-ci-takx-jar.md). `pull_request`, never `pull_request_target`, so a fork's code never runs
+# (#1). `pull_request`, never `pull_request_target`, so a fork's code never runs
 # with this repo's secrets or a write token. Nothing here publishes to npm or Maven.
 #
 # The TAKX jars are proprietary and this repo is public: they are downloaded into the gitignored takx/ folder for
@@ -138,14 +138,14 @@ jobs:
           set -euo pipefail
           SHA=$(git rev-parse HEAD)
           VERSION=$(tr -d '[:space:]' < example/version.txt)
-          # The example and runtime jars' licence: license.txt's java= line (docs/decisions/109-licenses.md).
+          # The example and runtime jars' licence: license.txt's java= line (#109).
           java_license() { sed -n 's/^java=//p' | head -1 | tr -d '[:space:]'; }
           LICENSE=$(java_license < license.txt 2>/dev/null || true)
           out() { echo "$1=$2" >> "$GITHUB_OUTPUT"; echo "$1=$2"; }
           out sha "$SHA"; out version "$VERSION"
           LICENSE_OUT=${LICENSE:-PENDING}
           RELEASE=false
-          # Arsenal C2 (docs/decisions/156-example-on-ac2.md): AC2 is what AC2 does, CHANNEL where. The commit time
+          # Arsenal C2 (#156): AC2 is what AC2 does, CHANNEL where. The commit time
           # orders pre-release names (atak-reactive's scheme); version.txt is the runtime's version.
           AC2=none; CHANNEL=""
           out timestamp "$(git log -1 --format=%ct)"
@@ -262,7 +262,7 @@ jobs:
           # The jars are already compressed.
           compression-level: 0
 
-  # The licence publish gate, in strict mode, before any GitHub release (docs/decisions/100-license-source.md).
+  # The licence publish gate, in strict mode, before any GitHub release (#100).
   # Read-only: it runs Gradle, so it never gets the write token.
   license-gate:
     needs: plan
@@ -310,7 +310,7 @@ jobs:
         with:
           name: ${{ needs.plan.outputs.tag }}
           path: preview
-      # The check reads the private TAKX jar list (docs/decisions/112-takx-jar-list-private.md); only the list.
+      # The check reads the private TAKX jar list (#112); only the list.
       - name: Download the TAKX jar list (never uploaded)
         run: ./scripts/download-takx-jar.sh --list-only
         env:
@@ -350,7 +350,7 @@ jobs:
           DIR=preview TITLE="$TITLE" NOTES=notes.md ./scripts/publish-example-release.sh
           echo "url=$(gh release view "$TAG" --json url --jq .url)" >> "$GITHUB_OUTPUT"
 
-  # Publishes the checked example jar to Arsenal C2 (docs/decisions/156-example-on-ac2.md), or dry-runs it. Runs no
+  # Publishes the checked example jar to Arsenal C2 (#156), or dry-runs it. Runs no
   # build: the checked artifact, the check script and curl. The only job in the `arsenal-c2` environment, so the only
   # one that can read ARSENAL_TOKEN (an environment secret). Fork PRs never get here (plan doesn't run for them), and
   # `pull_request` never hands a fork's run a secret anyway.

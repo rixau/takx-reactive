@@ -8,7 +8,7 @@ import { findTakxJvms, inspectTakxInstall, TEST_ROOT_ENV, type ResolvedTakxHome 
 import { isAbsolute, relative } from 'node:path';
 
 /**
- * Stopping and starting the author's TAKX (docs/decisions/74-install-model.md):
+ * Stopping and starting the author's TAKX (#74):
  * - only JVMs of this install owned by this user count (`findTakxJvms`);
  * - stop: ask first unless `yes`, SIGTERM (TAKX saves its project, Docking.xml and
  *   preferences on a clean exit), wait up to 30 s; SIGKILL only with `force`;
@@ -46,7 +46,7 @@ function inside(child: string, parent: string): boolean {
 
 /**
  * Refuse to stop or start TAKX while a `scripts/takx-session.sh` session holds its lock
- * (70-cli-conventions.md §7): that TAKX belongs to the session. Skipped when the session
+ * (#70 §7): that TAKX belongs to the session. Skipped when the session
  * handed TAKX to this command (`TAKX_REACTIVE_HANDOVER=1`, #78), when the lock file
  * doesn't exist, and where `flock` isn't available. Under the test guard only an explicit
  * `TAKX_LOCK_FILE` inside the test root counts, so tests never depend on a real session.

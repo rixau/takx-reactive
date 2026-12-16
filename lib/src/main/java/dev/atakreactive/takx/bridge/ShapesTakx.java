@@ -23,7 +23,7 @@ import java.util.UUID;
 import java.util.function.Consumer;
 
 /**
- * {@link ShapesHost} on TAKX 5.8's object model (#48; docs/decisions/48-shapes-on-takx.md).
+ * {@link ShapesHost} on TAKX 5.8's object model (#48).
  * <ul>
  * <li><b>Create.</b> TAKX's {@code IShapeService.create*MapObject} is not create-only (it returns whatever
  * {@code getOrCreateMapObject} finds under its key) and forces the uid to its prefix plus the shape's name. So the

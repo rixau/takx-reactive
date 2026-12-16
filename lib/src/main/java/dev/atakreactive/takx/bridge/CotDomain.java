@@ -10,7 +10,7 @@ import java.util.function.Consumer;
 
 /**
  * CoT send and receive: the implementation behind {@link CotBridge} (spec/contract/cot.yaml), owned by #49
- * (docs/decisions/49-cot-send-receive.md). WebKit calls it on the JavaFX thread through the interface's default
+ * (#49). WebKit calls it on the JavaFX thread through the interface's default
  * methods. TAKX is reached through {@link CotHost} ({@link CotTakx} in TAKX) and the map through {@link MapItemsHost}.
  * <ul>
  * <li><b>{@code sendCot}</b> (BHV-CO-07/08, BHV-TX-11): on the JavaFX thread the event, then {@code stale}, then

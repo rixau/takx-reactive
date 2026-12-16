@@ -171,7 +171,7 @@ export class BridgeMethodMissingError extends BridgeUnavailableError {
  * True when a call to `method` would reach a bridge that implements it: the injected `window._takx` has it, or the
  * page is outside any host (the mock has every method). False inside TAKX before injection. Never calls the method,
  * so it has no side effects. Exported as `isSupported`. Test-page and hook checks use it (or the plain function) to
- * skip instead of passing on a hook's empty value (docs/decisions/25-missing-bridge-methods.md).
+ * skip instead of passing on a hook's empty value (#25).
  */
 export function hasBridgeMethod(method: BridgeMethod): boolean {
   if (!window._takx && !usingMock()) return false;

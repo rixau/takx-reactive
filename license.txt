@@ -1,4 +1,4 @@
-# The licence of each component (docs/decisions/109-licenses.md). Change one with scripts/set-license.sh.
+# The licence of each component (#109). Change one with scripts/set-license.sh.
 #   java  takx-bridge, takx-runtime, takx-runtime-dev and the example plugin; text: LICENSE (also META-INF/LICENSE)
 #   sdk   @takx-reactive/sdk; text: sdk/LICENSE
 #   cli   @takx-reactive/cli; text: cli/LICENSE

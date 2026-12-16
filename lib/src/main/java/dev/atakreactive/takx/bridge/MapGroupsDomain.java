@@ -12,7 +12,7 @@ import java.util.Set;
 
 /**
  * Map groups on TAKX's Explorer: the implementation behind {@link MapGroupsBridge} (spec/contract/mapgroups.yaml),
- * owned by #47. The owner chose a partial mapping with recorded differences (docs/decisions/47-map-groups-spike.md):
+ * owned by #47. The owner chose a partial mapping with recorded differences (#47):
  * <ul>
  * <li>{@code getMapGroups}: the Explorer's top-level groups and their subtrees, each level sorted by name
  * ({@link #ORDER}); {@code itemCount} = map items directly in the group (BHV-GE-33).</li>

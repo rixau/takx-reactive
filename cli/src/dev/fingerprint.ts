@@ -5,7 +5,7 @@ import { join } from 'node:path';
 /**
  * What decides whether `dev` rebuilds and reinstalls the plugin jar (and so restarts TAKX):
  * a hash over everything that goes into the dev jar, and nothing that doesn't
- * (docs/decisions/76-fingerprint-scope.md). A web-only change never changes it, since a
+ * (#76). A web-only change never changes it, since a
  * dev jar has no web bundle: its page comes from Vite.
  *
  * In scope, relative to the project root:

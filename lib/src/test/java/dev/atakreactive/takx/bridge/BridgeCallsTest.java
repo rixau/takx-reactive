@@ -16,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The write contract's helpers (0000-write-contract-sync.md, BHV-TX-04/05): reads wait on the EDT with a timeout and
+ * The write contract's helpers (BHV-TX-04/05): reads wait on the EDT with a timeout and
  * fail soft; writes validate on the caller's thread, return at once and queue; queued work is FIFO with reads
  * (read-your-writes); guarded writes re-check in the EDT task; nothing throws into the page.
  */
