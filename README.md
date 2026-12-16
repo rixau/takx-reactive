@@ -653,6 +653,27 @@ only `@takx-reactive/sdk` exports and colour everything with the `--takx-*` them
 `example/build/libs/plugin.takx-reactive-example-0.1.0.jar` with the release runtime as in step 4 above (each pull
 request's example preview has both jars). Then start "takx-reactive Example" in TAKX's Plugins panel.
 
+**From Arsenal C2.** `publish-example.yml` publishes the example jar to [Arsenal C2](https://arsenalc2.com) (AC2) as
+the TAKX plugin `dev.atakreactive.takx.example`, in the `user_rixau` namespace: each same-repo pull request to `alpha`,
+a pull request that bumps `example/version.txt` to `rc`, and the bumped version on `main` to `release`
+([`156-example-on-ac2.md`](docs/decisions/156-example-on-ac2.md)). Install it with AC2's TAKX client, once the
+owner has shared it with you or made a channel public; members of the namespace can also download the jar from the
+portal and drop it on TAKX's map. Remove a hand-installed `plugin.takx-reactive-example-*.jar` first: the client
+won't replace a jar it didn't install.
+
+**The runtime does not come from AC2 yet.** AC2 hosts only jars that declare a plugin, and installs a jar under a
+name of its own, while TAKX finds the runtime by its file name (`plugin.takx-reactive-runtime-<v>.jar`); that is
+[JAMMS-US/arsenal-c2#402](https://github.com/JAMMS-US/arsenal-c2/issues/402). Until it lands:
+- **If you use AC2's TAKX client, you already have the runtime:** the client runs on it.
+- Otherwise, download `plugin.takx-reactive-runtime-0.1.0.jar` from AC2's public
+  [`/api/client/runtime`](https://arsenalc2.com/api/client/runtime) (Maven Central's bytes, sha256
+  `b63bb1fe4bb7666ecca38e17d178091e7d22015fa366b102a70bf23aad5ff01b`, served under the right name), or take Maven
+  Central's [`takx-runtime-0.1.0.jar`](https://repo1.maven.org/maven2/dev/atakreactive/takx-runtime/0.1.0/takx-runtime-0.1.0.jar)
+  and **rename it to `plugin.takx-reactive-runtime-0.1.0.jar`**: under any other name the example doesn't load (#148).
+- Keep exactly one runtime jar in `plugins/`. Two (`-0.1.0` and `-0.1.1`) make the dependency ambiguous, and every
+  plugin on the runtime fails to load. Any `0.1.x` runtime runs a `0.1.x` example
+  ([`9-runtime-compatibility-rule.md`](docs/decisions/9-runtime-compatibility-rule.md)).
+
 ![The example's Map page docked in TAKX, after the demo checks dropped a marker and drew a circle](docs/images/example-map-page.png)
 
 *The Map page in TAKX's dark look and feel, from a `--checks demo` session on its private display.*
@@ -732,6 +753,8 @@ Windows (`scripts/windows-smoke.ps1`).
 - **Example previews:** `publish-example.yml` builds the example jar and the release runtime for pull requests that
   touch them, as a workflow artifact and a pre-release `example-preview-pr<N>`, replaced on each push and deleted when
   the PR closes ([`105-example-previews-on-github-releases.md`](docs/decisions/105-example-previews-on-github-releases.md)).
+  The same workflow publishes the example jar to Arsenal C2 (`alpha`, `rc`, `release`, as atak-reactive does) once the
+  `ARSENAL_TOKEN` secret exists ([`156-example-on-ac2.md`](docs/decisions/156-example-on-ac2.md)).
 - **Decisions:** every significant choice is recorded in [docs/decisions/](docs/decisions/).
 - Work for 0.1.0 targets the `release/0.1.0` branch; the roadmap is [#1](https://github.com/rixau/takx-reactive/issues/1).
 

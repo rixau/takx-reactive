@@ -96,6 +96,9 @@ jobs:
       - uses: actions/checkout@v7
       - name: Test the example publishing scripts
         run: scripts/test-publish-example.sh
+      # publish-example-ac2.sh against a local stand-in for Arsenal C2's upload API (#156): no token, no network.
+      - name: Test the Arsenal C2 upload script
+        run: scripts/test-publish-example-ac2.sh
 
   # Needs no TAKX jar, so it also runs on fork PRs: a break in the example's web
   # app shows up even when example-build is skipped.
