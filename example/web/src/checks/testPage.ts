@@ -309,16 +309,27 @@ check('theme-tokens', (ctx) => {
   expect(names.length > 0, "TAKX's UIManager gave no tokens");
   const css = getComputedStyle(document.documentElement);
   const theme = getTheme();
+  // The font size is in CSS px (#155): UIManager's Swing px over the page's CSS px : Swing px ratio, measured here.
+  const panel = JSON.parse(truth(ctx, 'panelSwingSize')) as { width: number };
+  const ratio = panel.width / window.innerWidth;
+  const sameFontSize = (v: string | undefined, swing: string) =>
+    v !== undefined && /^\d+(\.\d+)?px$/.test(v) && Math.abs(parseFloat(v) * ratio - parseFloat(swing)) <= Math.max(1, 0.05 * parseFloat(swing));
   for (const name of names) {
     const v = css.getPropertyValue(name).trim();
+    const fromTheme = theme.tokens[name as keyof typeof theme.tokens];
+    if (name === '--takx-font-size') {
+      expect(sameFontSize(v, want.tokens[name]), `${name} is ${JSON.stringify(v)} in the page (x${ratio.toFixed(3)} Swing px per CSS px), UIManager says ${want.tokens[name]} in Swing px`);
+      expect(fromTheme === v, `getTheme() has ${name} = ${JSON.stringify(fromTheme)}, the page ${JSON.stringify(v)}`);
+      continue;
+    }
     expect(v === want.tokens[name], `${name} is ${JSON.stringify(v)} in the page, UIManager says ${JSON.stringify(want.tokens[name])}`);
-    expect(theme.tokens[name as keyof typeof theme.tokens] === want.tokens[name], `getTheme() has ${name} = ${JSON.stringify(theme.tokens[name as keyof typeof theme.tokens])}`);
+    expect(fromTheme === want.tokens[name], `getTheme() has ${name} = ${JSON.stringify(fromTheme)}`);
   }
   for (const name of THEME_TOKENS) {
     if (!(name in want.tokens)) expect(theme.tokens[name] === undefined, `${name} is set but UIManager has no value for it`);
   }
   expect(theme.dark === want.dark, `getTheme().dark is ${theme.dark}, TAKX's look and feel is ${want.dark ? 'dark' : 'light'}`);
-  return `${names.length}/${THEME_TOKENS.length} tokens equal TAKX's UIManager values (${want.dark ? 'dark' : 'light'}); background ${want.tokens['--takx-color-background']}, accent ${want.tokens['--takx-color-accent']}, font ${want.tokens['--takx-font-family']} ${want.tokens['--takx-font-size']}`;
+  return `${names.length}/${THEME_TOKENS.length} tokens equal TAKX's UIManager values (${want.dark ? 'dark' : 'light'}); background ${want.tokens['--takx-color-background']}, accent ${want.tokens['--takx-color-accent']}, font ${want.tokens['--takx-font-family']} ${want.tokens['--takx-font-size']} Swing px = ${css.getPropertyValue('--takx-font-size').trim()} CSS px`;
 });
 
 check('theme-used-by-page', (ctx) => {
@@ -329,6 +340,37 @@ check('theme-used-by-page', (ctx) => {
   expect(body === rgbOf(bg), `the page's body is ${body}, TAKX's panel background is ${bg} (${rgbOf(bg)})`);
   return `the example's body background is TAKX's ${bg}`;
 });
+
+// --- UI scale (#155, TAKX-only): one CSS px of the page is as many Swing px as TAKX's UI scale
+
+/** Check set with the UI scale check alone, for quick 1x/2x sessions (docs/decisions/155-hidpi-zoom.md). */
+export const UI_SCALE_SET = 'ui-scale';
+
+const uiScale = (ctx: CheckContext): string => {
+  // TAKX's scale from Swing itself (TakxTruth), never from the runtime; the panel's size in Swing px from Java.
+  const want = JSON.parse(truth(ctx, 'uiScale')) as { scale: number; fontPx: number; basis: string };
+  const panel = JSON.parse(truth(ctx, 'panelSwingSize')) as { width: number; height: number };
+  expect(want.scale > 0, `TAKX's UI scale is ${want.scale}`);
+  expect(panel.width > 0 && window.innerWidth > 0, `the panel is ${panel.width} Swing px wide, the page ${window.innerWidth} CSS px`);
+  const ratio = panel.width / window.innerWidth;
+  const probe = document.createElement('div');
+  probe.style.cssText = 'position:absolute;visibility:hidden;width:100px;height:1px';
+  document.body.appendChild(probe);
+  const probeCss = probe.getBoundingClientRect().width;
+  probe.remove();
+  const dpr = window.devicePixelRatio;
+  const res = [1, 1.25, 1.5, 2, 2.5, 3, 4].filter((r) => matchMedia(`(min-resolution: ${r}dppx)`).matches).pop() ?? 0;
+  const seen =
+    `CSS px : Swing px = 1 : ${ratio.toFixed(3)} (panel ${panel.width}x${panel.height} Swing px, page ` +
+    `${window.innerWidth}x${window.innerHeight} CSS px); TAKX's scale ${want.scale.toFixed(3)} (${want.basis}, ` +
+    `defaultFont ${want.fontPx} Swing px); devicePixelRatio ${dpr}, min-resolution ${res}dppx; a 100px box is ` +
+    `${probeCss} CSS px; body font ${getComputedStyle(document.body).fontSize}` +
+    (ctx.expect.uiScaleDiag ? `; Java: ${ctx.expect.uiScaleDiag}` : '');
+  expect(Math.abs(ratio - want.scale) <= 0.05 * want.scale, `the page is not at TAKX's scale: ${seen}`);
+  return seen;
+};
+check('ui-scale', uiScale);
+registerCheck(UI_SCALE_SET, 'ui-scale', uiScale);
 
 // --- coordinates and distance (pure TypeScript, #28)
 

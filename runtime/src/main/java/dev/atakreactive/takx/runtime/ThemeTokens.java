@@ -19,7 +19,8 @@ import java.util.function.Function;
  * <ul>
  * <li>colours: {@code #rrggbb}, lower case, or {@code #rrggbbaa} when not opaque;</li>
  * <li>{@code --takx-font-family}: {@code "<family>", sans-serif} ({@code "} and {@code \} in the name escaped);</li>
- * <li>{@code --takx-font-size}: {@code <size>px}, the font's integer size;</li>
+ * <li>{@code --takx-font-size}: {@code <size>px}, the font's size in CSS px: its integer size in Swing px divided by the
+ * panel's page zoom ({@link Snapshot#atZoom}, #155), with at most two decimals;</li>
  * <li>a key the look and feel doesn't define leaves its property unset (the page's own fallback applies).</li>
  * </ul>
  * Dark or light: FlatLaf's {@code laf.dark}; for another look and feel, the background's luminance. The page gets
@@ -71,6 +72,25 @@ final class ThemeTokens
         Snapshot
         {
             tokens = Collections.unmodifiableMap(new LinkedHashMap<>(tokens));
+        }
+
+        /**
+         * This snapshot for a page at {@code zoom} (#155): {@code --takx-font-size} is read in Swing px, and a page
+         * zoomed by {@code zoom} needs it in CSS px, so it is divided by the zoom. The rest is unchanged.
+         */
+        Snapshot atZoom(double zoom)
+        {
+            final String size = tokens.get("--takx-font-size");
+            if (zoom == 1 || size == null || !size.endsWith("px")) return this;
+            final Map<String, String> m = new LinkedHashMap<>(tokens);
+            try
+            {
+                m.put("--takx-font-size", px(Double.parseDouble(size.substring(0, size.length() - 2)) / zoom));
+            } catch (NumberFormatException e)
+            {
+                return this;
+            }
+            return new Snapshot(m, dark);
         }
 
         /**
@@ -167,10 +187,17 @@ final class ThemeTokens
         return b.append("\", sans-serif").toString();
     }
 
-    /** {@code <size>px}. */
+    /** {@code <size>px}, in Swing px ({@link Snapshot#atZoom} turns it into CSS px for a zoomed page). */
     static String fontSize(Font f)
     {
         return f.getSize() + "px";
+    }
+
+    /** {@code <n>px} with at most two decimals and no trailing zeros ({@code 15px}, {@code 14.5px}). */
+    static String px(double v)
+    {
+        final double r = Math.round(v * 100) / 100.0;
+        return (r == Math.rint(r) ? String.valueOf((long) r) : String.valueOf(r)) + "px";
     }
 
     /** FlatLaf's {@code laf.dark}; otherwise whether {@code Panel.background} is dark. */

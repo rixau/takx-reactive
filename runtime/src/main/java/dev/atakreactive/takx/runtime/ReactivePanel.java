@@ -9,12 +9,14 @@ import javafx.scene.web.WebView;
 
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
+import javax.swing.UIManager;
 import java.awt.Component;
 import java.awt.Window;
 import java.awt.event.HierarchyEvent;
 import java.awt.event.HierarchyListener;
 import java.awt.BorderLayout;
 import java.awt.Dimension;
+import java.beans.PropertyChangeListener;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -83,6 +85,21 @@ public final class ReactivePanel extends JPanel
     private volatile int pauses;
     private volatile int resumes;
     private final PanelHostEvents hostEvents;
+    // UI scale (#155, docs/decisions/155-hidpi-zoom.md): read on the EDT, applied to the WebView on the FX thread.
+    private volatile double zoom = 1;
+    private volatile String zoomSource = "not read yet";
+    private final int cssWidth;  // Builder.preferredSize, in CSS px: Swing px = CSS px x zoom (#155)
+    private final int cssHeight;
+    private Class<?> watchedUiScale; // EDT: FlatLaf's UIScale class this panel listens to, or null
+    private final PropertyChangeListener scaleListener = e -> {
+        // FlatLaf's userScaleFactor or UIManager's lookAndFeel (any thread), or this panel's graphicsConfiguration
+        // (EDT; moved to another screen). Re-read later on the EDT, once a new look and feel has its defaults.
+        final String n = e.getPropertyName();
+        if ("userScaleFactor".equals(n) || "lookAndFeel".equals(n) || "graphicsConfiguration".equals(n))
+        {
+            SwingUtilities.invokeLater(this::refreshZoom);
+        }
+    };
 
     /**
      * The event the page gets when the panel is paused or resumed: {@code dropDownVisible} with {@code true} or
@@ -157,9 +174,15 @@ public final class ReactivePanel extends JPanel
         hostEvents = new PanelHostEvents(HostEventBus.instance(), owner, panelName, this::deliverHostEvent);
         injector.setPageLoadingHook(hostEvents::pageLoading);
         ThemeWatcher.register(injector); // TAKX's look and feel as CSS custom properties (#52)
+        // TAKX's UI scale as the WebView's zoom (#155), before the WebView is queued, so its first page has it.
+        refreshZoom();
+        UIManager.addPropertyChangeListener(scaleListener);
+        addPropertyChangeListener("graphicsConfiguration", scaleListener);
 
         add(fxPanel, BorderLayout.CENTER);
-        setPreferredSize(new Dimension(b.width, b.height));
+        cssWidth = b.width;
+        cssHeight = b.height;
+        applyPreferredSize();
         // SHOWING_CHANGED covers every way TAKX takes the panel off screen: removed from its parent (pop-out
         // reparenting, removeComponent), or an ancestor hidden (a collapsing flap window).
         addHierarchyListener(showingListener);
@@ -179,6 +202,7 @@ public final class ReactivePanel extends JPanel
         final WebView v = new WebView();
         ReactiveRuntime.webViewCreated(v);
         final WebEngine eng = v.getEngine();
+        v.setZoom(zoom); // #155: one CSS px = TAKX's UI scale in Swing px; refreshZoom re-applies changes
         // The plugin's own WebKit storage (localStorage, IndexedDB, cookies) under ProjectData, instead of the
         // user's shared ~/.java/webview where every plugin and port would mix. Must be set before the first load.
         eng.setUserDataDirectory(webViewDir.toFile());
@@ -557,6 +581,9 @@ public final class ReactivePanel extends JPanel
         if (!lifecycle.destroy()) return;
         sync();
         removeHierarchyListener(showingListener);
+        UIManager.removePropertyChangeListener(scaleListener);
+        removePropertyChangeListener("graphicsConfiguration", scaleListener);
+        watchUiScale(null);
         disposedForFx = true;
         hostEvents.destroy();
         ThemeWatcher.unregister(injector);
@@ -599,6 +626,65 @@ public final class ReactivePanel extends JPanel
     }
 
     /** EDT: Swing reports the panel's showing state changed. */
+    /**
+     * The zoom of this panel's WebView: how many Swing px one CSS px of its page takes. TAKX's UI scale (FlatLaf's user
+     * scale factor; 1 for another look and feel), or {@code -Dtakx.reactive.zoom.<plugin id>} if set
+     * (docs/decisions/155-hidpi-zoom.md). A Java2D scale is not in it: the {@code JFXPanel} renders at that by itself.
+     * Any thread.
+     */
+    public double uiZoom()
+    {
+        return zoom;
+    }
+
+    /** Where {@link #uiZoom()} came from, for logs and diagnostics. Any thread. */
+    public String uiZoomSource()
+    {
+        return zoomSource;
+    }
+
+    /**
+     * EDT: reads TAKX's UI scale (or the plugin's override) and, if it changed, hands it to the WebView on the FX
+     * thread and to the theme's font size. Never waits on the FX thread (docs/decisions/0000-write-contract-sync.md).
+     */
+    private void refreshZoom()
+    {
+        if (lifecycleState == PanelLifecycle.State.DESTROYED) return;
+        watchUiScale(UiZoom.flatLafUiScaleClass());
+        final UiZoom.Reading r = UiZoom.read(owner, System::getProperty, UiZoom::flatLafUserScale);
+        final boolean first = "not read yet".equals(zoomSource);
+        final boolean changed = r.zoom() != zoom;
+        zoomSource = r.source();
+        if (!first && !changed) return;
+        zoom = r.zoom();
+        injector.setZoom(r.zoom());
+        final java.awt.GraphicsConfiguration gc = getGraphicsConfiguration();
+        ReactiveRuntime.log.info("[takx-reactive] {}: page zoom {} ({}; Java2D scale {})", owner, r.zoom(), r.source(),
+                gc == null ? "not on screen yet" : gc.getDefaultTransform().getScaleX());
+        if (first) return; // createWebView applies it; the constructor sets the preferred size
+        applyPreferredSize();
+        revalidate();
+        final double z = r.zoom();
+        Platform.runLater(() -> {
+            final WebView v = view;
+            if (v != null && !disposedForFx) v.setZoom(z);
+        });
+    }
+
+    /** EDT: the preferred size, {@link Builder#preferredSize} in CSS px, in Swing px at the current zoom. */
+    private void applyPreferredSize()
+    {
+        setPreferredSize(new Dimension((int) Math.round(cssWidth * zoom), (int) Math.round(cssHeight * zoom)));
+    }
+
+    /** EDT: listens to FlatLaf's {@code UIScale} class {@code c} (null: none), instead of the one before. */
+    private void watchUiScale(Class<?> c)
+    {
+        if (c == watchedUiScale) return;
+        if (watchedUiScale != null) UiZoom.listen(watchedUiScale, scaleListener, false);
+        watchedUiScale = c != null && UiZoom.listen(c, scaleListener, true) ? c : null;
+    }
+
     private void hierarchyChanged(HierarchyEvent e)
     {
         if ((e.getChangeFlags() & HierarchyEvent.SHOWING_CHANGED) == 0) return;
@@ -790,7 +876,10 @@ public final class ReactivePanel extends JPanel
             return this;
         }
 
-        /** Preferred size in pixels (default 460 x 900). */
+        /**
+         * Preferred size in CSS px of the page (default 460 x 900): in Swing px it is this times the panel's zoom
+         * ({@link ReactivePanel#uiZoom()}), so a panel takes the same share of a scaled TAKX as of an unscaled one.
+         */
         public Builder preferredSize(int width, int height)
         {
             this.width = width;

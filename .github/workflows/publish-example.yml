@@ -2,7 +2,8 @@ name: Publish example
 
 # Builds the example TAKX plugin jar, with the release runtime jar it installs with, for every PR that touches the
 # example, the bridge, the runtime or the SDK, and for example releases
-# (docs/decisions/105-example-previews-on-github-releases.md). TAKX has no Arsenal C2.
+# (docs/decisions/105-example-previews-on-github-releases.md), and publishes the example jar to Arsenal C2 (AC2), the way
+# rixau/atak-reactive publishes its example APK (docs/decisions/156-example-on-ac2.md).
 #
 # **While license.txt's java= is PENDING, nothing here creates a GitHub release of any kind** (orchestrator, PR #128
 # round 1; docs/decisions/100-license-source.md). The runtime bundles OpenJFX, WebKit, GStreamer and the MSVC runtime;
@@ -19,6 +20,17 @@ name: Publish example
 #   says to run this by hand; it creates nothing.
 # - Every GitHub release first passes `scripts/check-license.sh` (strict) in the read-only license-gate job, and
 #   scripts/publish-example-release.sh refuses PENDING again and never attaches to a tag on another commit.
+#
+# **Arsenal C2** (the `ac2` job, scripts/publish-example-ac2.sh), atak-reactive's channels and release names:
+# - a same-repo PR: `alpha`, release `<example version>-alpha.<commit time>.pr.<N>`; one that bumps example/version.txt:
+#   `rc`, `<version>-rc.<commit time>.pr.<N>`;
+# - a push to main that bumps example/version.txt, or the owner's release run: `release`, `<version>`;
+# - a dispatch dry run: an AC2 dry run (`dryRun=1`) on `release`.
+# A run that may not create a GitHub release (licence PENDING here or on the PR's base, a dry run) is an AC2 dry run
+# too, and a real AC2 push first passes the license-gate job. ARSENAL_TOKEN is an environment secret of
+# `arsenal-c2`, which only the ac2 job enters: the build never sees it. Until it exists the job skips with a notice.
+# The org is vars.ARSENAL_ORG, default user_rixau. The runtime jar is uploaded too only when vars.AC2_PUBLISH_RUNTIME
+# is 'true': AC2 refuses library jars until JAMMS-US/arsenal-c2#402 lands.
 #
 # Fork PRs never build or publish: they get no secrets, and the build compiles against the private TAKX jars
 # (docs/decisions/0000-ci-takx-jar.md). `pull_request`, never `pull_request_target`, so a fork's code never runs
@@ -44,6 +56,7 @@ on:
       - 'scripts/build-example.sh'
       - 'scripts/check-example-preview.sh'
       - 'scripts/publish-example-release.sh'
+      - 'scripts/publish-example-ac2.sh'
       - 'scripts/download-takx-jar.sh'
       - '.github/workflows/publish-example.yml'
   push:
@@ -84,6 +97,7 @@ jobs:
   # Decides what this run does before anything is built. Outputs:
   #   mode     preview | rc | release (build these jars) | cleanup (the PR closed) | none
   #   release  true when this run is to create a GitHub release (license-gate, then the release job)
+  #   ac2      publish | dry-run | none: what the ac2 job does (a publish also needs license-gate)
   plan:
     if: >-
       github.event_name != 'pull_request' ||
@@ -97,6 +111,10 @@ jobs:
       sha: ${{ steps.plan.outputs.sha }}
       release: ${{ steps.plan.outputs.release }}
       license: ${{ steps.plan.outputs.license }}
+      ac2: ${{ steps.plan.outputs.ac2 }}
+      ac2-channel: ${{ steps.plan.outputs.ac2-channel }}
+      timestamp: ${{ steps.plan.outputs.timestamp }}
+      runtime-version: ${{ steps.plan.outputs.runtime-version }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -127,12 +145,17 @@ jobs:
           out sha "$SHA"; out version "$VERSION"
           LICENSE_OUT=${LICENSE:-PENDING}
           RELEASE=false
+          # Arsenal C2 (docs/decisions/156-example-on-ac2.md): AC2 is what AC2 does, CHANNEL where. The commit time
+          # orders pre-release names (atak-reactive's scheme); version.txt is the runtime's version.
+          AC2=none; CHANNEL=""
+          out timestamp "$(git log -1 --format=%ct)"
+          out runtime-version "$(tr -d '[:space:]' < version.txt)"
           if [ "$EVENT" = pull_request ] && [ "$ACTION" = closed ]; then
-            out mode cleanup; out tag "example-preview-pr$PR"; out release false; exit 0
+            out mode cleanup; out tag "example-preview-pr$PR"; out release false; out ac2 none; exit 0
           fi
           if [ "$HAS_TOKEN" != true ]; then
             echo "::notice title=publish-example skipped::CI_SDK_TOKEN is not available to this run (Dependabot?), so the example can't be built."
-            out mode none; out release false; exit 0
+            out mode none; out release false; out ac2 none; exit 0
           fi
           case "$EVENT" in
             pull_request)
@@ -141,9 +164,9 @@ jobs:
               out tag "example-preview-pr$PR"
               if [ -n "$BASE" ] && [ "$BASE" != "$VERSION" ]; then
                 echo "example/version.txt $BASE -> $VERSION: release candidate"
-                out mode rc; out suffix "-rc+${SHA:0:7}"
+                out mode rc; out suffix "-rc+${SHA:0:7}"; CHANNEL=rc
               else
-                out mode preview; out suffix "-pr$PR+${SHA:0:7}"
+                out mode preview; out suffix "-pr$PR+${SHA:0:7}"; CHANNEL=alpha
               fi
               # The base's licence too: a PR can't turn releases on for itself (the one that sets the licence, #141).
               BASE_LICENSE=$(git show "$BEFORE:license.txt" 2>/dev/null | java_license || true)
@@ -154,13 +177,16 @@ jobs:
                 LICENSE_OUT=base:PENDING
               else
                 RELEASE=true
-              fi ;;
+              fi
+              # The same gate as the pre-release: a PR whose licence (or base's) is PENDING is an AC2 dry run.
+              AC2=$([ "$RELEASE" = true ] && echo publish || echo dry-run) ;;
             workflow_dispatch)
               out tag "example-v$VERSION"; out mode release
+              CHANNEL=release; AC2=dry-run
               if [ "$DRY_RUN" != true ]; then
                 [ "$REF" = refs/heads/main ] || { echo "::error::A release is published from main only; run with dry-run on $REF."; exit 1; }
                 [ "$ACTOR" = "$OWNER" ] || { echo "::error::Only $OWNER may publish an example release; $ACTOR can run a dry run."; exit 1; }
-                RELEASE=true
+                RELEASE=true; AC2=publish
               fi ;;
             push)
               # Never a release by itself: the owner runs this workflow by hand (orchestrator, PR #128 round 1).
@@ -173,10 +199,20 @@ jobs:
               else
                 echo "::notice title=Example $VERSION built, not released::Run Publish example by hand on main with dry-run off to release example-v$VERSION."
                 out mode release; out tag "example-v$VERSION"
+                # Arsenal C2's release channel follows the bump, as in atak-reactive (#156); licence permitting.
+                CHANNEL=release
+                AC2=$([ "${LICENSE:-PENDING}" = PENDING ] && echo dry-run || echo publish)
               fi ;;
             *) echo "::error::unexpected event $EVENT"; exit 1 ;;
           esac
-          out license "$LICENSE_OUT"; out release "$RELEASE"
+          # Both versions end up in file names, release names and form fields: x.y.z only.
+          SEMVER='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          RUNTIME_VERSION=$(tr -d '[:space:]' < version.txt)
+          if [ "$AC2" != none ] && { ! [[ "$VERSION" =~ $SEMVER ]] || ! [[ "$RUNTIME_VERSION" =~ $SEMVER ]]; }; then
+            echo "::warning title=Arsenal C2 skipped::example/version.txt or version.txt is not MAJOR.MINOR.PATCH."
+            AC2=none
+          fi
+          out license "$LICENSE_OUT"; out release "$RELEASE"; out ac2 "$AC2"; out ac2-channel "$CHANNEL"
 
   # Runs the PR's build with the TAKX download token and a read-only GITHUB_TOKEN; never the release token.
   build:
@@ -230,7 +266,7 @@ jobs:
   # Read-only: it runs Gradle, so it never gets the write token.
   license-gate:
     needs: plan
-    if: needs.plan.outputs.release == 'true'
+    if: needs.plan.outputs.release == 'true' || needs.plan.outputs.ac2 == 'publish'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -314,9 +350,93 @@ jobs:
           DIR=preview TITLE="$TITLE" NOTES=notes.md ./scripts/publish-example-release.sh
           echo "url=$(gh release view "$TAG" --json url --jq .url)" >> "$GITHUB_OUTPUT"
 
+  # Publishes the checked example jar to Arsenal C2 (docs/decisions/156-example-on-ac2.md), or dry-runs it. Runs no
+  # build: the checked artifact, the check script and curl. The only job in the `arsenal-c2` environment, so the only
+  # one that can read ARSENAL_TOKEN (an environment secret). Fork PRs never get here (plan doesn't run for them), and
+  # `pull_request` never hands a fork's run a secret anyway.
+  ac2:
+    needs: [plan, build, license-gate]
+    if: >-
+      !cancelled() && needs.build.result == 'success' &&
+      (needs.plan.outputs.ac2 == 'dry-run' ||
+       (needs.plan.outputs.ac2 == 'publish' && needs.license-gate.result == 'success'))
+    runs-on: ubuntu-latest
+    environment: arsenal-c2
+    permissions:
+      contents: read
+    outputs:
+      summary: ${{ steps.publish.outputs.summary }}
+    env:
+      # Every value the scripts read comes in through the environment, never interpolated into a script; the plan's
+      # versions were checked to be x.y.z, and publish-example-ac2.sh checks every value again.
+      AC2: ${{ needs.plan.outputs.ac2 }}
+      CHANNEL: ${{ needs.plan.outputs.ac2-channel }}
+      COMMIT_TIME: ${{ needs.plan.outputs.timestamp }}
+      EXAMPLE_VERSION: ${{ needs.plan.outputs.version }}
+      FULL_VERSION: ${{ needs.plan.outputs.version }}${{ needs.plan.outputs.suffix }}
+      RUNTIME_VERSION: ${{ needs.plan.outputs.runtime-version }}
+      SHA: ${{ needs.plan.outputs.sha }}
+      PR: ${{ github.event.pull_request.number }}
+      ARSENAL_ORG: ${{ vars.ARSENAL_ORG || 'user_rixau' }}
+      PUBLISH_RUNTIME: ${{ vars.AC2_PUBLISH_RUNTIME }}
+      HAS_TOKEN: ${{ secrets.ARSENAL_TOKEN != '' }}
+    steps:
+      - name: Skip while ARSENAL_TOKEN is unset
+        id: token
+        run: |
+          if [ "$HAS_TOKEN" = true ]; then echo "present=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo "present=false" >> "$GITHUB_OUTPUT"
+          echo "::notice title=Arsenal C2 skipped::ARSENAL_TOKEN is not set in the arsenal-c2 environment, so the example was not $([ "$AC2" = publish ] && echo published || echo dry-run) to Arsenal C2."
+      - uses: actions/checkout@v7
+        if: steps.token.outputs.present == 'true'
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        if: steps.token.outputs.present == 'true'
+        with:
+          name: ${{ needs.plan.outputs.tag }}
+          path: preview
+      # The same guard as before a GitHub release: nothing from TAKX leaves for AC2 either.
+      - name: Download the TAKX jar list (never uploaded)
+        if: steps.token.outputs.present == 'true'
+        run: ./scripts/download-takx-jar.sh --list-only
+        env:
+          GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
+      - name: Check the jars again before uploading
+        if: steps.token.outputs.present == 'true'
+        run: EXPECT_EXAMPLE_VERSION="$FULL_VERSION" ./scripts/check-example-preview.sh preview
+      - name: Publish to Arsenal C2
+        id: publish
+        if: steps.token.outputs.present == 'true'
+        env:
+          ARSENAL_TOKEN: ${{ secrets.ARSENAL_TOKEN }}
+        run: |
+          set -euo pipefail
+          ARGS=(--channel "$CHANNEL" --timestamp "$COMMIT_TIME")
+          [ -z "$PR" ] || ARGS+=(--pr "$PR")
+          [ "$AC2" = publish ] || ARGS+=(--dry-run)
+          if [ -n "$PR" ]; then NOTE=" (preview of #$PR, $SHA)"; else NOTE=" ($SHA)"; fi
+          # Off until AC2 hosts library jars and installs them under their own file name (JAMMS-US/arsenal-c2#402).
+          # Then vars.AC2_PUBLISH_RUNTIME=true is all it takes; the runtime goes first, so the example never lands
+          # on a channel without it.
+          if [ "$PUBLISH_RUNTIME" = true ]; then
+            ARSENAL_NOTES="takx-reactive runtime $RUNTIME_VERSION$NOTE" \
+              ./scripts/publish-example-ac2.sh "preview/plugin.takx-reactive-runtime-$RUNTIME_VERSION.jar" \
+                --version "$RUNTIME_VERSION" "${ARGS[@]}" | tee ac2.log
+          fi
+          ARSENAL_NOTES="takx-reactive example $FULL_VERSION$NOTE. Needs the takx-reactive runtime $RUNTIME_VERSION: see the README's example section." \
+            ./scripts/publish-example-ac2.sh "preview/plugin.takx-reactive-example-$EXAMPLE_VERSION.jar" \
+              --version "$EXAMPLE_VERSION" "${ARGS[@]}" | tee -a ac2.log
+          # One line for the sticky PR comment, reduced to plain characters.
+          LINE=$(grep -E '^(would publish|published) ' ac2.log | tail -1 || true)
+          [ -n "$LINE" ] || LINE=$(grep -oE 'already on Arsenal C2::.*' ac2.log | tail -1 | sed 's/^already on Arsenal C2:://' || true)
+          echo "summary=$(printf '%s' "$LINE" | tr -cd 'A-Za-z0-9 ._()#,:+-' | head -c 300)" >> "$GITHUB_OUTPUT"
+          { echo "### Arsenal C2 ($AC2)"; echo; echo '```'; cat ac2.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
   # The sticky PR comment: the artifact always, the pre-release when there is one.
   comment:
-    needs: [plan, build, release]
+    needs: [plan, build, release, ac2]
     if: >-
       !cancelled() && github.event_name == 'pull_request' && needs.build.result == 'success' &&
       (needs.release.result == 'success' || needs.release.result == 'skipped')
@@ -335,6 +455,10 @@ jobs:
           FULL_VERSION: ${{ needs.plan.outputs.version }}${{ needs.plan.outputs.suffix }}
           ARTIFACT_URL: ${{ needs.build.outputs.artifact-url }}
           RELEASE_URL: ${{ needs.release.outputs.url }}
+          AC2: ${{ needs.plan.outputs.ac2 }}
+          AC2_RESULT: ${{ needs.ac2.result }}
+          AC2_SUMMARY: ${{ needs.ac2.outputs.summary }}
+          ARSENAL_ORG: ${{ vars.ARSENAL_ORG || 'user_rixau' }}
         run: |
           set -euo pipefail
           {
@@ -351,6 +475,12 @@ jobs:
                 echo "- No pre-release: license.txt's java= is \`$LICENSE\`, and nothing is released before the owner picks a licence (#109)."
               fi
             fi
+            case "$AC2_RESULT:$AC2_SUMMARY" in
+              success:) echo "- Arsenal C2: skipped, \`ARSENAL_TOKEN\` is not set in the \`arsenal-c2\` environment." ;;
+              success:*) echo "- Arsenal C2 ($([ "$AC2" = publish ] && echo "\`$ARSENAL_ORG\`" || echo "dry run, nothing published")): $AC2_SUMMARY" ;;
+              skipped:*) ;;
+              *) echo "- Arsenal C2: $AC2_RESULT, see the run's \`ac2\` job." ;;
+            esac
             echo
             echo "Unzip, then install both jars into TAKX's \`plugins/\` folder. Replaced on every push."
           } > comment.md
