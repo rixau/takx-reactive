@@ -685,15 +685,124 @@ class TakxPluginsTest
         assertEquals(1, host.loads.size());
     }
 
+    /** A stream of {@code length} zeros (standing in for a jar that grew to that) that counts the bytes it hands out. */
+    static final class CountingZeros extends java.io.InputStream
+    {
+        private final long length;
+        long handedOut;
+
+        CountingZeros(long length)
+        {
+            this.length = length;
+        }
+
+        @Override
+        public int read()
+        {
+            if (handedOut >= length) return -1;
+            handedOut++;
+            return 0;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len)
+        {
+            if (handedOut >= length) return -1;
+            final int n = (int) Math.min(len, length - handedOut);
+            java.util.Arrays.fill(b, off, off + n, (byte) 0);
+            handedOut += n;
+            return n;
+        }
+    }
+
     @Test
     void theEdtHashReadsNoMoreThanTheCheckedSize() throws Exception
     {
+        // #250 review: the bound is on what is read, not only on the answer. A jar that keeps growing while it is
+        // hashed (here: to 64 MiB) costs at most size + 1 bytes.
+        final long grown = 64L << 20;
+        final CountingZeros a = new CountingZeros(grown);
+        assertNull(TakxPlugins.sha256(a, 10), "a stream longer than promised");
+        assertEquals(11, a.handedOut);
+        final CountingZeros b = new CountingZeros(grown);
+        assertNull(TakxPlugins.sha256(b, 1 << 20));
+        assertEquals((1 << 20) + 1, b.handedOut);
+        final CountingZeros exact = new CountingZeros(1 << 20);
+        assertNotNull(TakxPlugins.sha256(exact, 1 << 20));
+        assertEquals(1 << 20, exact.handedOut);
+
         final Path f = Files.write(tmp.resolve("f.bin"), new byte[]{1, 2, 3, 4});
         assertEquals(TakxPlugins.sha256(f), TakxPlugins.sha256(f, 4));
         assertNull(TakxPlugins.sha256(f, 3), "a file longer than promised");
         assertNull(TakxPlugins.sha256(f, 5), "a file shorter than promised");
         assertEquals(TakxPlugins.sha256(Files.write(tmp.resolve("e.bin"), new byte[0])), TakxPlugins.sha256(
                 tmp.resolve("e.bin"), 0));
+    }
+
+    /** Appends {@code bytes} (a sparse hole) to {@code jar}. */
+    private static void grow(Path jar, long bytes)
+    {
+        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(jar.toFile(), "rw"))
+        {
+            raf.setLength(raf.length() + bytes);
+        } catch (IOException e)
+        {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    @Test
+    void aJarThatGrowsPastTheCapAfterTheFirstCountIsRefusedBeforeTheEdt() throws Exception
+    {
+        // #250 review: the second count, on the sizes the EDT will hold the jars to
+        final Path a = bigJar("plugin.biga-1.0.jar", 100L << 20), b = bigJar("plugin.bigb-1.0.jar", 100L << 20);
+        // b grows to 200 MiB and stays a valid jar (a new zip at its new end)
+        api.afterFirstCount = () -> {
+            try
+            {
+                bigJar("plugin.bigb-1.0.jar", 200L << 20);
+            } catch (IOException e)
+            {
+                throw new java.io.UncheckedIOException(e);
+            }
+        };
+        final LoadResult r = api.loadJars(List.of(a, b), LONG);
+        assertRefusedWithoutTakx(r, Status.REFUSED, "more than one load takes (256 MiB");
+        assertTrue(hostCreations.isEmpty(), "TAKX was looked up for a load over the cap");
+    }
+
+    @Test
+    void aJarThatGrowsBetweenTheCallersCountAndTheEdtIsRefused() throws Exception
+    {
+        final Path j = jar("plugin.a-1.0.jar");
+        final CountDownLatch hold = new CountDownLatch(1);
+        edt.execute(() -> {
+            try
+            {
+                hold.await();
+            } catch (InterruptedException ignored)
+            {
+            }
+        });
+        final ExecutorService caller = Executors.newSingleThreadExecutor();
+        try
+        {
+            final Future<LoadResult> f = caller.submit(() -> api.loadJars(List.of(j), LONG));
+            final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (!pastTheChecks() && System.nanoTime() < deadline) Thread.sleep(10);
+            assertTrue(pastTheChecks(), "the load never got past the caller's checks");
+            final java.nio.file.attribute.FileTime mtime = Files.getLastModifiedTime(j);
+            grow(j, TakxPlugins.MAX_LOAD_BYTES); // far past the cap
+            Files.setLastModifiedTime(j, mtime);
+            hold.countDown();
+            final LoadResult r = f.get(10, TimeUnit.SECONDS);
+            assertRefusedWithoutTakx(r, Status.REFUSED, "changed after it was checked");
+            assertTrue(r.jars().get(0).sha256() != null, "the caller's hash of the jar as it was");
+        } finally
+        {
+            hold.countDown();
+            caller.shutdownNow();
+        }
     }
 
     @Test

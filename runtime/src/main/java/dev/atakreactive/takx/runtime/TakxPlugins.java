@@ -339,6 +339,8 @@ public final class TakxPlugins
 
     private final Seams seams;
     private final Semaphore oneLoad = new Semaphore(1);
+    /** Tests only: runs on the caller's thread after the first size count of a load, before the jars are hashed. */
+    volatile Runnable afterFirstCount;
     private volatile TakxPluginsHost host; // set on the EDT
 
     TakxPlugins(Seams seams)
@@ -546,6 +548,8 @@ public final class TakxPlugins
             }
         }
         if (total > MAX_LOAD_BYTES) return refused(caller, asked, tooLarge(total));
+        final Runnable hook = afterFirstCount;
+        if (hook != null) hook.run();
         final List<Checked> checked = new ArrayList<>();
         total = 0;
         for (Path p : jars)
@@ -676,6 +680,15 @@ public final class TakxPlugins
      */
     static String sha256(Path p, long size) throws IOException
     {
+        try (InputStream in = Files.newInputStream(p, LinkOption.NOFOLLOW_LINKS))
+        {
+            return sha256(in, size);
+        }
+    }
+
+    /** {@link #sha256(Path, long)} of a stream: reads at most {@code size + 1} bytes of it. */
+    static String sha256(InputStream in, long size) throws IOException
+    {
         final MessageDigest md;
         try
         {
@@ -685,15 +698,12 @@ public final class TakxPlugins
             throw new IllegalStateException(e);
         }
         long read = 0;
-        try (InputStream in = Files.newInputStream(p, LinkOption.NOFOLLOW_LINKS))
+        final byte[] buf = new byte[64 * 1024];
+        final long limit = size == Long.MAX_VALUE ? Long.MAX_VALUE : size + 1;
+        for (int n; read < limit && (n = in.read(buf, 0, (int) Math.min(buf.length, limit - read))) > 0; )
         {
-            final byte[] buf = new byte[64 * 1024];
-            final long limit = size == Long.MAX_VALUE ? Long.MAX_VALUE : size + 1;
-            for (int n; read < limit && (n = in.read(buf, 0, (int) Math.min(buf.length, limit - read))) > 0; )
-            {
-                md.update(buf, 0, n);
-                read += n;
-            }
+            md.update(buf, 0, n);
+            read += n;
         }
         if (size != Long.MAX_VALUE && read != size) return null;
         return HexFormat.of().formatHex(md.digest());

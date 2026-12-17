@@ -64,20 +64,19 @@ final class TakxPluginsCdi implements TakxPluginsHost
         {
             // no windows (headless): only the environment's loader
         }
-        // A window's loader counts as TAKX's only if it is of the class TAKX's own modules are loaded with (that of the
-        // loader of TAKX's public API, compared by identity) and names TAKX's client module (#248).
-        Class<?> takxLoaderClass = null;
+        // A window's loader counts as TAKX's only if it is of the same class as the loader of TAKX's public API, its
+        // module comes from the same module loader object, and it names TAKX's client module (#248).
+        ClassLoader api = null;
         try
         {
-            final ClassLoader api = IProgramEnvironment.class.getClassLoader();
-            if (api != null) takxLoaderClass = api.getClass();
+            api = IProgramEnvironment.class.getClassLoader();
         } catch (RuntimeException | LinkageError e)
         {
-            // no class to compare with: no window counts
+            // nothing to compare with: no window counts
         }
         final Class<?> type = TakxModuleManager.findType(
                 TakxModuleManager.takxLoaders(env == null ? null : env.getClass().getClassLoader(), frames,
-                        takxLoaderClass),
+                        api),
                 java.util.Arrays.asList(callerLoader, Thread.currentThread().getContextClassLoader()));
         final Object instance;
         try
