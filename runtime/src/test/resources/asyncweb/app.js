@@ -16,6 +16,10 @@ window.addEventListener('takx:cmd', (e) => {
     report('churned', { id: c.id, keep });
     return;
   }
+  if (c.op === 'go') {
+    location.href = c.url;
+    return;
+  }
   if (c.op === 'reload') {
     location.reload();
     return;

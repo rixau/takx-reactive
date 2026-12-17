@@ -128,6 +128,8 @@ final class BridgeInjector
      * finished injections. FX thread writes.
      */
     private final AtomicInteger asyncPage = new AtomicInteger();
+    /** True while {@link #inject} runs, from {@link #asyncPage}'s update on. FX thread. */
+    private boolean injecting;
     private final AtomicLong dropped = new AtomicLong(); // overflow drops of the paused queue only (#186)
     /** Set once an event was dropped because no page held the channel; that is logged once per panel (#185). */
     private final java.util.concurrent.atomic.AtomicBoolean noChannelLogged = new java.util.concurrent.atomic.AtomicBoolean();
@@ -277,6 +279,17 @@ final class BridgeInjector
 
     private void inject(WebEngine eng)
     {
+        try
+        {
+            injectPage(eng);
+        } finally
+        {
+            injecting = false;
+        }
+    }
+
+    private void injectPage(WebEngine eng)
+    {
         final Object b = bridge;
         if (detached) return;
         final String location = eng.getLocation();
@@ -291,6 +304,7 @@ final class BridgeInjector
         }
         asyncCalls.pageChanged(); // the previous page's async calls can only be dropped now (#189)
         asyncPage.set(injections.get() + 1); // calls from here on belong to the page being injected (#189)
+        injecting = true;
         // Events queued for the previous page never reach this one (#186). Cleared before any page object exists, so an
         // async result of a call made during this injection, queued while paused, isn't lost with them (#189).
         queue.clear();
@@ -536,13 +550,15 @@ final class BridgeInjector
     {
         Objects.requireNonNull(result, "result");
         Platform.runLater(() -> {
-            // Not injectedLocation: the page that made the call may hold it or not (mid-injection, or it replaced the
-            // anchor global); while no new injection has started, its document is the one to settle in. A result is
-            // discarded only when that page is gone (a new injection started) or the panel is destroyed.
-            if (detached || engine == null || asyncPage.get() != page)
+            // Only into the page that made the call, while it still holds the bridge (injectedLocation, re-checked on
+            // every document change) or is being injected (a call made during the injection, review round 1). Once
+            // the WebView shows another document (a same-origin page still loading, a failed load, the dev waiting
+            // page) the result is discarded, never run there; the page that held the promise is gone.
+            if (!resultDeliverable(page))
             {
                 ReactiveRuntime.log.debug("[takx-reactive] {}: an async result for page {} is dropped: the page is gone "
-                        + "(now page {}{})", owner, page, asyncPage.get(), detached ? ", panel destroyed" : "");
+                        + "(now page {}{}{})", owner, page, asyncPage.get(), detached ? ", panel destroyed" : "",
+                        injectedLocation == null ? ", no page holds the bridge" : "");
                 result.discard();
                 return;
             }
@@ -553,6 +569,12 @@ final class BridgeInjector
             }
             settle(engine, result);
         });
+    }
+
+    /** FX thread: whether an async result for page {@code page} may run in the engine's document now (#189). */
+    private boolean resultDeliverable(int page)
+    {
+        return !detached && engine != null && asyncPage.get() == page && (injecting || injectedLocation != null);
     }
 
     /** FX thread: runs an async result's script, unless the call was cancelled meanwhile. */
@@ -595,13 +617,12 @@ final class BridgeInjector
         if (items.isEmpty()) return;
         final WebEngine eng = engine;
         final int page = injections.get();
-        final int resultPage = asyncPage.get();
         int discarded = 0;
         for (Queued q : items)
         {
             if (q.result() != null) // an async result (#189): same rule as deliverResult
             {
-                if (detached || eng == null || q.page() != resultPage) q.result().discard();
+                if (!resultDeliverable(q.page())) q.result().discard();
                 else settle(eng, q.result());
                 continue;
             }

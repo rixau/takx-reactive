@@ -271,6 +271,59 @@ class AsyncBridgeFxTest
         await("nothing pending", () -> p.asyncCalls().pending() == 0);
     }
 
+    /**
+     * Review round 2: the page navigates away while its call runs, and the WebView then shows another same-origin
+     * document that never gets the bridge (it stops its own load). The old page's result is discarded, never run in
+     * that document; a page loaded afterwards gets the bridge and its own calls settle.
+     */
+    @Test
+    void aResultNeverRunsInAnotherDocumentBeforeItsInjection() throws Exception
+    {
+        final TestBridge core = new TestBridge();
+        final AsyncTestBridge api = new AsyncTestBridge();
+        final ReactivePanel p = panel("async-nav", core, api);
+        call(p, "old", "block", "[\"old\"]");
+        await("the call to be running", () -> api.entered.get() == 1);
+        p.emit("cmd", "{\"op\":\"go\",\"url\":\"other.html\"}");
+        await("the other document", () -> p.bridgeLocation() == null
+                && "[]".equals(evalQuietly(p, "window.__got === undefined ? null : JSON.stringify(window.__got)")));
+        api.release.countDown();
+        await("the result to be settled in Java", () -> p.asyncCalls().pending() == 0);
+        assertEquals(1, p.asyncCalls().discarded());
+        // Everything queued on the JavaFX thread before this has run: the result, had it been delivered, would be in it.
+        assertEquals("[]", evalInPage(p, "JSON.stringify(window.__got)"), "the old page's result ran in another document");
+        assertEquals(1, p.injections(), "the other document was injected: the test proves nothing");
+        assertFalse(settled(core, "old"));
+
+        // A page loaded afterwards gets the bridge, and its own calls settle.
+        evalInPage(p, "location.href = 'index.html'; null");
+        await("the next page", () -> core.ready.size() == 2);
+        call(p, "new", "number", "[]");
+        assertEquals("number", awaitReport(core, "resolved", "new").get("type"));
+    }
+
+    private static Object evalQuietly(ReactivePanel p, String js)
+    {
+        try
+        {
+            return evalInPage(p, js);
+        } catch (Exception e)
+        {
+            return null;
+        }
+    }
+
+    /** Runs {@code js} in the panel's current document (FX thread), whatever it is; the page needs no bridge. */
+    private static Object evalInPage(ReactivePanel p, String js) throws Exception
+    {
+        final FutureTask<Object> t = new FutureTask<>(() -> {
+            final javafx.scene.web.WebView v = p.webView();
+            return v == null ? null : v.getEngine().executeScript(js);
+        });
+        Platform.runLater(t);
+        return t.get(10, TimeUnit.SECONDS);
+    }
+
     /** While the panel is hidden its result waits with its events (#186) and arrives when it is shown again. */
     @Test
     void aPausedPanelGetsItsResultOnResumeAfterTheEventsBeforeIt() throws Exception
