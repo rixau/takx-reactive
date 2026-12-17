@@ -21,6 +21,7 @@ public final class PerfBridge
     }
 
     /** The harness settings as JSON ({@link PerfConfig#json}). */
+    @BridgeMethod
     public String config()
     {
         return session.config().json();
@@ -69,6 +70,7 @@ public final class PerfBridge
     }
 
     /** Echoes {@code seq} back as the event {@code perf-echo}: the page times the JS -> Java -> JS round trip. */
+    @BridgeMethod
     public String echo(String seq)
     {
         return session.emit("perf-echo", "{\"seq\":" + PerfJson.str(seq == null ? "" : seq) + "}") ? "true" : "false";
@@ -78,6 +80,7 @@ public final class PerfBridge
      * A React panel latency sample, ms after the send: when the batch arrived, when React committed, and the second
      * animation frame after that (now). Java ends it at the JFXPanel's next paint ({@link PerfSession#reactFrame}).
      */
+    @BridgeMethod
     public String latency(String sent, String bridge, String commit, String frame, String batches)
     {
         final long s = parseLong(sent);
