@@ -1,5 +1,5 @@
 // mapItemStore, matchesFilter (#26), ported from @atak-reactive/sdk@0.5.1.
-// Rule (docs/decisions/25-missing-bridge-methods.md): the store never throws a bridge error from a subscription or
+// Rule (#25): the store never throws a bridge error from a subscription or
 // a callback. It reaches the bridge only through callBridgeOr (empty snapshot, no stream when the bridge can't
 // answer). While it has subscribers it restarts the native stream and re-seeds on every takxready, and re-seeds
 // when the panel comes back on screen (dropDownVisible true).
@@ -88,7 +88,7 @@ class MapItemStore {
     this.streamActive = true;
 
     // Listen first, then start the native stream, then take the snapshot. The start is queued to TAKX's EDT ahead
-    // of the snapshot read (0000-write-contract-sync.md), so a change applied between the two is in the snapshot or
+    // of the snapshot read (BHV-TX-04), so a change applied between the two is in the snapshot or
     // in the stream, never in neither (atak-reactive took the snapshot first: spec BHV-MI-19). Events that reach
     // the page after the seed are upserts/removals of newer state, applied on top of it.
     on('mapItemsChanged', this.handleEvent);
@@ -134,7 +134,7 @@ class MapItemStore {
 
   /**
    * The panel is back on screen. While it was off screen (flap collapsed, popped out, TAKX's docking churn) the
-   * runtime dropped events instead of queueing them (docs/decisions/8-panel-lifecycle.md), so `mapItemsChanged`
+   * runtime dropped events instead of queueing them (#8), so `mapItemsChanged`
    * batches may be missing: re-seed. Java's stream keeps running while paused, so it isn't restarted. The TAKX form
    * of atak-reactive's `bridgeResumed` re-seed (rixau/atak-reactive#88).
    */

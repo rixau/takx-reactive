@@ -23,7 +23,7 @@ import {
 import { button, color, input, Notice, Section, useAction, useBridgeStatus } from './ui';
 
 // TAKX 5.8 files a marker under the Explorer group of its CoT type (a-f-G: Markers/.../Friendly); addMarker's
-// `group` has no effect there (docs/decisions/46-markers-and-map-items.md).
+// `group` has no effect there (#46).
 const TYPE = 'a-f-G';
 const TYPE_GROUP = 'Friendly';
 // A TAKX user group of this plugin's own: listed under the Explorer's Groups, removed with the panel.

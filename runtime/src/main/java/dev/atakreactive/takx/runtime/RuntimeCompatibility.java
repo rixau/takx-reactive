@@ -4,7 +4,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Which app-plugin bridges this runtime accepts (docs/decisions/9-runtime-compatibility-rule.md).
+ * Which app-plugin bridges this runtime accepts (#9).
  * <p>
  * Several app plugins share one runtime, and each bundles its own bridge ({@code lib/}), so their versions can
  * differ. The rule: a bridge is compatible when its major.minor equals the runtime's. Patch versions may differ

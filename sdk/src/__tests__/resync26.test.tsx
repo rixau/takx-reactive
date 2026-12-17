@@ -8,7 +8,7 @@ import { emitFromNative, makeMapItem } from './helpers';
 
 /**
  * Review round 1 on PR #34:
- * 1. The runtime drops events while the panel is off screen (docs/decisions/8-panel-lifecycle.md), so the store and
+ * 1. The runtime drops events while the panel is off screen (#8), so the store and
  *    the bridge-reading hooks re-read when it comes back (dropDownVisible true), coalesced with a takxready re-seed.
  * 2. The native stream starts before the snapshot is taken, so a change between the two isn't lost.
  */

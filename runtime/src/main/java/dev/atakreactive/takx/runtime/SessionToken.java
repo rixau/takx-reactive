@@ -9,7 +9,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * The secret path prefix an asset server requires on every request: {@code http://127.0.0.1:<port>/<token>/...}.
- * Random for each server start, so for each TAKX run (docs/decisions/7-session-token-and-port.md). Without it
+ * Random for each server start, so for each TAKX run (#7). Without it
  * the server answers 403, so other local processes and pages in a browser can't read a plugin's bundle even though
  * its port is saved and predictable.
  * <p>

@@ -1,6 +1,6 @@
 # Performance: React panel vs a native Swing panel in TAKX (0.1.0)
 
-Measured for #106 with the #103 harness (`example/PERF.md`, `docs/decisions/103-perf-harness.md`). Every number here is
+Measured for #106 with the #103 harness (`example/PERF.md`, #103). Every number here is
 in `perf-results/0.1.0/tables.md`, which `perf-results/regen.sh` regenerates from the committed raw JSON next to it.
 
 ## Summary (for the README)

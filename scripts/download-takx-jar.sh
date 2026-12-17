@@ -10,7 +10,7 @@ set -euo pipefail
 #   - the TAKX jar list (takx-jars-5.8.0.txt), which the scaffold's jar guard
 #     (TAKX_JAR_LIST), scripts/check-release.sh and
 #     scripts/check-example-preview.sh read
-#     (docs/decisions/112-takx-jar-list-private.md).
+#     (#112).
 #
 # Usage: ./scripts/download-takx-jar.sh [--list-only]
 #   --list-only  only the TAKX jar list (for jobs that build no Java).

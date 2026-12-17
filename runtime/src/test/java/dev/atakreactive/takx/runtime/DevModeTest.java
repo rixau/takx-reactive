@@ -8,7 +8,7 @@ import java.util.function.UnaryOperator;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
-/** The dev-server override exists in dev builds only (docs/decisions/7-release-build.md). */
+/** The dev-server override exists in dev builds only (#7). */
 class DevModeTest
 {
     private static final UnaryOperator<String> NONE = k -> null;

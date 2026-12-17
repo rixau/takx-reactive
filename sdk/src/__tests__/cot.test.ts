@@ -9,7 +9,7 @@ import type { CotEventData } from '../types';
 // Ported from atak-reactive's __tests__/cot.test.ts (window._atak → window._takx), plus the TAKX cases: a bridge
 // without the CoT methods, and window._takx arriving after the store started.
 
-/** An outbound event: `stale` is seconds from now on send (docs/decisions/27-shapes-and-cot-port.md). */
+/** An outbound event: `stale` is seconds from now on send (#27). */
 function outbound(overrides?: Partial<CotEventData>): CotEventData {
   return makeCotEvent({ stale: 300, ...overrides });
 }

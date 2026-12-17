@@ -1,5 +1,5 @@
 // Settings demo: three typed plugin preferences. TAKX stores every preference as text in this plugin's own store
-// (docs/decisions/50-plugin-preference-store.md), so a page converts on the way in and out. They survive a TAKX restart.
+// (#50), so a page converts on the way in and out. They survive a TAKX restart.
 import { useState } from 'react';
 import { removePreference, usePreference } from '@takx-reactive/sdk';
 import { button, color, input, Notice, Row, Section, useAction, useBridgeStatus } from './ui';

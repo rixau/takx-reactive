@@ -6,7 +6,7 @@ import java.util.Locale;
 
 /**
  * Which navigations a panel's WebView may make: only within the origin its page came from (rixau/atak-reactive#94,
- * docs/decisions/7-navigation-lock.md). Pure logic, no JavaFX, so the decision is unit tested on its own;
+ * #7). Pure logic, no JavaFX, so the decision is unit tested on its own;
  * {@link NavigationLock} applies it to a WebEngine.
  * <ul>
  *   <li>Navigations, redirects and form submits of any frame: allowed only to the same scheme, host and port.

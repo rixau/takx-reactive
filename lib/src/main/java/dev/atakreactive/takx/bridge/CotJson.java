@@ -30,7 +30,7 @@ final class CotJson
     static final String DEFAULT_HOW = "h-g-i-g-o";
     /** {@code stale} in seconds when the page sends none. */
     static final long DEFAULT_STALE_S = 300;
-    /** The largest outbound {@code stale}, in seconds: a larger value is an epoch time (27-shapes-and-cot-port.md). */
+    /** The largest outbound {@code stale}, in seconds: a larger value is an epoch time (#27). */
     static final double MAX_STALE_S = 1e9;
     /** TAK's "unknown" for heights and errors. */
     static final double UNKNOWN = 9_999_999.0;

@@ -1,5 +1,5 @@
 // Reads the TAKX spec (repo-root spec/) for spec.test.ts and specFixtures.test.ts: the contract entries, the golden
-// fixtures and the bridge JSON encoder rule (BHV-TX-03). docs/decisions/43-takx-spec.md.
+// fixtures and the bridge JSON encoder rule (BHV-TX-03). #43.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

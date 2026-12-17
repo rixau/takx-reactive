@@ -1,7 +1,7 @@
 # Performance harness
 
 How the example measures a React panel against a native Swing panel in TAKX (#103; the numbers are #106's). After
-atak-reactive's Perf tab and head-to-head (rixau/atak-reactive#36, #40). Decisions: `docs/decisions/103-perf-harness.md`.
+atak-reactive's Perf tab and head-to-head (rixau/atak-reactive#36, #40). Decisions: #103.
 
 ## Pieces
 

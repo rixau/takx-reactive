@@ -7,7 +7,7 @@
 // (a = 6378137, b = 6356752.3142) so floor() lands on the same metre as ATAK's.
 //
 // Outside UTM's latitude range (80°S to 84°N) there is no UTM coordinate (that is UPS, which ATAK doesn't do
-// either); utmZoneOf returns null there (docs/decisions/28-coordinates-in-typescript.md).
+// either); utmZoneOf returns null there (#28).
 
 /** ATAK's WGS 84 ellipsoid (Ellipsoid.WGS_84): semi-major axis and the semi-minor axis as ATAK rounds it. */
 const A = 6378137.0;

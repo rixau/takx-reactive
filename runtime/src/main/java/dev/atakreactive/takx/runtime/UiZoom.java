@@ -10,7 +10,7 @@ import java.util.function.Supplier;
 
 /**
  * The WebView zoom that makes one CSS px of a panel's page as many Swing px as TAKX's UI scale (#155,
- * docs/decisions/155-hidpi-zoom.md).
+ * #155).
  * <p>
  * TAKX's look and feel, FlatLaf, scales fonts and components itself by its <i>user scale factor</i> (from the
  * desktop's font DPI, {@code Xft/DPI} 192 on GNOME at 200%, or {@code -Dflatlaf.uiScale}), while Java2D, and so the
@@ -21,7 +21,7 @@ import java.util.function.Supplier;
  * FlatLaf's factor is read reflectively, so the runtime has no FlatLaf dependency: FlatLaf's base look and feel class
  * (simple name {@code FlatLaf}) is found in the current look and feel's class hierarchy, and {@code UIScale} in its
  * package's {@code util} subpackage, through its class loader, {@code UIScale.getUserScaleFactor()} is called. No
- * FlatLaf package name is written here (TAKX's jar list is private, docs/decisions/112-takx-jar-list-private.md).
+ * FlatLaf package name is written here (TAKX's jar list is private, #112).
  * Another look and feel gives 1.
  * {@code -Dtakx.reactive.zoom.<plugin id>=<factor>} overrides it for one plugin. Read on the EDT.
  */

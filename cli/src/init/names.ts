@@ -1,7 +1,7 @@
 import { PLUGIN_ID_PATTERN } from '../lib/project';
 
 /**
- * The names a scaffold is made of, derived and validated (docs/decisions/72-init-scaffold.md).
+ * The names a scaffold is made of, derived and validated (#72).
  *
  * - **name**: the display name. It is the panel title and TAKX's app `type` (`@PluginSpecification(type=…)`).
  * - **package**: the Java package of the plugin class. It is TAKX's app `family`.

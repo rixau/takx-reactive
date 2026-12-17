@@ -1,11 +1,11 @@
 // Host event bus (#30), the TAKX replacement for atak-reactive's intents (`registerAction`, `unregisterAction`,
 // `sendBroadcast`). Everything this module exports is re-exported from the package root; all of it is TAKX-only.
-// Design, rules and the Phase 3 Java plan: docs/decisions/30-host-event-bus.md.
+// Design, rules and the Phase 3 Java plan: #30.
 //
 // Events arrive on the existing event channel (`window.__atakBridge.emit('__takxHostEvent', envelope)`, via `on`),
 // not a new global. `publishHostEvent` is a plain function and throws bridge errors (callBridge);
 // `subscribeHostEvent`/`unsubscribeHostEvent` are subscriptions like `on`/`off` and never throw bridge errors
-// (docs/decisions/25-missing-bridge-methods.md).
+// (#25).
 import type { HostEvent, HostEventListener, HostEventRefusal } from '../types/hostEvents';
 import { on, off } from '../events';
 import { callBridge, callBridgeOr, inTakxHost, onBridgeReady } from './native';
@@ -30,7 +30,7 @@ export class HostEventRefusedError extends Error {
   readonly reason: HostEventRefusal;
 
   constructor(topic: string, reason: HostEventRefusal) {
-    super(`[takx-reactive] host event ${topic} refused: ${reason} (docs/decisions/30-host-event-bus.md).`);
+    super(`[takx-reactive] host event ${topic} refused: ${reason} (#30).`);
     this.name = 'HostEventRefusedError';
     this.topic = topic;
     this.reason = reason;

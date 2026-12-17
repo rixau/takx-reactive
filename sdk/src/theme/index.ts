@@ -1,4 +1,4 @@
-// TAKX's look and feel as CSS custom properties (#52, docs/decisions/52-close-dropdown-and-theme.md). TAKX-only: the
+// TAKX's look and feel as CSS custom properties (#52). TAKX-only: the
 // runtime sets these on the page's :root from Swing's UIManager (FlatLaf) when the page loads and again whenever
 // TAKX's look and feel changes, then dispatches `takxthemechange` on window. Most pages only need the CSS:
 //

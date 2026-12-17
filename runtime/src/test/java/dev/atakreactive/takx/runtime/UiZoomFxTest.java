@@ -27,7 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * TAKX's UI scale as the WebView's zoom (#155, docs/decisions/155-hidpi-zoom.md), in a real WebView, against a
+ * TAKX's UI scale as the WebView's zoom (#155), in a real WebView, against a
  * stand-in FlatLaf (test sources {@code testlaf}): the zoom at creation, a scale change reaching an open
  * page, the per-plugin override, a look and feel without FlatLaf, the theme's font size in CSS px, the preferred size,
  * and the threading rule.

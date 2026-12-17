@@ -17,7 +17,7 @@ describe('bridge global', () => {
     };
     walk(src);
     expect(files.length).toBeGreaterThan(10);
-    // `_atak` as a whole identifier; `__atakBridge` (the event global, 9-event-global-name.md) is allowed.
+    // `_atak` as a whole identifier; `__atakBridge` (the event global, #9) is allowed.
     const offenders = files.filter((f) => /(^|[^_\w])_atak\b/.test(readFileSync(f, 'utf-8')));
     expect(offenders).toEqual([]);
   });

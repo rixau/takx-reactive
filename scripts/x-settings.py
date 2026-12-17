@@ -3,7 +3,7 @@
 
 On GNOME/X11, gsd-xsettings publishes Xft/DPI, Gdk/WindowScalingFactor and Gtk/FontName on the display, and Java's
 XToolkit reads them as the desktop properties gnome.Xft/DPI, ... that FlatLaf derives TAKX's UI scale from. A session's
-private X server (Xvfb or Xephyr, docs/decisions/126-private-session-display.md) has no settings manager, so TAKX there
+private X server (Xvfb or Xephyr, #126) has no settings manager, so TAKX there
 sees no Xft/DPI at all. This publishes the owner's GNOME values (or others) so a session's TAKX scales as on the desktop.
 Plain ctypes on libX11, like x-host-window.py. Prints "ready" once it owns _XSETTINGS_S0; runs until SIGTERM.
 

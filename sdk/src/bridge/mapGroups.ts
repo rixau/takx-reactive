@@ -1,9 +1,9 @@
-// Map groups (#26): kept in 0.1.0 by docs/decisions/25-sdk-port-scope.md, on TAKX's Explorer with the differences in
-// docs/decisions/47-map-groups-spike.md (flat user groups, no group visibility, groups live as long as their panel).
+// Map groups (#26): kept in 0.1.0 by #25, on TAKX's Explorer with the differences in
+// #47 (flat user groups, no group visibility, groups live as long as their panel).
 // Ported from @atak-reactive/sdk@0.5.1 with the same names and signatures; there `getMapGroups` lives in
 // mapItems.ts, which changes nothing for importers (both are re-exported from the package root).
 // Plain functions use callBridge() and throw a BridgeUnavailableError when the bridge can't answer
-// (docs/decisions/25-missing-bridge-methods.md). Phase 3 bridge methods: see the list at the top of ./core.ts.
+// (#25). Phase 3 bridge methods: see the list at the top of ./core.ts.
 import type { MapGroupData } from '../types';
 import { callBridge } from './native';
 
@@ -21,7 +21,7 @@ export function getMapGroups(): MapGroupData[] {
  * Creates a TAKX user group, which TAKX lists under its Explorer's `Groups`. TAKX user groups are flat, so passing a
  * `parent` returns `false` and creates nothing. Also `false` for an empty name or one this plugin already has. The
  * group lasts as long as the panel that created it (it is removed when the panel is destroyed and isn't saved with
- * TAKX). `true` means accepted, not applied (docs/decisions/0000-write-contract-sync.md).
+ * TAKX). `true` means accepted, not applied (BHV-TX-04).
  */
 export function createMapGroup(name: string, parent?: string): boolean {
   return callBridge('createMapGroup', name, parent ?? '') === 'true';

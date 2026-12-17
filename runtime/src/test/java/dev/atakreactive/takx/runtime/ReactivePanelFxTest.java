@@ -343,7 +343,7 @@ class ReactivePanelFxTest
     }
 
     /**
-     * The threading rule (docs/decisions/0000-write-contract-sync.md): EDT code never waits on the JavaFX thread.
+     * The threading rule (BHV-TX-04): EDT code never waits on the JavaFX thread.
      * With the FX thread stalled, everything the runtime does on the EDT (create a panel, emit, dispose) must still
      * finish. If any of it waited on FX, the EDT would hang here and the test fails.
      */

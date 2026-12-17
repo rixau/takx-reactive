@@ -3,13 +3,13 @@ set -euo pipefail
 
 # Checks a folder of example jars before it is uploaded anywhere public (publish-example.yml: the workflow
 # artifact and the GitHub release), and the files a release ended up with. This repo is public and the TAKX jars
-# CI compiles against are proprietary (docs/decisions/0000-ci-takx-jar.md), so a preview must carry our jars and
+# CI compiles against are proprietary (#1), so a preview must carry our jars and
 # nothing else:
 #   - exactly plugin.takx-reactive-example-<v>.jar, plugin.takx-reactive-runtime-<v>.jar and SHA256SUMS;
 #   - no file whose sha256 is a TAKX jar's (scripts/download-takx-jar.sh's list, and whatever is in takx/);
 #   - no entry, in either jar or in a jar nested in one at any depth, in a directory a TAKX 5.8.0 jar has, and no
-#     nested jar named or hashed like one: the private TAKX jar list (docs/decisions/88-takx-jar-manifest.md,
-#     112-takx-jar-list-private.md), $TAKX_JAR_LIST or takx/takx-jars-5.8.0.txt (scripts/download-takx-jar.sh).
+#     nested jar named or hashed like one: the private TAKX jar list (#88,
+#     #112), $TAKX_JAR_LIST or takx/takx-jars-5.8.0.txt (scripts/download-takx-jar.sh).
 #     Failures name the file, never what matched on the list: this output is a public CI log;
 #   - the runtime is a release build, and SHA256SUMS matches the files;
 #   - with EXPECT_EXAMPLE_VERSION set, the example jar's manifest says that version;

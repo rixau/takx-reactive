@@ -4,7 +4,7 @@ New clauses with no atak-reactive counterpart, or that replace several atak-reac
 Every domain relies on them. Terms:
 - **JavaFX thread**: where WebKit calls bridge methods and where page JS runs.
 - **EDT**: Swing's event dispatch thread, where TAKX's APIs are called.
-- **read** / **write**: the two kinds of bridge method in `0000-write-contract-sync.md`.
+- **read** / **write**: the two kinds of bridge method in BHV-TX-04.
 - **pageLoading**: `PanelBridge.pageLoading`, which the runtime calls before every injection of `window._takx`
   (each page load, and a re-injection into the same document).
 
@@ -25,7 +25,7 @@ Every domain relies on them. Terms:
 - **Why:** The SDK compares `raw === 'null'` and `raw === 'true'`. Anything else is parsed as JSON or reads as false.
 - **Verify:** Each method's `spec/fixtures/methods/*.json` failure cases.
 - **Refs:** all JM-*; BHV-HO-02, BHV-HI-13, BHV-GE-01, BHV-CO-08, BHV-CO-10.
-- **Decision:** `docs/decisions/43-takx-spec.md` (error and null encoding).
+- **Decision:** #43 (error and null encoding).
 
 ### BHV-TX-02 — Payload field encoding
 - **Rule:** Payloads follow the SDK's TypeScript types exactly:
@@ -52,7 +52,7 @@ Every domain relies on them. Terms:
   every JSON return value. A value read back with `JSON.parse` equals the original exactly.
 
   The runtime already passes each event's JSON to the page as a JS string literal through `JSON.parse`
-  (`9-event-global-name.md`), which escapes the same characters. The encoder rule means JSON text from the bridge is
+  (#9), which escapes the same characters. The encoder rule means JSON text from the bridge is
   safe even where it is spliced or logged raw.
 - **Why:** atak-reactive escaped U+2028/U+2029 only in `preferenceChanged`; every other event carried user strings
   unescaped into the injected script (defect BHV-HI-14 / BHV-HO-05). `</script>` is harmless in `executeScript`, but
@@ -76,7 +76,7 @@ Every domain relies on them. Terms:
     (BHV-TX-11: a refused create posts the removal back with `Platform.runLater`).
   - **Read-your-writes:** a read made after a write queues behind it on the EDT, so it sees the write (FIFO). This
     is what fixes atak-reactive's `setItemMeta` → `getItemMeta` stale read (BHV-HI-26).
-  - **The EDT never waits on the JavaFX thread** (`0000-write-contract-sync.md`). Nothing called on the EDT blocks on
+  - **The EDT never waits on the JavaFX thread** (BHV-TX-04). Nothing called on the EDT blocks on
     `Platform.runLater` or a JavaFX future.
 - **Why:** The page must never block on a slow EDT for a write, and a deadlock is only possible if the EDT waits on
   the JavaFX thread.
@@ -97,26 +97,26 @@ Every domain relies on them. Terms:
 ### BHV-TX-06 — pageLoading resets the page's host state
 - **Rule:** `pageLoading` (before every injection) clears, for that panel's bridge:
   - the event subscription set (#9, done);
-  - the page's host event topics (`30-host-event-bus.md`);
+  - the page's host event topics (#30);
   - the map item stream count and the CoT stream count, detaching their TAKX listeners when they reach 0, and
     **dropping any pending batch** of `mapItemsChanged`, `cotReceived` and `selfLocationChanged`.
 
   It does **not** remove or disown items the plugin created: ownership is on the items (BHV-TX-11), so
   `getPluginMarkers`/`getPluginShapes` still list them and `destroy()` still removes the non-archived ones.
 
-  The SDK starts streams again on every `takxready` without a matching stop (`26-core-mapitems-port.md`,
-  `27-shapes-and-cot-port.md`), so the counts stay at 1 per page.
+  The SDK starts streams again on every `takxready` without a matching stop (#26,
+  #27), so the counts stay at 1 per page.
 - **Why:** atak-reactive never reset these: a reload leaked the old page's starts and subscriptions, so streams never
   stopped (defects BHV-CO-30, BHV-MI-18's open question, BHV-HO-06's open question).
 - **Verify:** Start both streams, reload the page twice, then stop each once from the new page: no more events.
 - **Refs:** JM-subscribe, JM-startMapItemStream, JM-startCotStream, JM-subscribeHostEvent.
 
 ### BHV-TX-07 — A paused panel drops events; the page re-syncs on resume
-- **Rule:** While the panel is paused (off screen or paused by the host, `8-panel-lifecycle.md`), the runtime drops
+- **Rule:** While the panel is paused (off screen or paused by the host, #8), the runtime drops
   every Java → JS event when it reaches the JavaFX thread. Nothing is queued or replayed. Host-side streams and
   listeners keep running; only delivery stops. When the panel resumes, the page gets `dropDownVisible true` and
   re-reads what it shows: `mapItemStore` re-seeds from `getMapItemsSnapshot`, `usePreference` and `useSelfLocation`
-  re-read (`26-core-mapitems-port.md` item 4). Discrete events (`mapClick`, `itemSelected`, `cotReceived`, host
+  re-read (#26 item 4). Discrete events (`mapClick`, `itemSelected`, `cotReceived`, host
   events) lost while paused are not recovered.
 - **Why:** atak-reactive queued events without limit while a panel was closed and replayed them in a burst, or lost
   them into a reloading page (BHV-HO-09, BHV-HI-31, issue rixau/atak-reactive#88).
@@ -139,7 +139,7 @@ Every domain relies on them. Terms:
   and never re-armed until it flushes. A flush cancels both. Appending, arming and swapping the batch out happen under
   one lock; serializing and emitting happen outside it. No event is emitted after the stream's count reaches 0.
   atak-reactive's map item values (100 ms debounce, 300 ms deadline) are the reference; #44 sets the timings for
-  each stream and records them in its decision file.
+  each stream and records them in its issue.
 - **Why:** A debounce alone never fires under a steady feed (defect BHV-HI-15, measured on ATAK: 200 markers at 1 Hz
   gave no flush in 20 s). An unlocked swap loses events (defect BHV-HI-02).
 - **Verify:** #44's batcher JUnit with a fake clock: one change every 20 ms for 2 s gives a flush at least every
@@ -161,7 +161,7 @@ Every domain relies on them. Terms:
 - **Verify:** Add a marker, an archived and a non-archived shape, and a group; stop the plugin: the marker, the
   non-archived shape and the group are gone, the archived shape stays.
 - **Refs:** JM-addMarker, JM-addShape, JM-createMapGroup; BHV-HO-23, BHV-MI-34, BHV-GE-38, BHV-HI-10.
-- **Decision:** `docs/decisions/43-takx-spec.md` (archived shapes kept). #46/#48 may revise it with their own decision file.
+- **Decision:** #43 (archived shapes kept). #46/#48 may revise it.
 
 ### BHV-TX-11 — Ownership belongs to the plugin, is stamped on the item, and survives restarts
 - **Rule:** Items created through the bridge are owned by the **plugin**: the plugin id the panel was built with
@@ -184,7 +184,7 @@ Every domain relies on them. Terms:
     stop, so a saved group would come back ownerless after `destroy()` removed it); a record whose group is gone
     (a crash, or the user deleted it) is not ownership and is dropped on the next `createMapGroup`. `createMapGroup`, `removeMapGroup` and
     `destroy()` check the record and the group again in the EDT task that acts, and never take over a group that
-    appeared meanwhile (#47, `docs/decisions/47-map-groups-spike.md`).
+    appeared meanwhile (#47).
   - **The bridge stamps only the object its own call created.** The tag is written onto the object that the
     bridge's own TAKX create call returned (or that the bridge built and then added), identified by that object
     reference, never by looking the uid up afterwards, and only when that call made a **new** object: an existing
@@ -207,7 +207,7 @@ Every domain relies on them. Terms:
       with TAKX's own initializer, which the bridge can't extend. #48 either creates shapes through
       `getOrCreateMapObject` with its own stamping initializer (if it can reproduce the shape service's setup), which
       closes it as for markers, or uses `create*MapObject` with an identity check and records the residual in its
-      decision file. The identity check looks the object up **by manager key** (`MapObjectSpec.getKey()`,
+      issue. The identity check looks the object up **by manager key** (`MapObjectSpec.getKey()`,
       `family/type/unitId`; `getMapObject(String)` takes that key, not the uid) just before the call, and also asks
       the persistence layer (`IMapObjectPersist.findMapObject(key)`); the returned object counts as new only if
       neither found it. Residual: an object created under that key on another thread between the check and the call.
@@ -229,7 +229,7 @@ Every domain relies on them. Terms:
     item with that uid exists and doesn't carry this plugin's owner tag, and nothing is dispatched, not even
     externally (BHV-CO-08). Then **one EDT task** checks again (if it now fails, it sends nothing, external part
     included, and logs it), applies the event, and sends externally (`both`). How (#49, `javap`/`cfr` on TAKX 5.8,
-    `docs/decisions/49-cot-send-receive.md`):
+    #49):
     - **A new uid:** the bridge creates the track with
       `IMapObjectManager.getOrCreateMapObject(MapObjectSpec.builder("gov.tak.cot", "Marker", uid).uid(uid)
       .initializer(stamp).build())`: TAKX's own CoT marker family and type, with the **uid as the unit id**, so the
@@ -281,4 +281,4 @@ Every domain relies on them. Terms:
   `setItemMetaBool(<A's shape>, 'takx-reactive.owner', true)` → `'false'`, the tag unchanged. Add an archived shape, restart
   TAKX: `getPluginShapes()` lists it and `updateShape`/`removeShape` act on it. Another plugin's `removeShape` on it: `'false'`.
 - **Refs:** JM-addMarker, JM-removeMarker, JM-addShape, JM-updateShape, JM-removeShape, JM-getPluginMarkers, JM-getPluginShapes, JM-createMapGroup, JM-removeMapGroup, JM-sendCot; BHV-MI-10, BHV-MI-34, BHV-GE-11, BHV-GE-13, BHV-GE-14, BHV-GE-36.
-- **Decision:** `docs/decisions/43-takx-spec.md` §4.
+- **Decision:** #43 §4.

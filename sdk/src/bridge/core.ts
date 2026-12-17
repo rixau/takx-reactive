@@ -1,7 +1,7 @@
 // Core host functions. #9: the version handshake. #26: location and camera, markers, preferences, ported from
 // @atak-reactive/sdk@0.5.1 with the same names and signatures. Every call goes through callBridge() from ./native,
 // so a bridge without the method throws BridgeMethodMissingError and a call before injection inside TAKX throws
-// BridgeNotReadyError (docs/decisions/25-missing-bridge-methods.md). Hooks and stores use callBridgeOr instead.
+// BridgeNotReadyError (#25). Hooks and stores use callBridgeOr instead.
 //
 // Phase 3 bridge methods (Java `TakxBridge`) that #26's exports need, by Phase 3 section:
 // - Location and camera: getSelfLocation, getMapCenter, panTo; event selfLocationChanged.
@@ -84,7 +84,7 @@ export function getMapCenter(): GeoPoint | null {
 
 /**
  * Pans the map to `lat`/`lng`; `zoom` omitted (or 0) keeps the current zoom. Returning means the request was
- * accepted, not that the camera has moved (docs/decisions/0000-write-contract-sync.md).
+ * accepted, not that the camera has moved (BHV-TX-04).
  */
 export function panTo(lat: number, lng: number, zoom?: number): void {
   callBridge('panTo', lat, lng, zoom ?? 0);
@@ -97,7 +97,7 @@ const managedUids = new Set<string>();
 /**
  * Adds a marker owned by this plugin and returns its uid, or null if the bridge refused it. A uid means the marker
  * was accepted, not that it is on the map yet: it shows up in the item stream once applied
- * (docs/decisions/0000-write-contract-sync.md).
+ * (BHV-TX-04).
  */
 export function addMarker(options: MarkerOptions): string | null {
   const raw = callBridge('addMarker', JSON.stringify(options));
@@ -106,14 +106,14 @@ export function addMarker(options: MarkerOptions): string | null {
   return raw;
 }
 
-/** Updates a marker. `true` means the update was accepted, not applied (docs/decisions/0000-write-contract-sync.md). */
+/** Updates a marker. `true` means the update was accepted, not applied (BHV-TX-04). */
 export function updateMarker(uid: string, options: MarkerUpdateOptions): boolean {
   return callBridge('updateMarker', uid, JSON.stringify(options)) === 'true';
 }
 
 /**
  * Removes a marker and forgets it as this plugin's. `true` means the removal was accepted, not applied
- * (docs/decisions/0000-write-contract-sync.md).
+ * (BHV-TX-04).
  */
 export function removeMarker(uid: string): boolean {
   // The bridge first: if it can't answer (BridgeUnavailableError), the marker is still this plugin's.
@@ -136,12 +136,12 @@ export function getPreference(key: string): string | null {
   return raw;
 }
 
-/** Sets a preference. `true` means accepted, not applied (docs/decisions/0000-write-contract-sync.md). */
+/** Sets a preference. `true` means accepted, not applied (BHV-TX-04). */
 export function setPreference(key: string, value: string): boolean {
   return callBridge('setPreference', key, value) === 'true';
 }
 
-/** Removes a preference. `true` means accepted, not applied (docs/decisions/0000-write-contract-sync.md). */
+/** Removes a preference. `true` means accepted, not applied (BHV-TX-04). */
 export function removePreference(key: string): boolean {
   return callBridge('removePreference', key) === 'true';
 }

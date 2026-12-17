@@ -17,7 +17,7 @@ import { type PlannedFile } from './scaffold';
 
 /**
  * Re-running `init` in a takx-reactive project: upgrade CLI-owned files the author hasn't edited, keep everything
- * else. Rules: docs/decisions/73-init-upgrade.md.
+ * else. Rules: #73.
  *
  * {@link planUpgrade} reads the project and decides everything; {@link applyUpgrade} only performs the planned writes.
  * `--dry-run` prints the same report and skips the second step, so the two can't disagree.
@@ -77,7 +77,7 @@ export interface RetiredFile {
 
 export const RETIRED_FILES: readonly RetiredFile[] = [
   {
-    // #88 shipped it; #112's owner answer moved it out of the public repo and npm (docs/decisions/112-takx-jar-list-private.md).
+    // #88 shipped it; #112's owner answer moved it out of the public repo and npm (#112).
     path: 'gradle/takx-reactive/takx-jars-5.8.0.txt',
     sha256: ['4c1e3fcf65f4634904060d9caefca93a46c4fe152e09171cbd957dfde974e84a'],
     why: 'the TAKX jar list is no longer part of the template',
@@ -132,7 +132,7 @@ export function migrateMarker(
       throw new CliError(
         `${PROJECT_MARKER} has schemaVersion ${v}, which this CLI can't migrate to ${PROJECT_SCHEMA_VERSION}.`,
         1,
-        'Fix it by hand (docs/decisions/70-project-marker.md has the format).',
+        'Fix it by hand (#70 has the format).',
       );
     }
     raw = step(raw);

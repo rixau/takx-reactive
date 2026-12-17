@@ -5,7 +5,7 @@ import java.util.Locale;
 import java.util.function.UnaryOperator;
 
 /**
- * Debug-only features, and what "release build" means (docs/decisions/7-release-build.md).
+ * Debug-only features, and what "release build" means (#7).
  * <p>
  * <b>Release build</b>: a runtime jar built without {@code -PtakxReactiveDevBuild=true}. {@code runtime/build.gradle}
  * stamps the mode into {@code RuntimeBuildInfo.RELEASE} (a compile-time constant) and into the jar manifest as
@@ -17,7 +17,7 @@ import java.util.function.UnaryOperator;
  * {@code TAKX_REACTIVE_DEV_URL_<PLUGIN_ID>} (id upper-cased, other characters as {@code _}). A release build never
  * uses it: it logs that the override was ignored and serves the bundle.
  * <p>
- * <b>Dev server not answering</b> (#77, docs/decisions/77-dev-server-reconnect.md): in a dev build with a dev URL, a
+ * <b>Dev server not answering</b> (#77): in a dev build with a dev URL, a
  * failed page load shows {@link DevServerWait}'s waiting page, served by the plugin's asset server with its CSP,
  * which retries the dev URL (1 s, 2 s, 4 s, then every 5 s; not while the panel is paused, at once on resume) and
  * moves to it once it answers. The navigation lock allows exactly that move. Like the override, it exists only in dev

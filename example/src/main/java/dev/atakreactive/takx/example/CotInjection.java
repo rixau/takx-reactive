@@ -6,7 +6,7 @@ import java.lang.reflect.Method;
 import java.time.Instant;
 
 /**
- * The Test page's {@code cot-stream-receives} stimulus (#49, docs/decisions/49-cot-send-receive.md): CoT arriving as
+ * The Test page's {@code cot-stream-receives} stimulus (#49): CoT arriving as
  * if from the network, without a network. TAKX 5.8 doesn't pass CoT dispatched internally ({@code ICotEventReceiver})
  * to {@code ICommonCommoManager}'s CoT listeners, which only see what commo received, so a page can't see its own
  * internal sends on the stream. This hands a CoT message to TAKX's own commo receive entry,

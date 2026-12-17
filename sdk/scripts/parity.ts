@@ -1,7 +1,7 @@
 // `npm run parity`: compares the built dist/index.d.ts with the pinned @atak-reactive/sdk's and fails on any
 // difference sdk/parity-allowlist.json doesn't explain, and on any allowlist entry that no longer applies.
 // Run `npm run build` first. `--list` prints every difference, explained or not.
-// docs/decisions/31-sdk-parity-check.md.
+// #31.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -48,7 +48,6 @@ if (process.argv.includes('--dump')) {
 
 const allowlist = JSON.parse(fs.readFileSync(allowlistFile, 'utf8'));
 const result = check(diffs, allowlist, {
-  repoRoot,
   takxExports: keysOf(takx),
   atakExports: new Set(atak.keys()),
 });
@@ -66,7 +65,7 @@ if (lines.length) {
   console.error('');
   console.error(
     `parity: FAILED: ${result.unexplained.length} unexplained, ${result.stale.length} stale, ` +
-      `${result.invalid.length} invalid. See docs/decisions/31-sdk-parity-check.md.`,
+      `${result.invalid.length} invalid. Format and rules: sdk/parity-allowlist.json's $comment (#31).`,
   );
   process.exit(1);
 }

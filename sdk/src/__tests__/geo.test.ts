@@ -6,7 +6,7 @@ import { toUtmPoint } from '../geo/utm';
 
 /**
  * Reference values from ATAK's own formatter, TAKX's native geodesics, GeographicLib, NGA GeoTrans and PROJ
- * (see `_about` in the fixture and docs/decisions/28-coordinates-in-typescript.md).
+ * (see `_about` in the fixture and #28).
  */
 interface RefPoint {
   lat: number;

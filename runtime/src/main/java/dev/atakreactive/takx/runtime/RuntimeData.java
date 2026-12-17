@@ -7,13 +7,13 @@ import java.util.regex.Pattern;
  * Where the runtime keeps per-plugin state: {@code <ProjectData>/takx-reactive/<plugin id>/}, holding the plugin's
  * WebView user data ({@code webview/}: localStorage, IndexedDB, cookies) and its asset server port ({@code port}).
  * Keyed by plugin id, so plugins never share WebView storage, and kept in TAKX's ProjectData rather than the
- * user's shared {@code ~/.java/webview} (docs/decisions/6-asset-server-per-plugin.md).
+ * user's shared {@code ~/.java/webview} (#6).
  */
 final class RuntimeData
 {
     /**
      * TAKX's launcher sets this (common.vmoptions); ProjectData is the {@code ProjectData} folder inside it. Tests set
-     * it too (runtime/build.gradle); there is no separate test override (docs/decisions/7-release-build.md).
+     * it too (runtime/build.gradle); there is no separate test override (#7).
      */
     static final String TAKX_PROJECTDATA_PROPERTY = "projectdata.dir";
 

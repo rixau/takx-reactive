@@ -2,7 +2,7 @@ domain: hostevents
 interface: HostEventsBridge
 summary: >-
   The host event bus, the TAKX replacement for Android intents: named JSON events between pages, plugins and Java
-  in one TAKX JVM, with runtime-stamped senders. docs/decisions/30-host-event-bus.md is the full design; this file
+  in one TAKX JVM, with runtime-stamped senders. #30 is the full design; this file
   is its wire contract and behavior/hostevents.md its rules.
 ticket: "#51"
 
@@ -17,7 +17,7 @@ methods:
     side_effects: [ "delivered asynchronously, never before the call returns, to every subscriber of the exact topic, this page included (self: true)" ]
     errors: "never throws"
     threading: "checked on the JavaFX thread; fan-out by Platform.runLater per recipient page and SwingUtilities.invokeLater per Java listener; nothing waits"
-    takx_api: "none (runtime HostEventBus, docs/decisions/30-host-event-bus.md 'Phase 3: the Java side')"
+    takx_api: "none (runtime HostEventBus, #30 'Phase 3: the Java side')"
     sdk: [publishHostEvent]
     behaviors: [BHV-HE-01, BHV-HE-02, BHV-HE-03, BHV-HE-04, BHV-HE-06]
     fixture: methods/publishHostEvent.json

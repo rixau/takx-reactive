@@ -17,7 +17,7 @@ def takxShippedDeps = [
 // version.txt drives lib and runtime (and sdk/cli, which read it in tsup).
 def repoVersion = file('version.txt').text.trim()
 
-// license.txt holds each component's licence (docs/decisions/109-licenses.md, amending 100-license-source.md). The
+// license.txt holds each component's licence (#109, amending #100). The
 // Java side is its `java=` line: takx-bridge, takx-runtime, takx-runtime-dev and the example plugin, whose text is the
 // root LICENSE. (sdk= and cli= are the npm packages' and are checked by scripts/license-pack.mjs.) A value is PENDING
 // or exactly a key of scripts/license-ids.json, the one list every check uses (scripts/license-pack.mjs,
@@ -29,7 +29,7 @@ def takxLicenseLines = file('license.txt').readLines()*.trim().findAll { it && !
 def takxJavaLines = takxLicenseLines.findAll { it.startsWith('java=') }
 if (takxJavaLines.size() != 1) {
     throw new GradleException("license.txt must have exactly one java=<SPDX id> line (it has ${takxJavaLines.size()}); " +
-        'see docs/decisions/109-licenses.md.')
+        'see #109.')
 }
 def takxLicense = takxJavaLines[0].substring('java='.length())
 if (takxLicense != takxLicensePending && !takxLicenses.containsKey(takxLicense)) {
@@ -50,7 +50,7 @@ def takxJars = [
     [name: "platform-${takxVersion}.jar", env: 'TAKX_PLATFORM_JAR',
      install: "/opt/TAKX/load/platform-${takxVersion}.jar"],
     // Supertypes of ILocation/RaptorLocation (IGeoPoint) and IMapObject
-    // (IPersistable) live here; see docs/decisions/5-ci-takx-jars.md.
+    // (IPersistable) live here; see #5.
     [name: 'takkernel-engine-9.11.5.jar', env: 'TAKX_KERNEL_ENGINE_JAR',
      install: "${kernelDir}/takkernel-engine-9.11.5.jar"],
     [name: 'takkernel-shared-9.11.5.jar', env: 'TAKX_KERNEL_SHARED_JAR',
@@ -80,7 +80,7 @@ def findTakxJar = { Map jar ->
 }
 
 // The other jars TAKX ships, by name, from the private TAKX jar list where one is at hand ($TAKX_JAR_LIST, or takx/
-// from scripts/download-takx-jar.sh): never written here (docs/decisions/112-takx-jar-list-private.md).
+// from scripts/download-takx-jar.sh): never written here (#112).
 def takxJarListFile = System.getenv('TAKX_JAR_LIST') ? new File(System.getenv('TAKX_JAR_LIST')) : rootProject.file("takx/takx-jars-${takxVersion}.txt")
 def takxListedJars = takxJarListFile.isFile() ? takxJarListFile.readLines('UTF-8').findAll { it.startsWith('jar ') }.collect { it.substring(4).trim() } as Set : [] as Set
 
@@ -101,7 +101,7 @@ ext.takxLicense = takxLicense
 ext.takxLicensePending = takxLicense == takxLicensePending
 ext.takxLicenseFile = takxLicenseFile
 
-// Maven publishing shared by lib/ and runtime/ (docs/decisions/71-local-publishing.md). Coordinates are final;
+// Maven publishing shared by lib/ and runtime/ (#71). Coordinates are final;
 // nothing is published to a remote repository from Gradle (publish.yml uploads a staged copy, see below). Locally:
 // `./gradlew publishToMavenLocal` installs dev.atakreactive:takx-bridge, :takx-runtime and :takx-runtime-dev.
 // Each project calls configureTakxPublishing(project) after applying maven-publish.
@@ -136,7 +136,7 @@ ext.takxPom = { pom, String title, String desc ->
         developerConnection = 'scm:git:ssh://git@github.com/rixau/takx-reactive.git'
         // The commit the artifacts were built from (scripts/publish-maven.sh stage passes it). Resuming a half-done
         // release reads it back from Central, so npm is built from the same commit as the jars
-        // (docs/decisions/104-publish-workflow.md). Unset for local builds.
+        // (#104). Unset for local builds.
         def commit = findProperty('takxReactiveCommit')
         if (commit) tag = commit
     }
@@ -153,7 +153,7 @@ ext.configureTakxPublishing = { Project p ->
     }
     // No remote repository and no signing on purpose: publish.yml stages with publishToMavenLocal into a directory,
     // then signs and uploads that directory to the Central Portal outside Gradle (scripts/publish-maven.sh,
-    // docs/decisions/104-publish-workflow.md), so the signing key and Central credentials never meet the build.
+    // #104), so the signing key and Central credentials never meet the build.
 
     // Every jar (main, sources, javadoc, dev) carries the LICENSE text once java= is a real license (none while it is
     // PENDING). example/build.gradle does the same for the example plugin, which isn't published here.
@@ -162,7 +162,7 @@ ext.configureTakxPublishing = { Project p ->
     }
 
     // A POM that says PENDING must not leave this machine: publishing to any repository other than Maven local fails
-    // while license.txt says java=PENDING. publishToMavenLocal keeps working (docs/decisions/71-local-publishing.md).
+    // while license.txt says java=PENDING. publishToMavenLocal keeps working (#71).
     // Checked when the task graph is ready, so nothing is built or uploaded first.
     p.gradle.taskGraph.whenReady { graph ->
         if (takxLicense != takxLicensePending) return

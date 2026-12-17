@@ -3,7 +3,7 @@ interface: MapGroupsBridge
 summary: >-
   The map group tree on TAKX's Explorer. #47's spike found TAKX 5.8 maps it only partially (flat user groups, no
   group visibility); the owner chose a partial mapping with recorded differences over deferring it
-  (docs/decisions/47-map-groups-spike.md). MapItemData.group is unrelated: it stays the item's CoT type (#46).
+  (#47). MapItemData.group is unrelated: it stays the item's CoT type (#46).
 ticket: "#47"
 
 methods:

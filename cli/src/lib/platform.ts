@@ -1,7 +1,7 @@
 import { CliError } from './errors';
 
 /**
- * What takx-reactive 0.1.0 supports on Windows (docs/decisions/107-windows-cli-scope.md): `init`, `preflight` and
+ * What takx-reactive 0.1.0 supports on Windows (#107): `init`, `preflight` and
  * `build` without `--install`. `dev` and `build --install` find, stop and start TAKX through Linux's /proc, signals and
  * flock. On Windows they would see no running TAKX and replace jars under it, so they refuse before touching
  * anything.

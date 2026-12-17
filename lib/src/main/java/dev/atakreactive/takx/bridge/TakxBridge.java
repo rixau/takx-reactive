@@ -25,7 +25,7 @@ import java.util.function.Supplier;
  * if (bridge.isSubscribed("myEvent")) bridge.emit("myEvent", "{\"n\":1}");
  * }</pre>
  *
- * <b>Layout</b> (#44, docs/decisions/44-bridge-split.md). WebKit sees this one object. The core methods are its own
+ * <b>Layout</b> (#44). WebKit sees this one object. The core methods are its own
  * ({@link CoreBridge}); every other {@code NativeBridge} domain's methods are default methods of a public per-domain
  * interface ({@link LocationBridge}, {@link MarkersBridge}, ...) that delegate to a package-private domain class
  * ({@code LocationDomain}, ...). The domains share one {@code BridgeContext}: TAKX's services, the read/write helpers
@@ -46,9 +46,9 @@ public class TakxBridge implements PanelBridge, CoreBridge, LocationBridge, Coor
 
     /** Core has nothing pending (ContractTest). */
     static final Pending PENDING = Pending.NONE;
-    /** Core's event: the runtime sends it for the bridge (docs/decisions/8-panel-lifecycle.md). */
+    /** Core's event: the runtime sends it for the bridge (#8). */
     static final List<String> EVENTS = List.of("dropDownVisible");
-    /** Event names the runtime reserves (docs/decisions/10-custom-bridge-names.md, 30-host-event-bus.md). */
+    /** Event names the runtime reserves (#10, #30). */
     static final String RESERVED_EVENT_PREFIX = "__takx";
 
     private final Supplier<String> takxVersion; // read on the EDT

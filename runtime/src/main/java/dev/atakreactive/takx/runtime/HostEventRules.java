@@ -4,7 +4,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * The host event bus's wire rules (docs/decisions/30-host-event-bus.md, spec/behavior/hostevents.md BHV-HE-01..03,
+ * The host event bus's wire rules (#30, spec/behavior/hostevents.md BHV-HE-01..03,
  * 06): topics, who may publish where, the reserved ids, the limits and the refusal reasons. The SDK checks the same
  * rules first ({@code sdk/src/bridge/hostEventRules.ts}); the runtime is the authority. Pure and stateless.
  */

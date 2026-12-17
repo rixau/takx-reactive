@@ -14,7 +14,7 @@ likely to get wrong. Each **Rule** is the TAKX rule; where a domain clause alrea
 - **Rule:** Append, arm and swap under one lock; serialize and emit outside it. This holds for **every** batched
   stream, CoT included.
 - **TAKX:** atak-reactive's CoT flush iterated then cleared, losing events put in between (defect). Fixed by
-  `27-shapes-and-cot-port.md` (atomic swap); #44 builds it.
+  #27 (atomic swap); #44 builds it.
 - **Verify:** 10k changes from two threads: each uid's final state in JS equals TAKX's.
 - **Refs:** EV-mapItemsChanged, EV-cotReceived
 
@@ -77,14 +77,14 @@ likely to get wrong. Each **Rule** is the TAKX rule; where a domain clause alrea
 
 ### BHV-HI-14 — Every event payload is encoder-built and safe in a script
 - **Rule:** See BHV-TX-03, for every event.
-- **TAKX:** atak-reactive defect (only `preferenceChanged`). Fixed in transport by `9-event-global-name.md`; #44's
+- **TAKX:** atak-reactive defect (only `preferenceChanged`). Fixed in transport by #9; #44's
   encoder applies BHV-TX-03.
 - **Verify:** A preference value `a"b\c<U+2028>d</script>'); alert(1);//` arrives byte for byte, nothing runs.
 - **Refs:** EV-preferenceChanged, EV-cotReceived, EV-mapItemsChanged, EV-itemSelected
 
 ### BHV-HI-15 — Every batched stream has a latency bound
 - **Rule:** See BHV-TX-09, for every batched stream: map items, CoT, self location.
-- **TAKX:** atak-reactive defect for CoT (debounce only). Fixed by `27-shapes-and-cot-port.md`. The contacts and
+- **TAKX:** atak-reactive defect for CoT (debounce only). Fixed by #27. The contacts and
   geofence halves are deferred.
 - **Verify:** 50 CoT events/s for 5 s: `cotReceived` at least once per deadline.
 - **Refs:** EV-cotReceived, EV-mapItemsChanged, EV-selfLocationChanged
@@ -99,13 +99,13 @@ likely to get wrong. Each **Rule** is the TAKX rule; where a domain clause alrea
 ### BHV-HI-24 — Detaching pauses the panel; only the host destroys it
 - **Rule:** Taking the panel off screen pauses it (events dropped, `dropDownVisible false`); it is never destroyed
   by TAKX moving it. `ReactivePanel.destroy()` is the host's, idempotent. A host pause is separate from a detach.
-- **TAKX:** done in Phase 1 (#8, `8-panel-lifecycle.md`).
+- **TAKX:** done in Phase 1 (#8).
 - **Verify:** `scripts/takx-session.sh --checks phase1` (`lifecycle-*`).
 - **Refs:** EV-dropDownVisible
 
 ### BHV-HI-25 — A host pause before the first show holds
 - **Rule:** A `ReactivePanel.pause()` before the panel is first shown holds until `resume()`.
-- **TAKX:** the TAKX form of atak-reactive's early-resume replay (`8-panel-lifecycle.md`).
+- **TAKX:** the TAKX form of atak-reactive's early-resume replay (#8).
 - **Verify:** Runtime JUnit.
 - **Refs:** EV-dropDownVisible
 
@@ -125,7 +125,7 @@ likely to get wrong. Each **Rule** is the TAKX rule; where a domain clause alrea
 
 ### BHV-HI-32 — Custom bridge names don't collide
 - **Rule:** Custom bridges take explicit names; duplicates and the runtime's reserved names are refused.
-- **TAKX:** atak-reactive's known gap, fixed in Phase 1 (`10-custom-bridge-names.md`).
+- **TAKX:** atak-reactive's known gap, fixed in Phase 1 (#10).
 - **Verify:** `--checks phase1` `bridge-names-refused`.
 - **Refs:** JM-getBridgeVersion
 
@@ -154,12 +154,12 @@ likely to get wrong. Each **Rule** is the TAKX rule; where a domain clause alrea
 | BHV-HI-17 | The back-handler flag is pushed by JS | Android-only |
 | BHV-HI-18 | Back handlers ranked by first render | Android-only |
 | BHV-HI-19 | Placeholder history cleared at commit | Android-only |
-| BHV-HI-20 | A hidden embedded view never swallows back | Android-only; its "optional `closeDropdown`" half is `29-panel-hooks.md` |
+| BHV-HI-20 | A hidden embedded view never swallows back | Android-only; its "optional `closeDropdown`" half is #29 |
 | BHV-HI-21 | The host survives renderer death | Not applicable: no renderer process |
-| BHV-HI-22 | Panel-open work queued behind the host's open | Replaced: a TAKX page isn't reloaded on show (`8-panel-lifecycle.md`) |
+| BHV-HI-22 | Panel-open work queued behind the host's open | Replaced: a TAKX page isn't reloaded on show (#8) |
 | BHV-HI-27 | Nav-bar visibility | Android-only |
 | BHV-HI-29 | Dev reconnect | Phase 4 (CLI `dev`) |
-| BHV-HI-30 | Dev mode follows the build type | Phase 4; release/dev split done in `7-release-build.md` |
+| BHV-HI-30 | Dev mode follows the build type | Phase 4; release/dev split done in #7 |
 | BHV-HI-31 | Events while detached are queued | Replaced by BHV-TX-07 (drop and re-sync) |
 | BHV-HI-33 | `init --dry-run` | Phase 4 (CLI) |
 | BHV-HI-34 | Preflight device transports | Phase 4 (CLI) |

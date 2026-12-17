@@ -6,7 +6,7 @@ package dev.atakreactive.takx.bridge;
  * {@code selfLocationChanged} runs while the page is subscribed to it (BHV-HO-06).
  * <p>
  * Public only because WebKit calls methods declared in public types; only {@link TakxBridge} implements it
- * (docs/decisions/44-bridge-split.md).
+ * (#44).
  */
 public interface LocationBridge
 {
@@ -24,7 +24,7 @@ public interface LocationBridge
 
     /**
      * Moves the camera to (lat, lng) on the EDT after the call returned. {@code zoom > 0} is a web map zoom level
-     * (docs/decisions/45-location-camera-coords.md); {@code zoom <= 0} keeps the current zoom (BHV-HO-45).
+     * (#45); {@code zoom <= 0} keeps the current zoom (BHV-HO-45).
      */
     default void panTo(double lat, double lng, double zoom)
     {

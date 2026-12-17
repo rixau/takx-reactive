@@ -5,7 +5,7 @@ import java.util.Objects;
 import java.util.function.Predicate;
 
 /**
- * How every domain method runs, per the write contract (docs/decisions/0000-write-contract-sync.md, spec
+ * How every domain method runs, per the write contract (BHV-TX-04, spec
  * BHV-TX-04/05). Domain methods are called by WebKit on the JavaFX thread and use exactly one of these:
  * <ul>
  * <li>{@link #read}: runs TAKX calls on the EDT and waits for the answer with a timeout ({@link EdtCall}); on a

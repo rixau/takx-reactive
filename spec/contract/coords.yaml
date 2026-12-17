@@ -2,7 +2,7 @@ domain: coords
 interface: CoordsBridge
 summary: >-
   TAKX's coordinate display preference. Conversions, formatting and distance are pure TypeScript in the SDK
-  (docs/decisions/28-coordinates-in-typescript.md); the bridge has no conversion methods.
+  (#28); the bridge has no conversion methods.
 ticket: "#45"
 
 methods:

@@ -1,5 +1,5 @@
 // Host event bus types (#30), the TAKX replacement for atak-reactive's `IntentData`. Everything exported here is
-// re-exported from the package root (`export type *` in ../index.ts). docs/decisions/30-host-event-bus.md.
+// re-exported from the package root (`export type *` in ../index.ts). #30.
 
 /**
  * One event on the host event bus, as a listener receives it. `from`, `panel` and `self` are stamped by the

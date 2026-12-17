@@ -7,7 +7,7 @@ import { checkSessionLock } from './process';
 import { RUNTIME_JAR } from '../preflight/runtime';
 
 /**
- * Putting jars into `<TAKX>/plugins` (docs/decisions/74-install-model.md):
+ * Putting jars into `<TAKX>/plugins` (#74):
  * - jars are named `plugin.<id>-<version>.jar`; installing one first moves every other
  *   jar of the same id (any version, the same name included) to a backup folder outside
  *   TAKX, never deleting one, and never touching a jar of another id;
@@ -17,7 +17,7 @@ import { RUNTIME_JAR } from '../preflight/runtime';
  * Every function takes the TAKX home explicitly.
  */
 
-/** The runtime's plugin id: `plugin.takx-reactive-runtime-<v>.jar`, release and dev builds alike (71-local-publishing.md). */
+/** The runtime's plugin id: `plugin.takx-reactive-runtime-<v>.jar`, release and dev builds alike (#71). */
 export const RUNTIME_ID = 'takx-reactive-runtime';
 
 /**
@@ -31,7 +31,7 @@ const VERSION_SUFFIX = String.raw`\d+\.\d+(?:\.\d+)*(?:[-+._~][0-9A-Za-z]+)*`;
 
 /**
  * Every jar TAKX would take for the runtime: it resolves `@PluginDependency("plugin.takx-reactive-runtime")` by
- * this prefix (6-runtime-library-plugin.md), and preflight counts runtimes the same way. The prefix is ours alone,
+ * this prefix (#6), and preflight counts runtimes the same way. The prefix is ours alone,
  * so installing a runtime moves all of them: there must only ever be one.
  */
 export { RUNTIME_JAR };

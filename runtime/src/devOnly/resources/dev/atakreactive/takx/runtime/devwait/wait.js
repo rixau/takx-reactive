@@ -1,4 +1,4 @@
-// takx-reactive dev builds only (#77, docs/decisions/77-dev-server-reconnect.md): the waiting page's retry loop.
+// takx-reactive dev builds only (#77): the waiting page's retry loop.
 // The page's CSP only allows its own origin, so it asks the runtime (`status`, same origin), which probes the dev
 // server and says how long to wait before the next try (1 s, 2 s, 4 s, then 5 s). It never stops: an error retries
 // after the cap, and after navigating it keeps going in case the navigation didn't happen.

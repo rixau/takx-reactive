@@ -9,8 +9,8 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * The custom bridges of one panel: explicit JS names, checked when they are registered (docs/decisions/
- * 10-custom-bridge-names.md). atak-reactive derived the name from the class name, so minification renamed bridges
+ * The custom bridges of one panel: explicit JS names, checked when they are registered (#10).
+ * atak-reactive derived the name from the class name, so minification renamed bridges
  * in release builds, two classes with the same simple name silently overwrote each other, and a bridge that came out
  * as {@code _atak} blanked the app (rixau/atak-reactive#81). Here the plugin names every bridge itself, and:
  * <ul>

@@ -4,7 +4,7 @@ import java.util.List;
 
 /**
  * Debounce and deadline of each batched stream (spec BHV-TX-09; values and reasons in
- * docs/decisions/44-bridge-split.md). atak-reactive's map item values (100 ms, 300 ms) are the reference.
+ * #44). atak-reactive's map item values (100 ms, 300 ms) are the reference.
  * <p>
  * A class with constants, not an enum: TAKX's Jandex (2.4.3) fails to write the index of an enum whose constructor
  * takes arguments, and then refuses the whole plugin jar (found in #44's first TAKX session).

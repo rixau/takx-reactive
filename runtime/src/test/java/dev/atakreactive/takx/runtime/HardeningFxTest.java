@@ -208,10 +208,10 @@ class HardeningFxTest
     }
 
     /**
-     * KNOWN GAP (docs/decisions/7-csp.md): OpenJFX 21.0.5's WebKit doesn't apply connect-src to
+     * KNOWN GAP (#7): OpenJFX 21.0.5's WebKit doesn't apply connect-src to
      * {@code <link rel=preload as=fetch>}, and JavaFX has no per-WebView network hook to stop it, so the request
      * reaches another origin. This pins today's behaviour: if an OpenJFX upgrade fixes it, this test fails; then
-     * turn it into a "blocked" assertion and update 7-csp.md.
+     * turn it into a "blocked" assertion and update #7.
      */
     @Test
     void knownGapFetchPreloadReachesAnotherOrigin() throws Exception
@@ -220,7 +220,7 @@ class HardeningFxTest
         try
         {
             await("the preload to reach the outside origin (if this times out, OpenJFX now blocks it: update the test "
-                    + "and 7-csp.md)", () -> outsideHits.stream().anyMatch(h -> h.contains("/preload-fetch?secret=1")));
+                    + "and #7)", () -> outsideHits.stream().anyMatch(h -> h.contains("/preload-fetch?secret=1")));
         } finally
         {
             outsideHits.clear();

@@ -1,10 +1,10 @@
 // Shapes (#27), ported from @atak-reactive/sdk@0.5.1 with the same names and signatures. Plain functions: they call
 // the bridge with callBridge() and throw a BridgeUnavailableError when it can't answer
-// (docs/decisions/25-missing-bridge-methods.md).
+// (#25).
 //
 // Phase 3 "Shapes" needs these NativeBridge methods (ShapesBridge in types/bridge.ts): addShape, addCircle,
 // addEllipse, addRectangle, updateShape, removeShape, getPluginShapes. getManagedShapeUids needs none (it is a
-// page-side set). Host contract notes for Phase 3: docs/decisions/27-shapes-and-cot-port.md.
+// page-side set). Host contract notes for Phase 3: #27.
 import type {
   ShapeOptions,
   CircleOptions,

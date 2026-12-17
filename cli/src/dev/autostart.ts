@@ -5,7 +5,7 @@ import { backupId, stateDir } from '../takx/backup';
 
 /**
  * Making the plugin start with TAKX (spike FINDINGS gotcha 10: app plugins don't auto-start),
- * option (a) of docs/decisions/76-autostart.md: one entry, for this plugin only, in the
+ * option (a) of #76: one entry, for this plugin only, in the
  * author's `ProjectData/ProgramProperties.xml`:
  *
  *   rx/program_user_changes/apps/configuration: <family>/<type> = start
