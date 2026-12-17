@@ -201,3 +201,42 @@ with no `takx-bridge` jar at all isn't checked, and the runtime logs a warning n
 
 **`ReactivePanel.holdsBridge()`** now also counts the runtime's own `window._takxPanel` object, so it is `true` until
 `destroy()` for a panel with no bridge of its own as well.
+
+## Plugins that install plugins: use `TakxPlugins` instead of reflecting into TAKX (#229)
+
+**Not breaking.** 0.1 had no API for a plugin that installs or updates plugins (a store), so such a plugin reflected
+into TAKX itself: it loaded TAKX's plugin module manager interface from TAKX's client module, got it through CDI and
+called its hot-load, deployment list and class-loader lookup (#153). That keeps working on TAKX 5.8.0, but it breaks
+silently when TAKX renames anything, and each installed copy of the plugin carries its own version of it. 0.2's
+runtime has one maintained copy, `dev.atakreactive.takx.runtime.TakxPlugins`:
+
+| Before (your own reflection) | 0.2 |
+|---|---|
+| deployment for your class loader, else your class's code source | `TakxPlugins.ownJar(MyPlugin.class)` (`Optional<Path>`) |
+| the jars of TAKX's known deployments | `TakxPlugins.deployedJars()` |
+| TAKX's hot-load on the EDT (`invokeAndWait`) | `TakxPlugins.load(jars, timeout)` → a `LoadResult` |
+
+What changes when you switch:
+
+- **Threads.** Every method throws `IllegalStateException` on the EDT and on the JavaFX thread. Call it from a thread
+  of your own (an async bridge method's executor thread, or your install worker), never from a synchronous bridge
+  method.
+- **The wait is bounded.** `load` waits for TAKX for at most your `timeout`. TAKX's "start these plugins?" dialog
+  holds TAKX's load until a person answers it; past your timeout you get `PENDING` (the dialog stays open), and the
+  final result arrives through `result.later()`. While it waits, don't hold a lock the EDT needs. Only one load runs at
+  a time: a second one is `REFUSED` if the first is still waiting when its own timeout passes.
+- **The result says what happened.** `LOADED_STARTED` (every app plugin it added runs: the person said yes),
+  `LOADED_NOT_STARTED` (the person said no: the plugin is deployed, not running, and can be started from TAKX's Plugins
+  panel), `LOADED` (a library, or TAKX's app list was unreadable), `PENDING`, `REFUSED`, `RESTART_REQUIRED`, `FAILED`,
+  with a reason and each jar's sha256 and whether TAKX deployed it.
+- **What it refuses**, without calling TAKX: anything but a regular `.jar` directly in TAKX's `plugins/` folder
+  (symbolic links included), a takx-reactive runtime jar (use `takx-reactive install-runtime`, #182), and a jar whose
+  TAKX module name (its file name up to the first `-<digit>`) equals or is a prefix of a deployed module's, or the other
+  way round. A new version of an already loaded module (your own update included) is `RESTART_REQUIRED`: TAKX can't
+  unload a module. Delete the old jar from `plugins/` before that restart, or TAKX finds both.
+- **When TAKX's internals move**, `deployedJars` and `load` fail closed (`TakxPlugins.InternalsMissingException`, or a
+  `FAILED` result, naming what is missing) instead of degrading silently; `ownJar` still answers from the code source.
+  A newer runtime can then fix it for every plugin at once.
+- It never answers or skips TAKX's dialog and never writes TAKX's auto-start preferences, so a plugin started from the
+  dialog is not started again after a TAKX restart (#76). Never let a page choose the jar path or the URL a jar comes
+  from: `TakxPlugins` has no bridge methods on purpose.
