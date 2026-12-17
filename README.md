@@ -424,8 +424,42 @@ export function Panel() {
 | `dropDownVisible` | `boolean` | The panel went on or off screen. The current value is `window._takxPanel.isVisible()`. |
 | `preferenceChanged` | `{ key, value }` | This plugin's preference store changed, from any writer. `value` is a string, or `null` once removed. |
 
+Every event, these and your plugin's own (`ReactivePanel.emit`), arrives on the runtime's **event channel**: a DOM
+`CustomEvent` named `takx:<event>` on `window`, with the data as `detail` (#185). `on`/`off` listen there. The channel
+needs nothing from the page, so a listener added by the page's first script works, and so does one added by a bundle
+that starts long after the page loaded. Events reach a page once the runtime has injected the bridge into it; one
+emitted before that (before the first load finishes, or between two page loads) is dropped, and the runtime logs the
+first such drop of each panel, naming the event.
+
 The runtime also dispatches `takxready` on `window` after it injects the bridge, on every page load. A large bundle
 can start after it, so check for `window._takx` at startup too (the SDK does).
+
+### Pages without the SDK
+
+A page that doesn't load `@takx-reactive/sdk` (a UI shared with an ATAK plugin, say, that only talks to its own
+custom bridges) needs four things. Moving a 0.1 page: [`docs/migrating-0.1-to-0.2.md`](docs/migrating-0.1-to-0.2.md).
+
+- **Events:** listen on the channel. `ReactivePanel.emit("sign-in", json)` in Java is
+  `window.addEventListener('takx:sign-in', (e) => use(e.detail))` in the page. No global to define first. If the page
+  also defines `window.__atakBridge.emit` (0.1 pages had to), it still gets each event there too, once.
+- **Bridges:** `window._takx`, `window._takxPanel` and your custom bridges are injected after the page's load event,
+  then `takxready` is dispatched. Wait for it before the first bridge call, and check whether the bridge is already
+  there at startup, because a bundle can start after `takxready`:
+  ```js
+  function whenBridges(fn) {
+    if (window._myBridge) fn(); else window.addEventListener('takxready', fn, { once: true });
+  }
+  ```
+  The bridges can't come earlier: JavaFX gives the runtime no point between the new page's window being created and its
+  first script running (a `setMember` on the earliest notification it has is gone by the time the page's scripts run),
+  so `takxready` is the contract (#185).
+- **Am I in TAKX?** Synchronously, from the first script: `navigator.userAgent.includes('TakxReactive/')`. The runtime
+  sets the user agent (`ReactivePanel.USER_AGENT_TOKEN`, `TakxReactive/<runtime version>`) before the page loads, so it
+  is there before any bridge. Use it to choose a code path (TAKX or ATAK or a browser), then wait for the bridges as
+  above.
+- **Visibility:** `visibilitychange` never fires in a TAKX panel. Listen for `takx:dropDownVisible` (`true`/`false`) and
+  read the current value with `window._takxPanel.isVisible()`. Events emitted while the panel is hidden are dropped,
+  so re-read your state when it comes back (`dropDownVisible` `true`).
 
 ## Custom bridges
 
@@ -547,6 +581,8 @@ Rules (#10):
   global and not reserved: `_takx`, `_takxPanel`, `_atak`, `__atakBridge` and anything starting `_takx`, `__takx` or
   `__atak`. A bad or duplicate name throws from `addBridge`.
 - No anonymous classes or lambdas: WebKit can't call them, and TAKX's plugin indexer refuses some of them.
+- Custom bridges arrive with `window._takx`, after the page's load event and before `takxready`, never before the
+  page's first script (JavaFX allows no earlier injection, #185). See "Pages without the SDK".
 - **The page can call every public method of the object**, so expose a small facade, not a manager.
 - Touch TAKX's API from the EDT. **The EDT must never wait on the JavaFX thread**: that is the one way this design
   deadlocks.
@@ -604,8 +640,9 @@ compares the two SDKs' type declarations and fails on any difference that
 (#31); `cd sdk && npm run parity -- --list` prints
 them all.
 
-- **`window._takx`, not `window._atak`.** The SDK reads only `_takx`. The event channel keeps atak-reactive's
-  `window.__atakBridge`, so `on`/`off` work unchanged.
+- **`window._takx`, not `window._atak`.** The SDK reads only `_takx`. Events come on the runtime's own channel
+  (`takx:<name>` events on `window`, #185), not through atak-reactive's `window.__atakBridge`; `on`/`off` work unchanged,
+  and the SDK keeps `window.__atakBridge.emit` as a shim for code that calls it.
 - **Android-only exports are removed, not stubbed:** intents (`sendBroadcast`, `registerAction`,
   `unregisterAction`, `useIntent`, `useIntentCallback`), the back button (`useBackHandler`), ATAK's nav buttons
   (`setNavVisible`, `getNavVisible`, `useNavVisible`), and the `dropDownClose` event. Code that uses them doesn't
@@ -632,7 +669,7 @@ React hooks (useMapItems, useCotStream, useHostEvent, ...)
     ↕ subscribe/notify
 Stores (mapItemStore, cotStore: in-memory cache, fan-out)
     ↕ on/off events
-window._takx (calls)  ←→  window.__atakBridge.emit (events)        [JavaFX WebView]
+window._takx (calls)  ←→  takx:<name> events on window             [JavaFX WebView]
     ↕ reads run on the EDT while JavaFX waits (with a timeout); writes are queued to the EDT
 Bridge (takx-bridge, in each app plugin's jar)
     ↕ TAKX plugin API, on the EDT

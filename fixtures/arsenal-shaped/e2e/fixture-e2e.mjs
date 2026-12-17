@@ -118,19 +118,29 @@ async function drive() {
     expect(jar, 'FIXTURE_JAR is not set');
     const r = spawnSync('bash', [join(FIXTURE, 'check-no-sdk.sh'), jar], { encoding: 'utf-8', timeout: 60_000 });
     expect(r.status === 0, `${(r.stdout + r.stderr).trim()}`);
-    // In the page: nothing defined the SDK's event channel; the one there is the page's own (next check).
+    // In the page: nothing defined the SDK's 0.1 event global either (next check).
     return r.stdout.trim().replace(/^check-no-sdk: /, '');
   });
 
-  await check('own-event-channel', () => {
-    // WORKAROUND(#146, removed by #185): the page defines window.__atakBridge itself.
+  await check('runtime-event-channel', () => {
+    // #185: the page defines no event global, and events still arrive (the sign-in and slow-request checks below
+    // get their answers as events), on the runtime's takx:<name> channel.
     const ch = text('#diag-channel');
-    expect(ch === 'own', `window.__atakBridge is ${ch}`);
-    return 'window.__atakBridge is the page\'s own (#146)';
+    expect(ch === 'none', `window.__atakBridge is ${ch}: something defined the 0.1 event global`);
+    const raw = evalJs(`return typeof window.__atakBridge`);
+    expect(raw === 'undefined', `typeof window.__atakBridge is ${raw}`);
+    return 'no window.__atakBridge; events come on the runtime\'s takx:<name> channel (#185)';
+  });
+
+  await check('in-takx-from-first-script', () => {
+    // #185: the synchronous host check, from the user agent, read before any bridge was injected.
+    const sync = text('#diag-in-takx');
+    expect(sync === 'true', `the page's first script read in-TAKX = ${sync}`);
+    return 'navigator.userAgent had TakxReactive/ at startup (#185)';
   });
 
   await check('waited-for-takxready', () => {
-    // WORKAROUND(#146, removed by #185): no bridge call before the bridges are announced.
+    // The documented pattern (README "Pages without the SDK"): no bridge call before the bridges are announced.
     const how = text('#diag-ready');
     expect(how === 'takxready' || how === 'already-injected', `host: ${how}`);
     return `first bridge call after ${how}`;

@@ -2,7 +2,7 @@
 // people see; checks/ holds the page-side checks):
 // - window._takx is injected after every page load, then a `takxready` event is dispatched;
 // - the SDK's on() subscribes through window._takx (replayed on takxready if the bridge wasn't there yet), and
-//   Java -> JS events arrive through window.__atakBridge.emit.
+//   Java -> JS events arrive on the runtime's channel, takx:<name> CustomEvents on window (#185).
 // The example plugin's headless checks read what this reports back through its own bridge methods.
 import { closeDropdown, getVersionInfo, isNative, on } from '@takx-reactive/sdk';
 import { exampleBridge as bridge } from './exampleBridge';

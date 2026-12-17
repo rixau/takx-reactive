@@ -1,9 +1,8 @@
 import { createRoot } from 'react-dom/client';
-import { installEventChannel, whenHostReady } from './host';
+import { whenHostReady } from './host';
 import { App } from './App';
 
-// Before anything else: the runtime's first event can come before React has rendered (#146), and the bridges may
-// arrive (takxready) before React's first effect runs.
-installEventChannel();
+// Before React renders: the bridges may arrive (takxready) before React's first effect runs. Events need nothing
+// here: the runtime's channel (#185) works for any listener, whenever it is added.
 const hostReady = whenHostReady();
 createRoot(document.getElementById('root')!).render(<App hostReady={hostReady} />);

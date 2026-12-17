@@ -97,7 +97,7 @@ final class HeadlessChecks
      * page from passing on skips ({@link TestPageVerdict}).
      */
     static final List<String> TEST_PAGE_REQUIRED_PASSES = List.of("bridge-connected", "sdk-version", "hooks-mounted",
-            "events-on-off", "use-dropdown-visible", "to-mgrs", "to-utm", "from-mgrs-roundtrip", "from-utm-roundtrip",
+            "events-on-off", "event-channel-once", "use-dropdown-visible", "to-mgrs", "to-utm", "from-mgrs-roundtrip", "from-utm-roundtrip",
             "format-coordinate", "distance-to", "host-event-topic-rules", "cleanup");
 
     private record Check(String id, String status, String detail, long ms)
@@ -268,10 +268,10 @@ final class HeadlessChecks
         check("emit-round-trip", () -> {
             final long t0 = System.nanoTime();
             final String marker = "{\"t\":" + t0 + "}";
-            b[0].emit("echo", marker); // TakxBridge.emit -> window.__atakBridge -> the SDK's on('echo') listener
+            b[0].emit("echo", marker); // TakxBridge.emit -> takx:echo on window (#185) -> the SDK's on('echo') listener
             final long arrived = waitFor("the echo event back from the page", () -> b[0].eventArrivals.get("echo " + marker),
                     10_000);
-            return "Java emit -> window.__atakBridge -> SDK on('echo') listener -> _takx.eventReceived in "
+            return "Java emit -> takx:echo channel -> SDK on('echo') listener -> _takx.eventReceived in "
                     + (arrived - t0) / 1000 + " us";
         });
         phase1PageChecks(p[0], b[0], cb[0]);

@@ -6,24 +6,52 @@ type Listener<T> = (data: T) => void;
 type CustomEventName<E extends string> = E extends AtakEventName ? never : E;
 
 const listeners = new Map<string, Set<Listener<unknown>>>();
+/** One window listener per event name with SDK listeners, on the runtime's channel. */
+const channelListeners = new Map<string, EventListener>();
 
-// The global Java pushes events through: window.__atakBridge.emit(event, data).
-// Preserve an existing instance across HMR.
+/**
+ * The runtime's event channel (#185): Java's `ReactivePanel.emit(name, json)` dispatches a `CustomEvent` named
+ * `takx:<name>` on `window`, its `detail` the data. The runtime needs nothing from the page for it, so it works from
+ * the page's first script, before `takxready`, and for a bundle that starts after it.
+ */
+export const EVENT_CHANNEL_PREFIX = 'takx:';
+
+/** Dispatches `data` on the runtime's channel, as the runtime does (the shim below and the mock use it). */
+export function dispatchChannelEvent(event: string, data: unknown): void {
+  window.dispatchEvent(new CustomEvent(EVENT_CHANNEL_PREFIX + event, { detail: data }));
+}
+
+function deliver(event: string, data: unknown): void {
+  const set = listeners.get(event);
+  if (!set) return;
+  // A copy: a listener may call on/off for this event while it runs.
+  [...set].forEach((fn) => {
+    try {
+      fn(data);
+    } catch (e) {
+      console.error(`[takx] Error in ${event} listener:`, e);
+    }
+  });
+}
+
+function listenOnChannel(event: string, listen: boolean): void {
+  if (listen) {
+    const handler: EventListener = (e) => deliver(event, (e as CustomEvent).detail);
+    channelListeners.set(event, handler);
+    window.addEventListener(EVENT_CHANNEL_PREFIX + event, handler);
+  } else {
+    const handler = channelListeners.get(event);
+    channelListeners.delete(event);
+    if (handler) window.removeEventListener(EVENT_CHANNEL_PREFIX + event, handler);
+  }
+}
+
+// window.__atakBridge is no longer how events arrive (#185): the SDK listens on the runtime's channel. It stays as a
+// shim for code that calls `window.__atakBridge.emit(name, data)` itself (tests, a page simulating an event): it
+// re-dispatches on the channel, and its `_takxShim` mark tells the runtime not to call it as well, so nothing is
+// delivered twice. A __atakBridge the page defined itself is left alone; the runtime calls it as well as the channel.
 if (!window.__atakBridge) {
-  window.__atakBridge = {
-    emit(event: string, data: unknown) {
-      const set = listeners.get(event);
-      if (set) {
-        set.forEach((fn) => {
-          try {
-            fn(data);
-          } catch (e) {
-            console.error(`[takx] Error in ${event} listener:`, e);
-          }
-        });
-      }
-    },
-  };
+  window.__atakBridge = { _takxShim: true, emit: dispatchChannelEvent };
 }
 
 function nativeSubscribe(event: string, subscribe: boolean): void {
@@ -56,6 +84,7 @@ export function on(event: string, fn: Listener<unknown>): void {
   if (!set) {
     set = new Set();
     listeners.set(event, set);
+    listenOnChannel(event, true);
 
     // Tell the Java side to start sending this event
     nativeSubscribe(event, true);
@@ -73,6 +102,7 @@ export function off(event: string, fn: Listener<unknown>): void {
 
   if (set.size === 0) {
     listeners.delete(event);
+    listenOnChannel(event, false);
     nativeSubscribe(event, false);
   }
 }

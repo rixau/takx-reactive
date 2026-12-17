@@ -24,7 +24,9 @@ import java.util.function.BooleanSupplier;
  *   {@code _takx}/{@code _takxPanel} and before {@code takxready}, each on its own so one failing can't stop the
  *   rest. They belong to this injector, so to this panel's WebView only (#10).</li>
  *   <li>{@link #emit} hops to the JavaFX thread with {@code Platform.runLater} and never waits (gotcha 8, and the
- *   threading rule in BHV-TX-04).</li>
+ *   threading rule in BHV-TX-04). It delivers on the runtime's own event channel, a {@code takx:<name>}
+ *   {@code CustomEvent} on {@code window} ({@link #EVENT_PREFIX}, #185), open for a page from its injection on; no
+ *   page code is needed for it.</li>
  * </ul>
  */
 final class BridgeInjector
@@ -36,17 +38,31 @@ final class BridgeInjector
     /** DOM event dispatched on {@code window} after each injection. */
     static final String READY_EVENT = "takxready";
     /**
-     * The global whose {@code emit(event, data)} receives Java -> JS events. Kept as {@code __atakBridge}, the name
-     * {@code @atak-reactive/sdk} listens on, so the SDK's events code ports unchanged
-     * (#9).
+     * The runtime's event channel (#185): every Java -> JS event is a DOM {@code CustomEvent} on {@code window} whose
+     * type is this prefix plus the event name and whose {@code detail} is the data, so {@code emit("sign-in", ...)}
+     * dispatches {@code takx:sign-in}. Nothing in the page has to define it: a page can listen from its first script,
+     * before any injection, and the SDK listens on it too. The runtime opens the channel for a page on each injection
+     * (before {@code takxready}) and delivers only to a page that holds the bridge.
+     */
+    static final String EVENT_PREFIX = "takx:";
+    /**
+     * The 0.1 event global (#9, #146): if the page defines {@code window.__atakBridge.emit} itself, it still gets each
+     * event, once, after the channel's dispatch. Nothing requires it. Reserved for custom bridges all the same.
      */
     static final String EVENT_GLOBAL = "__atakBridge";
+    /**
+     * A {@code window.__atakBridge} carrying this property set to {@code true} is a shim that itself re-dispatches on
+     * the channel (the SDK's): the runtime skips it, so a listener never gets an event twice.
+     */
+    static final String SHIM_MARKER = "_takxShim";
 
     private final String owner;
     private volatile Object bridge; // strong reference on purpose (gotcha 5); dropped by release()
     private volatile Map<String, Object> custom; // name -> custom bridge; strong references (gotcha 5); release() empties
     private final AtomicInteger injections = new AtomicInteger();
     private final AtomicLong dropped = new AtomicLong();
+    /** Set once an event was dropped because no page held the channel; that is logged once per panel (#185). */
+    private final java.util.concurrent.atomic.AtomicBoolean noChannelLogged = new java.util.concurrent.atomic.AtomicBoolean();
     private volatile boolean paused; // the panel is paused: emit() drops events (#8)
     private volatile boolean visibleOnFx; // written only on the FX thread, by emitVisibility's task
     private volatile Object panelInfo; // runtime-owned, injected as window._takxPanel; strong reference (gotcha 5)
@@ -193,7 +209,7 @@ final class BridgeInjector
         {
             injectCustom(window, e.getKey(), e.getValue());
         }
-        injectedLocation = location;
+        injectedLocation = location; // opens the event channel to this page (#185), before takxready
         applyThemeNow(eng); // before takxready, so the page's ready handler sees the tokens
         final int n = injections.incrementAndGet();
         eng.executeScript("window.dispatchEvent(new Event('" + READY_EVENT + "'))");
@@ -227,9 +243,9 @@ final class BridgeInjector
     }
 
     /**
-     * Pushes an event to the page: {@code window.__atakBridge.emit(event, JSON.parse(json))}. Any thread; returns
-     * at once. Dropped if no page currently holds the bridge (before the first injection, or between loads), or if
-     * the panel is paused when the event reaches the JavaFX thread.
+     * Pushes an event to the page on the runtime's channel ({@link #emitScript}). Any thread; returns at once.
+     * Dropped if no page currently holds the bridge (before the first injection, or between loads; the first such
+     * drop is logged, once per panel), or if the panel is paused when the event reaches the JavaFX thread.
      *
      * @param event event name
      * @param json  the event's data as a JSON value; null sends {@code null}
@@ -237,7 +253,7 @@ final class BridgeInjector
     void emit(String event, String json)
     {
         refuseReserved(event);
-        send(event, json, true, null, null);
+        send(event, json, true, null, null, true);
     }
 
     /**
@@ -248,7 +264,7 @@ final class BridgeInjector
     void emit(String event, String json, BooleanSupplier deliverIf)
     {
         refuseReserved(event);
-        send(event, json, true, null, deliverIf);
+        send(event, json, true, null, deliverIf, true);
     }
 
     /**
@@ -260,7 +276,7 @@ final class BridgeInjector
     void emitHostEvent(String envelope, BooleanSupplier stillWanted)
     {
         send(HostEventRules.CHANNEL, Objects.requireNonNull(envelope, "envelope"), true, null,
-                Objects.requireNonNull(stillWanted, "stillWanted"));
+                Objects.requireNonNull(stillWanted, "stillWanted"), false);
     }
 
     /** Names starting with {@code __takx} are the runtime's own channels (#10, #30): no plugin may send on them. */
@@ -280,7 +296,9 @@ final class BridgeInjector
      */
     void emitVisibility(String event, boolean visible)
     {
-        send(event, String.valueOf(visible), false, () -> visibleOnFx = visible, null);
+        // Not logged when no page holds the channel: a panel shown before its first load always sends one, and the
+        // page reads the visibility from window._takxPanel when it starts.
+        send(event, String.valueOf(visible), false, () -> visibleOnFx = visible, null, false);
     }
 
     /** The visibility of the last {@link #emitVisibility} the FX thread processed (false before any). FX thread. */
@@ -289,13 +307,30 @@ final class BridgeInjector
         return visibleOnFx;
     }
 
-    private void send(String event, String json, boolean gated, Runnable onFxFirst, BooleanSupplier deliverIf)
+    /**
+     * @param logNoChannel the plugin's own events: if no page holds the channel when this reaches the JavaFX thread,
+     *                     say so in the log, once per panel (#146: a dropped event used to leave no trace). Not for the
+     *                     same-origin navigation window (#195), where the outgoing page still holds the bridge and gets
+     *                     the event.
+     */
+    private void send(String event, String json, boolean gated, Runnable onFxFirst, BooleanSupplier deliverIf,
+                      boolean logNoChannel)
     {
         final String script = emitScript(event, json); // every Java -> JS send, visibility included
         Platform.runLater(() -> {
             if (onFxFirst != null) onFxFirst.run();
+            if (detached) return;
             final WebEngine eng = engine;
-            if (eng == null || injectedLocation == null || detached) return;
+            if (eng == null || injectedLocation == null)
+            {
+                if (logNoChannel && noChannelLogged.compareAndSet(false, true))
+                {
+                    ReactiveRuntime.log.info("[takx-reactive] {}: event \"{}\" dropped: no page holds the event channel "
+                            + "yet (emitted before the page's first injection, or between page loads; takxready marks "
+                            + "the channel open). Logged once per panel.", owner, event);
+                }
+                return;
+            }
             if (gated && paused)
             {
                 dropped.incrementAndGet();
@@ -426,16 +461,23 @@ final class BridgeInjector
     }
 
     /**
-     * The script {@link #emit} runs. The event name and the JSON both go in as JS string literals, and the page
-     * parses the JSON with {@code JSON.parse}: whatever the caller passes, it can't run as script. JSON that doesn't
-     * parse throws in the page, and {@link #emit} logs it.
+     * The script {@link #emit} runs (#185): dispatches {@code CustomEvent(EVENT_PREFIX + event, {detail: data})} on
+     * {@code window}, then, if the page defined its own {@code window.__atakBridge.emit} (0.1 pages, #146's
+     * workaround) and it isn't a channel shim ({@link #SHIM_MARKER}), calls it too. The script is self-contained: it
+     * reads no runtime global, so nothing the page defines or replaces can stop the channel's dispatch. The event name
+     * and the JSON both go in as JS string literals, and the page parses the JSON with {@code JSON.parse}: whatever the
+     * caller passes, it can't run as script. JSON that doesn't parse throws in the page, and {@link #emit} logs it. A
+     * channel listener that throws doesn't stop the others (DOM dispatch reports it to the console); a page's own
+     * {@code __atakBridge.emit} that throws is logged by {@link #emit}.
      */
     static String emitScript(String event, String json)
     {
         Objects.requireNonNull(event, "event");
         if (event.isEmpty()) throw new IllegalArgumentException("event name is empty");
         final String data = json == null ? "null" : "JSON.parse(" + Js.string(json) + ")";
-        return "window." + EVENT_GLOBAL + " && window." + EVENT_GLOBAL + ".emit(" + Js.string(event) + "," + data + ")";
+        return "(function(n,d){var w=window;w.dispatchEvent(new CustomEvent(" + Js.string(EVENT_PREFIX)
+                + "+n,{detail:d}));var b=w." + EVENT_GLOBAL + ";if(b&&typeof b.emit==='function'&&b." + SHIM_MARKER
+                + "!==true)b.emit(n,d);})(" + Js.string(event) + "," + data + ")";
     }
 
     /** Stops injecting and emitting (the bridge object stays referenced until this injector is dropped). */

@@ -662,8 +662,8 @@
     {
       "export": "on",
       "category": "behaviour",
-      "reason": "Listeners for dropped AtakEventMap names (backPressed, intentReceived, ...) compile through the custom-name overload but never fire.",
-      "decision": "#25"
+      "reason": "Listeners for dropped AtakEventMap names (backPressed, intentReceived, ...) compile through the custom-name overload but never fire. (#25) Events arrive on the runtime's own channel, a takx:<name> CustomEvent on window that needs no page code, not through window.__atakBridge: the SDK keeps __atakBridge only as a shim (marked _takxShim, which the runtime skips) that re-dispatches on the channel, and leaves a page's own __atakBridge alone; the runtime still calls that one, once.",
+      "decision": "#185"
     },
     {
       "export": "panTo",

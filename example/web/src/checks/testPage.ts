@@ -251,6 +251,30 @@ check('events-on-off', () => {
   return 'on() listener received window.__atakBridge.emit once; nothing after off()';
 });
 
+// #185: events come on the runtime's channel (takx:<name> CustomEvents on window); the SDK's window.__atakBridge is
+// only a marked shim that re-dispatches there, so the runtime skips it and nothing arrives twice.
+check('event-channel-once', () => {
+  const shim = window.__atakBridge;
+  expect(shim?._takxShim === true, `window.__atakBridge is not the SDK's marked shim: ${JSON.stringify(shim)}`);
+  const sdk: unknown[] = [];
+  const raw: unknown[] = [];
+  const n = nonce();
+  const fn = (d: unknown) => sdk.push(d);
+  const rawFn = (e: Event) => raw.push((e as CustomEvent).detail);
+  on('test-page-channel', fn);
+  window.addEventListener('takx:test-page-channel', rawFn);
+  try {
+    // Exactly what the runtime dispatches for ReactivePanel.emit("test-page-channel", ...).
+    window.dispatchEvent(new CustomEvent('takx:test-page-channel', { detail: { n } }));
+    shim!.emit('test-page-channel', { n });
+  } finally {
+    off('test-page-channel', fn);
+    window.removeEventListener('takx:test-page-channel', rawFn);
+  }
+  expect(sdk.length === 2 && raw.length === 2, `on() got ${sdk.length}, a raw takx: listener got ${raw.length} (want 2 each)`);
+  return 'a takx:<name> CustomEvent reached on() and a raw window listener once each; the marked shim re-dispatched once';
+});
+
 // The hook's fallback is `true`, so `true` proves nothing: a fresh mount must start from a _takxPanel reporting
 // false, then follow dropDownVisible events both ways. Then the long-lived probe must agree with the real panel.
 check('use-dropdown-visible', async () => {

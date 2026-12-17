@@ -7,7 +7,8 @@ import {
   authBridge,
   missingBridgeMethods,
   on,
-  ownEventChannel,
+  eventGlobal,
+  inTakxAtStartup,
   panelVisible,
   parse,
   received,
@@ -130,7 +131,8 @@ export function App({ hostReady }: { hostReady: Promise<HostReady> }) {
       </section>
       <footer style={{ marginTop: 16, fontSize: 12, color: '#666' }}>
         <div>host: <span id="diag-ready">{ready}</span></div>
-        <div>event channel: <span id="diag-channel">{ownEventChannel() ? 'own' : 'other'}</span></div>
+        <div>in TAKX at startup (user agent): <span id="diag-in-takx">{String(inTakxAtStartup)}</span></div>
+        <div>window.__atakBridge: <span id="diag-channel">{eventGlobal()}</span></div>
         <div>bridges: <span id="diag-bridges">{ready === 'waiting' ? '' : missing.length === 0 ? 'all' : `missing ${missing.join(', ')}`}</span></div>
         <div>visible: <span id="diag-visible">{String(visible)}</span>, re-reads: <span id="diag-rereads">{rereads}</span>, events: <span id="diag-events">{events}</span></div>
       </footer>

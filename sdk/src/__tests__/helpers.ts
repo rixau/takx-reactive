@@ -105,7 +105,26 @@ export function makeCircleItem(overrides?: Partial<MapItemData>): MapItemData {
   };
 }
 
-/** Emit an event through the global bridge endpoint, simulating what Java does. */
+/**
+ * Emit an event the way the runtime does (BridgeInjector.emitScript, #185): a `takx:<name>` CustomEvent on window,
+ * then the page's own `window.__atakBridge.emit` if it has one that isn't a channel shim.
+ */
 export function emitFromNative(event: string, data: unknown) {
-  window.__atakBridge?.emit(event, data);
+  window.dispatchEvent(new CustomEvent('takx:' + event, { detail: data }));
+  const b = window.__atakBridge;
+  if (b && typeof b.emit === 'function' && b._takxShim !== true) b.emit(event, data);
+}
+
+// Every takx:<name> listener the SDK adds to the shared jsdom window, so a test that loads a fresh SDK (as on a new
+// page) can drop the ones earlier module instances left behind; in a WebView a new page has a new window.
+const channelListeners: [string, EventListenerOrEventListenerObject][] = [];
+const addListener = window.addEventListener.bind(window);
+window.addEventListener = ((type: string, fn: EventListenerOrEventListenerObject | null, opts?: unknown) => {
+  if (type.startsWith('takx:') && fn) channelListeners.push([type, fn]);
+  if (fn) addListener(type, fn, opts as AddEventListenerOptions);
+}) as typeof window.addEventListener;
+
+/** Removes every takx:<name> listener added so far: call before importing a fresh SDK. */
+export function dropChannelListeners(): void {
+  for (const [type, fn] of channelListeners.splice(0)) window.removeEventListener(type, fn);
 }

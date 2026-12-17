@@ -2,7 +2,7 @@
 // `sendBroadcast`). Everything this module exports is re-exported from the package root; all of it is TAKX-only.
 // Design, rules and the Phase 3 Java plan: #30.
 //
-// Events arrive on the existing event channel (`window.__atakBridge.emit('__takxHostEvent', envelope)`, via `on`),
+// Events arrive on the runtime's event channel (`takx:__takxHostEvent`, via `on`),
 // not a new global. `publishHostEvent` is a plain function and throws bridge errors (callBridge);
 // `subscribeHostEvent`/`unsubscribeHostEvent` are subscriptions like `on`/`off` and never throw bridge errors
 // (#25).

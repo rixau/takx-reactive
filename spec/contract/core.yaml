@@ -4,8 +4,8 @@ summary: >-
   The bridge core and the Java-to-page event transport. The runtime injects one bridge object per panel as
   window._takx after the page's load event, then dispatches `takxready` (#25).
   Every method runs on the JavaFX thread and is synchronous. Arguments and results cross as strings, numbers and
-  booleans, with JSON text for structure (BHV-TX-01). Java pushes events with
-  window.__atakBridge.emit(name, JSON.parse("<json>")) on the JavaFX thread (#9),
+  booleans, with JSON text for structure (BHV-TX-01). Java pushes events on the runtime's channel, a
+  CustomEvent("takx:<name>", {detail: JSON.parse("<json>")}) on window, on the JavaFX thread (#9, #185),
   and drops them while the panel is paused (BHV-TX-07). This domain also owns the version handshake and the panel
   visibility event.
 ticket: "#9 (done)"

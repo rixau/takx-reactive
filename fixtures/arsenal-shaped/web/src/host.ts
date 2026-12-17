@@ -22,14 +22,10 @@ interface DockBridge {
   hidePanel(): string;
   showPanel(): string;
 }
-interface EventChannel {
-  emit(event: string, data: unknown): void;
-  fixture?: true;
-}
 type HostWindow = {
   _takx?: unknown;
   _takxPanel?: { isVisible(): boolean };
-  __atakBridge?: EventChannel;
+  __atakBridge?: unknown;
   _authBridge?: AuthBridge;
   _apiBridge?: ApiBridge;
   _fixtureDock?: DockBridge;
@@ -46,58 +42,47 @@ export const AUTH_EVENT = 'fixture-auth';
 export const API_EVENT = 'fixture-api';
 
 type Listener = (data: unknown) => void;
-const listeners = new Map<string, Set<Listener>>();
 
-/** Subscribes to an event the plugin's Java (or the runtime) emits; returns the unsubscribe. */
-export function on(event: string, fn: Listener): () => void {
-  let set = listeners.get(event);
-  if (!set) listeners.set(event, (set = new Set()));
-  set.add(fn);
-  return () => set!.delete(fn);
-}
+/**
+ * The runtime's event channel (#185): `ReactivePanel.emit(name, json)` arrives as a `takx:<name>` CustomEvent on
+ * window, `detail` the data. Nothing to install first: a listener added by the page's first script already works.
+ */
+export const EVENT_PREFIX = 'takx:';
 
 /** What arrived on the channel, for the page's diagnostics line. */
 export const received = { events: 0 };
 
-/**
- * WORKAROUND(#146, removed by #185): the runtime delivers ReactivePanel.emit as
- * `window.__atakBridge && window.__atakBridge.emit(name, data)`, and only the SDK defines that global, so a page
- * without the SDK defines it itself or every event is silently dropped. Must run before the runtime's first event,
- * which is why main.tsx calls it before anything else. A channel already there still gets every event.
- */
-export function installEventChannel(): void {
-  const previous = w().__atakBridge;
-  if (previous?.fixture) return;
-  w().__atakBridge = {
-    fixture: true,
-    emit(event, data) {
-      received.events++;
-      try {
-        previous?.emit(event, data);
-      } catch (e) {
-        console.warn(`[arsenal-shaped] earlier event channel threw on ${event}`, e);
-      }
-      listeners.get(event)?.forEach((fn) => {
-        try {
-          fn(data);
-        } catch (e) {
-          console.warn(`[arsenal-shaped] listener for ${event} threw`, e);
-        }
-      });
-    },
+/** Subscribes to an event the plugin's Java (or the runtime) emits; returns the unsubscribe. */
+export function on(event: string, fn: Listener): () => void {
+  const handler = (e: Event) => {
+    received.events++;
+    try {
+      fn((e as CustomEvent).detail);
+    } catch (err) {
+      console.warn(`[arsenal-shaped] listener for ${event} threw`, err);
+    }
   };
+  window.addEventListener(EVENT_PREFIX + event, handler);
+  return () => window.removeEventListener(EVENT_PREFIX + event, handler);
 }
 
-/** Whether the event channel in the window is this page's own (the #146 workaround is in place). */
-export const ownEventChannel = (): boolean => w().__atakBridge?.fixture === true;
+/** Whether anything defined the 0.1 event global: this page doesn't, and neither does the runtime. */
+export const eventGlobal = (): string => (w().__atakBridge === undefined ? 'none' : 'defined');
+
+/**
+ * The synchronous host check (#185): the runtime puts `TakxReactive/<version>` in the user agent before the first
+ * load, so the page's first script knows it runs inside TAKX, before any bridge is injected. Read once, at startup.
+ */
+export const inTakxAtStartup: boolean = navigator.userAgent.includes('TakxReactive/');
 
 /** How the page learned its bridges were there: `takxready`, already injected at startup, or not at all. */
 export type HostReady = 'takxready' | 'already-injected' | 'timeout';
 
 /**
- * WORKAROUND(#146, removed by #185): bridges are injected after the page's first script and announced by
- * `takxready`, so the page can't tell synchronously that it is inside TAKX and must wait before its first bridge
- * call. Bounded, so a host that never injects is a visible error rather than a blank page.
+ * Bridges are injected after the page's load event and announced by `takxready` (the README's "Pages without the
+ * SDK"): the page waits for it, or finds them already there, before its first bridge call. Whether it is inside
+ * TAKX at all it knows synchronously (`inTakxAtStartup`). Bounded, so a host that never injects is a visible error
+ * rather than a blank page.
  */
 export function whenHostReady(timeoutMs = 15_000): Promise<HostReady> {
   if (w()._takx !== undefined && w()._authBridge !== undefined) return Promise.resolve('already-injected');

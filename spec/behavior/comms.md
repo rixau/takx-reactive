@@ -13,7 +13,7 @@ bus (`behavior/hostevents.md`).
 
 ### BHV-CO-31 — CoT events are gated by the stream, not the subscription set
 - **Rule:** `cotReceived` flows while the page's CoT stream count is > 0, whatever `subscribe`/`unsubscribe` say. It
-  goes through the same `__atakBridge.emit` path as every event, pause-gated (BHV-TX-07).
+  goes through the same event channel as every event (`takx:__takxHostEvent`, BHV-HO-04), pause-gated (BHV-TX-07).
 - **TAKX:** as atak-reactive.
 - **Verify:** Start the stream, `unsubscribe('cotReceived')`: events still arrive.
 - **Refs:** EV-cotReceived

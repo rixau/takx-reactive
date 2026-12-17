@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { createMockBridge } from './setup';
+import { emitFromNative, dropChannelListeners } from './helpers';
 
 /**
  * A fresh SDK, as on a new page: no listeners, no event global. Earlier module instances keep their takxready
@@ -7,6 +8,7 @@ import { createMockBridge } from './setup';
  */
 async function load() {
   vi.resetModules();
+  dropChannelListeners();
   delete window.__atakBridge;
   return import('../index');
 }
@@ -26,11 +28,11 @@ describe('event system', () => {
 
     const handler = vi.fn();
     on('mapClick', handler);
-    window.__atakBridge!.emit('mapClick', { lat: 1, lng: 2 });
+    emitFromNative('mapClick', { lat: 1, lng: 2 });
     expect(handler).toHaveBeenCalledWith({ lat: 1, lng: 2 });
 
     off('mapClick', handler);
-    window.__atakBridge!.emit('mapClick', { lat: 1, lng: 2 });
+    emitFromNative('mapClick', { lat: 1, lng: 2 });
     expect(handler).toHaveBeenCalledTimes(1);
   });
 
@@ -70,7 +72,7 @@ describe('event system', () => {
     expect(replayed).toContain('early-a');
     expect(replayed).toContain('early-b');
     expect(replayed).not.toContain('early-gone');
-    window.__atakBridge!.emit('early-a', { lat: 3 });
+    emitFromNative('early-a', { lat: 3 });
     expect(early).toHaveBeenCalledWith({ lat: 3 });
   });
 
@@ -103,8 +105,79 @@ describe('event system', () => {
       throw new Error('boom');
     });
     on('e', ok);
-    window.__atakBridge!.emit('e', 1);
+    emitFromNative('e', 1);
     expect(ok).toHaveBeenCalledWith(1);
     expect(error).toHaveBeenCalled();
+  });
+
+  it('listens on the runtime channel, not through window.__atakBridge (#185)', async () => {
+    window._takx = createMockBridge();
+    const { on } = await load();
+    const handler = vi.fn();
+    on('chan-a', handler);
+    // Exactly what the runtime dispatches; the SDK needs no global of its own for it.
+    window.dispatchEvent(new CustomEvent('takx:chan-a', { detail: { n: 1 } }));
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler).toHaveBeenCalledWith({ n: 1 });
+  });
+
+  it('leaves a page-defined __atakBridge alone and still gets each event once', async () => {
+    window._takx = createMockBridge();
+    vi.resetModules();
+    dropChannelListeners();
+    const own = vi.fn();
+    window.__atakBridge = { emit: own };
+    const { on } = await import('../index');
+    expect(window.__atakBridge.emit).toBe(own);
+    const handler = vi.fn();
+    on('chan-own', handler);
+    emitFromNative('chan-own', 5); // the runtime: the channel, then the page's own emit
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(own).toHaveBeenCalledTimes(1);
+    expect(own).toHaveBeenCalledWith('chan-own', 5);
+  });
+
+  it('keeps window.__atakBridge as a marked shim that re-dispatches on the channel, once', async () => {
+    window._takx = createMockBridge();
+    const { on } = await load();
+    expect(window.__atakBridge?._takxShim).toBe(true);
+    const handler = vi.fn();
+    const raw = vi.fn();
+    on('chan-shim', handler);
+    window.addEventListener('takx:chan-shim', raw);
+    window.__atakBridge!.emit('chan-shim', 'x'); // code calling the 0.1 global directly
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(raw).toHaveBeenCalledTimes(1);
+    emitFromNative('chan-shim', 'y'); // the runtime skips the shim: once, not twice
+    expect(handler).toHaveBeenCalledTimes(2);
+    expect(handler).toHaveBeenLastCalledWith('y');
+    window.removeEventListener('takx:chan-shim', raw);
+  });
+
+  it('stops listening on the channel after the last off()', async () => {
+    window._takx = createMockBridge();
+    const { on, off } = await load();
+    const handler = vi.fn();
+    on('chan-off', handler);
+    off('chan-off', handler);
+    emitFromNative('chan-off', 1);
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('gets events in a bundle that starts after takxready, and before it', async () => {
+    // Script before the injection: subscribes, nothing injected yet; the channel works as soon as the runtime emits.
+    const { on } = await load();
+    const before = vi.fn();
+    on('chan-before', before);
+    window._takx = createMockBridge();
+    takxready();
+    emitFromNative('chan-before', 1);
+    expect(before).toHaveBeenCalledWith(1);
+    // Script after the injection: a fresh SDK loaded once takxready has passed.
+    const late = await load();
+    const after = vi.fn();
+    late.on('chan-after', after);
+    emitFromNative('chan-after', 2);
+    expect(after).toHaveBeenCalledWith(2);
   });
 });
