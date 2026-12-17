@@ -360,14 +360,64 @@ async function drive() {
     return `${SIGNED_IN} (from the fixture-auth event)`;
   });
 
-  await check('image-data-uri', () => {
-    // WORKAROUND(#149, Phase 3): the icon needs the session, so Java fetches it (async, #189) and hands over a data: URI.
+  await check('image-route', () => {
+    // #230 (was image-data-uri, #149's workaround): the icon needs the session, so the plugin serves it from a route
+    // (#227) that fetches it in Java with the session; the page only sets <img src="x/icon/fixture">.
     ok(hook(['click', PANEL, '#btn-icon']), 'click Load the icon');
-    waitUntil(`const i = document.getElementById('icon'); return !!i && i.complete && i.naturalWidth > 0`, 'the icon to load', 15_000);
-    const img = evalJs(`const i = document.getElementById('icon'); return {w: i.naturalWidth, h: i.naturalHeight, src: i.src.slice(0, 22)}`);
-    expect(img.w === 4 && img.h === 4, `icon is ${img.w}x${img.h}`);
-    expect(img.src === 'data:image/png;base64,', `src starts ${img.src}`);
-    return `4x4 PNG shown from a data: URI fetched with the session (#149)`;
+    waitUntil(`const i = document.getElementById('icon'); return !!i && i.complete && (i.naturalWidth > 0 || document.getElementById('icon-status').textContent === 'error')`, 'the icon to load', 15_000);
+    const img = evalJs(`const i = document.getElementById('icon'); const u = new URL(i.src);
+      return {w: i.naturalWidth, h: i.naturalHeight, status: document.getElementById('icon-status').textContent,
+        attr: i.getAttribute('src'), protocol: u.protocol, sameOrigin: u.origin === location.origin,
+        underPage: i.src.startsWith(new URL('.', location.href).href), routePath: u.pathname.endsWith('/x/icon/fixture')}`);
+    expect(img.status === 'loaded' && img.w === 4 && img.h === 4, `icon is ${img.w}x${img.h} (${img.status})`);
+    expect(img.protocol === 'http:' && img.sameOrigin && img.underPage && img.routePath,
+      `src is not the panel's own route: ${JSON.stringify({ attr: img.attr, protocol: img.protocol, sameOrigin: img.sameOrigin, underPage: img.underPage })}`);
+    expect(!img.attr.startsWith('data:'), `src is a data: URI`);
+    // The credential stays in Java: nothing the page holds contains it (FakeApi.TOKEN).
+    const held = evalJs(`const T = 'fixture-session-token';
+      const store = (s) => { const out = []; try { for (let i = 0; i < s.length; i++) { const k = s.key(i); out.push(k + '=' + s.getItem(k)); } } catch (e) {} return out.join(';'); };
+      const props = (b) => { if (!b) return ''; const out = []; for (const k of Object.getOwnPropertyNames(b)) { try { const v = b[k]; out.push(k + ':' + (typeof v === 'function' ? '' : String(v))); } catch (e) {} } return out.join(','); };
+      return { doc: document.documentElement.outerHTML.includes(T), cookie: document.cookie.includes(T),
+        local: store(window.localStorage).includes(T), session: store(window.sessionStorage).includes(T),
+        bridges: (props(window._authBridge) + props(window._apiBridge)).includes(T),
+        state: window._authBridge.getAuthState().includes(T), signedIn: JSON.parse(window._authBridge.getAuthState()).signedIn }`,
+      'what the page holds');
+    expect(held.signedIn === true, 'not signed in');
+    const leaks = Object.entries(held).filter(([k, v]) => k !== 'signedIn' && v).map(([k]) => k);
+    expect(leaks.length === 0, `the session token is in the page's ${leaks.join(', ')}`);
+    return `4x4 PNG from ${img.attr} on the panel's own origin, under the page's base (not data:); no session token in the page's document, cookies, storage or bridges (#230, #149)`;
+  });
+
+  await check('image-route-signed-out', () => {
+    // Signed out, the route answers what the registry does (401) and the image fails.
+    ok(hook(['click', PANEL, '#btn-signout']), 'click Sign out');
+    waitUntil(textIs('#auth-status', 'signed out'), 'signed out');
+    ok(hook(['click', PANEL, '#btn-icon']), 'click Load the icon');
+    waitUntil(textIs('#icon-status', 'error'), 'the icon to fail', 15_000);
+    const img = evalJs(`const i = document.getElementById('icon'); return {w: i.naturalWidth, attr: i.getAttribute('src')}`);
+    expect(img.w === 0, `the icon still shows (${img.w} px wide)`);
+    ok(hook(['eval', PANEL, `window.__routeStatus = null; fetch('x/icon/fixture?probe=1', {cache: 'no-store'}).then((r) => { window.__routeStatus = r.status; }, (e) => { window.__routeStatus = String(e); }); return true`]), 'fetch the route');
+    waitUntil(`return window.__routeStatus !== null && window.__routeStatus !== undefined`, 'the route to answer', 15_000);
+    const status = evalJs(`return window.__routeStatus`);
+    expect(status === 401 || status === 403, `the route answered ${status} signed out`);
+    return `signed out: ${img.attr} failed to load (icon-status error), the route answered ${status}`;
+  });
+
+  await check('route-needs-session-token', async () => {
+    // From outside the page (Node, as another local process): the panel's origin without its token is 403, as is a
+    // wrong token. Only location.origin is read, never the token.
+    const origin = evalJs(`return location.origin`);
+    expect(/^http:\/\/127\.0\.0\.1:\d+$/.test(origin), `the page's origin is ${origin}`);
+    const statusOf = async (path) => {
+      const r = await fetch(origin + path, { redirect: 'manual', signal: AbortSignal.timeout(10_000) });
+      await r.arrayBuffer();
+      return r.status;
+    };
+    const plain = await statusOf('/x/icon/fixture');
+    const wrong = await statusOf(`/${'A'.repeat(43)}/x/icon/fixture`);
+    expect(plain === 403, `without the token the route answered ${plain}`);
+    expect(wrong === 403, `with a wrong token the route answered ${wrong}`);
+    return `${origin}/x/icon/fixture -> ${plain}, with a wrong token -> ${wrong}`;
   });
 
   await check('hidden-event-delivered-on-show', async () => {

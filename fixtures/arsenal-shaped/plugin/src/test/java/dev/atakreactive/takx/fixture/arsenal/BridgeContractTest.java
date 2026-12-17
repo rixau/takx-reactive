@@ -73,7 +73,7 @@ class BridgeContractTest
     @Test
     void theLongCallsAreAsyncAndTheShortOnesAreNot()
     {
-        assertEquals(java.util.List.of("fetchImage", "request"), BridgeMethods.asyncBy(ApiBridge.class));
+        assertEquals(java.util.List.of("request"), BridgeMethods.asyncBy(ApiBridge.class));
         assertEquals(java.util.List.of("signIn"), BridgeMethods.asyncBy(AuthBridge.class));
         // TakxPlugins refuses the JavaFX thread, and load waits for TAKX's dialog (#231)
         assertEquals(java.util.List.of("install", "installed"), BridgeMethods.asyncBy(StoreBridge.class));
