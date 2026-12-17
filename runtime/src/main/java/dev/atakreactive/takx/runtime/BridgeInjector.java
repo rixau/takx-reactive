@@ -745,6 +745,16 @@ final class BridgeInjector
         for (BridgeDispatch d : customDispatch.values()) d.setInterceptor(i);
     }
 
+    /** Tests (#190): every bridge of this panel is timed by {@code w} instead of the runtime's watchdog. Any thread. */
+    void setWatchdog(SlowCallWatchdog w)
+    {
+        final BridgeDispatch core = coreDispatch;
+        if (core != null) core.setWatchdog(w);
+        final BridgeDispatch info = panelDispatch;
+        if (info != null) info.setWatchdog(w);
+        for (BridgeDispatch d : customDispatch.values()) d.setWatchdog(w);
+    }
+
     /** True while this injector references a WebEngine (and so its WebView). Any thread. */
     boolean holdsEngine()
     {

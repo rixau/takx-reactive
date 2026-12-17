@@ -43,6 +43,21 @@ public final class ApiBridge
         }
     }
 
+    /** How long {@link #slowSync} holds the JavaFX thread: past the runtime's 250 ms slow-call warning (#190). */
+    static final int SLOW_SYNC_MS = 400;
+
+    /**
+     * Deliberately slow and synchronous (#190): holds the JavaFX thread {@link #SLOW_SYNC_MS} ms, so the e2e can check
+     * that the runtime's slow-call watchdog logs a warning naming this plugin, bridge and method, and never
+     * {@code note}. Never do this in a real plugin: make such a method async.
+     */
+    @BridgeMethod
+    public String slowSync(String note) throws InterruptedException
+    {
+        Thread.sleep(SLOW_SYNC_MS);
+        return "{\"slept\":" + SLOW_SYNC_MS + "}";
+    }
+
     /**
      * A long GET, async (#189): resolves {@code {"status","body","thread"}}; a failed request rejects the promise with
      * the exception's text. 0.1 needed a worker thread and an event for this (#147).

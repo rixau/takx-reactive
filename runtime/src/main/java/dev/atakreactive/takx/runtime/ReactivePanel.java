@@ -392,6 +392,12 @@ public final class ReactivePanel extends JPanel
         injector.setInterceptor(i);
     }
 
+    /** Tests (#190): this panel's synchronous bridge calls are timed by {@code w}, not the runtime's watchdog. */
+    void setSlowCallWatchdog(SlowCallWatchdog w)
+    {
+        injector.setWatchdog(w);
+    }
+
     /** This panel's async bridge calls (#189). Any thread. */
     AsyncCalls asyncCalls()
     {
@@ -986,7 +992,9 @@ public final class ReactivePanel extends JPanel
          *   <li>Marked methods run on the JavaFX thread, which every panel shares: keep them short. A method that does
          *   network I/O or anything else that can block is {@code @BridgeMethod(async = true)} (#189): the page gets a
          *   {@code Promise} and the method runs on the plugin's bridge threads, with a timeout
-         *   ({@link BridgeMethod#async()}).</li>
+         *   ({@link BridgeMethod#async()}). <b>Never call AWT</b> ({@code java.awt.Desktop}, {@code Toolkit},
+         *   {@code JOptionPane}) <b>or blocking I/O from a synchronous method</b>: it can freeze all of TAKX (#147); a
+         *   slow synchronous call is logged by the runtime's slow-call watchdog (#190; README, "Custom bridges").</li>
          * </ul>
          *
          * @throws IllegalArgumentException the name is invalid, reserved or already used on this panel, the object

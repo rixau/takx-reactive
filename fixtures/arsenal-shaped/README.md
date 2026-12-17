@@ -78,6 +78,7 @@ Each check has a stable id, so a later ticket can add one or flip one when it re
 | `waited-for-takxready` | The page's first bridge call came after `takxready` or after the bridges were already there |
 | `sync-call-returns` | Click "Ping the API": the synchronous `_apiBridge.get('/ping')` answer is shown |
 | `long-call-async` | Click "Slow request" (1.5 s, an async bridge method, #189): `_apiBridge.request` returns a `Promise`, the page answers at once meanwhile (the JavaFX thread isn't blocked), then shows the promise's answer and the bridge thread's name (`takx-reactive-arsenal-shaped-bridge-N`) |
+| `slow-sync-call-logged` | A direct `_apiBridge.slowSync(note)` (a deliberately slow synchronous method, 400 ms): `takx.log` has the runtime's slow-call warning naming `arsenal-shaped`, `_apiBridge.slowSync` and the duration, and no log line holds the argument (#190) |
 | `async-call-keeps-panels-responsive` | A 5 s async call: for its first 3.5 s the fixture's page, its synchronous `_apiBridge.get` and the example plugin's panel (installed alongside) each answer a hook round trip in under 1.2 s; then the promise resolves (#189) |
 | `sign-in-via-emit` | Click "Sign in" (async, #189): the session state arrives as a `fixture-auth` event |
 | `image-data-uri` | Click "Load the icon": an image that needs the session, shown from a `data:` URI (#149) |
