@@ -2879,7 +2879,11 @@ while [ "$MODE" = session ]; do
   STAGE="wait for display"
   # A private display that died is not coming back: the retry gets a new one (#126).
   if [ "$DISPLAY_BACKEND" != real ] && ! private_display_alive; then
-    if ! private_display_restart; then log "could not start a new private display for the retry"; ABORT_RC=$EXIT_DISPLAY; break; fi
+    if ! private_display_restart; then
+      # At the cap the session ends with the cap's exit code, as documented, not the display's (#241).
+      if [ "$CAP_HIT" = 1 ]; then ABORT_RC=$EXIT_NO_RESULTS; else log "could not start a new private display for the retry"; ABORT_RC=$EXIT_DISPLAY; fi
+      break
+    fi
   fi
   if ! wait_for_display; then ABORT_RC=$EXIT_DISPLAY; break; fi
   if [ "$(time_left)" -lt "$RETRY_MIN" ]; then
