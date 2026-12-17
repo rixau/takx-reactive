@@ -10,6 +10,9 @@ set -uo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SESSION="$REPO/scripts/takx-session.sh"
 WORK=$(mktemp -d)
+# Nothing may be created outside $WORK, even by a broken script under a mutation: the cwd's entries and the repo's git
+# status are compared at the end.
+CWD_BEFORE=$(ls -A) GIT_BEFORE=$(git -C "$REPO" status --porcelain 2>/dev/null)
 FAKES=()
 cleanup() { local p; for p in "${FAKES[@]+"${FAKES[@]}"}"; do kill "$p" 2>/dev/null; done; rm -rf "$WORK"; }
 trap cleanup EXIT
@@ -56,9 +59,14 @@ ln -s "$WORK/slots" "$WORK/slots-link"
 TAKX_SLOTS_DIR=$WORK/slots-link "$SESSION" --isolated "${ARGS[@]}" --lock-wait 1 >"$WORK/log" 2>&1
 expect_rc "symlinked slot dir" $? 5
 grep -q 'refusing to use it' "$WORK/log" && ok "unsafe slot dir reported" || bad "unsafe slot dir message"
+# Written with a trailing slash, the symlink is still refused (#167: the path is made canonical only after this check).
+TAKX_SLOTS_DIR=$WORK/slots-link/ "$SESSION" --isolated "${ARGS[@]}" --lock-wait 1 >"$WORK/log" 2>&1
+expect_rc "symlinked slot dir with a trailing slash" $? 5
+grep -q 'refusing to use it' "$WORK/log" && ok "a symlinked slot dir with a trailing slash reported as unsafe" || bad "trailing-slash symlink message"
 
 # --- the script's functions, loaded on their own
-load() { local f; for f in "$@"; do eval "$(awk -v f="$f" '$0 ~ "^" f "\\(\\) \\{" {p = 1} p {print} p && /^}/ {exit}' "$SESSION")"; done; }
+# A one-line function (`f() { ...; }`) ends on its first line.
+load() { local f; for f in "$@"; do eval "$(awk -v f="$f" '$0 ~ "^" f "\\(\\) \\{" {p = 1; if ($0 ~ /; }$/) {print; exit}} p {print} p && /^}/ {exit}' "$SESSION")"; done; }
 log() { echo "$*" >>"$WORK/fn.log"; }
 
 # iso_network_off: every enabled entry under DefaultInputs/DefaultOutputs (any depth) is off; nothing else changes.
@@ -129,7 +137,7 @@ SLOT_DIR=$WORK/slot
 # iso_mem_state: every running isolated TAKX (any slot: the two fakes with a marker, not the install's) reserves what it
 # may still grow by, ISO_PEAK less its RSS, out of MemAvailable.
 load iso_mem_state
-ISO_PEAK=1000000
+ISO_PEAK=1000000 SLOTS_DIR=$WORK/no-pool
 read -r usable psi avail reserve < <(iso_mem_state)
 [ "$reserve" -gt 1990000 ] && [ "$reserve" -le 2000000 ] && [ "$usable" = $((avail - reserve)) ] &&
   ok "the memory gate reserves the peak less the RSS of each of the 2 running isolated TAKX ($reserve MB), not the install's" || bad "reserve $reserve usable $usable avail $avail"
@@ -150,6 +158,98 @@ grep -q 'TAKX_REACTIVE_TEST_HOOK="$HOOK_DIR"' "$SESSION" && [ "$(grep -c 'TAKX_R
   grep -q -- '-u TAKX_REACTIVE_TEST_HOOK' "$SESSION" &&
   ok "the hook dir goes to both session TAKX launches, the copy's JVM wrapper, --cmd and --hand-over; never the owner's TAKX" ||
   bad "TAKX_REACTIVE_TEST_HOOK wiring: $(grep -c 'TAKX_REACTIVE_TEST_HOOK="$HOOK_DIR"' "$SESSION")"
+
+# --- #167: a slots dir written differently (relative, trailing slashes) is made canonical when a slot is taken, so a
+# correct session's TAKX, whose exe, cwd and files the kernel reports resolved, passes the settings check.
+RWORK=$(realpath "$WORK")
+load now slot_acquire slot_holders iso_is_jvm iso_settings iso_shared_path iso_shared iso_violation iso_inspect
+warn() { log "WARNING: $*"; }
+LOCK_WAIT=2 SLOTS=3
+SLOTS_DIR="pool//"
+(cd "$WORK" && slot_acquire && exec 9>&- && echo "$SLOT $SLOTS_DIR") >"$WORK/acq" 2>>"$WORK/fn.log"
+[ "$(cat "$WORK/acq")" = "1 $RWORK/pool" ] && ok "a relative slots dir with trailing slashes is made canonical: $(cat "$WORK/acq")" ||
+  bad "slot_acquire gave '$(cat "$WORK/acq")', wanted '1 $RWORK/pool'"
+# The settings check below uses its own absolute paths under $WORK, never what slot_acquire returned (a broken
+# slot_acquire would return a relative path and make the test write into the cwd).
+SLOTS_DIR=$RWORK/pool SLOT=1
+SLOT_DIR=$SLOTS_DIR/$SLOT WORK_SAVE=$WORK
+WORK=$SLOT_DIR/work TAKX_HOME=$SLOT_DIR/work/takx OUT=$RWORK/iso-out DATA_DIR=$RWORK/iso-out/takx-data
+mkdir -p "$TAKX_HOME/jre/bin" "$WORK/home" "$WORK/tmp" "$WORK/jvm/bin" "$OUT/isolated" "$DATA_DIR"
+cp "$(command -v bash)" "$TAKX_HOME/jre/bin/java"
+mkfifo "$WORK/fifo"
+SRC_HOME=$RWORK/takx OWNER_ROOT=$RWORK/owner-data OWNER_HOME=$RWORK/owner-home RUN=1 RUNS=1 ISO_FIXED_LIST="4242"
+ISO_VIOLATIONS=() ISO_SHARED=() ISO_FIXED_PORTS=() ISO_SETTINGS_BAD=(); declare -A ISO_CHECK=()
+# A correct isolated TAKX: the copy's JRE (a java binary), cwd in the copy, its own settings.
+(cd "$TAKX_HOME" && export HOME="$WORK/home" TMPDIR="$WORK/tmp" && exec -a "$TAKX_HOME/jre/bin/java-takx-isolated" "$TAKX_HOME/jre/bin/java" \
+  -c 'read -r -t 60 _ <"$1"' x "$WORK/fifo" "-Dprojectdata.dir=$DATA_DIR" "-Duser.home=$WORK/home" "-Djava.io.tmpdir=$WORK/tmp" \
+  "$ISO_MARKER$SLOT_DIR" install4j.org.jboss.modules.Main_TAKX </dev/null >/dev/null 2>&1) & FAKES+=($!); good=${FAKES[-1]}
+sleep 0.5
+[ "$(iso_takx_pids | tr '\n' ' ')" = "$good " ] && ok "the slot's TAKX is found by its marker" || bad "slot pids: $(iso_takx_pids | tr '\n' ' ')"
+iso_inspect "$good"
+[ "${ISO_CHECK[takx-settings]:-}" = own ] && [ ${#ISO_VIOLATIONS[@]} = 0 ] &&
+  ok "a correct session's TAKX passes the settings check with the slots dir written as 'pool//'" ||
+  bad "settings: ${ISO_CHECK[takx-settings]:-unset}, violations: ${ISO_VIOLATIONS[*]+${ISO_VIOLATIONS[*]}}"
+kill "$good" 2>/dev/null; wait "$good" 2>/dev/null
+
+# --- #167: the copy's JVM wrapper (a bash script named java) carries the marker and the main class for a few ms before
+# it execs, with bash as its exe and the command's environment. It is never sampled as the session's TAKX.
+printf '#!/bin/bash\nread -r -t 60 _ <"$1"\n' >"$WORK/jvm/bin/java"; chmod 755 "$WORK/jvm/bin/java"
+(cd "$RWORK" && exec env HOME="$RWORK/owner-home" TMPDIR=/tmp "$WORK/jvm/bin/java" "$WORK/fifo" "$ISO_MARKER$SLOT_DIR" \
+  install4j.org.jboss.modules.Main_TAKX </dev/null >/dev/null 2>&1) & FAKES+=($!); wrapper=${FAKES[-1]}
+sleep 0.5
+ISO_VIOLATIONS=() ISO_SETTINGS_BAD=(); ISO_CHECK=()
+[ "$(cat "/proc/$wrapper/comm")" = java ] && [ "$(iso_takx_pids | tr '\n' ' ')" = "$wrapper " ] &&
+  ok "precondition: the wrapper looks like the slot's TAKX by comm, marker and main class (exe $(readlink "/proc/$wrapper/exe"))" ||
+  bad "wrapper not matched: comm $(cat "/proc/$wrapper/comm" 2>/dev/null), pids $(iso_takx_pids | tr '\n' ' ')"
+iso_inspect "$wrapper"
+[ -z "${ISO_CHECK[takx-settings]:-}" ] && [ ${#ISO_VIOLATIONS[@]} = 0 ] && ok "the wrapper before its exec is not sampled: no violation" ||
+  bad "wrapper sampled: settings ${ISO_CHECK[takx-settings]:-unset}, violations: ${ISO_VIOLATIONS[*]+${ISO_VIOLATIONS[*]}}"
+kill "$wrapper" 2>/dev/null; wait "$wrapper" 2>/dev/null
+# A JVM whose java binary was deleted (or replaced) while it runs: the kernel reports '<path>/java (deleted)'. Still sampled.
+mkdir -p "$RWORK/del"; cp "$(command -v bash)" "$RWORK/del/java"
+("$RWORK/del/java" -c 'read -r -t 60 _ <"$1"' x "$WORK/fifo" </dev/null >/dev/null 2>&1) & FAKES+=($!); deleted=${FAKES[-1]}
+sleep 0.3; rm -f "$RWORK/del/java"
+[[ $(readlink "/proc/$deleted/exe") == *"/java (deleted)" ]] && iso_is_jvm "$deleted" &&
+  ok "a JVM whose binary was deleted is still a JVM ($(readlink "/proc/$deleted/exe"))" || bad "deleted binary: exe '$(readlink "/proc/$deleted/exe")', iso_is_jvm $(iso_is_jvm "$deleted" && echo yes || echo no)"
+kill "$deleted" 2>/dev/null; wait "$deleted" 2>/dev/null
+WORK=$WORK_SAVE
+
+# --- #167: a hand-over's TAKX goes through the memory gate: the hand-over reserves a peak for its slot, which every
+# other session's gate counts while that slot has no TAKX (and by its RSS once one runs); a dead session's counts nothing.
+load iso_wait_memory iso_start_gate iso_start_done iso_handover_reserve iso_handover_unreserve
+ISO_PEAK=1000000 ISO_HEADROOM=0 ISO_MAX_PSI=101 SLOTS_DIR=$RWORK/respool
+mkdir -p "$SLOTS_DIR"
+fake "$RWORK/respool/2/work/takx/jre/bin/java-takx-isolated" "$ISO_MARKER$RWORK/respool/2" install4j.org.jboss.modules.Main_TAKX
+sleep 0.5
+read -r _ _ _ r0 < <(iso_mem_state)
+printf '%s %s\n' "$$" "$(proc_start $$)" >"$SLOTS_DIR/3.reserved"
+read -r _ _ _ r1 < <(iso_mem_state)
+d=$((r1 - r0)); [ "$d" -ge 999990 ] && [ "$d" -le 1000010 ] && ok "a live hand-over's reservation for a slot with no TAKX counts a full peak (+$d MB)" || bad "reservation added $d MB"
+rm -f "$SLOTS_DIR/3.reserved"
+printf '%s %s\n' "$$" "$(proc_start $$)" >"$SLOTS_DIR/2.reserved"
+read -r _ _ _ r2 < <(iso_mem_state)
+d=$((r2 - r0)); [ "${d#-}" -le 10 ] && ok "a reservation for a slot whose TAKX runs isn't counted twice (+$d MB)" || bad "slot 2 counted twice: +$d MB"
+rm -f "$SLOTS_DIR/2.reserved"
+sleep 30 & dead=$!; dead_st=$(proc_start $dead); kill $dead; wait $dead 2>/dev/null
+printf '%s %s\n' "$dead" "$dead_st" >"$SLOTS_DIR/3.reserved"
+read -r _ _ _ r3 < <(iso_mem_state)
+d=$((r3 - r0)); [ "${d#-}" -le 10 ] && ok "a reservation whose session is gone counts nothing (+$d MB)" || bad "dead reservation added $d MB"
+rm -f "$SLOTS_DIR/3.reserved"
+ISO_PEAK=1 SLOT=4 DEADLINE=$(($(now) + 20))
+iso_handover_reserve 5 && [ "$(cat "$SLOTS_DIR/4.reserved")" = "$$ $(proc_start $$)" ] && flock -n "$SLOTS_DIR/start.lock" true &&
+  ok "iso_handover_reserve takes the gate, writes the slot's reservation and releases the start lock" || bad "iso_handover_reserve: $(cat "$SLOTS_DIR/4.reserved" 2>&1)"
+iso_handover_unreserve; [ ! -e "$SLOTS_DIR/4.reserved" ] && ok "iso_handover_unreserve removes it" || bad "reservation left"
+ISO_PEAK=1000000000
+! iso_handover_reserve 1 && [ ! -e "$SLOTS_DIR/4.reserved" ] && ok "no room: no reservation, the gate gives up" || bad "reserved without room"
+# Wiring: an isolated hand-over reserves before its command runs and drops the reservation once the command ends.
+r=$(grep -n 'iso_handover_reserve "$(time_left)"' "$SESSION" | cut -d: -f1); c=$(grep -n 'setsid bash -c "$HANDOVER_CMD"' "$SESSION" | cut -d: -f1)
+u=$(awk -v c="$c" 'NR > c && /iso_handover_unreserve/ {print NR; exit}' "$SESSION")
+[ -n "$r" ] && [ -n "$c" ] && [ -n "$u" ] && [ "$r" -lt "$c" ] && grep -A3 '^iso_cleanup() {' "$SESSION" | grep -q iso_handover_unreserve &&
+  ok "run_handover reserves before the command (line $r < $c), unreserves after it (line $u) and in cleanup" || bad "hand-over wiring: reserve $r, command $c, unreserve $u"
+
+[ "$(ls -A)" = "$CWD_BEFORE" ] && [ "$(git -C "$REPO" status --porcelain 2>/dev/null)" = "$GIT_BEFORE" ] &&
+  ok "nothing was created outside the test's temp dir (cwd and git status unchanged)" ||
+  bad "files appeared outside the temp dir: $(diff <(echo "$CWD_BEFORE") <(ls -A) | grep '^>'; diff <(echo "$GIT_BEFORE") <(git -C "$REPO" status --porcelain) | grep '^>')"
 
 echo
 echo "takx-session-isolated.test: $PASS passed, $FAILS failed"
