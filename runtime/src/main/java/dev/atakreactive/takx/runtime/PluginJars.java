@@ -29,6 +29,36 @@ final class PluginJars
     {
     }
 
+    /** The runtime's marker class, as a jar entry: any jar holding it is a copy of the runtime, whatever its name. */
+    static final String RUNTIME_MARKER = ReactiveRuntime.class.getName().replace('.', '/') + ".class";
+    /** The largest jar whose central directory is read for the marker; a bigger one is refused. */
+    static final long MAX_JAR_BYTES = 1L << 30;
+
+    /**
+     * Why {@code jar}'s content may not be loaded, or null: it must be a readable zip of at most {@link #MAX_JAR_BYTES}
+     * without {@link #RUNTIME_MARKER}. Reads only the zip's central directory.
+     */
+    static String contentRefusal(Path jar)
+    {
+        try
+        {
+            if (Files.size(jar) > MAX_JAR_BYTES) return jar.getFileName() + " is larger than " + MAX_JAR_BYTES + " bytes";
+            try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(jar.toFile()))
+            {
+                if (z.getEntry(RUNTIME_MARKER) != null)
+                {
+                    return jar.getFileName() + " contains the takx-reactive runtime (" + RUNTIME_MARKER + "): the "
+                            + "runtime is changed with `takx-reactive install-runtime` and a TAKX restart, never "
+                            + "hot-loaded (#182)";
+                }
+            }
+            return null;
+        } catch (IOException | RuntimeException e)
+        {
+            return jar.getFileName() + " isn't a readable jar: " + e.getMessage();
+        }
+    }
+
     static String moduleName(String fileName)
     {
         final Matcher m = MODULE.matcher(fileName);

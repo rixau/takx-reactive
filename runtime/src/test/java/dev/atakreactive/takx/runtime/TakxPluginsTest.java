@@ -142,7 +142,22 @@ class TakxPluginsTest
 
     private Path jar(String name) throws IOException
     {
-        return Files.writeString(plugins.resolve(name), "jar " + name);
+        return zip(plugins.resolve(name), "x/" + name + ".txt");
+    }
+
+    /** A real (tiny) jar holding the given entries, each with its own name as content. */
+    static Path zip(Path at, String... entries) throws IOException
+    {
+        try (JarOutputStream out = new JarOutputStream(Files.newOutputStream(at)))
+        {
+            for (String e : entries)
+            {
+                out.putNextEntry(new JarEntry(e));
+                out.write(e.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                out.closeEntry();
+            }
+        }
+        return at;
     }
 
     private <T> T onFakeEdt(Callable<T> c) throws Exception
@@ -574,6 +589,54 @@ class TakxPluginsTest
         final java.lang.reflect.Field f = TakxPlugins.class.getDeclaredField("oneLoad");
         f.setAccessible(true);
         return ((java.util.concurrent.Semaphore) f.get(api)).availablePermits() == 0;
+    }
+
+    @Test
+    void aSameSizeRewriteWithItsMtimeSetBackIsRefused() throws Exception
+    {
+        final Path j = jar("plugin.a-1.0.jar");
+        final CountDownLatch hold = new CountDownLatch(1);
+        edt.execute(() -> {
+            try
+            {
+                hold.await();
+            } catch (InterruptedException ignored)
+            {
+            }
+        });
+        final ExecutorService caller = Executors.newSingleThreadExecutor();
+        try
+        {
+            final Future<LoadResult> f = caller.submit(() -> api.loadJars(List.of(j), LONG));
+            final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (!pastTheChecks() && System.nanoTime() < deadline) Thread.sleep(10);
+            final java.nio.file.attribute.FileTime mtime = Files.getLastModifiedTime(j);
+            final long size = Files.size(j);
+            try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(j.toFile(), "rw"))
+            {
+                raf.seek(size / 2);
+                final int b = raf.read();
+                raf.seek(size / 2);
+                raf.write(b ^ 0xff);
+            }
+            Files.setLastModifiedTime(j, mtime);
+            assertEquals(size, Files.size(j));
+            hold.countDown();
+            assertRefusedWithoutTakx(f.get(10, TimeUnit.SECONDS), Status.REFUSED, "changed after it was checked");
+        } finally
+        {
+            hold.countDown();
+            caller.shutdownNow();
+        }
+    }
+
+    @Test
+    void aRenamedCopyOfTheRuntimeIsRefusedByItsContent() throws Exception
+    {
+        final Path copy = zip(plugins.resolve("plugin.zz-1.0.jar"), "META-INF/MANIFEST.MF", PluginJars.RUNTIME_MARKER);
+        assertRefusedWithoutTakx(api.loadJars(List.of(copy), LONG), Status.REFUSED, "contains the takx-reactive runtime");
+        final Path notAJar = Files.writeString(plugins.resolve("plugin.text-1.0.jar"), "not a zip");
+        assertRefusedWithoutTakx(api.loadJars(List.of(notAJar), LONG), Status.REFUSED, "isn't a readable jar");
     }
 
     @Test

@@ -29,9 +29,9 @@ final class TakxPluginsCdi implements TakxPluginsHost
     }
 
     /**
-     * Looks TAKX's services up. The module manager interface is loaded from TAKX's client module (the
-     * {@code IProgramEnvironment} bean's class loader), then {@code callerLoader}, then the thread's context loader.
-     * Fails closed with {@link TakxPlugins.InternalsMissingException}.
+     * Looks TAKX's services up. The module manager interface is searched for only in TAKX's own loaders
+     * ({@link TakxModuleManager#takxLoaders}), loaded through them and then {@code callerLoader} and the thread's context
+     * loader, and accepted only if TAKX's own loader defined it. Fails closed with {@link TakxPlugins.InternalsMissingException}.
      */
     static TakxPluginsHost create(ClassLoader callerLoader)
     {
@@ -50,22 +50,23 @@ final class TakxPluginsCdi implements TakxPluginsHost
         } catch (RuntimeException | LinkageError e)
         {
             ReactiveRuntime.log.warn("[takx-reactive] TakxPlugins: TAKX's IProgramEnvironment isn't reachable through "
-                    + "CDI; looking in the other class loaders", e);
+                    + "CDI; looking in the loaders of TAKX's own windows", e);
         }
         // TAKX injects a proxy for IProgramEnvironment whose loader may not see the interface (#228's finding), so the
-        // loaders of TAKX's own windows (its main frame's class is in TAKX's client module) come next.
+        // loaders of TAKX's own windows (its main frame's class is in TAKX's client module) are searched too. Only
+        // TAKX's own loaders are searched (TakxModuleManager.takxLoaders): never a plugin's window, the caller's or the
+        // runtime's.
         final List<ClassLoader> frames = new ArrayList<>();
         try
         {
             for (java.awt.Frame f : java.awt.Frame.getFrames()) frames.add(f.getClass().getClassLoader());
         } catch (RuntimeException | LinkageError e)
         {
-            // no windows (headless): the other loaders
+            // no windows (headless): only the environment's loader
         }
-        final List<ClassLoader> loaders = TakxModuleManager.candidateLoaders(
-                env == null ? null : env.getClass().getClassLoader(), frames, callerLoader,
-                Thread.currentThread().getContextClassLoader(), TakxPluginsCdi.class.getClassLoader());
-        final Class<?> type = TakxModuleManager.findType(loaders);
+        final Class<?> type = TakxModuleManager.findType(
+                TakxModuleManager.takxLoaders(env == null ? null : env.getClass().getClassLoader(), frames),
+                java.util.Arrays.asList(callerLoader, Thread.currentThread().getContextClassLoader()));
         final Object instance;
         try
         {

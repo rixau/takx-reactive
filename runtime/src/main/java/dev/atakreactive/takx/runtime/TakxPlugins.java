@@ -80,8 +80,10 @@ import java.util.regex.Pattern;
  * <ul>
  * <li>a path that isn't a regular {@code .jar} file directly in TAKX's {@code plugins/} folder
  * ({@code user.dir/plugins}, compared by real path), or is a symbolic link;</li>
- * <li>a takx-reactive runtime jar ({@code plugin.takx-reactive-runtime*}): the runtime is changed with
- * {@code takx-reactive install-runtime} and a restart (#182);</li>
+ * <li>a takx-reactive runtime jar, by name ({@code plugin.takx-reactive-runtime*}, {@code takx-runtime*}) or by
+ * content (a jar holding the runtime's {@code ReactiveRuntime} class, whatever it is called): the runtime is changed
+ * with {@code takx-reactive install-runtime} and a restart (#182);</li>
+ * <li>a jar whose bytes changed between the checks and TAKX's load (it is hashed again on the EDT just before);</li>
  * <li>a jar whose TAKX module name (its file name up to the first {@code -<digit>}) is a prefix of, or has as a
  * prefix, the module name of a jar TAKX has already deployed, or of another jar in the same call:
  * {@code @PluginDependency} matches modules by prefix, so the jar could be taken for another plugin
@@ -130,7 +132,10 @@ public final class TakxPlugins
         FAILED
     }
 
-    /** One jar of a load: where it is, its sha256 (when it was read), and whether TAKX deployed it. */
+    /**
+     * One jar of a load: where it is, its sha256 (read on the caller's thread and read again on the EDT right before
+     * TAKX's load, which is refused if they differ), and whether TAKX deployed it.
+     */
     public record Jar(Path path, String sha256, boolean loaded)
     {
     }
@@ -523,6 +528,8 @@ public final class TakxPlugins
         {
             final String why = PluginJars.refusal(p, dir);
             if (why != null) return refused(caller, asked, why);
+            final String content = PluginJars.contentRefusal(p);
+            if (content != null) return refused(caller, asked, content);
             try
             {
                 checked.add(check(p));
@@ -687,11 +694,24 @@ public final class TakxPlugins
     {
         for (Checked c : checked)
         {
-            if (!unchanged(c))
+            // The bytes TAKX is about to read must be the ones hashed (and logged) on the caller's thread: a rewrite in
+            // place with the same size and mtime passes the attribute check, not this one. Then the content rule again,
+            // on those bytes.
+            String now;
+            try
+            {
+                now = unchanged(c) ? sha256(c.path()) : null;
+            } catch (IOException e)
+            {
+                now = null;
+            }
+            if (!c.sha256().equals(now))
             {
                 return new LoadResult(Status.REFUSED, c.name() + " changed after it was checked", jarsOf(checked),
                         List.of(), null);
             }
+            final String content = PluginJars.contentRefusal(c.path());
+            if (content != null) return new LoadResult(Status.REFUSED, content, jarsOf(checked), List.of(), null);
         }
         final TakxPluginsHost h = host(callerLoader);
         final String callerJar = callerLoader == null ? null
