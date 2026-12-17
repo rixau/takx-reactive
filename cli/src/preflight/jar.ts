@@ -73,21 +73,51 @@ function entriesOf(fd: number): JarEntry[] {
   return out;
 }
 
-function entryBytes(fd: number, e: JarEntry): Buffer {
+/**
+ * The most a {@link Jar.read} with `maxBytes` lets one entry inflate to. Manifests and the generated build-info
+ * classes are a few hundred bytes; a third-party jar in `plugins/` (read by `readPluginBridge`) gets no more.
+ */
+export const SMALL_ENTRY_MAX = 1024 * 1024;
+
+/** An entry over a read's `maxBytes` (declared, or found while inflating). */
+export class EntryTooLargeError extends Error {}
+
+function entryBytes(fd: number, fileSize: number, e: JarEntry, maxBytes: number | undefined): Buffer {
+  if (e.method !== 0 && e.method !== 8) throw new Error(`unsupported compression method ${e.method} for ${e.name}`);
+  // Declared sizes are checked before anything is allocated: compressed data can't extend past the file.
+  if (e.localHeaderOffset + 30 > fileSize) throw new Error(`corrupt zip (local header for ${e.name} out of range)`);
   const loc = readAt(fd, e.localHeaderOffset, 30);
   if (loc.readUInt32LE(0) !== LOC_SIG) throw new Error(`corrupt zip (bad local header for ${e.name})`);
   const dataStart = e.localHeaderOffset + 30 + loc.readUInt16LE(26) + loc.readUInt16LE(28);
+  if (dataStart + e.compressedSize > fileSize) throw new Error(`corrupt zip (${e.name}'s data runs past the end of the file)`);
+  if (maxBytes !== undefined) {
+    const tooLarge = () => new EntryTooLargeError(`${e.name} is larger than ${maxBytes} bytes`);
+    if (e.size > maxBytes) throw tooLarge();
+    // Stored data is the entry; deflate never shrinks below ~1/1032, but it doesn't grow by more than a few
+    // bytes per 16 KiB block either, so compressed data much larger than the cap can't inflate to within it.
+    if (e.compressedSize > maxBytes + (maxBytes >>> 7) + 1024) throw tooLarge();
+    const raw = readAt(fd, dataStart, e.compressedSize);
+    if (e.method === 0) return raw;
+    try {
+      // Stops inflating at the cap whatever the (attacker-controlled) declared size says.
+      return inflateRawSync(raw, { maxOutputLength: maxBytes });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE' || err instanceof RangeError) throw tooLarge();
+      throw err;
+    }
+  }
   const raw = readAt(fd, dataStart, e.compressedSize);
-  if (e.method === 0) return raw;
-  if (e.method === 8) return inflateRawSync(raw);
-  throw new Error(`unsupported compression method ${e.method} for ${e.name}`);
+  return e.method === 0 ? raw : inflateRawSync(raw);
 }
 
 /** An open jar. Call `close()` when done (or use {@link withJar}). */
 export interface Jar {
   entries: JarEntry[];
-  /** An entry's bytes, or null if there's no such entry. */
-  read(name: string): Buffer | null;
+  /**
+   * An entry's bytes, or null if there's no such entry. With `maxBytes`, an entry that is (or inflates to) more
+   * than that throws {@link EntryTooLargeError} without inflating past it: use it for jars that aren't ours.
+   */
+  read(name: string, opts?: { maxBytes?: number }): Buffer | null;
   close(): void;
 }
 
@@ -95,12 +125,13 @@ export function openJar(path: string): Jar {
   const fd = openSync(path, 'r');
   try {
     const entries = entriesOf(fd);
+    const fileSize = fstatSync(fd).size;
     const byName = new Map(entries.map((e) => [e.name, e]));
     return {
       entries,
-      read(name) {
+      read(name, opts) {
         const e = byName.get(name);
-        return e ? entryBytes(fd, e) : null;
+        return e ? entryBytes(fd, fileSize, e, opts?.maxBytes) : null;
       },
       close: () => closeSync(fd),
     };
@@ -137,8 +168,8 @@ export function parseManifest(text: string): Record<string, string> {
   return out;
 }
 
-export function readManifest(jar: Jar): Record<string, string> | null {
-  const b = jar.read('META-INF/MANIFEST.MF');
+export function readManifest(jar: Jar, opts?: { maxBytes?: number }): Record<string, string> | null {
+  const b = jar.read('META-INF/MANIFEST.MF', opts);
   return b ? parseManifest(b.toString('utf-8')) : null;
 }
 

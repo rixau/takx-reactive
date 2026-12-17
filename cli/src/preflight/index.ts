@@ -9,7 +9,7 @@ import { portFree, readProperties, resolveViteBase, rootAbsoluteUrls } from './p
 import {
   checkCompatibility,
   incompatiblePlugins,
-  isRuntimeJarName,
+  isRuntimeJar,
   javafxEntries,
   listMavenRuntimeJars,
   listPluginJars,
@@ -268,25 +268,36 @@ export async function runPreflight(opts: PreflightOptions = {}): Promise<Preflig
     }
   }
 
-  // ---- Other plugins' bridge against the installed runtime (#148) ----
-  if (pluginsDir && runtime) {
+  // ---- Other plugins' bridge against the runtime (#148) ----
+  // Normally the installed runtime. Under --dev, the runtime `dev` is about to install instead: a dev build of the
+  // project's takxReactive.version, which replaces whatever is installed (dev.ts), so that is what other plugins'
+  // panels will meet. Without a known project version, --dev falls back to the installed runtime.
+  const devTarget = dev && root && bridgeVersion && bridgeVersion !== UNKNOWN ? bridgeVersion : null;
+  const target: { version: string; what: string } | null = devTarget
+    ? { version: devTarget, what: `the dev runtime \`dev\` installs, ${devTarget} from the project's takxReactive.version` }
+    : runtime
+      ? { version: runtime.version, what: `the installed runtime ${runtime.version}` }
+      : null;
+  if (pluginsDir && target) {
     const t = "Other plugins' bridge";
-    const rl = versionLine(runtime.version);
-    const { mismatched, skipped, compatible } = incompatiblePlugins(pluginsDir, runtime.version);
+    const rl = versionLine(target.version);
+    const line = rl ? `${rl}.x` : target.version;
+    const { mismatched, skipped, compatible } = incompatiblePlugins(pluginsDir, target.version);
     const unknownNote = skipped.length ? `; ${skipped.length} with an unknown bridge version skipped (${skipped.map((p) => basename(p.file)).join(', ')})` : '';
-    if (runtime.version === UNKNOWN) {
-      add('plugins.bridgeVersion', t, 'ok', `runtime version unknown (${basename(runtime.file)}), so nothing to compare`);
+    if (target.version === UNKNOWN) {
+      add('plugins.bridgeVersion', t, 'ok', `runtime version unknown (${basename(runtime!.file)}), so nothing to compare`);
     } else if (mismatched.length > 0) {
+      const one = mismatched.length === 1;
       const list = mismatched.map((m) => `${basename(m.plugin.file)} (bridge ${m.plugin.version})`).join(', ');
       add(
         'plugins.bridgeVersion',
         t,
         'warn',
-        `${mismatched.length} installed plugin${mismatched.length === 1 ? '' : 's'} bundle${mismatched.length === 1 ? 's' : ''} a takx-reactive bridge whose major.minor differs from the runtime's ${runtime.version}${rl ? ` (${rl}.x)` : ''}, so the runtime refuses ${mismatched.length === 1 ? 'its panel' : 'their panels'}: ${list}${unknownNote}.`,
-        `Rebuild those plugins against takx-reactive ${rl ? `${rl}.x` : runtime.version}, or remove them. One runtime serves every plugin: replace it, never add a second.`,
+        `${mismatched.length} installed plugin${one ? '' : 's'} bundle${one ? 's' : ''} a takx-reactive bridge whose major.minor differs from ${target.what}${rl ? ` (${line})` : ''}, so that runtime refuses ${one ? 'its panel' : 'their panels'}: ${list}${unknownNote}.`,
+        `Rebuild those plugins against takx-reactive ${line}, or remove them. One runtime serves every plugin: replace it, never add a second.`,
       );
     } else if (compatible.length > 0) {
-      add('plugins.bridgeVersion', t, 'ok', `${compatible.length} plugin${compatible.length === 1 ? '' : 's'} bundle${compatible.length === 1 ? 's' : ''} the bridge, all ${rl ? `${rl}.x` : runtime.version} like the runtime${unknownNote}`);
+      add('plugins.bridgeVersion', t, 'ok', `${compatible.length} plugin${compatible.length === 1 ? '' : 's'} bundle${compatible.length === 1 ? 's' : ''} the bridge, all ${line} like ${target.what}${unknownNote}`);
     } else if (skipped.length > 0) {
       add('plugins.bridgeVersion', t, 'ok', `nothing to compare${unknownNote.replace(/^; /, ': ')}`);
     } else {
@@ -299,7 +310,7 @@ export async function runPreflight(opts: PreflightOptions = {}): Promise<Preflig
     const flagged: string[] = [];
     const unreadable: string[] = [];
     for (const jar of listPluginJars(pluginsDir)) {
-      if (isRuntimeJarName(basename(jar))) continue; // the runtime owns the one copy
+      if (isRuntimeJar(jar)) continue; // the runtime owns the one copy
       try {
         const hits = javafxEntries(jar);
         if (hits.length > 0) flagged.push(`${basename(jar)} (${hits[0]}${hits.length > 1 ? `, +${hits.length - 1} more` : ''})`);

@@ -5,7 +5,7 @@
  */
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { deflateRawSync } from 'node:zlib';
+import { constants as zc, deflateRawSync } from 'node:zlib';
 
 const CRC_TABLE = (() => {
   const t = new Uint32Array(256);
@@ -23,17 +23,25 @@ function crc32(b: Buffer): number {
   return (c ^ 0xffffffff) >>> 0;
 }
 
+/** An entry already deflated, with the sizes the zip should declare (which a zip bomb lies about). */
+export interface PreDeflated {
+  deflated: Buffer;
+  /** Declared uncompressed size. */
+  size: number;
+}
+
 /** A zip with `entries` (name → content), deflated unless `store` is set. */
-export function zipBytes(entries: Record<string, string | Buffer>, opts: { store?: boolean } = {}): Buffer {
+export function zipBytes(entries: Record<string, string | Buffer | PreDeflated>, opts: { store?: boolean } = {}): Buffer {
   const locals: Buffer[] = [];
   const cens: Buffer[] = [];
   let offset = 0;
   for (const [name, content] of Object.entries(entries)) {
-    const data = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf-8');
-    const method = opts.store || name.endsWith('/') ? 0 : 8;
-    const comp = method === 8 ? deflateRawSync(data) : data;
+    const pre = typeof content === 'object' && !Buffer.isBuffer(content) ? content : null;
+    const data = pre ? Buffer.alloc(0) : Buffer.isBuffer(content) ? content : Buffer.from(content as string, 'utf-8');
+    const method = pre ? 8 : opts.store || name.endsWith('/') ? 0 : 8;
+    const comp = pre ? pre.deflated : method === 8 ? deflateRawSync(data) : data;
     const nameBuf = Buffer.from(name, 'utf-8');
-    const crc = crc32(data);
+    const crc = pre ? 0 : crc32(data);
     const loc = Buffer.alloc(30);
     loc.writeUInt32LE(0x04034b50, 0);
     loc.writeUInt16LE(20, 4);
@@ -41,7 +49,7 @@ export function zipBytes(entries: Record<string, string | Buffer>, opts: { store
     loc.writeUInt16LE(method, 8);
     loc.writeUInt32LE(crc, 14);
     loc.writeUInt32LE(comp.length, 18);
-    loc.writeUInt32LE(data.length, 22);
+    loc.writeUInt32LE(pre ? pre.size : data.length, 22);
     loc.writeUInt16LE(nameBuf.length, 26);
     const cen = Buffer.alloc(46);
     cen.writeUInt32LE(0x02014b50, 0);
@@ -51,7 +59,7 @@ export function zipBytes(entries: Record<string, string | Buffer>, opts: { store
     cen.writeUInt16LE(method, 10);
     cen.writeUInt32LE(crc, 16);
     cen.writeUInt32LE(comp.length, 20);
-    cen.writeUInt32LE(data.length, 24);
+    cen.writeUInt32LE(pre ? pre.size : data.length, 24);
     cen.writeUInt16LE(nameBuf.length, 28);
     cen.writeUInt32LE(offset, 42);
     locals.push(loc, nameBuf, comp);
@@ -247,4 +255,14 @@ export function writeBridgePluginJar(dir: string, name: string, opts: BridgePlug
   const p = join(dir, name);
   writeFileSync(p, zipBytes(entries));
   return p;
+}
+
+/**
+ * A raw deflate stream that inflates to `mib` MiB of spaces, built without ever holding that much: one MiB
+ * sync-flushed (a non-final block, so copies concatenate into one valid stream) repeated, then an empty final
+ * block. 512 MiB is about half a megabyte compressed.
+ */
+export function deflateBomb(mib: number): Buffer {
+  const chunk = deflateRawSync(Buffer.alloc(1024 * 1024, 0x20), { finishFlush: zc.Z_SYNC_FLUSH });
+  return Buffer.concat([...Array.from({ length: mib }, () => chunk), deflateRawSync(Buffer.alloc(0))]);
 }

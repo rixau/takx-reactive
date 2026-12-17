@@ -1,16 +1,26 @@
 import { chmodSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { delimiter, join } from 'node:path';
+import { deflateRawSync } from 'node:zlib';
 import { afterAll, describe, expect, it } from 'vitest';
 import { runPreflight, type CheckResult, type PreflightOptions, type PreflightResult } from '../src/preflight';
-import { classFileStrings, classStringConstants, parseManifest, withJar } from '../src/preflight/jar';
+import { classFileStrings, classStringConstants, EntryTooLargeError, parseManifest, SMALL_ENTRY_MAX, withJar } from '../src/preflight/jar';
 import { resolveViteBase, rootAbsoluteUrls } from '../src/preflight/project';
-import { checkCompatibility, incompatiblePlugins, pluginsByBridgeLine, readPluginBridge, readRuntimeJar } from '../src/preflight/runtime';
+import {
+  checkCompatibility,
+  incompatiblePlugins,
+  listMavenRuntimeJars,
+  pluginsByBridgeLine,
+  readPluginBridge,
+  readRuntimeJar,
+  takxRuntimeName,
+} from '../src/preflight/runtime';
 import { parseJavaVersion } from '../src/preflight/toolchain';
 import { TEST_ROOT_ENV } from '../src/lib/takxHome';
 import {
   classWithConstants,
   classWithStrings,
+  deflateBomb,
   JAVAC_BRIDGE_BUILD_INFO_0_2_0,
   writeBridgePluginJar,
   writePluginJar,
@@ -362,6 +372,26 @@ describe('runtime under its Maven Central name (#148)', () => {
     expect(c.fix).toContain('remove the others');
   });
 
+  it('Maven classifier artifacts (-sources, -javadoc) and Maven-named files without the runtime classes are not the runtime (review #193)', async () => {
+    const m = machine({ runtime: false });
+    writePluginJar(m.takx.pluginsDir, 'takx-runtime-0.2.0-sources.jar', ['dev/atakreactive/takx/runtime/ReactiveRuntime.java']);
+    // Even holding the classes, a classifier name is never advised as a rename target.
+    writeRuntimeJar(m.takx.pluginsDir, { name: 'takx-runtime-0.2.0-javadoc.jar' });
+    writePluginJar(m.takx.pluginsDir, 'takx-runtime-0.3.0.jar'); // the runtime's name, not its classes
+    writeFileSync(join(m.takx.pluginsDir, 'takx-runtime-dev-0.3.0.jar'), 'not a jar');
+    const r = await pf(m);
+    expect(has(r, 'runtime.mavenName')).toBe(false);
+    expect(check(r, 'runtime.present').message).not.toContain('Maven Central name');
+    expect(listMavenRuntimeJars(m.takx.pluginsDir)).toEqual([]);
+    expect(takxRuntimeName('takx-runtime-0.2.0-sources.jar')).toBeNull();
+    expect(takxRuntimeName('takx-runtime-0.2.0-javadoc.jar')).toBeNull();
+    expect(takxRuntimeName('takx-runtime-dev-0.2.0-SNAPSHOT.jar')).toBe('plugin.takx-reactive-runtime-0.2.0-SNAPSHOT.jar');
+    // Beside them, the real one is still found alone.
+    writeRuntimeJar(m.takx.pluginsDir, { name: 'takx-runtime-0.2.0.jar' });
+    expect(listMavenRuntimeJars(m.takx.pluginsDir)).toEqual(['takx-runtime-0.2.0.jar']);
+    expect(check(await pf(m), 'runtime.mavenName').fix).toBe("Rename takx-runtime-0.2.0.jar to plugin.takx-reactive-runtime-0.2.0.jar (move it, don't copy it).");
+  });
+
   it('not reported when there is none, nor for look-alikes', async () => {
     const m = machine();
     writePluginJar(m.takx.pluginsDir, 'takx-runtime-helper.jar');
@@ -430,7 +460,7 @@ describe("other plugins' bridge against the installed runtime (#148)", () => {
     const c = check(r, 'plugins.bridgeVersion');
     expect(c.status).toBe('warn');
     expect(c.message).toContain('plugin.outside-1.0.0.jar (bridge 0.1.0), plugin.scaffold-1.0.0.jar (bridge 0.1.3)');
-    expect(c.message).toContain("runtime's 0.2.0 (0.2.x)");
+    expect(c.message).toContain('the installed runtime 0.2.0 (0.2.x)');
     expect(c.message).not.toContain('plugin.fine-1.0.0.jar');
     expect(c.message).not.toContain('plugin.other-1.0.0.jar'); // no bridge
     expect(c.message).toContain('1 with an unknown bridge version skipped (plugin.source-1.0.0.jar)');
@@ -449,6 +479,34 @@ describe("other plugins' bridge against the installed runtime (#148)", () => {
     writeRuntimeJar(u.takx.pluginsDir, { version: null, build: 'release' });
     writeBridgePluginJar(u.takx.pluginsDir, 'plugin.a-1.jar', { manifestVersion: '0.9.0' });
     expect(check(await pf(u), 'plugins.bridgeVersion')).toMatchObject({ status: 'ok', message: expect.stringContaining('runtime version unknown') });
+  });
+
+  it('under --dev in a project, compares against the runtime dev installs (the project version), not the one it replaces (review #193)', async () => {
+    const m = machine({ runtime: false });
+    writeRuntimeJar(m.takx.pluginsDir, { version: '0.1.0' });
+    writeBridgePluginJar(m.takx.pluginsDir, 'plugin.new-1.jar', { manifestVersion: '0.2.1' });
+    writeBridgePluginJar(m.takx.pluginsDir, 'plugin.old-1.jar', { manifestVersion: '0.1.0' });
+    const root = project({ version: '0.2.0' });
+
+    const plain = check(await pf(m, { cwd: root }), 'plugins.bridgeVersion');
+    expect(plain.message).toContain('the installed runtime 0.1.0 (0.1.x)');
+    expect(plain.message).toContain('plugin.new-1.jar');
+    expect(plain.message).not.toContain('plugin.old-1.jar');
+
+    const dev = check(await pf(m, { cwd: root, dev: true }), 'plugins.bridgeVersion');
+    expect(dev.status).toBe('warn');
+    expect(dev.message).toContain("the dev runtime `dev` installs, 0.2.0 from the project's takxReactive.version (0.2.x)");
+    expect(dev.message).toContain('plugin.old-1.jar (bridge 0.1.0)');
+    expect(dev.message).not.toContain('plugin.new-1.jar');
+
+    // dev installs a runtime even when none (or two) is installed, so the check still runs.
+    const none = machine({ runtime: false });
+    writeBridgePluginJar(none.takx.pluginsDir, 'plugin.old-1.jar', { manifestVersion: '0.1.0' });
+    writeRuntimeJar(none.takx.pluginsDir, { name: 'plugin.takx-reactive-runtime-0.1.0.jar' });
+    writeRuntimeJar(none.takx.pluginsDir, { name: 'plugin.takx-reactive-runtime-0.1.1.jar', version: '0.1.1' });
+    expect(check(await pf(none, { cwd: root, dev: true }), 'plugins.bridgeVersion').message).toContain('plugin.old-1.jar');
+    // Without a project version, --dev falls back to the installed runtime.
+    expect(check(await pf(m, { dev: true }), 'plugins.bridgeVersion').message).toContain('the installed runtime 0.1.0');
   });
 
   it('not run without exactly one readable runtime', async () => {
@@ -630,6 +688,50 @@ describe('read-only', () => {
     const r = await pf(m, { cwd: root, dev: true });
     expect(r.ok).toBe(false);
     expect([snapshot(m.takx.home), snapshot(root)]).toEqual(before);
+  });
+});
+
+describe('jar reader: bounded reads of other plugins (review #193)', () => {
+  it('a zip-bomb manifest (half a megabyte inflating to 512 MiB) stops at the cap: unknown, fast, bounded memory', { timeout: 30_000 }, () => {
+    const dir = tempDir();
+    const bomb = deflateBomb(512);
+    // The declared size lies small, so only the inflate cap stops it.
+    const p = join(dir, 'plugin.bomb-1.jar');
+    writeFileSync(p, zipBytes({ 'META-INF/MANIFEST.MF': { deflated: bomb, size: 100 }, 'dev/atakreactive/takx/bridge/TakxBridge.class': 'x' }));
+    const rss = process.memoryUsage().rss;
+    const t0 = Date.now();
+    expect(readPluginBridge(p)).toMatchObject({ version: 'unknown', versionFrom: 'none' });
+    expect(Date.now() - t0).toBeLessThan(5_000);
+    expect(process.memoryUsage().rss - rss).toBeLessThan(128 * 1024 * 1024);
+    withJar(p, (jar) => expect(() => jar.read('META-INF/MANIFEST.MF', { maxBytes: SMALL_ENTRY_MAX })).toThrow(EntryTooLargeError));
+    // A bomb BridgeBuildInfo is unknown too; a bomb class beside a readable stamp leaves the stamp's version.
+    const q = join(dir, 'plugin.bomb-2.jar');
+    writeFileSync(q, zipBytes({ 'META-INF/MANIFEST.MF': 'Manifest-Version: 1.0\r\n\r\n', 'dev/atakreactive/takx/bridge/BridgeBuildInfo.class': { deflated: bomb, size: 300 } }));
+    expect(readPluginBridge(q)).toMatchObject({ version: 'unknown' });
+    const s = join(dir, 'plugin.bomb-3.jar');
+    writeFileSync(s, zipBytes({ 'META-INF/MANIFEST.MF': 'TAKX-Reactive-Version: 0.2.0\r\n\r\n', 'dev/atakreactive/takx/bridge/BridgeBuildInfo.class': { deflated: bomb, size: 300 } }));
+    expect(readPluginBridge(s)).toMatchObject({ version: '0.2.0', versionFrom: 'manifest' });
+    // And through preflight: reported as skipped, nothing thrown.
+    const r = pluginsByBridgeLine(dir);
+    expect(r.get('unknown')?.length).toBe(2);
+  });
+
+  it('declared sizes over the cap, or data past the end of the file, are refused before anything is allocated', () => {
+    const dir = tempDir();
+    const big = join(dir, 'big.jar');
+    writeFileSync(big, zipBytes({ 'META-INF/MANIFEST.MF': { deflated: deflateRawSync(Buffer.from('A: b\r\n')), size: 0xfffffff0 } }));
+    withJar(big, (jar) => {
+      expect(() => jar.read('META-INF/MANIFEST.MF', { maxBytes: SMALL_ENTRY_MAX })).toThrow(EntryTooLargeError);
+      expect(jar.read('META-INF/MANIFEST.MF')?.toString()).toBe('A: b\r\n'); // uncapped reads (our own jars) unchanged
+    });
+    const cut = join(dir, 'cut.jar');
+    const z = zipBytes({ 'a.txt': 'hello world' }, { store: true });
+    z.writeUInt32LE(0xfffffff0, 18); // local header compressed size
+    // Central directory compressed size (first entry, offset after the local header + name + data).
+    const cen = z.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+    z.writeUInt32LE(0xfffffff0, cen + 20);
+    writeFileSync(cut, z);
+    withJar(cut, (jar) => expect(() => jar.read('a.txt')).toThrow('runs past the end of the file'));
   });
 });
 
