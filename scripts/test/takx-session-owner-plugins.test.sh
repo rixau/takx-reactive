@@ -4,7 +4,8 @@
 # jars it saw and writes the probe's results, and a stub systemd-run for the owner's restart. Every exit path is
 # driven end to end: pass, fail, cap, interrupt (SIGTERM), a session SIGKILLed mid-run and put right by the next
 # session, one SIGKILLed and put right by --hold, and a session whose owner's jar was changed while set aside (no
-# restart of the owner's TAKX with a different plugin set). After each, plugins/ must equal its listing from before
+# restart of the owner's TAKX with a different plugin set). Recoveries also sort unknown jars by the killed session's
+# heartbeat (#249): what its --cmd dropped into plugins/ is quarantined, what the owner added after the kill stays. After each, plugins/ must equal its listing from before
 # (names, sizes, mtimes, sha256s, read here with find/sha256sum, not with the script's own code), and the owner's TAKX
 # must have been restarted with the owner's plugins.
 #
@@ -114,7 +115,7 @@ S=$WORK/script/takx-session.sh
 export TAKX_HOME=$T TAKX_BASELINE=$WORK/baseline.txt TAKX_STATE_DIR=$WORK/state TAKX_OWNER_STATE_DIR=$WORK/ownerstate TAKX_LOCK_FILE=$WORK/lock \
   TAKX_SESSION_ROOT=$WORK/sessions TAKX_QUARANTINE_DIR=$WORK/quarantine TAKX_HANDOVER_DIR=$WORK/handover \
   TAKX_SPIKE_HOME=$WORK/spike TAKX_SLOTS_DIR=$WORK/slots TAKX_SESSION_DISPLAY=real TAKX_SYSTEMD_RUN=$WORK/bin/systemd-run \
-  TAKX_LOCK_WAIT=20 TAKX_SESSION_CAP=60 TAKX_START_TIMEOUT=20 TAKX_OWNER_DISPLAY_WAIT=1 DISPLAY=:199 PATH=$WORK/bin:$PATH
+  TAKX_HEARTBEAT_SECS=1 TAKX_HEARTBEAT_MARGIN=2 TAKX_LOCK_WAIT=20 TAKX_SESSION_CAP=60 TAKX_START_TIMEOUT=20 TAKX_OWNER_DISPLAY_WAIT=1 DISPLAY=:199 PATH=$WORK/bin:$PATH
 unset XAUTHORITY
 ARGS=(--jar "$WORK/jars/plugin.probe-0.1.0.jar" --jar "$WORK/jars/plugin.owner-a-0.1.0.jar" --app 'a.b/C' --expect p)
 
@@ -130,6 +131,8 @@ wait_owner() { for _ in $(seq 100); do [ -n "$(owner_pid)" ] && [ -n "$(ls "$T"/
 reset_seen() { rm -f "$T"/seen.*; }
 seen_session() { cat "$(ls -t "$T"/seen.session.* 2>/dev/null | head -n1)" 2>/dev/null; }
 seen_owner() { cat "$(ls -t "$T"/seen.owner.* 2>/dev/null | head -n1)" 2>/dev/null; }
+# The heartbeat of a session (#249) whose record is in this test's dirs (never another's: its arguments name $WORK).
+heartbeat_pids() { pgrep -u "$(id -u)" -f -- "takx-session-heartbeat [0-9]+:[0-9]+ $WORK/ownerstate/owner-plugins " || true; }
 wait_log() { local t=0; until grep -q -- "$2" "$1" 2>/dev/null; do sleep 0.2; t=$((t + 1)); [ $t -ge $(($3 * 5)) ] && return 1; done; return 0; }
 
 # What must hold after every session that ends with the owner's TAKX restarted.
@@ -278,11 +281,23 @@ echo pass >"$T/mode"; reset_seen; LAST=$WORK/sessions/lost-c/session.log
 restored lost-record-fixed "$WORK/sessions/lost-c"
 
 # --- 10. SIGKILL, then the owner installs a new plugin and upgrades one of theirs by hand before the recovery: both are
-# the owner's and stay; the old copy of the upgraded one goes to quarantine, not over the new one.
+# the owner's and stay; the old copy of the upgraded one goes to quarantine, not over the new one. "Since" means after the
+# killed session's last heartbeat plus two intervals and the margin (#249): 1 s intervals and a 2 s margin here, so the
+# owner's changes come 5 s after the kill.
 echo hang >"$T/mode"; reset_seen; LAST=$WORK/sessions/byhand-a/session.log
 "$S" "${ARGS[@]}" --out "$WORK/sessions/byhand-a" >/dev/null 2>&1 & s=$!; BG+=("$s")
 wait_log "$LAST" 'waiting for results' 60 || bad "by hand: never got to the results wait"
+hb0=$(stat -c %.9Y "$WORK/ownerstate/owner-plugins/heartbeat" 2>/dev/null); sleep 2.5
+hb1=$(stat -c %.9Y "$WORK/ownerstate/owner-plugins/heartbeat" 2>/dev/null)
+[ -n "$(heartbeat_pids)" ] && [ -n "$hb0" ] && awk -v a="$hb0" -v b="$hb1" 'BEGIN { exit !(b > a) }' &&
+  ok "by hand: the session's heartbeat runs and touches the record while it waits" || bad "by hand: heartbeat '$hb0' -> '$hb1', pids $(heartbeat_pids)"
+# A heartbeat that dies early is noticed and started again (#251 review).
+hbp=$(heartbeat_pids); [ "$(wc -w <<<"$hbp")" = 1 ] && kill -KILL $hbp
+wait_log "$LAST" "the heartbeat process (pid $hbp) ended early; starting it again" 10 && sleep 0.5 && [ -n "$(heartbeat_pids)" ] && [ "$(heartbeat_pids)" != "$hbp" ] &&
+  ok "by hand: a heartbeat process that died early was started again" || bad "by hand: heartbeat not restarted ($hbp -> $(heartbeat_pids))"
 kill -KILL "$s"; wait "$s" 2>/dev/null
+sleep 5
+[ -z "$(heartbeat_pids)" ] && ok "by hand: the heartbeat stopped by itself after the SIGKILL" || bad "by hand: heartbeat still running: $(heartbeat_pids)"
 head -c 4000 /dev/urandom >"$T/plugins/plugin.owner-c-0.2.0.jar"
 head -c 6000 /dev/urandom >"$T/plugins/plugin.owner-b-0.1.0.jar" # replaces nothing: the old one is set aside
 NEWB=$(sha256sum "$T/plugins/plugin.owner-b-0.1.0.jar" | cut -d' ' -f1)
@@ -290,7 +305,7 @@ WANT=$( (echo "$BEFORE" | grep -v '^plugin\.owner-b-0\.1\.0\.jar '; cd "$T/plugi
   printf '%s %s %s %s\n' "$n" "$(stat -c %s "$n")" "$(find . -maxdepth 1 -name "$n" -printf '%T@')" "$(sha256sum "$n" | cut -d' ' -f1)"; done) | LC_ALL=C sort)
 echo pass >"$T/mode"; reset_seen; LAST=$WORK/sessions/byhand-b/session.log
 "$S" "${ARGS[@]}" --out "$WORK/sessions/byhand-b" >/dev/null 2>&1; expect_rc by-hand-next $? 0
-grep -q 'plugins/plugin.owner-c-0.2.0.jar was not there when the killed session started and is not a jar under test: taken as one the owner installed since, and kept' "$LAST" &&
+grep -q 'plugins/plugin.owner-c-0.2.0.jar was not there when the killed session started, is not a jar under test, and was added after the killed session.s last heartbeat: taken as one the owner installed since, and kept' "$LAST" &&
   grep -q 'plugins/plugin.owner-b-0.1.0.jar changed since the killed session set the owner.s copy aside: taken as the owner.s new version and kept' "$LAST" &&
   ok "by hand: both warned about and kept" || bad "by hand: log"
 [ "$(listing)" = "$WANT" ] && ok "by hand: plugins/ is the old listing with the owner's new and upgraded jars (exact bytes and mtimes)" || bad "by hand: $(diff <(echo "$WANT") <(listing) | grep '^[<>]' | tr '\n' ';')"
@@ -298,6 +313,60 @@ old=$(ls "$WORK"/quarantine/*/plugin.owner-b-0.1.0.jar 2>/dev/null | head -n1)
 [ -n "$old" ] && cmp -s "$old" "$WORK/owner-b.orig" && ok "by hand: the old owner-b copy is in quarantine ($old)" || bad "by hand: old owner-b copy not found"
 BEFORE=$WANT; OWNER_SET=$(cd "$T/plugins" && sha256sum -- *.jar)
 restored by-hand "" # the next session's own record already has the owner's new jars
+[ -z "$(heartbeat_pids)" ] && ok "by hand: no heartbeat left once the sessions ended" || bad "by hand: heartbeat left: $(heartbeat_pids)"
+
+# --- 11. #249: the killed session's --cmd dropped jars straight into plugins/ (a new one early, one with an owner's jar's
+# name, one just before the SIGKILL); after the kill the owner installs a jar by hand. The recovery quarantines the
+# --cmd's three (the owner's own copy goes back) and keeps the owner's. A fourth --cmd jar stands for one written while
+# the heartbeat was stalled (memory pressure before an OOM kill): 3 s after the last heartbeat, more than 2 intervals
+# but within the margin, so it is quarantined too (#251 review).
+echo hang >"$T/mode"; reset_seen; LAST=$WORK/sessions/cmdjar-a/session.log
+CMD11="head -c 777 /dev/urandom >\"\$TAKX_HOME/plugins/plugin.cmd-built-0.2.0.jar\" && head -c 888 /dev/urandom >'$WORK/cmd-b' &&
+  cp '$WORK/cmd-b' \"\$TAKX_HOME/plugins/plugin.owner-b-0.1.0.jar\" && sleep 2.5 && head -c 999 /dev/urandom >\"\$TAKX_HOME/plugins/plugin.cmd-late.jar\""
+"$S" "${ARGS[@]}" --out "$WORK/sessions/cmdjar-a" --cmd "$CMD11" >/dev/null 2>&1 & s=$!; BG+=("$s")
+wait_log "$LAST" 'waiting for results' 60 || bad "cmd jar: never got to the results wait"
+[ -f "$T/plugins/plugin.cmd-late.jar" ] && kill -KILL "$s"; wait "$s" 2>/dev/null
+cp -p "$T/plugins/plugin.cmd-built-0.2.0.jar" "$WORK/cmd-built"; cp -p "$T/plugins/plugin.cmd-late.jar" "$WORK/cmd-late"
+sleep 1.5; [ -z "$(heartbeat_pids)" ] || bad "cmd jar: heartbeat still running after the kill"
+head -c 555 /dev/urandom >"$T/plugins/plugin.cmd-stalled.jar"; cp -p "$T/plugins/plugin.cmd-stalled.jar" "$WORK/cmd-stalled"
+touch -d "@$(awk -v c="$(stat -c %.9Z "$T/plugins/plugin.cmd-stalled.jar")" 'BEGIN { printf "%.9f", c - 3 }')" "$WORK/ownerstate/owner-plugins/heartbeat"
+sleep 5
+head -c 4321 /dev/urandom >"$WORK/owner-d"; cp -p "$WORK/owner-d" "$T/plugins/plugin.owner-d-0.3.0.jar" # mtime kept: the rule uses ctime
+touch -d '2020-01-01' "$T/plugins/plugin.owner-d-0.3.0.jar"
+WANT=$( (echo "$BEFORE"; cd "$T/plugins" && n=plugin.owner-d-0.3.0.jar &&
+  printf '%s %s %s %s\n' "$n" "$(stat -c %s "$n")" "$(find . -maxdepth 1 -name "$n" -printf '%T@')" "$(sha256sum "$n" | cut -d' ' -f1)") | LC_ALL=C sort)
+echo pass >"$T/mode"; reset_seen; LAST=$WORK/sessions/cmdjar-b/session.log
+"$S" "${ARGS[@]}" --out "$WORK/sessions/cmdjar-b" >/dev/null 2>&1; expect_rc cmd-jar-next $? 0
+for n in plugin.cmd-built-0.2.0.jar plugin.cmd-late.jar plugin.cmd-stalled.jar; do
+  grep -q "plugins/$n was not there when the killed session started and was added while it ran (not after its last heartbeat): taken as its --cmd's doing and moved to quarantine" "$LAST" &&
+    ok "cmd jar: $n was taken as the killed session's" || bad "cmd jar: $n not quarantined in the log"
+done
+grep -q "plugins/plugin.owner-b-0.1.0.jar changed while the killed session ran (not after its last heartbeat): taken as its --cmd's doing and moved to quarantine" "$LAST" &&
+  ok "cmd jar: the --cmd's plugin.owner-b-0.1.0.jar was not taken as the owner's upgrade" || bad "cmd jar: owner-b log"
+grep -q "plugins/plugin.owner-d-0.3.0.jar was not there when the killed session started, is not a jar under test, and was added after the killed session's last heartbeat: taken as one the owner installed since, and kept" "$LAST" &&
+  ok "cmd jar: the jar the owner added after the kill (old mtime) was kept" || bad "cmd jar: owner-d log"
+q1=$(ls "$WORK"/quarantine/*/plugin.cmd-built-0.2.0.jar 2>/dev/null | head -n1); q2=$(ls "$WORK"/quarantine/*/plugin.cmd-late.jar 2>/dev/null | head -n1)
+q4=$(ls "$WORK"/quarantine/*/plugin.cmd-stalled.jar 2>/dev/null | head -n1)
+q3=$(for f in "$WORK"/quarantine/*/plugin.owner-b-0.1.0.jar; do cmp -s "$f" "$WORK/cmd-b" && echo "$f"; done | head -n1)
+[ -n "$q1" ] && cmp -s "$q1" "$WORK/cmd-built" && [ -n "$q2" ] && cmp -s "$q2" "$WORK/cmd-late" && [ -n "$q3" ] && [ -n "$q4" ] && cmp -s "$q4" "$WORK/cmd-stalled" &&
+  ok "cmd jar: the --cmd's four jars are in quarantine, byte for byte" || bad "cmd jar: quarantine '$q1' '$q2' '$q3' '$q4'"
+[ "$(listing)" = "$WANT" ] && ok "cmd jar: plugins/ is the listing from before plus the owner's new jar (exact bytes and mtimes)" || bad "cmd jar: $(diff <(echo "$WANT") <(listing) | grep '^[<>]' | tr '\n' ';')"
+BEFORE=$WANT; OWNER_SET=$(cd "$T/plugins" && sha256sum -- *.jar)
+restored cmd-jar ""
+seen_owner | grep -q 'plugin.cmd' && bad "cmd jar: the owner's TAKX saw a --cmd jar" || ok "cmd jar: the owner's TAKX loaded no --cmd jar"
+
+# --- 12. a record without a heartbeat (taken before #249): nothing unknown is kept, even a jar added after the kill
+echo hang >"$T/mode"; reset_seen; LAST=$WORK/sessions/nohb-a/session.log
+"$S" "${ARGS[@]}" --out "$WORK/sessions/nohb-a" >/dev/null 2>&1 & s=$!; BG+=("$s")
+wait_log "$LAST" 'waiting for results' 60 || bad "no heartbeat: never got to the results wait"
+kill -KILL "$s"; wait "$s" 2>/dev/null
+sleep 1.5; rm -f "$WORK/ownerstate/owner-plugins/heartbeat" "$WORK/ownerstate/owner-plugins/heartbeat-secs"; sleep 2
+head -c 1234 /dev/urandom >"$T/plugins/plugin.owner-e.jar"
+echo pass >"$T/mode"; reset_seen; LAST=$WORK/sessions/nohb-b/session.log
+"$S" "${ARGS[@]}" --out "$WORK/sessions/nohb-b" >/dev/null 2>&1; expect_rc no-heartbeat-next $? 0
+grep -q 'has no heartbeat: every unknown or changed jar is taken as the killed session' "$LAST" && ls "$WORK"/quarantine/*/plugin.owner-e.jar >/dev/null 2>&1 &&
+  ok "no heartbeat: said so and quarantined the unknown jar" || bad "no heartbeat: log or quarantine"
+restored no-heartbeat ""
 
 # --- every fake TAKX stopped on SIGTERM: no session had to SIGKILL one (a stop that hangs would hide behind the cap)
 slow=$(grep -ho 'TAKX stopped [0-9]*s after SIGTERM' "$WORK"/sessions/*/session.log | awk '$3 + 0 > 5' | sort | uniq -c)
