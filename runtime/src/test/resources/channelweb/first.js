@@ -11,11 +11,16 @@ function report(kind, e) {
 // Subscribed before the injection: the channel needs no page code and no takxready.
 window.addEventListener('takx:early', function (e) { report('early', e); });
 window.addEventListener('takx:twice', function (e) { report('channel-twice', e); });
+// The runtime's delivering flag (#185): set only while it calls a page's own __atakBridge.emit.
+window.addEventListener('takx:flag-check', function () {
+  window._takx.eventReceived('channel-flag', String(window.__takxDelivering === true));
+});
 // own-bridge {shim}: the page defines window.__atakBridge itself (0.1 pages, #146's workaround); shim marks it
 // as one that re-dispatches on the channel (the SDK's), which the runtime then skips.
 window.addEventListener('takx:own-bridge', function (e) {
   window.__atakBridge = {
     emit: function (name, data) {
+      if (name === 'flag-check') window._takx.eventReceived('own-flag', String(window.__takxDelivering === true));
       window._takx.eventReceived('own-' + name, JSON.stringify(data));
     },
   };

@@ -112,7 +112,14 @@ export function makeCircleItem(overrides?: Partial<MapItemData>): MapItemData {
 export function emitFromNative(event: string, data: unknown) {
   window.dispatchEvent(new CustomEvent('takx:' + event, { detail: data }));
   const b = window.__atakBridge;
-  if (b && typeof b.emit === 'function' && b._takxShim !== true) b.emit(event, data);
+  if (b && typeof b.emit === 'function' && b._takxShim !== true) {
+    window.__takxDelivering = true;
+    try {
+      b.emit(event, data);
+    } finally {
+      delete window.__takxDelivering;
+    }
+  }
 }
 
 // Every takx:<name> listener the SDK adds to the shared jsdom window, so a test that loads a fresh SDK (as on a new

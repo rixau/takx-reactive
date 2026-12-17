@@ -180,4 +180,27 @@ describe('event system', () => {
     emitFromNative('chan-after', 2);
     expect(after).toHaveBeenCalledWith(2);
   });
+
+  it('gets each event once when a later script wraps the shim and forwards to it', async () => {
+    // The 0.1 workaround's shape, loaded after the SDK: an unmarked object that chains to the existing __atakBridge.
+    window._takx = createMockBridge();
+    const { on } = await load();
+    const prev = window.__atakBridge!;
+    const own = vi.fn();
+    window.__atakBridge = {
+      emit(n: string, d: unknown) {
+        own(n, d);
+        prev.emit(n, d);
+      },
+    };
+    const handler = vi.fn();
+    on('wrap-x', handler);
+    emitFromNative('wrap-x', 1); // the runtime: the channel, then the wrapper, which forwards to the shim
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(own).toHaveBeenCalledTimes(1);
+    expect(window.__takxDelivering).toBeUndefined();
+    window.__atakBridge.emit('wrap-x', 2); // a direct call through the wrapper still reaches on() once
+    expect(handler).toHaveBeenCalledTimes(2);
+    expect(handler).toHaveBeenLastCalledWith(2);
+  });
 });

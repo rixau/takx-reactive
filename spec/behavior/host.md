@@ -33,7 +33,8 @@ says how it differs from atak-reactive and why (an issue, or "as atak-reactive")
 ### BHV-HO-04 — Event delivery on the runtime's channel (`takx:<name>` on `window`)
 - **Rule:** Java delivers an event by running, on the JavaFX thread, a self-contained script that dispatches
   `new CustomEvent("takx:<name>", { detail: JSON.parse("<json>") })` on `window`, then, if the page defined its own
-  `window.__atakBridge.emit` and it isn't marked `_takxShim: true`, calls it with `("<name>", data)`; the name and the
+  `window.__atakBridge.emit` and it isn't marked `_takxShim: true`, calls it with `("<name>", data)`, with
+  `window.__takxDelivering` set to `true` for the duration of that call only; the name and the
   JSON pass as JS string literals. The channel needs no page code: a listener added before the first injection or after
   `takxready` both receive. Events reach a page only once the runtime has injected the bridge into it (BHV-TX-06);
   before that (before the first load completes, between loads) they are dropped and the first such drop of a panel's
@@ -78,7 +79,9 @@ says how it differs from atak-reactive and why (an issue, or "as atak-reactive")
 - **Rule:** The SDK listens on the runtime's channel (BHV-HO-04), one `takx:<name>` window listener per name with SDK
   listeners. When its events module loads it installs `window.__atakBridge = { _takxShim: true, emit }` unless the page
   already has one; the shim's `emit(name, data)` dispatches `takx:<name>` on the channel, for code that calls it
-  directly. The runtime skips a shim so marked, so nothing is delivered twice. A page-defined `__atakBridge` is kept.
+  directly; it does nothing while `window.__takxDelivering` is `true` (the runtime calling a page object that wraps
+  the shim and forwards to it). The runtime skips a shim so marked, so nothing is delivered twice. A page-defined
+  `__atakBridge` is kept.
 - **TAKX:** atak-reactive's `__atakBridge` was the delivery path itself; on TAKX it is not load-bearing (#185).
 - **Verify:** after the SDK loads, `window.__atakBridge._takxShim === true`; `__atakBridge.emit('e', 1)` reaches an
   `on('e')` listener once; a runtime emit reaches it once.

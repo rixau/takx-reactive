@@ -140,6 +140,16 @@ class EventChannelFxTest
         final int f1 = from;
         await("the marker", () -> bridge.eventsSince(f1).contains("own-marker 8"));
         assertEquals(List.of("channel-twice 7", "own-twice 7", "own-marker 8"), bridge.eventsSince(from));
+        // The delivering flag is set only while the runtime calls the page's own emit, not during the channel dispatch,
+        // and is gone afterwards.
+        from = bridge.events.size();
+        panel.emit("flag-check", null);
+        panel.emit("marker", "9");
+        final int f3 = from;
+        await("the marker", () -> bridge.eventsSince(f3).contains("own-marker 9"));
+        assertEquals(List.of("channel-flag false", "own-flag true", "own-flag-check null", "own-marker 9"),
+                bridge.eventsSince(from));
+        assertEquals("false", fxScript("String(window.__takxDelivering === true) + ''"));
 
         settle("own-bridge", "{\"shim\":true}", "own-bridge-set true");
         from = bridge.events.size();
@@ -159,6 +169,13 @@ class EventChannelFxTest
         final String fence = "\"fence-" + System.nanoTime() + "\"";
         panel.emit("early", fence);
         await("the fence", () -> bridge.eventsSince(from).contains("early " + fence));
+    }
+
+    private static String fxScript(String script) throws Exception
+    {
+        final FutureTask<String> t = new FutureTask<>(() -> String.valueOf(panel.webView().getEngine().executeScript(script)));
+        javafx.application.Platform.runLater(t);
+        return t.get(10, TimeUnit.SECONDS);
     }
 
     private static <T> T onEdt(Callable<T> c) throws Exception

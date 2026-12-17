@@ -272,6 +272,7 @@ check('event-channel-once', () => {
     window.removeEventListener('takx:test-page-channel', rawFn);
   }
   expect(sdk.length === 2 && raw.length === 2, `on() got ${sdk.length}, a raw takx: listener got ${raw.length} (want 2 each)`);
+  // Page-side only: that a real Java emit arrives exactly once is the Java check emit-round-trip.
   return 'a takx:<name> CustomEvent reached on() and a raw window listener once each; the marked shim re-dispatched once';
 });
 

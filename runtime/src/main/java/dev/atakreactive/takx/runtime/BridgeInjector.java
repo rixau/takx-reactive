@@ -55,6 +55,12 @@ final class BridgeInjector
      * the channel (the SDK's): the runtime skips it, so a listener never gets an event twice.
      */
     static final String SHIM_MARKER = "_takxShim";
+    /**
+     * Set to {@code true} on {@code window} only while the runtime calls a page's own {@code __atakBridge.emit}, so a
+     * channel shim reached through it (a page or library that wrapped the SDK's shim and forwards to it) can tell the
+     * call is the runtime's and not dispatch the event on the channel a second time (#185).
+     */
+    static final String DELIVERING_FLAG = "__takxDelivering";
 
     private final String owner;
     private volatile Object bridge; // strong reference on purpose (gotcha 5); dropped by release()
@@ -463,7 +469,8 @@ final class BridgeInjector
     /**
      * The script {@link #emit} runs (#185): dispatches {@code CustomEvent(EVENT_PREFIX + event, {detail: data})} on
      * {@code window}, then, if the page defined its own {@code window.__atakBridge.emit} (0.1 pages, #146's
-     * workaround) and it isn't a channel shim ({@link #SHIM_MARKER}), calls it too. The script is self-contained: it
+     * workaround) and it isn't a channel shim ({@link #SHIM_MARKER}), calls it too, with {@link #DELIVERING_FLAG} set
+     * for the duration of that call (a shim the page's object forwards to ignores it then). The script is self-contained: it
      * reads no runtime global, so nothing the page defines or replaces can stop the channel's dispatch. The event name
      * and the JSON both go in as JS string literals, and the page parses the JSON with {@code JSON.parse}: whatever the
      * caller passes, it can't run as script. JSON that doesn't parse throws in the page, and {@link #emit} logs it. A
@@ -477,7 +484,8 @@ final class BridgeInjector
         final String data = json == null ? "null" : "JSON.parse(" + Js.string(json) + ")";
         return "(function(n,d){var w=window;w.dispatchEvent(new CustomEvent(" + Js.string(EVENT_PREFIX)
                 + "+n,{detail:d}));var b=w." + EVENT_GLOBAL + ";if(b&&typeof b.emit==='function'&&b." + SHIM_MARKER
-                + "!==true)b.emit(n,d);})(" + Js.string(event) + "," + data + ")";
+                + "!==true){w." + DELIVERING_FLAG + "=true;try{b.emit(n,d);}finally{delete w." + DELIVERING_FLAG
+                + ";}}})(" + Js.string(event) + "," + data + ")";
     }
 
     /** Stops injecting and emitting (the bridge object stays referenced until this injector is dropped). */

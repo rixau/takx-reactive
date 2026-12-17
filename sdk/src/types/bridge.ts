@@ -172,5 +172,7 @@ declare global {
       /** Set on a shim that re-dispatches on the channel: the runtime skips it, so nothing arrives twice. */
       _takxShim?: boolean;
     };
+    /** True only while the runtime calls a page's own `__atakBridge.emit` (#185); the SDK's shim ignores calls then. */
+    __takxDelivering?: boolean;
   }
 }

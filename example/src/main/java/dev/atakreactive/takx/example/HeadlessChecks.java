@@ -88,6 +88,8 @@ final class HeadlessChecks
     static final List<String> PHASE1_PAGE_CHECKS = List.of("takxready-received", "user-agent-token", "js-to-java-call", "home-connected",
             "home-versions", "home-versions-compatible");
     static final String SET_TEST_PAGE = "test-page";
+    /** How long emit-round-trip waits after the echo's first arrival before counting arrivals (#185). */
+    static final long ECHO_SETTLE_MS = 500;
     static final String SET_DEMO = "demo";
     /** The Test page's {@code ui-scale} check alone (#155; testPage.ts UI_SCALE_SET). */
     static final String SET_UI_SCALE = "ui-scale";
@@ -271,8 +273,13 @@ final class HeadlessChecks
             b[0].emit("echo", marker); // TakxBridge.emit -> takx:echo on window (#185) -> the SDK's on('echo') listener
             final long arrived = waitFor("the echo event back from the page", () -> b[0].eventArrivals.get("echo " + marker),
                     10_000);
+            // Exactly once (#185): the runtime dispatches on the channel and skips the SDK's marked __atakBridge shim,
+            // so a second arrival would mean the event was delivered twice. Count after a settle window.
+            Thread.sleep(ECHO_SETTLE_MS);
+            final long copies = b[0].events.stream().filter(e -> e.equals("echo " + marker)).count();
+            expect(copies == 1, "the page reported the echo " + copies + " times, want exactly 1");
             return "Java emit -> takx:echo channel -> SDK on('echo') listener -> _takx.eventReceived in "
-                    + (arrived - t0) / 1000 + " us";
+                    + (arrived - t0) / 1000 + " us; arrived exactly once (" + ECHO_SETTLE_MS + " ms settle)";
         });
         phase1PageChecks(p[0], b[0], cb[0]);
         mismatchChecks();

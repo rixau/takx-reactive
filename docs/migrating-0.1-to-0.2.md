@@ -38,6 +38,12 @@ to simulate an event keeps working.
   would get the event once from each.
 - A page-defined `__atakBridge` that re-dispatches on the channel itself must set `_takxShim: true` on the object, or
   the runtime calls it as well as dispatching, and channel listeners get the event twice.
+- **A page or library that wraps the SDK's `__atakBridge`** (`const prev = window.__atakBridge; window.__atakBridge =
+  { emit(n, d) { prev.emit(n, d); /* own handling */ } }`, the shape of #146's workaround when it ran after the SDK)
+  works: its own handling gets each event once, and the SDK's listeners get it once. The runtime sets
+  `window.__takxDelivering` while it calls the wrapper, and the SDK's shim ignores the forwarded call then, since the
+  runtime has already dispatched the event on the channel. A shim of your own that re-dispatches on the channel should
+  do the same (or carry `_takxShim: true`). The wrapper can simply be deleted once the page listens on `takx:` events.
 
 **Telling that the page runs inside TAKX.** Synchronously, from the page's first script:
 `navigator.userAgent.includes('TakxReactive/')`. Use it instead of a build-time flag per host. The bridges themselves
