@@ -117,6 +117,25 @@ class SlowCallWatchdogTest
         assertTrue(release.await(20, TimeUnit.SECONDS));
     }
 
+    /** Waits (bounded) until the thread is parked in {@link #parkHere}, so a stack read now shows it. */
+    private static void awaitParkedHere(Thread t) throws InterruptedException
+    {
+        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline)
+        {
+            if (t.getState() == Thread.State.TIMED_WAITING && java.util.Arrays.stream(t.getStackTrace())
+                    .anyMatch(e -> e.getMethodName().equals("parkHere"))) return;
+            Thread.sleep(1);
+        }
+        throw new AssertionError(t.getName() + " never parked in parkHere");
+    }
+
+    /**
+     * The watchdog thread reports a call while it runs. One call, not a nested pair: the watchdog's passes are a fixed
+     * grid from its start, so with two calls entered a moment apart a pass can fall between their thresholds and
+     * (rightly, one report per freeze) name the outer one (#276). Which call of a nested chain is named is proved
+     * without the thread, below.
+     */
     @Test
     void aHangingCallIsReportedWhileItRunsWithinItsThresholdWithItsStack() throws Exception
     {
@@ -124,26 +143,19 @@ class SlowCallWatchdogTest
         final BridgeDispatch d = dispatch("hung-plugin", "_api");
         final CountDownLatch release = new CountDownLatch(1);
         final CountDownLatch entered = new CountDownLatch(1);
-        final long[] t0 = new long[1];
+        final SlowCallWatchdog.Frame[] hang = new SlowCallWatchdog.Frame[1];
         final Thread caller = new Thread(() -> {
             try
             {
-                final SlowCallWatchdog.Frame outer = w.enter(d, "outer");
+                final SlowCallWatchdog.Frame f = w.enter(d, "hang");
+                hang[0] = f;
+                entered.countDown();
                 try
                 {
-                    final SlowCallWatchdog.Frame f = w.enter(d, "hang");
-                    t0[0] = System.nanoTime();
-                    entered.countDown();
-                    try
-                    {
-                        parkHere(release);
-                    } finally
-                    {
-                        w.exit(f);
-                    }
+                    parkHere(release);
                 } finally
                 {
-                    w.exit(outer);
+                    w.exit(f);
                 }
             } catch (InterruptedException ignored)
             {
@@ -155,16 +167,19 @@ class SlowCallWatchdogTest
         assertTrue(entered.await(10, TimeUnit.SECONDS));
         final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (lines.isEmpty() && System.nanoTime() < deadline) Thread.sleep(5);
-        final long reportedAfter = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0[0]);
+        // From the call's own start (the watchdog's clock), not from a later read that a preemption could delay.
+        final long reportedAfter = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - hang[0].start);
         assertEquals(1, lines.size(), "reported once, while it runs: " + lines);
         assertTrue(caller.isAlive(), "the call is still running");
         // Within the threshold plus one watchdog period (hang/4 = 75 ms), with slack for a loaded machine.
         assertTrue(reportedAfter >= 300 && reportedAfter < 300 + 75 + 600, "reported after " + reportedAfter + " ms");
         final String r = lines.get(0);
         assertTrue(r.startsWith("[takx-reactive] hung-plugin: synchronous bridge call _api.hang is still running after "), r);
+        final long ms = Long.parseLong(r.replaceAll("(?s)^.* is still running after (\\d+) ms .*$", "$1"));
+        assertTrue(ms >= 300, r);
         assertTrue(r.contains(" on fake-fx-thread (reported at 300 ms)"), r);
         assertTrue(r.contains("fake-fx-thread stack:") && r.contains("SlowCallWatchdogTest.parkHere"), r);
-        // The innermost call is the one reported; the outer one isn't reported again for the same hang.
+        // Not reported again by the next passes.
         Thread.sleep(400);
         assertEquals(1, lines.stream().filter(x -> x.contains("is still running")).count(), String.valueOf(lines));
 
@@ -173,6 +188,84 @@ class SlowCallWatchdogTest
         assertFalse(caller.isAlive());
         assertTrue(lines.stream().anyMatch(x -> x.contains("_api.hang returned after ")
                 && x.contains("(it was reported as still running at 300 ms)")), String.valueOf(lines));
+    }
+
+    /**
+     * A nested chain (outer -> page -> hang) on a parked thread, checked at exact times instead of by the watchdog
+     * thread's grid (#276). Both past the threshold: the innermost is named, once, with the parked stack. A pass that
+     * falls after the outer call's threshold but before the inner one's names the outer call (it has been running that
+     * long), still with the stack of where the thread is stuck, and the inner call isn't reported again: one freeze, one
+     * report.
+     */
+    @Test
+    void aNestedHangNamesTheInnermostCallPastTheThresholdOnceWithTheStack() throws Exception
+    {
+        for (boolean innerPast : new boolean[] {true, false})
+        {
+            lines.clear();
+            // No watchdog thread: only the check() calls below report.
+            final SlowCallWatchdog w = new SlowCallWatchdog(50, 300, 60_000, lines::add, t -> true);
+            final BridgeDispatch d = dispatch("hung-plugin", "_api");
+            final CountDownLatch release = new CountDownLatch(1);
+            final CountDownLatch entered = new CountDownLatch(1);
+            final SlowCallWatchdog.Frame[] frames = new SlowCallWatchdog.Frame[2];
+            final Thread caller = new Thread(() -> {
+                try
+                {
+                    final SlowCallWatchdog.Frame outer = w.enter(d, "outer");
+                    try
+                    {
+                        // The inner call starts strictly later, so "outer past, inner not" is a real instant.
+                        while (System.nanoTime() == outer.start) Thread.onSpinWait();
+                        final SlowCallWatchdog.Frame hang = w.enter(d, "hang");
+                        frames[0] = outer;
+                        frames[1] = hang;
+                        entered.countDown();
+                        try
+                        {
+                            parkHere(release);
+                        } finally
+                        {
+                            w.exit(hang);
+                        }
+                    } finally
+                    {
+                        w.exit(outer);
+                    }
+                } catch (InterruptedException ignored)
+                {
+                    // the test failed and gave up
+                }
+            }, "fake-fx-thread");
+            caller.setDaemon(true);
+            caller.start();
+            try
+            {
+                assertTrue(entered.await(10, TimeUnit.SECONDS));
+                awaitParkedHere(caller);
+                final SlowCallWatchdog.Frame outer = frames[0];
+                final SlowCallWatchdog.Frame hang = frames[1];
+                assertTrue(hang.start > outer.start);
+                final long threshold = TimeUnit.MILLISECONDS.toNanos(300);
+                w.check(innerPast ? hang.start + threshold : hang.start + threshold - 1);
+                assertEquals(1, lines.size(), String.valueOf(lines));
+                final String r = lines.get(0);
+                final String named = innerPast ? "_api.hang" : "_api.outer";
+                assertTrue(r.startsWith("[takx-reactive] hung-plugin: synchronous bridge call " + named
+                        + " is still running after "), r);
+                assertTrue(r.contains(" on fake-fx-thread (reported at 300 ms)"), r);
+                assertTrue(r.contains("fake-fx-thread stack:") && r.contains("SlowCallWatchdogTest.parkHere"), r);
+                // Later passes, both well past the threshold: the same freeze, not reported again.
+                w.check(hang.start + 10 * threshold);
+                assertEquals(1, lines.stream().filter(x -> x.contains("is still running")).count(),
+                        String.valueOf(lines));
+            } finally
+            {
+                release.countDown();
+                caller.join(10_000);
+            }
+            assertFalse(caller.isAlive());
+        }
     }
 
     /**
