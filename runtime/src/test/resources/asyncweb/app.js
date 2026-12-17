@@ -16,6 +16,14 @@ window.addEventListener('takx:cmd', (e) => {
     report('churned', { id: c.id, keep });
     return;
   }
+  if (c.op === 'bench') {
+    // #190's benchmark: c.times synchronous calls of window[bridge][method](), timed in the page.
+    const b = window[c.bridge];
+    const t0 = performance.now();
+    for (let i = 0; i < c.times; i++) b[c.method]();
+    report('bench', { id: c.id, ms: performance.now() - t0, n: c.times });
+    return;
+  }
   if (c.op === 'go') {
     location.href = c.url;
     return;
