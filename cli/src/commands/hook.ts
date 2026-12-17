@@ -8,7 +8,7 @@ import { findHook, HOOK_ENV, HookUnreachable, parseTarget, request, type HookAns
  * `takx-reactive hook`: drives a takx-reactive panel from outside TAKX through the dev runtime's panel test hook
  * (#150), for end-to-end tests: no test code in the plugin. Prints the answer's value as JSON on stdout.
  */
-const OPS = ['ping', 'panels', 'wait', 'eval', 'click', 'text', 'fill', 'screenshot', 'hide', 'show'] as const;
+const OPS = ['ping', 'panels', 'wait', 'eval', 'click', 'text', 'fill', 'screenshot', 'hide', 'show', 'dialogs', 'answer'] as const;
 type Op = (typeof OPS)[number];
 /** Positionals after the op: the target (if any), then the op's own. */
 const ARITY: Record<Op, { target: boolean; args: string[] }> = {
@@ -22,7 +22,11 @@ const ARITY: Record<Op, { target: boolean; args: string[] }> = {
   screenshot: { target: true, args: ['file'] },
   hide: { target: true, args: [] },
   show: { target: true, args: [] },
+  dialogs: { target: false, args: [] },
+  answer: { target: false, args: ['button'] },
 };
+/** #228: the flags that pick a dialog, as the request's fields. */
+const DIALOG_FLAGS = { dialog: 'dialog', title: 'title', text: 'text' } as const;
 const DEFAULT_TIMEOUT_MS = 30_000;
 /** Exit code when no hook answers (as opposed to 1, an operation that failed). */
 export const EXIT_NO_HOOK = 2;
@@ -38,6 +42,8 @@ export const hook = defineCommand({
     'hook fill <plugin>[/<panel>] <css selector> <value>',
     'hook screenshot <plugin>[/<panel>] <file.png>',
     'hook hide | show <plugin>[/<panel>]',
+    'hook dialogs [--wait] [--dialog <id>] [--title <text>] [--text <text>]',
+    'hook answer <button label> [--dialog <id>] [--title <text>] [--text <text>]',
   ],
   flags: {
     hook: { type: 'path', value: '<dir>', description: `The hook's directory (default: $${HOOK_ENV})` },
@@ -47,6 +53,10 @@ export const hook = defineCommand({
     raw: { type: 'boolean', description: 'Print a string value as is, not as JSON' },
     json: { type: 'boolean', description: 'Print the whole answer ({ok, value} or {ok, error, message})' },
     'allow-unsettled': { type: 'boolean', description: 'hide/show: exit 0 on an answer that had not settled by the deadline' },
+    dialog: { type: 'string', value: '<id>', description: 'dialogs/answer: the dialog with this id (from `hook dialogs`)' },
+    title: { type: 'string', value: '<text>', description: "dialogs/answer: dialogs whose title contains this" },
+    text: { type: 'string', value: '<text>', description: "dialogs/answer: dialogs whose message contains this" },
+    wait: { type: 'boolean', description: 'dialogs: wait until at least one (matching) dialog is open' },
   },
   maxPositionals: 4,
   details: [
@@ -64,6 +74,11 @@ export const hook = defineCommand({
     'when it already was) and settled. settled is false when the deadline came before the state had',
     'held long enough (it may still be in TAKX\'s transient first attach): the panel is printed, but',
     'the exit is 1 unless --allow-unsettled.',
+    "dialogs lists the open modal Swing dialogs (TAKX's own, such as its \"start these plugins?\" dialog,",
+    'or a plugin\'s): id, title, text, buttons. answer waits until exactly one open modal dialog matches',
+    '--dialog/--title/--text and has an enabled button with exactly that label, presses it, waits for',
+    'the dialog to close, and prints the dialog with button and closed (false: still open at the end).',
+    'Both run on the EDT; JavaFX dialogs are not seen. The hook never answers a dialog by itself.',
     `Exit 0 on success, 1 when the operation fails (its error code on stderr), ${EXIT_NO_HOOK} when no hook answers.`,
   ],
   async run({ flags, positionals, cwd, env, log }) {
@@ -80,6 +95,12 @@ export const hook = defineCommand({
       throw new UsageError('--selector and --until are for wait.');
     }
     if (flags['allow-unsettled'] && op !== 'hide' && op !== 'show') throw new UsageError('--allow-unsettled is for hide and show.');
+    const dialogOp = op === 'dialogs' || op === 'answer';
+    for (const f of Object.keys(DIALOG_FLAGS) as (keyof typeof DIALOG_FLAGS)[]) {
+      if (flags[f] !== undefined && !dialogOp) throw new UsageError(`--${f} is for dialogs and answer.`);
+    }
+    if (flags.wait && op !== 'dialogs') throw new UsageError('--wait is for dialogs (answer always waits).');
+    if (op === 'answer' && rest[0] === '') throw new UsageError('hook answer takes a button label.');
     if (flags.selector !== undefined && flags.until !== undefined) throw new UsageError('Give --selector or --until, not both.');
     let timeout = DEFAULT_TIMEOUT_MS;
     if (flags.timeout !== undefined) {
@@ -102,6 +123,11 @@ export const hook = defineCommand({
     if (op !== 'screenshot') for (const a of spec.args) req[a] = rest[i++];
     if (flags.selector !== undefined) req.selector = flags.selector;
     if (flags.until !== undefined) req.until = flags.until;
+    for (const [f, field] of Object.entries(DIALOG_FLAGS)) {
+      const v = flags[f as keyof typeof DIALOG_FLAGS];
+      if (v !== undefined) req[field] = v;
+    }
+    if (flags.wait) req.wait = true;
 
     const deadline = Date.now() + timeout;
     let answer: HookAnswer;

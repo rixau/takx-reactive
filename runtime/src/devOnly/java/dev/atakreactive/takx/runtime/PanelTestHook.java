@@ -98,6 +98,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * {@code settled} (#213): false when the deadline came, or the EDT was busy at it, before the state had held for
  * {@link #settleMs}; the panel was in the wanted state but may still be in TAKX's transient first attach.
  * Out of time, not in that state: {@code timeout}.</li>
+ * <li>{@code dialogs} / {@code answer} (#228): list the open modal Swing dialogs (TAKX's "start these plugins?" dialog,
+ * for one) and press a button of one, on the EDT; see {@link PanelTestHookDialogs}.</li>
  * </ul>
  * {@code click}, {@code text} and {@code fill} wait for the element to exist ({@code no-element} at the deadline).
  * <b>Panels</b> are named as {@link ReactivePanel} knows them: {@code plugin} is its owner and {@code panel} its
@@ -106,7 +108,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * <b>Threads and timeouts.</b> The hook has its own threads (an acceptor, one per connection, at most
  * {@link #MAX_CONNECTIONS}, a reaper, and a short-lived one per connection answered {@code busy}, at most as many
  * again); the EDT gets only {@code hide}'s and {@code show}'s short tasks (the dock call, then
- * reading the panel's state), queued with {@code invokeLater}, which never wait on anything. Page work runs on the JavaFX thread through
+ * reading the panel's state) and the dialog operations' (reading the open dialogs, pressing a button), queued with {@code invokeLater}, which never wait on anything. Page work runs on the JavaFX thread through
  * {@link Platform#runLater}, one short task at a time (a promise or a condition is polled, never waited for on the
  * JavaFX thread). Every request has a deadline, {@code timeoutMs} (default {@value #DEFAULT_TIMEOUT_MS}, at most
  * {@value #MAX_TIMEOUT_MS}): a JavaFX thread that doesn't run the task by then is answered {@code fx-thread-timeout},
@@ -856,8 +858,10 @@ final class PanelTestHook implements AutoCloseable
             case "screenshot" -> screenshot(ready(req), timeout, deadline);
             case "hide" -> dock(req, false, timeout, deadline);
             case "show" -> dock(req, true, timeout, deadline);
+            case "dialogs" -> PanelTestHookDialogs.list(req, timeout, deadline);
+            case "answer" -> PanelTestHookDialogs.answer(req, timeout, deadline);
             default -> throw new HookError("bad-request", "unknown op '" + op + "' (ping, panels, wait, eval, click, "
-                    + "text, fill, screenshot, hide, show)");
+                    + "text, fill, screenshot, hide, show, dialogs, answer)");
         };
     }
 

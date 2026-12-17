@@ -902,6 +902,8 @@ in the plugin under test, through the **panel test hook** of the dev runtime (`t
   takx-reactive hook screenshot my-plugin shot.png
   takx-reactive hook hide my-plugin                                 # collapse to its dock button: paused
   takx-reactive hook show my-plugin                                 # bring it back: resumed
+  takx-reactive hook dialogs                                        # open modal dialogs: [{id, title, text, buttons}]
+  takx-reactive hook answer Yes --text 'start these plugin(s)'      # waits for the dialog, presses Yes
   ```
 
   Panels are named by plugin id and panel name, as `ReactivePanel` knows them (`builder(owner, ...)`, `panelName(...)`,
@@ -910,8 +912,11 @@ in the plugin under test, through the **panel test hook** of the dev runtime (`t
   (`IUISpaceManager.hideComponent`/`showComponent` on the EDT, for a panel docked with `ReactiveDocking`) and answer once
   the panel reports paused or resumed and has settled; an answer that reached the deadline before settling says
   `settled: false` and exits 1 unless `--allow-unsettled`
-  ([#213](https://github.com/rixau/takx-reactive/issues/213)); `panels` shows each panel's `paused` state. Page work runs on the JavaFX thread,
-  never the EDT (which gets only `hide`'s and `show`'s dock calls, never waiting on anything), and every request has a timeout (default 30 s, at most 120 s), so a hung page is a test failure
+  ([#213](https://github.com/rixau/takx-reactive/issues/213)); `panels` shows each panel's `paused` state. `dialogs`
+  and `answer` ([#228](https://github.com/rixau/takx-reactive/issues/228)) list TAKX's (or a plugin's) open modal Swing
+  dialogs, such as the "start these plugins?" dialog TAKX shows when a plugin installs another, and press a button of
+  one, so a test can install a plugin end to end; the hook never answers a dialog by itself. Page work runs on the JavaFX thread,
+  never the EDT (which gets only `hide`'s and `show`'s dock calls and the dialog operations' reads and presses, never waiting on anything), and every request has a timeout (default 30 s, at most 120 s), so a hung page is a test failure
   (`fx-thread-timeout`, `timeout`), not a hung test. Exit codes: 0, 1 (the operation failed; its error code on stderr),
   2 (no hook answered). The wire protocol (one JSON line each way) is in
   [scripts/README.md](scripts/README.md#the-panel-test-hook-150).

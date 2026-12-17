@@ -10,6 +10,13 @@ import { cleanupAll, runCliAsync, tempDir } from './testkit';
 afterAll(cleanupAll);
 
 const TOKEN = 'T'.repeat(43);
+const DIALOG = {
+  id: 'dialog-1',
+  title: 'Select an Option',
+  text: 'New App Plugin(s) added - Do you want to start these plugin(s):\n\nMy App',
+  buttons: [{ label: 'Yes', enabled: true }, { label: 'No', enabled: true }],
+  optionPane: true,
+};
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
 
 interface Fake {
@@ -44,6 +51,11 @@ function fakeHook(opts: { writeState?: boolean; socketDir?: string; answer?: (r:
           return { ok: true, value: { plugin: r.plugin, panel: 'web', paused: r.op === 'hide', showing: r.op === 'show', changed: true, settled: true } };
         case 'text':
           return { ok: true, value: 'Settings' };
+        case 'dialogs':
+          return { ok: true, value: [DIALOG] };
+        case 'answer':
+          if (r.button === 'Maybe') return { ok: false, error: 'no-button', message: 'no button "Maybe" (buttons: [dialog-1: Yes, dialog-1: No])' };
+          return { ok: true, value: { ...DIALOG, button: r.button, closed: true } };
         case 'screenshot':
           return { ok: true, value: { width: 2, height: 1, png: PNG.toString('base64') } };
         case 'eval':
@@ -181,6 +193,35 @@ describe('takx-reactive hook', () => {
     const j = await hook(f.dir, 'eval', 'my-plugin', 'throw', '--json');
     expect(j.status).toBe(1);
     expect(JSON.parse(j.stdout)).toEqual({ ok: false, error: 'js-error', message: 'Error: boom' });
+  });
+
+  it('#228: dialogs lists the open dialogs; answer presses a button and prints the closed dialog', async () => {
+    const f = fakeHook();
+    const l = await hook(f.dir, 'dialogs', '--wait', '--text', 'start these plugin', '--timeout', '5000');
+    expect(l.status, l.stderr).toBe(0);
+    expect(JSON.parse(l.stdout)).toEqual([DIALOG]);
+    const a = await hook(f.dir, 'answer', 'Yes', '--title', 'Select', '--dialog', 'dialog-1');
+    expect(a.status, a.stderr).toBe(0);
+    expect(JSON.parse(a.stdout)).toEqual({ ...DIALOG, button: 'Yes', closed: true });
+    expect(await hook(f.dir, 'dialogs')).toMatchObject({ status: 0 });
+    expect(f.requests).toEqual([
+      { op: 'dialogs', wait: true, text: 'start these plugin', token: TOKEN, timeoutMs: expect.any(Number) },
+      { op: 'answer', button: 'Yes', title: 'Select', dialog: 'dialog-1', token: TOKEN, timeoutMs: expect.any(Number) },
+      { op: 'dialogs', token: TOKEN, timeoutMs: expect.any(Number) },
+    ]);
+    const n = await hook(f.dir, 'answer', 'Maybe');
+    expect(n.status).toBe(1);
+    expect(n.stderr).toContain('hook answer: no-button: no button "Maybe"');
+  });
+
+  it('#228: dialog flags are for dialogs and answer only', async () => {
+    const f = fakeHook();
+    for (const args of [['hook', 'panels', '--title', 'x'], ['hook', 'eval', 'p', 'return 1', '--text', 'x'], ['hook', 'answer'],
+      ['hook', 'answer', 'Yes', '--wait'], ['hook', 'answer', 'Yes', 'No'], ['hook', 'dialogs', 'extra'], ['hook', 'answer', ''], ['hook', 'show', 'p', '--dialog', 'dialog-1']]) {
+      const r = await runCliAsync([...args, '--hook', f.dir]);
+      expect(r.status, args.join(' ')).toBe(1);
+    }
+    expect(f.requests).toEqual([]);
   });
 
   it('screenshot writes the PNG', async () => {
