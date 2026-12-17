@@ -493,8 +493,9 @@ custom bridges) needs four things. Moving a 0.1 page: [`docs/migrating-0.1-to-0.
 
 Your plugin's own Java logic reaches the page through custom bridges: any object of a named public class, registered
 under a name of your choice (#10). The page calls the methods you mark `@BridgeMethod`
-(`dev.atakreactive.takx.runtime.BridgeMethod`), and only those, on the JavaFX thread (#187); Java pushes events back
-with `ReactivePanel.emit`.
+(`dev.atakreactive.takx.runtime.BridgeMethod`), and only those, on the JavaFX thread (#187), or off it with
+`@BridgeMethod(async = true)`, which gives the page a `Promise` (#189, below); Java pushes events back with
+`ReactivePanel.emit`.
 
 **Example: a track simulator.** Java side:
 
@@ -653,6 +654,67 @@ Rules (#10):
 - Still expose a small facade, not a manager: every marked method is page API.
 - Touch TAKX's API from the EDT. **The EDT must never wait on the JavaFX thread**: that is the one way this design
   deadlocks.
+
+### Async methods: network I/O and anything else that can block
+
+A synchronous bridge method runs on the JavaFX thread, and there is one for the whole of TAKX: while it runs, **every
+plugin's panel** stops rendering and taking input. Never do network I/O, file I/O of unknown size, or anything that
+waits in one. Never call `java.awt.Desktop` or `Toolkit` from one either: on Linux they can take TAKX's global AWT
+lock and freeze all of TAKX (#147). Mark such a method `@BridgeMethod(async = true)` (#189):
+
+```java
+public final class StoreApi
+{
+    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+
+    /** Runs on the plugin's bridge threads; the page gets a Promise of the JSON text. */
+    @BridgeMethod(async = true)                       // default timeout: 30 s
+    public String listPlugins(String query) throws Exception
+    {
+        final HttpRequest req = HttpRequest.newBuilder(URI.create(BASE + "/plugins?q=" + encode(query)))
+                .timeout(Duration.ofSeconds(20)).build();
+        return http.send(req, HttpResponse.BodyHandlers.ofString()).body();
+    }
+
+    @BridgeMethod(async = true, timeoutMillis = 120_000)   // a long download: its own timeout
+    public String install(String id) throws Exception { ... }
+}
+```
+
+```ts
+declare global {
+  interface Window {
+    _store?: { listPlugins(query: string): Promise<string>; install(id: string): Promise<string> };
+  }
+}
+const plugins = JSON.parse(await window._store!.listPlugins('maps'));
+```
+
+`AsyncBridgeMethod<Args, Result>` in `@takx-reactive/sdk` types such a function.
+
+- The page's function returns a `Promise` at once. The arguments are converted on the JavaFX thread, as for a
+  synchronous call; the method runs on your plugin's **bridge executor**: daemon threads named
+  `takx-reactive-<plugin id>-bridge-N`, at most 4 per plugin, shared by its panels, shut down when its last panel is
+  destroyed. Never on the JavaFX thread or the EDT, so one plugin's slow call never stalls another's panel.
+- The promise resolves with the return value, converted as for a synchronous call (`void`: `undefined`), or rejects
+  with a JS `Error` whose message is what a synchronous call would throw (the exception's `toString()`). No Java object
+  reaches the page.
+- **Timeout:** 30 s by default (`BridgeMethod.DEFAULT_TIMEOUT_MILLIS`), `timeoutMillis` per method (up to 10 min). A
+  call that runs longer rejects with `"<bridge>.<method> timed out after N ms"`, is logged with your plugin and the
+  method, and its thread is interrupted; whatever it returns later is dropped. Give your own I/O shorter timeouts, so
+  your error reaches the page rather than the generic one.
+- A result reaches only the page that made the call. If the page reloaded or navigated, or the panel was destroyed,
+  it is dropped, and calls still running are interrupted. While the panel is **hidden (paused)**, the result waits
+  with its events and arrives when the panel is shown again (#186), so a hidden page's promises settle on show.
+- At most 64 calls may be pending per page (running, waiting for a thread, or waiting for the panel to be shown); one
+  more rejects at once, as does a call when the plugin's executor already has 256 waiting.
+- An async method can't take or return a `JSObject` (only the JavaFX thread may use one): pass JSON text.
+- Inside it, post JavaFX work with `panel.runOnFxLater(...)` (never waits) and Swing or TAKX work with
+  `SwingUtilities.invokeLater`. It may wait on the EDT (`invokeAndWait`); the EDT must never wait on it.
+- `BridgeMethods.asyncBy(MyBridge.class)` lists a bridge's async methods, for a unit test.
+
+0.1's idiom (start a worker thread, return at once, answer with `ReactivePanel.emit`) still works, and is still right
+for state other views listen to; for a request and its answer, an async method is simpler.
 
 ## Embedded views
 

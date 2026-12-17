@@ -50,9 +50,17 @@ final class BridgeSurface
         REFERENCE
     }
 
-    /** One exposed method. */
-    record Exposed(String name, Method method, Class<?>[] types, Param[] params, boolean returnsVoid)
+    /**
+     * One exposed method. {@code async}: runs on the plugin's bridge executor and gives the page a promise (#189), with
+     * {@code timeoutMillis} (resolved: never 0); 0 for a synchronous method.
+     */
+    record Exposed(String name, Method method, Class<?>[] types, Param[] params, boolean returnsVoid, boolean async,
+                   long timeoutMillis)
     {
+        Exposed(String name, Method method, Class<?>[] types, Param[] params, boolean returnsVoid)
+        {
+            this(name, method, types, params, returnsVoid, false, 0);
+        }
     }
 
     private static final Set<Class<?>> REFERENCE_PARAMS = Set.of(Object.class, Number.class, JSObject.class,
@@ -104,7 +112,9 @@ final class BridgeSurface
             // Not javac's bridge methods for a covariant or generic override: the real method is listed too. A
             // visibility bridge (#235) stands for a method of a non-public superclass, which is listed instead.
             final Method m = listed.isBridge() || listed.isSynthetic() ? hiddenDeclaration(listed) : listed;
-            if (m == null || Modifier.isStatic(m.getModifiers()) || !marked(type, m)) continue;
+            if (m == null || Modifier.isStatic(m.getModifiers())) continue;
+            final List<BridgeMethod> marks = marks(type, m);
+            if (marks.isEmpty()) continue;
             final String name = m.getName();
             if (found.containsKey(name))
             {
@@ -137,7 +147,21 @@ final class BridgeSurface
                 throw new IllegalArgumentException(type.getName() + ": @BridgeMethod " + name + " can't be called by "
                         + "the runtime; declare it in a public class or interface of a package the runtime can reach");
             }
-            found.put(name, new Exposed(name, m, types, params, m.getReturnType() == void.class));
+            final BridgeMethod mark = mark(type, m, marks);
+            final boolean async = mark.async();
+            if (async)
+            {
+                // A JS object is only usable on the JavaFX thread (#189): an async method never sees or returns one.
+                for (Class<?> t : types)
+                {
+                    if (t == JSObject.class) throw new IllegalArgumentException(type.getName() + ": async @BridgeMethod "
+                            + name + " takes a JSObject, which only the JavaFX thread may use; pass JSON text");
+                }
+                if (m.getReturnType() == JSObject.class) throw new IllegalArgumentException(type.getName()
+                        + ": async @BridgeMethod " + name + " returns a JSObject; return JSON text");
+            }
+            found.put(name, new Exposed(name, m, types, params, m.getReturnType() == void.class, async,
+                    async ? (mark.timeoutMillis() == 0 ? BridgeMethod.DEFAULT_TIMEOUT_MILLIS : mark.timeoutMillis()) : 0));
         }
         this.methods = Collections.unmodifiableMap(new LinkedHashMap<>(found));
         this.script = buildScript();
@@ -154,14 +178,63 @@ final class BridgeSurface
     }
 
     /**
+     * The one mark that applies to {@code m} (#189): every mark on it and on what it overrides or implements must say
+     * the same about {@link BridgeMethod#async()} and {@link BridgeMethod#timeoutMillis()}, so an interface's async
+     * contract can't silently become synchronous in a class that repeats a plain mark; and the timeout must be valid.
+     */
+    private static BridgeMethod mark(Class<?> type, Method m, List<BridgeMethod> marks)
+    {
+        final BridgeMethod first = marks.get(0);
+        for (BridgeMethod b : marks)
+        {
+            if (b.async() != first.async() || b.timeoutMillis() != first.timeoutMillis())
+            {
+                throw new IllegalArgumentException(type.getName() + ": @BridgeMethod " + m.getName() + " is marked "
+                        + describe(first) + " in one place and " + describe(b) + " in another (an overridden or "
+                        + "implemented method); make the marks the same");
+            }
+        }
+        final long t = first.timeoutMillis();
+        if (!first.async() && t != 0)
+        {
+            throw new IllegalArgumentException(type.getName() + ": @BridgeMethod " + m.getName() + " sets timeoutMillis "
+                    + "but isn't async; a timeout applies only to @BridgeMethod(async = true)");
+        }
+        if (t < 0 || t > BridgeMethod.MAX_TIMEOUT_MILLIS)
+        {
+            throw new IllegalArgumentException(type.getName() + ": @BridgeMethod " + m.getName() + " timeoutMillis "
+                    + t + " is not 1.." + BridgeMethod.MAX_TIMEOUT_MILLIS + " (or 0 for the default, "
+                    + BridgeMethod.DEFAULT_TIMEOUT_MILLIS + ")");
+        }
+        return first;
+    }
+
+    private static String describe(BridgeMethod b)
+    {
+        return b.async() ? "async" + (b.timeoutMillis() == 0 ? "" : " (timeoutMillis " + b.timeoutMillis() + ")") : "sync";
+    }
+
+    /**
      * True if {@code m} (a public method of {@code type}) or a method it overrides or implements, in any superclass or
      * interface, is marked.
      */
     static boolean marked(Class<?> type, Method m)
     {
-        if (m.isAnnotationPresent(BridgeMethod.class)) return true;
-        if (m.getDeclaringClass() == Object.class) return false;
-        if (declaredMarked(type, m.getName(), m.getParameterTypes())) return true;
+        return !marks(type, m).isEmpty();
+    }
+
+    /**
+     * The marks on {@code m} (a public method of {@code type}) and on the methods it overrides or implements, in any
+     * superclass or interface; empty if none is marked.
+     */
+    static List<BridgeMethod> marks(Class<?> type, Method m)
+    {
+        final List<BridgeMethod> out = new ArrayList<>(2);
+        final BridgeMethod own = m.getAnnotation(BridgeMethod.class);
+        if (own != null) out.add(own);
+        if (m.getDeclaringClass() == Object.class) return out;
+        declaredMarks(type, m.getName(), m.getParameterTypes(), out);
+        if (!out.isEmpty()) return out;
         // A generic override (get(String) implementing a marked get(T)): javac adds a synthetic bridge method with the
         // erased signature, get(Object), which delegates to it. If such a bridge method is marked (on itself or where
         // it is declared), so is the method it delegates to. Reflection doesn't say which one that is, so it must be
@@ -170,7 +243,10 @@ final class BridgeSurface
         {
             if (!b.isBridge() || hiddenDeclaration(b) != null || !b.getName().equals(m.getName())
                     || b.getParameterCount() != m.getParameterCount()) continue;
-            if (!b.isAnnotationPresent(BridgeMethod.class) && !declaredMarked(type, b.getName(), b.getParameterTypes())) continue;
+            final BridgeMethod bOwn = b.getAnnotation(BridgeMethod.class);
+            if (bOwn != null) out.add(bOwn);
+            declaredMarks(type, b.getName(), b.getParameterTypes(), out);
+            if (out.isEmpty()) continue;
             int candidates = 0;
             for (Method c : type.getMethods())
             {
@@ -183,9 +259,9 @@ final class BridgeSurface
                         + "generic method and " + candidates + " methods of that name and arity could implement it; "
                         + "mark the implementing method itself and give the others different names");
             }
-            return true;
+            return out;
         }
-        return false;
+        return out;
     }
 
     /**
@@ -221,22 +297,22 @@ final class BridgeSurface
         return null;
     }
 
-    /** True if a supertype of {@code type} declares a marked, non-static, non-private {@code name(params)}. */
-    private static boolean declaredMarked(Class<?> type, String name, Class<?>[] params)
+    /** Adds the mark of each supertype of {@code type} that declares a marked, non-static, non-private {@code name(params)}. */
+    private static void declaredMarks(Class<?> type, String name, Class<?>[] params, List<BridgeMethod> out)
     {
         for (Class<?> c : supertypes(type))
         {
             try
             {
                 final Method d = c.getDeclaredMethod(name, params);
-                if (d.isAnnotationPresent(BridgeMethod.class) && !Modifier.isStatic(d.getModifiers())
-                        && !Modifier.isPrivate(d.getModifiers())) return true;
+                final BridgeMethod mark = d.getAnnotation(BridgeMethod.class);
+                if (mark != null && !Modifier.isStatic(d.getModifiers()) && !Modifier.isPrivate(d.getModifiers())
+                        && !out.contains(mark)) out.add(mark);
             } catch (NoSuchMethodException e)
             {
                 // not declared there
             }
         }
-        return false;
     }
 
     /** {@code type}, its superclasses and every interface they implement, each once. */
@@ -308,24 +384,92 @@ final class BridgeSurface
      * or the page object, never {@code d} or another Java object. A Java exception never crosses: the dispatcher
      * writes its text into the call's own {@code r.e} (an own data property, so no page setter runs) and the function
      * throws a JS {@code Error} with it (0.1 threw the live Java exception object into the page).
+     * <p>
+     * An async method's function (#189) makes a promise with the page's {@code Promise} (read once, like the others)
+     * and keeps its settle functions in the call's own {@code r}: {@code r.s} resolves, {@code r.j(message)} rejects
+     * with a JS {@code Error}. Until it settles, {@code r} (numbered {@code r.k}) is in a list held by the page
+     * object's closure, with a {@link #RESULT_EVENT} listener on {@code window}; the runtime settles it on the JavaFX
+     * thread by running {@link #resultScript}, which dispatches that event with only the bridge's tag (its JS name,
+     * {@code go}'s second argument), {@code k} and the value as JS literals. Java keeps no page object across time.
+     * A page can see that event, or dispatch one, but it carries nothing of Java's and can only settle the page's own
+     * promises. The dispatcher returns at once; the runtime later calls {@code r.s} or {@code r.j} on
+     * the JavaFX thread with a string, number, boolean or null, nothing else. A call refused at once (wrong argument
+     * count, a bad argument, too many pending) rejects through the same {@code r.j}. The function returns the promise.
      */
     String script()
     {
         return script;
     }
 
+    /** The DOM event an async result arrives on (#189); in the runtime's reserved {@code __takx} names. */
+    static final String RESULT_EVENT = "takx:__takxAsyncResult";
+
+    /**
+     * The script that settles async call {@code k} of the bridge tagged {@code tag} (#189): dispatches
+     * {@link #RESULT_EVENT} with {@code {g, k, ok, v}}, every value a JS literal ({@code v}: a string, number, boolean
+     * or null; for a rejection, the message; absent for a {@code void} method, so it resolves {@code undefined}).
+     */
+    static String resultScript(String tag, int k, boolean ok, boolean noValue, Object v)
+    {
+        final StringBuilder b = new StringBuilder(160);
+        b.append("window.dispatchEvent(new CustomEvent(").append(Js.string(RESULT_EVENT)).append(",{detail:{g:")
+                .append(Js.string(tag)).append(",k:").append(k).append(",ok:").append(ok);
+        if (!noValue) b.append(",v:").append(literal(v));
+        return b.append("}}))").toString();
+    }
+
+    private static String literal(Object v)
+    {
+        if (v == null) return "null";
+        if (v instanceof String s) return Js.string(s);
+        if (v instanceof Boolean x) return x.toString();
+        if (v instanceof Integer || v instanceof Long) return v.toString();
+        if (v instanceof Double d)
+        {
+            if (d.isNaN()) return "NaN";
+            if (d.isInfinite()) return d > 0 ? "Infinity" : "-Infinity";
+            return "(" + d + ")"; // "-1.0E10" etc. are JS numeric literals; parenthesised for the minus sign
+        }
+        throw new IllegalStateException("not a page value: " + v.getClass().getName());
+    }
+
     private String buildScript()
     {
         final StringBuilder b = new StringBuilder(256 + methods.size() * 160);
-        b.append("(function(){'use strict';var S=String,N=Number,E=Error,F=Object.freeze;return{go:function(d){var o={};");
+        final boolean anyAsync = methods.values().stream().anyMatch(Exposed::async);
+        b.append("(function(){'use strict';var S=String,N=Number,E=Error,F=Object.freeze,P=Promise;");
+        b.append("return{go:function(d,g){var o={};");
+        if (anyAsync)
+        {
+            // Pending async calls (#189): a list rooted in this closure, each call's r numbered by c, and a listener
+            // for the runtime's settle event (RESULT_EVENT, detail {g: this bridge's tag, k, ok, v}). Java never holds
+            // r or any page object across time (WebKit doesn't keep such a reference usable); it dispatches the event
+            // with a self-contained script, as it delivers events, and the listener settles call k. Linked through own
+            // data properties from literals, so no page setter ever runs.
+            b.append("var h={n:undefined},c=0,u=function(r){if(r.v===undefined)return;r.v.n=r.n;if(r.n!==undefined)r.n.v=r.v;r.v=undefined;r.n=undefined;};");
+            b.append("window.addEventListener(").append(Js.string(RESULT_EVENT)).append(",function(ev){var x=ev.detail;");
+            b.append("if(!x||x.g!==g)return;for(var r=h.n;r!==undefined;r=r.n){if(r.k===x.k){if(x.ok===true)r.s(x.v);else r.j(S(x.v));return;}}});");
+        }
         for (Exposed e : methods.values())
         {
             final int n = e.params().length;
             final String name = Js.string(e.name());
             b.append("o[").append(name).append("]=function(");
             for (int i = 0; i < n; i++) b.append(i == 0 ? "" : ",").append('a').append(i);
-            b.append("){if(arguments.length!==").append(n).append(")return;var r={e:undefined};");
-            b.append("var v=d.dispatch(").append(name).append(",[");
+            if (e.async())
+            {
+                // r's members are own data properties from the literal: setting them runs no page setter.
+                b.append("){var r={e:undefined,s:undefined,j:undefined,n:undefined,v:undefined,k:++c};");
+                b.append("var p=new P(function(s,j){r.s=function(x){u(r);s(x);};r.j=function(m){u(r);j(new E(m));};});");
+                b.append("if(arguments.length!==").append(n).append("){r.j(").append(Js.string(e.name() + " takes " + n
+                        + (n == 1 ? " argument" : " arguments"))).append(");return p;}");
+                b.append("r.n=h.n;r.v=h;if(h.n!==undefined)h.n.v=r;h.n=r;");
+                b.append("d.dispatch(").append(name).append(",[");
+            } else
+            {
+                b.append("){if(arguments.length!==").append(n).append(")return;var r={e:undefined};");
+                b.append("var v=d.dispatch(").append(name).append(",[");
+            }
             final StringBuilder undef = new StringBuilder();
             for (int i = 0; i < n; i++)
             {
@@ -342,8 +486,14 @@ final class BridgeSurface
                     }
                 }
             }
-            b.append("],','").append(undef).append(",r);if(r.e!==undefined)throw new E(r.e);");
-            b.append(e.returnsVoid() ? "return;" : "return v;").append("};");
+            if (e.async())
+            {
+                b.append("],','").append(undef).append(",r);if(r.e!==undefined)r.j(r.e);return p;};");
+            } else
+            {
+                b.append("],','").append(undef).append(",r);if(r.e!==undefined)throw new E(r.e);");
+                b.append(e.returnsVoid() ? "return;" : "return v;").append("};");
+            }
         }
         b.append("return typeof F==='function'?F(o):o;}};})()");
         return b.toString();

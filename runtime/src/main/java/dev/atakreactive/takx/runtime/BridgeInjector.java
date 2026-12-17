@@ -38,6 +38,11 @@ import java.util.function.BooleanSupplier;
  *   only" event names keeping one value each, and delivered in order when the panel resumes, after {@code dropDownVisible true}.
  *   The queue belongs to the page that held the bridge when the events were queued: a new injection (a page load)
  *   or {@link #release()} discards it.</li>
+ *   <li>Async bridge calls ({@link BridgeMethod#async()}, #189) belong to the injector's {@link AsyncCalls}: their
+ *   results come back through {@link #deliverResult}, reach only the page that made the call, and while paused wait in
+ *   the same queue, in order with the events, outside its budgets (they are bounded by
+ *   {@link BridgeMethod#ASYNC_PENDING_PER_PAGE} instead: an evicted result would leave a promise unsettled). A new
+ *   injection and {@link #release()} cancel the calls still pending.</li>
  * </ul>
  */
 final class BridgeInjector
@@ -116,6 +121,15 @@ final class BridgeInjector
     /** The global {@link #pageAnchor} was set as, or null before an injection. FX thread. */
     private volatile String anchorGlobal;
     private final AtomicInteger injections = new AtomicInteger();
+    /**
+     * The page async calls belong to (#189): set to the coming injection's number at the start of each injection,
+     * before any page object is installed, so a call the page makes during the injection (a setter on its bridge's
+     * name, a takxready handler) belongs to the new page and its result is delivered. {@link #injections} counts only
+     * finished injections. FX thread writes.
+     */
+    private final AtomicInteger asyncPage = new AtomicInteger();
+    /** True while {@link #inject} runs, from {@link #asyncPage}'s update on. FX thread. */
+    private boolean injecting;
     private final AtomicLong dropped = new AtomicLong(); // overflow drops of the paused queue only (#186)
     /** Set once an event was dropped because no page held the channel; that is logged once per panel (#185). */
     private final java.util.concurrent.atomic.AtomicBoolean noChannelLogged = new java.util.concurrent.atomic.AtomicBoolean();
@@ -124,6 +138,8 @@ final class BridgeInjector
     private boolean overflowLogged; // FX thread: a plugin-event overflow was logged during the current pause
     private boolean hostOverflowLogged; // FX thread: a host-event overflow was logged during the current pause (#226)
     private final PausedQueue queue = new PausedQueue();
+    /** The panel's async bridge calls (#189). */
+    private final AsyncCalls asyncCalls;
     private volatile boolean visibleOnFx; // written only on the FX thread, by emitVisibility's task
     private volatile Object panelInfo; // runtime-owned, injected as window._takxPanel; strong reference (gotcha 5)
     private volatile WebEngine engine; // set and used on the FX thread
@@ -148,6 +164,7 @@ final class BridgeInjector
         this.owner = owner;
         this.bridge = bridge;
         this.hasCore = bridge != null;
+        this.asyncCalls = new AsyncCalls(owner, asyncPage::get, this::deliverResult);
         this.custom = java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(Objects.requireNonNull(custom, "custom")));
         for (String name : this.custom.keySet())
         {
@@ -159,12 +176,14 @@ final class BridgeInjector
         if (bridge != null)
         {
             this.coreDispatch = new BridgeDispatch(owner, BRIDGE_GLOBAL, bridge);
+            coreDispatch.setAsync(asyncCalls);
             warnIfEmpty(coreDispatch);
         }
         final Map<String, BridgeDispatch> d = new java.util.LinkedHashMap<>();
         for (Map.Entry<String, Object> e : this.custom.entrySet())
         {
             final BridgeDispatch cd = new BridgeDispatch(owner, e.getKey(), e.getValue());
+            cd.setAsync(asyncCalls);
             warnIfEmpty(cd);
             d.put(e.getKey(), cd);
         }
@@ -260,6 +279,17 @@ final class BridgeInjector
 
     private void inject(WebEngine eng)
     {
+        try
+        {
+            injectPage(eng);
+        } finally
+        {
+            injecting = false;
+        }
+    }
+
+    private void injectPage(WebEngine eng)
+    {
         final Object b = bridge;
         if (detached) return;
         final String location = eng.getLocation();
@@ -272,6 +302,12 @@ final class BridgeInjector
                     owner, NavigationLock.forLog(location), policy.origin());
             return;
         }
+        asyncCalls.pageChanged(); // the previous page's async calls can only be dropped now (#189)
+        asyncPage.set(injections.get() + 1); // calls from here on belong to the page being injected (#189)
+        injecting = true;
+        // Events queued for the previous page never reach this one (#186). Cleared before any page object exists, so an
+        // async result of a call made during this injection, queued while paused, isn't lost with them (#189).
+        queue.clear();
         final Runnable hook = pageLoadingHook;
         if (hook != null)
         {
@@ -325,7 +361,6 @@ final class BridgeInjector
         {
             injectCustom(eng, window, name, dispatchers.get(name));
         }
-        queue.clear(); // events queued for the previous page never reach this one (#186)
         injectedLocation = location; // opens the event channel to this page (#185), before takxready
         applyThemeNow(eng); // before takxready, so the page's ready handler sees the tokens
         if (injections.get() == 0) logExposed(core, dispatchers.values());
@@ -344,7 +379,7 @@ final class BridgeInjector
     private static JSObject pageObject(WebEngine eng, BridgeDispatch d)
     {
         final JSObject holder = (JSObject) eng.executeScript(d.surface().script());
-        return (JSObject) holder.call("go", d);
+        return (JSObject) holder.call("go", d, d.name()); // the bridge's name tags its async results (#189)
     }
 
     /** FX thread, once per panel at its first injection (#151, #187): every bridge and the methods its page can call. */
@@ -505,6 +540,56 @@ final class BridgeInjector
         }
     }
 
+    /**
+     * An async call's outcome (#189; {@link AsyncCalls}). Any thread; returns at once. On the JavaFX thread, in order
+     * with the events sent before it: {@code result} runs if the page of injection {@code page} still holds the bridge
+     * and the panel isn't paused; is queued with the events if it is paused (outside the budgets, never evicted), and
+     * runs on resume if that page is still there; otherwise it is discarded.
+     */
+    void deliverResult(int page, AsyncCalls.Result result)
+    {
+        Objects.requireNonNull(result, "result");
+        Platform.runLater(() -> {
+            // Only into the page that made the call, while it still holds the bridge (injectedLocation, re-checked on
+            // every document change) or is being injected (a call made during the injection, review round 1). Once
+            // the WebView shows another document (a same-origin page still loading, a failed load, the dev waiting
+            // page) the result is discarded, never run there; the page that held the promise is gone.
+            if (!resultDeliverable(page))
+            {
+                ReactiveRuntime.log.debug("[takx-reactive] {}: an async result for page {} is dropped: the page is gone "
+                        + "(now page {}{}{})", owner, page, asyncPage.get(), detached ? ", panel destroyed" : "",
+                        injectedLocation == null ? ", no page holds the bridge" : "");
+                result.discard();
+                return;
+            }
+            if (pausedOnFx)
+            {
+                queue.add(new Queued(null, null, null, page, false, 0, result));
+                return;
+            }
+            settle(engine, result);
+        });
+    }
+
+    /** FX thread: whether an async result for page {@code page} may run in the engine's document now (#189). */
+    private boolean resultDeliverable(int page)
+    {
+        return !detached && engine != null && asyncPage.get() == page && (injecting || injectedLocation != null);
+    }
+
+    /** FX thread: runs an async result's script, unless the call was cancelled meanwhile. */
+    private void settle(WebEngine eng, AsyncCalls.Result result)
+    {
+        if (!result.claim()) return;
+        try
+        {
+            eng.executeScript(result.script());
+        } catch (RuntimeException e)
+        {
+            ReactiveRuntime.log.warn("[takx-reactive] {}: delivering an async bridge result failed", owner, e);
+        }
+    }
+
     /** FX thread: the panel is paused; keep the event for its resume (#186), under its budget (#226). */
     private void enqueue(String event, String script, BooleanSupplier deliverIf, boolean host)
     {
@@ -535,6 +620,12 @@ final class BridgeInjector
         int discarded = 0;
         for (Queued q : items)
         {
+            if (q.result() != null) // an async result (#189): same rule as deliverResult
+            {
+                if (!resultDeliverable(q.page())) q.result().discard();
+                else settle(eng, q.result());
+                continue;
+            }
             if (detached || eng == null || injectedLocation == null || q.page() != page)
             {
                 discarded++;
@@ -630,7 +721,15 @@ final class BridgeInjector
     void setPanelInfo(Object info)
     {
         this.panelInfo = info;
-        this.panelDispatch = info == null ? null : new BridgeDispatch(owner, PANEL_GLOBAL, info);
+        final BridgeDispatch d = info == null ? null : new BridgeDispatch(owner, PANEL_GLOBAL, info);
+        if (d != null) d.setAsync(asyncCalls);
+        this.panelDispatch = d;
+    }
+
+    /** The panel's async bridge calls (#189). */
+    AsyncCalls asyncCalls()
+    {
+        return asyncCalls;
     }
 
     /**
@@ -787,6 +886,7 @@ final class BridgeInjector
     void release()
     {
         detach();
+        asyncCalls.close();
         bridge = null;
         custom = Map.of();
         coreDispatch = null;
@@ -815,11 +915,12 @@ final class BridgeInjector
      * delivery, counted against the host budget, not the plugin's (#226). {@code bytes}: the UTF-8 size of
      * {@code script}, what the queue holds for it.
      */
-    record Queued(String event, String script, BooleanSupplier deliverIf, int page, boolean host, long bytes)
+    record Queued(String event, String script, BooleanSupplier deliverIf, int page, boolean host, long bytes,
+                  AsyncCalls.Result result)
     {
         Queued(String event, String script, BooleanSupplier deliverIf, int page, boolean host)
         {
-            this(event, script, deliverIf, page, host, HostEventRules.utf8Length(script, Long.MAX_VALUE - 4));
+            this(event, script, deliverIf, page, host, HostEventRules.utf8Length(script, Long.MAX_VALUE - 4), null);
         }
     }
 
@@ -880,6 +981,11 @@ final class BridgeInjector
          */
         synchronized int add(Queued q)
         {
+            if (q.result() != null) // an async call's result (#189): bounded by the pending-call limit, never evicted
+            {
+                items.addLast(q);
+                return 0;
+            }
             if (latestOnly.contains(q.event()))
             {
                 final Queued previous = latest.put(q.event(), q);
@@ -894,6 +1000,7 @@ final class BridgeInjector
                  it.hasNext() && (b.count >= b.capacity || b.bytes + q.bytes() > b.maxBytes); )
             {
                 final Queued old = it.next();
+                if (old.result() != null) continue; // an async result: never evicted (#189)
                 if (old.host() != q.host()) continue; // the other budget's entry: never evicted for this one
                 if (latest.get(old.event()) == old) continue; // a latest-only entry: never evicted
                 it.remove();

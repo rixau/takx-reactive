@@ -19,6 +19,8 @@ const CLI = process.env.HOOK_CLI ?? join(ROOT, 'cli', 'dist', 'index.cjs');
 const RESULTS = process.env.TAKX_REACTIVE_RESULTS_DIR;
 const HOOK = process.env.TAKX_REACTIVE_TEST_HOOK;
 const PANEL = 'arsenal-shaped/web';
+/** The example plugin's panel, installed alongside (run.sh) for the cross-plugin responsiveness check (#189). */
+const EXAMPLE = 'takx-reactive-example/web';
 const RESULTS_ID = 'arsenal-shaped-e2e';
 /** What the fixture's page and Java are expected to say (App.tsx, FakeApi.java). */
 const USER = 'fixture-user';
@@ -98,6 +100,16 @@ async function drive() {
     const h1 = text('h1');
     expect(h1 === 'Arsenal-shaped fixture', `h1 is ${JSON.stringify(h1)}`);
     return `loaded ${r.location}`;
+  });
+
+  await check('panel-shown', () => {
+    // The example plugin is installed alongside (#189's responsiveness check) and docks in the same place, so the
+    // fixture's panel may start hidden behind it, paused, with its events and async results queued for its show (#186).
+    // Show it, as a person's click on its dock button does; the checks below run with it showing.
+    const shown = ok(hook(['show', PANEL], 20_000), 'hook show');
+    expect(shown.paused === false && shown.showing === true, `hook show: ${JSON.stringify(shown)}`);
+    waitUntil(textIs('#diag-visible', 'true'), 'the page to hear dropDownVisible: true', 10_000);
+    return `showing, not paused (settled ${shown.settled})`;
   });
 
   await check('custom-bridges-present', () => {
@@ -184,8 +196,8 @@ async function drive() {
   });
 
   await check('runtime-event-channel', () => {
-    // #185: the page defines no event global, and events still arrive (the sign-in and slow-request checks below
-    // get their answers as events), on the runtime's takx:<name> channel.
+    // #185: the page defines no event global, and events still arrive (the sign-in checks below get the session state
+    // as an event), on the runtime's takx:<name> channel.
     const ch = text('#diag-channel');
     expect(ch === 'none', `window.__atakBridge is ${ch}: something defined the 0.1 event global`);
     const raw = evalJs(`return typeof window.__atakBridge`);
@@ -218,17 +230,52 @@ async function drive() {
     return `page shows ${shown}; a direct call round trip ${Date.now() - t0} ms`;
   });
 
-  await check('long-call-via-emit', () => {
+  await check('long-call-async', () => {
     ok(hook(['click', PANEL, '#btn-slow']), 'click Slow request');
-    // The 1.5 s request runs on a worker: the JavaFX thread (every panel's) answers at once meanwhile.
+    // #189: the 1.5 s request is an async bridge method: the page got a promise at once, the request runs on the
+    // plugin's bridge threads, and the JavaFX thread (every panel's) answers meanwhile.
     const r = hook(['eval', PANEL, `return document.getElementById('slow-result').textContent`], 10_000);
     const during = ok(r, 'read while the request runs');
     expect(during === 'pending', `while the request runs the page shows ${JSON.stringify(during)}`);
     expect(r.ms < 1_200, `the page took ${r.ms} ms to answer while the request ran: the JavaFX thread was blocked`);
     waitUntil(`return (document.getElementById('slow-result')?.textContent ?? '').startsWith('200 ')`, 'the slow answer', 15_000);
     const shown = text('#slow-result');
-    expect(/^200 \{"slow":1500\} via arsenal-shaped-worker-\d+$/.test(shown), `the page shows ${JSON.stringify(shown)}`);
-    return `page answered in ${r.ms} ms during the request; then showed "${shown}" from emit (#147)`;
+    expect(/^200 \{"slow":1500\} via takx-reactive-arsenal-shaped-bridge-\d+$/.test(shown), `the page shows ${JSON.stringify(shown)}`);
+    const kind = evalJs(`const p = window._apiBridge.request('/ping'); const isPromise = p instanceof Promise; p.catch(() => {}); return isPromise`);
+    expect(kind === true, `_apiBridge.request returned ${kind}, not a Promise`);
+    return `page answered in ${r.ms} ms during the request; the promise resolved "${shown}" (#189, no worker or emit)`;
+  });
+
+  await check('async-call-keeps-panels-responsive', async () => {
+    // #189: a 5 s async call in this plugin leaves its own page, its own synchronous bridge call and another plugin's
+    // panel (the example, installed alongside) answering at once, sampled for the first 3.5 s of the call.
+    ok(hook(['wait', EXAMPLE], 120_000), "wait for the example's panel");
+    ok(hook(['wait', EXAMPLE, '--selector', 'h1'], 30_000), "wait for the example's heading");
+    evalJs(`document.getElementById('btn-slow').dataset.ms = '5000'; return true`, 'set the 5 s delay');
+    ok(hook(['click', PANEL, '#btn-slow']), 'click Slow request (5 s)');
+    const t0 = Date.now();
+    const worst = { own: 0, sync: 0, example: 0 };
+    let samples = 0;
+    while (Date.now() - t0 < 3_500) {
+      const own = hook(['eval', PANEL, `return document.getElementById('slow-result').textContent`], 10_000);
+      expect(ok(own, 'own page during the call') === 'pending', `the call ended early: ${own.stdout}`);
+      const sync = hook(['eval', PANEL, `return JSON.parse(window._apiBridge.get('/ping')).status`], 10_000);
+      expect(ok(sync, 'sync call during the call') === 200, `the sync call answered ${sync.stdout}`);
+      const ex = hook(['eval', EXAMPLE, `return document.querySelector('h1')?.textContent ?? null`], 10_000);
+      expect(typeof ok(ex, "the example's page during the call") === 'string', `the example's page answered ${ex.stdout}`);
+      worst.own = Math.max(worst.own, own.ms);
+      worst.sync = Math.max(worst.sync, sync.ms);
+      worst.example = Math.max(worst.example, ex.ms);
+      samples++;
+    }
+    for (const [what, ms] of Object.entries(worst)) {
+      expect(ms < 1_200, `${what} took ${ms} ms during the 5 s call: a JavaFX thread was blocked`);
+    }
+    waitUntil(`return (document.getElementById('slow-result')?.textContent ?? '').startsWith('200 ')`, 'the 5 s answer', 15_000);
+    const shown = text('#slow-result');
+    expect(/^200 \{"slow":5000\} via takx-reactive-arsenal-shaped-bridge-\d+$/.test(shown), `the page shows ${JSON.stringify(shown)}`);
+    evalJs(`delete document.getElementById('btn-slow').dataset.ms; return true`);
+    return `${samples} samples in 3.5 s of a 5 s async call: own page <= ${worst.own} ms, sync call <= ${worst.sync} ms, example's panel <= ${worst.example} ms (hook round trips); then "${shown}"`;
   });
 
   await check('sign-in-via-emit', () => {
@@ -240,7 +287,7 @@ async function drive() {
   });
 
   await check('image-data-uri', () => {
-    // WORKAROUND(#149, Phase 3): the icon needs the session, so Java fetches it and hands over a data: URI.
+    // WORKAROUND(#149, Phase 3): the icon needs the session, so Java fetches it (async, #189) and hands over a data: URI.
     ok(hook(['click', PANEL, '#btn-icon']), 'click Load the icon');
     waitUntil(`const i = document.getElementById('icon'); return !!i && i.complete && i.naturalWidth > 0`, 'the icon to load', 15_000);
     const img = evalJs(`const i = document.getElementById('icon'); return {w: i.naturalWidth, h: i.naturalHeight, src: i.src.slice(0, 22)}`);

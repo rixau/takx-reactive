@@ -16,9 +16,6 @@ import org.slf4j.LoggerFactory;
 import javax.swing.SwingUtilities;
 import java.io.IOException;
 import java.net.URL;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * The Arsenal-shaped fixture (#184): a plugin shaped like a real third-party store plugin (#157). Built outside the
@@ -26,9 +23,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  * do network I/O against {@link FakeApi}, which this plugin runs on loopback in TAKX's own process.
  *
  * <ul>
- *   <li>{@code window._authBridge}: {@link AuthBridge}, sign-in whose result arrives later as an event.</li>
- *   <li>{@code window._apiBridge}: {@link ApiBridge}, a short synchronous request, a long one on a worker thread, and
- *   an image as a {@code data:} URI.</li>
+ *   <li>{@code window._authBridge}: {@link AuthBridge}, an async sign-in (#189) whose state is also pushed as an
+ *   event.</li>
+ *   <li>{@code window._apiBridge}: {@link ApiBridge}, a short synchronous request, a long async one (#189), and an
+ *   image as a {@code data:} URI.</li>
  * </ul>
  * No core bridge (#188): the panel registers only these two, so its page has no {@code window._takx} and no map,
  * marker, CoT or preference API. The plugin still carries the takx-reactive bridge jar, which is what the runtime checks
@@ -64,14 +62,12 @@ public class ArsenalShapedPlugin extends AAppPlugin
     static final String API_BRIDGE = "_apiBridge";
     /** Events pushed to the page. */
     static final String AUTH_EVENT = "fixture-auth";
-    static final String API_EVENT = "fixture-api";
 
     static final Logger log = LoggerFactory.getLogger(PLUGIN_ID);
 
     private final IUISpaceManager uiSpaceManager;
 
     private FakeApi api;
-    private ExecutorService workers;
     private AuthState auth;
     private volatile ReactivePanel panel; // created and destroyed on the EDT
 
@@ -92,7 +88,6 @@ public class ArsenalShapedPlugin extends AAppPlugin
             log.error("[arsenal-shaped] the fake API did not start", e);
             return;
         }
-        if (workers == null || workers.isShutdown()) workers = Executors.newFixedThreadPool(2, daemonThreads());
         if (auth == null) auth = new AuthState();
         log.info("[arsenal-shaped] {} start(), fake API at {}", FixtureBuildInfo.VERSION, api.baseUrl());
         SwingUtilities.invokeLater(this::showPanel);
@@ -103,8 +98,10 @@ public class ArsenalShapedPlugin extends AAppPlugin
     {
         if (panel != null) return;
         final ApiClient client = new ApiClient(api.baseUrl(), auth);
-        final AuthBridge authBridge = new AuthBridge(client, auth, workers);
-        final ApiBridge apiBridge = new ApiBridge(client, workers);
+        // Long calls are async bridge methods (#189): the runtime runs them on the plugin's bridge threads, so the
+        // plugin needs no worker pool of its own.
+        final AuthBridge authBridge = new AuthBridge(client, auth);
+        final ApiBridge apiBridge = new ApiBridge(client);
         final ReactivePanel p = ReactivePanel.builder(PLUGIN_ID, ArsenalShapedPlugin.class)
                 // The session state is state-like: while the panel is hidden only its latest value is kept (#186).
                 .latestOnlyWhilePaused(AUTH_EVENT)
@@ -113,7 +110,6 @@ public class ArsenalShapedPlugin extends AAppPlugin
                 .addBridge(API_BRIDGE, apiBridge)
                 .build();
         authBridge.attach(p);
-        apiBridge.attach(p);
         final URL icon = ArsenalShapedPlugin.class.getClassLoader().getResource("icons/fixture.png");
         ReactiveDocking.dock(uiSpaceManager, p, TITLE, icon);
         panel = p;
@@ -124,9 +120,6 @@ public class ArsenalShapedPlugin extends AAppPlugin
     public void stop()
     {
         log.info("[arsenal-shaped] stop()");
-        final ExecutorService w = workers;
-        workers = null;
-        if (w != null) w.shutdownNow();
         final FakeApi a = api;
         api = null;
         if (a != null) a.close();
@@ -147,15 +140,5 @@ public class ArsenalShapedPlugin extends AAppPlugin
     public void shutdown()
     {
         log.info("[arsenal-shaped] shutdown()");
-    }
-
-    private static java.util.concurrent.ThreadFactory daemonThreads()
-    {
-        final AtomicInteger n = new AtomicInteger();
-        return r -> {
-            final Thread t = new Thread(r, "arsenal-shaped-worker-" + n.incrementAndGet());
-            t.setDaemon(true);
-            return t;
-        };
     }
 }

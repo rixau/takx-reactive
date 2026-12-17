@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import {
-  API_EVENT,
   AUTH_EVENT,
   VISIBLE_EVENT,
   apiBridge,
@@ -17,18 +16,12 @@ import {
 } from './host';
 
 type Source = 'startup' | 'event' | 'action';
-interface ApiEvent {
-  id: string;
-  kind: 'response' | 'image' | 'error';
-  status?: number;
-  body?: string;
-  dataUri?: string | null;
-  error?: string;
-  thread?: string;
-}
+const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 const SIGN_IN_DELAY_MS = '300';
 const SLOW_MS = 1500;
+/** The slow request's delay: SLOW_MS, or `data-ms` on #btn-slow (the e2e's 5 s responsiveness check sets it). */
+const slowMs = (): number => Number(document.getElementById('btn-slow')?.dataset.ms ?? SLOW_MS);
 
 export function App({ hostReady }: { hostReady: Promise<HostReady> }) {
   const [ready, setReady] = useState<HostReady | 'waiting'>('waiting');
@@ -54,12 +47,6 @@ export function App({ hostReady }: { hostReady: Promise<HostReady> }) {
         setAuthEvents((n) => n + 1);
         setAuthVisibleAtEvent(String(panelVisible()));
         if (data && typeof data === 'object') setAuth({ state: data as AuthState, source: 'event' });
-      }),
-      on(API_EVENT, (data) => {
-        setEvents(received.events);
-        const e = data as ApiEvent;
-        if (e.id === 'slow') setSlow(e.kind === 'response' ? `${e.status} ${e.body} via ${e.thread}` : `error ${e.error}`);
-        if (e.id === 'icon') setIcon({ src: e.dataUri ?? null, status: e.kind === 'image' ? `${e.status}` : `error ${e.error}` });
       }),
       on(VISIBLE_EVENT, (data) => {
         setEvents(received.events);
@@ -91,7 +78,11 @@ export function App({ hostReady }: { hostReady: Promise<HostReady> }) {
             {auth === null ? 'unknown' : auth.state.signedIn ? `signed in as ${auth.state.user}` : auth.state.error ? `error: ${auth.state.error}` : 'signed out'}
           </span>
         </p>
-        <button id="btn-signin" disabled={ready === 'waiting'} onClick={() => authBridge()?.signIn(SIGN_IN_DELAY_MS)}>
+        <button id="btn-signin" disabled={ready === 'waiting'} onClick={() => {
+          // Async (#189): the state arrives as the fixture-auth event (also on show, if the panel is hidden meanwhile);
+          // the promise only matters if the call itself fails.
+          authBridge()?.signIn(SIGN_IN_DELAY_MS).catch((e) => setAuth({ state: { signedIn: false, user: null, error: message(e) }, source: 'action' }));
+        }}>
           Sign in
         </button>{' '}
         <button id="btn-signout" disabled={ready === 'waiting'} onClick={() => {
@@ -113,7 +104,14 @@ export function App({ hostReady }: { hostReady: Promise<HostReady> }) {
       <section>
         <button id="btn-slow" disabled={ready === 'waiting'} onClick={() => {
           setSlow('pending');
-          apiBridge()!.request('slow', `/slow?ms=${SLOW_MS}`);
+          // Async (#189): the request runs on the plugin's bridge threads; the page stays responsive meanwhile.
+          apiBridge()!.request(`/slow?ms=${slowMs()}`).then(
+            (json) => {
+              const r = parse<{ status: number; body: string; thread: string }>(json);
+              setSlow(`${r.status} ${r.body} via ${r.thread}`);
+            },
+            (e) => setSlow(`error ${message(e)}`),
+          );
         }}>
           Slow request
         </button>{' '}
@@ -122,7 +120,13 @@ export function App({ hostReady }: { hostReady: Promise<HostReady> }) {
       <section>
         <button id="btn-icon" disabled={ready === 'waiting'} onClick={() => {
           setIcon({ src: null, status: 'pending' });
-          apiBridge()!.fetchImage('icon', '/icon.png');
+          apiBridge()!.fetchImage('/icon.png').then(
+            (json) => {
+              const r = parse<{ status: number; dataUri: string | null }>(json);
+              setIcon({ src: r.dataUri, status: `${r.status}` });
+            },
+            (e) => setIcon({ src: null, status: `error ${message(e)}` }),
+          );
         }}>
           Load the icon
         </button>{' '}

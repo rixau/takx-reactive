@@ -10,8 +10,9 @@ says how it differs from atak-reactive and why (an issue, or "as atak-reactive")
 - **Rule:** The runtime exposes one bridge per panel as `window._takx`, injected after the page's load event,
   followed by a `takxready` event (and again after every page load). The Java bridge stays the same for the panel's
   life, including across page loads; the page gets a frozen JS object with one function per `@BridgeMethod` method of
-  it, never the Java object (#187), made again for each page. Every call is synchronous; arguments and results are
-  strings, numbers and booleans, structure is JSON text.
+  it, never the Java object (#187), made again for each page. Every core bridge call is synchronous; arguments and
+  results are strings, numbers and booleans, structure is JSON text. A custom bridge's method may be async
+  (BHV-TX-12, #189).
 - **TAKX:** atak-reactive injected `_atak` before any page script. In TAKX the page can run first, so SDK calls
   before `takxready` throw `BridgeNotReadyError` and hooks re-read on `takxready` (#25).
 - **Verify:** `typeof window._takx` is `object` after `takxready`, with exactly the contract's methods; again after a

@@ -45,3 +45,5 @@ export type {
   ShapeUpdateOptions,
 } from './types';
 export type * from './types/hostEvents';
+// A custom bridge's async method (TAKX-only, #189)
+export type * from './types/customBridges';

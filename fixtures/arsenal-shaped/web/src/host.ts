@@ -1,6 +1,6 @@
 // The page's side of the plugin's own bridges. No @takx-reactive/sdk: like the store plugin (#157), this app talks to
-// its two bridges (_authBridge, _apiBridge) directly and carries the 0.1 workarounds itself, each marked with the
-// ticket expected to remove it.
+// its two bridges (_authBridge, _apiBridge) directly and carries the 0.1 workarounds still needed, each marked with the
+// ticket expected to remove it. A bridge method marked @BridgeMethod(async = true) returns a Promise (#189).
 import contract from './bridge-contract.json';
 
 export interface AuthState {
@@ -10,13 +10,16 @@ export interface AuthState {
 }
 interface AuthBridge {
   getAuthState(): string;
-  signIn(delayMs: string): string;
+  /** Async (#189): resolves with the new state's JSON; the state also arrives as a `fixture-auth` event. */
+  signIn(delayMs: string): Promise<string>;
   signOut(): string;
 }
 interface ApiBridge {
   get(path: string): string;
-  request(id: string, path: string): string;
-  fetchImage(id: string, path: string): string;
+  /** Async (#189): resolves `{"status","body","thread"}` JSON; rejects with an Error on a failed request. */
+  request(path: string): Promise<string>;
+  /** Async (#189): resolves `{"status","dataUri"}` JSON. */
+  fetchImage(path: string): Promise<string>;
 }
 type HostWindow = {
   _takxPanel?: { isVisible(): boolean };
@@ -32,7 +35,6 @@ export const apiBridge = (): ApiBridge | undefined => w()._apiBridge;
 /** The runtime's visibility event (ReactivePanel.VISIBLE_EVENT). */
 export const VISIBLE_EVENT = 'dropDownVisible';
 export const AUTH_EVENT = 'fixture-auth';
-export const API_EVENT = 'fixture-api';
 
 type Listener = (data: unknown) => void;
 

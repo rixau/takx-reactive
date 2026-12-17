@@ -242,3 +242,45 @@ What changes when you switch:
 - It never answers or skips TAKX's dialog and never writes TAKX's auto-start preferences, so a plugin started from the
   dialog is not started again after a TAKX restart (#76). Never let a page choose the jar path or the URL a jar comes
   from: `TakxPlugins` has no bridge methods on purpose.
+
+## Async bridge methods: blocking work off the JavaFX thread (#189)
+
+**New, nothing breaks.** A bridge method marked `@BridgeMethod(async = true)` runs on your plugin's bridge threads
+(`takx-reactive-<plugin id>-bridge-N`) instead of the JavaFX thread that every panel in TAKX shares, and its page
+function returns a `Promise` of the result. It has a timeout (30 s by default, `timeoutMillis` per method). See the
+README, "Custom bridges", "Async methods".
+
+**0.1's workaround still works.** A method that starts a worker thread, returns at once, and answers through
+`ReactivePanel.emit` behaves as before. To move a request to an async method:
+
+```java
+// 0.1: return at once, answer later as an event the page matches by id
+@BridgeMethod
+public String request(String id, String path)
+{
+    workers.execute(() -> panel.emit("api", "{\"id\":" + quote(id) + ",\"body\":" + quote(fetch(path)) + "}"));
+    return "{\"accepted\":" + quote(id) + "}";
+}
+
+// 0.2: the runtime runs it off the JavaFX thread; the page awaits it
+@BridgeMethod(async = true)
+public String request(String path) throws IOException
+{
+    return fetch(path);
+}
+```
+
+```ts
+// 0.1
+window._api.request('r1', '/plugins'); // ... then, in a 'takx:api' listener, find id 'r1'
+// 0.2
+const body = await window._api.request('/plugins');
+```
+
+- The page's function now returns a `Promise`: update its type (`AsyncBridgeMethod` in `@takx-reactive/sdk`) and every
+  call site. Changing a method from sync to async changes its page contract.
+- Your own worker pool for these calls can go: the runtime's executor is bounded and shut down with your last panel.
+- A hidden panel's results wait for it to be shown again, as its events do (#186).
+- Keep `emit` for state other views listen to (a sign-in that every view shows), not for the answer to one call.
+- An async method can't take or return a `JSObject`; pass JSON text.
+

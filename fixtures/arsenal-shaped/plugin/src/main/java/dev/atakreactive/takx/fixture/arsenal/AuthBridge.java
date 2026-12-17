@@ -3,12 +3,12 @@ package dev.atakreactive.takx.fixture.arsenal;
 import dev.atakreactive.takx.runtime.BridgeMethod;
 import dev.atakreactive.takx.runtime.ReactivePanel;
 
-import java.util.concurrent.Executor;
-import java.util.concurrent.RejectedExecutionException;
 
 /**
  * {@code window._authBridge}: the session. Signing in takes long (the store plugin waits for a browser redirect), so
- * {@link #signIn} returns at once and the result arrives as a {@code fixture-auth} event from a worker thread.
+ * {@link #signIn} is async (#189): it runs on the plugin's bridge threads and its promise resolves with the new state.
+ * The state is also pushed as a {@code fixture-auth} event, which every view of the session listens to (and which a
+ * hidden panel gets on show, #186).
  *
  * <p>The page can call only the {@code @BridgeMethod} methods, the page's contract ({@code web/src/bridge-contract.json},
  * checked by {@code BridgeContractTest}); {@link #sessionToken} is public for the plugin's Java and the e2e check
@@ -19,14 +19,12 @@ public final class AuthBridge
 {
     private final ApiClient client;
     private final AuthState state;
-    private final Executor workers;
     private volatile ReactivePanel panel;
 
-    AuthBridge(ApiClient client, AuthState state, Executor workers)
+    AuthBridge(ApiClient client, AuthState state)
     {
         this.client = client;
         this.state = state;
-        this.workers = workers;
     }
 
     void attach(ReactivePanel panel)
@@ -42,35 +40,26 @@ public final class AuthBridge
     }
 
     /**
-     * Starts signing in; the fake API answers after {@code delayMs} (0 to 5000). Returns {@code {"pending":true}} at
-     * once.
-     * WORKAROUND(#147, removed by #189): long work never runs on the JavaFX thread that every panel shares; it runs on a worker and
-     * answers through {@link ReactivePanel#emit}. Removed when the runtime gives bridges an async pattern.
+     * Signs in; the fake API answers after {@code delayMs} (0 to 5000). Async (#189): resolves with the new state
+     * {@code {"signedIn","user","error"}}, and emits it as {@code fixture-auth}. 0.1 ran this on a worker thread and
+     * answered only through the event (#147).
      */
-    @BridgeMethod
+    @BridgeMethod(async = true, timeoutMillis = ApiBridge.ASYNC_TIMEOUT_MS)
     public String signIn(String delayMs)
     {
         final int ms = FakeApi.delay("ms=" + delayMs);
         try
         {
-            workers.execute(() -> {
-                try
-                {
-                    final ApiClient.Response r = client.send("POST", "/login?ms=" + ms, ApiClient.READ_TIMEOUT_MS);
-                    final String body = r.text();
-                    if (r.status() == 200 && body.contains(FakeApi.TOKEN)) state.signedIn(FakeApi.TOKEN, FakeApi.USER);
-                    else state.failed("sign-in answered " + r.status());
-                } catch (Exception e)
-                {
-                    state.failed("sign-in failed: " + e);
-                }
-                emitState();
-            });
-        } catch (RejectedExecutionException e)
+            final ApiClient.Response r = client.send("POST", "/login?ms=" + ms, ApiClient.READ_TIMEOUT_MS);
+            final String body = r.text();
+            if (r.status() == 200 && body.contains(FakeApi.TOKEN)) state.signedIn(FakeApi.TOKEN, FakeApi.USER);
+            else state.failed("sign-in answered " + r.status());
+        } catch (Exception e)
         {
-            return Json.error("the plugin is stopping");
+            state.failed("sign-in failed: " + e);
         }
-        return "{\"pending\":true}";
+        emitState();
+        return state.json();
     }
 
     /**
