@@ -76,15 +76,51 @@ final class TakxModuleManager
     }
 
     /** How TAKX's client module's loader describes itself (JBoss Modules, TAKX 5.8.0); plugin modules come from TAKX's
-     * plugin module loader instead, so a plugin can't take this name. */
+     * plugin module loader instead, so their loaders say so. Only part of the rule: any loader can say this
+     * ({@link #isTakxClientLoader}). */
     static final String TAKX_CLIENT_LOADER = "Module \"takx-client\" from ApplicationModuleLoader";
 
-    /** True if {@code l} is TAKX's client module's own loader, identified by what it says it is. */
-    static boolean isTakxClientLoader(ClassLoader l)
+    /**
+     * The module loader object that made {@code l}'s module ({@code l.getModule().getModuleLoader()}, by reflection, so
+     * nothing here names the module system's types), or null if {@code l} has no such module.
+     */
+    static Object moduleLoaderOf(ClassLoader l)
     {
+        if (l == null) return null;
         try
         {
-            return l != null && String.valueOf(l).endsWith(TAKX_CLIENT_LOADER);
+            final Object module = l.getClass().getMethod("getModule").invoke(l);
+            if (module == null) return null;
+            return module.getClass().getMethod("getModuleLoader").invoke(module);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e)
+        {
+            return null;
+        }
+    }
+
+    /**
+     * True if {@code l} is TAKX's client module's own loader. {@code api} is the loader of a public TAKX API type (one of
+     * TAKX's own modules). All three must hold (#248):
+     * <ul>
+     * <li>{@code l} is of exactly {@code api}'s class (a plugin-made loader, a subclass included, is another class);</li>
+     * <li>{@code l}'s module was made by the same module loader <em>object</em> as {@code api}'s (compared by identity).
+     * A plugin can make another module loader of TAKX's own class, through public API, and have it load a second
+     * {@code takx-client}; that module loader is another object. A plugin's own module comes from TAKX's plugin module
+     * loader, also another object. TAKX's module loader returns its one {@code takx-client} for that name;</li>
+     * <li>{@code l} describes itself as {@link #TAKX_CLIENT_LOADER}.</li>
+     * </ul>
+     * Not a sandbox: plugins share one JVM, and a plugin using {@code setAccessible} on the module system's internals can
+     * still get past it; the lookup then fails closed (two candidates) rather than picking the look-alike, as long as
+     * TAKX's own loader is found too. A null {@code api}, or one without a module, accepts nothing.
+     */
+    static boolean isTakxClientLoader(ClassLoader l, ClassLoader api)
+    {
+        if (l == null || api == null || l.getClass() != api.getClass()) return false;
+        final Object takxModuleLoader = moduleLoaderOf(api);
+        if (takxModuleLoader == null || moduleLoaderOf(l) != takxModuleLoader) return false;
+        try
+        {
+            return String.valueOf(l).endsWith(TAKX_CLIENT_LOADER);
         } catch (RuntimeException | LinkageError e)
         {
             return false;
@@ -94,15 +130,16 @@ final class TakxModuleManager
     /**
      * TAKX's own loaders, the only ones whose packages are searched and the only ones a found interface may come from:
      * the loader of the {@code IProgramEnvironment} bean (CDI's, so TAKX's), and the loaders of open windows that are
-     * TAKX's client module's ({@link #isTakxClientLoader}; TAKX's main frame is there, and it is what works when the
-     * environment is a proxy whose loader can't see the interface). Never a plugin's: a plugin's window, the caller, the
-     * context loader and the runtime are not in it. No nulls or repeats.
+     * TAKX's client module's ({@link #isTakxClientLoader} against {@code api}, the loader of a public TAKX API type;
+     * TAKX's main frame is there, and it is what works when the environment is a proxy whose loader can't see the
+     * interface). Never a plugin's: a plugin's window (even one whose loader claims TAKX's name or class), the caller,
+     * the context loader and the runtime are not in it. No nulls or repeats.
      */
-    static List<ClassLoader> takxLoaders(ClassLoader env, List<ClassLoader> frames)
+    static List<ClassLoader> takxLoaders(ClassLoader env, List<ClassLoader> frames, ClassLoader api)
     {
         final Set<ClassLoader> out = new LinkedHashSet<>();
         if (env != null) out.add(env);
-        for (ClassLoader f : frames) if (isTakxClientLoader(f)) out.add(f);
+        for (ClassLoader f : frames) if (isTakxClientLoader(f, api)) out.add(f);
         return new ArrayList<>(out);
     }
 

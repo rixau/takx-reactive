@@ -83,6 +83,8 @@ import java.util.regex.Pattern;
  * <li>a takx-reactive runtime jar, by name ({@code plugin.takx-reactive-runtime*}, {@code takx-runtime*}) or by
  * content (a jar holding the runtime's {@code ReactiveRuntime} class, whatever it is called): the runtime is changed
  * with {@code takx-reactive install-runtime} and a restart (#182);</li>
+ * <li>more than {@link #MAX_JARS} jars, or more than {@link #MAX_LOAD_BYTES} (256 MiB) in all: each jar is hashed
+ * again on the EDT, and TAKX's window doesn't respond while it is;</li>
  * <li>a jar whose bytes changed between the checks and TAKX's load (it is hashed again on the EDT just before);</li>
  * <li>a jar whose TAKX module name (its file name up to the first {@code -<digit>}) is a prefix of, or has as a
  * prefix, the module name of a jar TAKX has already deployed, or of another jar in the same call:
@@ -110,6 +112,13 @@ public final class TakxPlugins
     public static final Duration LOOKUP_TIMEOUT = Duration.ofSeconds(5);
     /** The most jars one {@link #load} takes. */
     public static final int MAX_JARS = 32;
+    /**
+     * The most bytes, all jars together, one {@link #load} takes: 256 MiB. Each jar is hashed again on the EDT right
+     * before TAKX's load (so the sha256 is that of the bytes TAKX gets), and TAKX's window doesn't respond meanwhile; this
+     * bounds that time. A larger load is {@link Status#REFUSED} before anything is hashed; split it, or place the jars
+     * and let TAKX pick them up at its next start.
+     */
+    public static final long MAX_LOAD_BYTES = 256L << 20;
 
     private static final String FX_THREAD = "JavaFX Application Thread";
 
@@ -330,6 +339,8 @@ public final class TakxPlugins
 
     private final Seams seams;
     private final Semaphore oneLoad = new Semaphore(1);
+    /** Tests only: runs on the caller's thread after the first size count of a load, before the jars are hashed. */
+    volatile Runnable afterFirstCount;
     private volatile TakxPluginsHost host; // set on the EDT
 
     TakxPlugins(Seams seams)
@@ -523,11 +534,26 @@ public final class TakxPlugins
             return refused(caller, asked, "TAKX's plugins folder (" + seams.pluginsDir().get() + ") can't be resolved: "
                     + e.getMessage());
         }
-        final List<Checked> checked = new ArrayList<>();
+        long total = 0;
         for (Path p : jars)
         {
             final String why = PluginJars.refusal(p, dir);
             if (why != null) return refused(caller, asked, why);
+            try
+            {
+                total += Files.size(p);
+            } catch (IOException e)
+            {
+                return refused(caller, asked, p + " can't be read: " + e.getMessage());
+            }
+        }
+        if (total > MAX_LOAD_BYTES) return refused(caller, asked, tooLarge(total));
+        final Runnable hook = afterFirstCount;
+        if (hook != null) hook.run();
+        final List<Checked> checked = new ArrayList<>();
+        total = 0;
+        for (Path p : jars)
+        {
             final String content = PluginJars.contentRefusal(p);
             if (content != null) return refused(caller, asked, content);
             try
@@ -537,6 +563,9 @@ public final class TakxPlugins
             {
                 return refused(caller, asked, p + " can't be read: " + e.getMessage());
             }
+            // the sizes the EDT holds the jars to (a jar that grew since the first count is counted as it is now)
+            total += checked.get(checked.size() - 1).size();
+            if (total > MAX_LOAD_BYTES) return refused(caller, jarsOf(checked), tooLarge(total));
         }
         for (int i = 0; i < checked.size(); i++)
         {
@@ -625,6 +654,12 @@ public final class TakxPlugins
         return r;
     }
 
+    private static String tooLarge(long total)
+    {
+        return "the jars are " + total + " bytes together, more than one load takes (" + (MAX_LOAD_BYTES >> 20)
+                + " MiB, TakxPlugins.MAX_LOAD_BYTES): each is hashed again on the EDT, where TAKX's window waits";
+    }
+
     private static Checked check(Path p) throws IOException
     {
         final Path real = p.toRealPath();
@@ -636,6 +671,24 @@ public final class TakxPlugins
 
     static String sha256(Path p) throws IOException
     {
+        return sha256(p, Long.MAX_VALUE);
+    }
+
+    /**
+     * The sha256 of {@code p} if it is exactly {@code size} bytes, else null; reads at most {@code size + 1} bytes, so a
+     * file that grows while it is read can't make the EDT hash more than it was promised (#248).
+     */
+    static String sha256(Path p, long size) throws IOException
+    {
+        try (InputStream in = Files.newInputStream(p, LinkOption.NOFOLLOW_LINKS))
+        {
+            return sha256(in, size);
+        }
+    }
+
+    /** {@link #sha256(Path, long)} of a stream: reads at most {@code size + 1} bytes of it. */
+    static String sha256(InputStream in, long size) throws IOException
+    {
         final MessageDigest md;
         try
         {
@@ -644,11 +697,15 @@ public final class TakxPlugins
         {
             throw new IllegalStateException(e);
         }
-        try (InputStream in = Files.newInputStream(p, LinkOption.NOFOLLOW_LINKS))
+        long read = 0;
+        final byte[] buf = new byte[64 * 1024];
+        final long limit = size == Long.MAX_VALUE ? Long.MAX_VALUE : size + 1;
+        for (int n; read < limit && (n = in.read(buf, 0, (int) Math.min(buf.length, limit - read))) > 0; )
         {
-            final byte[] buf = new byte[64 * 1024];
-            for (int n; (n = in.read(buf)) > 0; ) md.update(buf, 0, n);
+            md.update(buf, 0, n);
+            read += n;
         }
+        if (size != Long.MAX_VALUE && read != size) return null;
         return HexFormat.of().formatHex(md.digest());
     }
 
@@ -700,7 +757,7 @@ public final class TakxPlugins
             String now;
             try
             {
-                now = unchanged(c) ? sha256(c.path()) : null;
+                now = unchanged(c) ? sha256(c.path(), c.size()) : null;
             } catch (IOException e)
             {
                 now = null;

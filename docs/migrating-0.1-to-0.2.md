@@ -230,7 +230,9 @@ What changes when you switch:
   panel), `LOADED` (a library, or TAKX's app list was unreadable), `PENDING`, `REFUSED`, `RESTART_REQUIRED`, `FAILED`,
   with a reason and each jar's sha256 and whether TAKX deployed it.
 - **What it refuses**, without calling TAKX: anything but a regular `.jar` directly in TAKX's `plugins/` folder
-  (symbolic links included), a takx-reactive runtime jar (use `takx-reactive install-runtime`, #182), and a jar whose
+  (symbolic links included), a takx-reactive runtime jar (use `takx-reactive install-runtime`, #182), more than 32
+  jars or more than 256 MiB in one load (`MAX_JARS`, `MAX_LOAD_BYTES`; each jar is hashed again on the EDT, #248; place
+  bigger sets in `plugins/` for TAKX's next start instead), and a jar whose
   TAKX module name (its file name up to the first `-<digit>`) equals or is a prefix of a deployed module's, or the other
   way round. A new version of an already loaded module (your own update included) is `RESTART_REQUIRED`: TAKX can't
   unload a module. Delete the old jar from `plugins/` before that restart, or TAKX finds both.
