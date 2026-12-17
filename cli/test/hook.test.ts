@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
@@ -22,11 +22,14 @@ afterEach(() => {
   for (const s of servers.splice(0)) s.close();
 });
 
-/** A hook directory (mode 700) with a fake hook in it; `writeState: false` leaves hook.json out until later. */
-function fakeHook(opts: { writeState?: boolean; answer?: (r: Record<string, unknown>) => unknown } = {}): Fake {
+/**
+ * A hook directory (mode 700) with a fake hook in it; `writeState: false` leaves hook.json out until later. `socketDir`
+ * puts the socket in another directory, as the runtime does when the hook's directory is too long (#172).
+ */
+function fakeHook(opts: { writeState?: boolean; socketDir?: string; answer?: (r: Record<string, unknown>) => unknown } = {}): Fake {
   const dir = join(tempDir('takx-hook-'), 'h');
   mkdirSync(dir, { mode: 0o700 });
-  const socket = join(dir, 'hook.sock');
+  const socket = join(opts.socketDir ?? dir, 'hook.sock');
   const requests: Record<string, unknown>[] = [];
   const answer =
     opts.answer ??
@@ -67,12 +70,19 @@ function fakeHook(opts: { writeState?: boolean; answer?: (r: Record<string, unkn
   });
   server.listen(socket);
   servers.push(server);
-  if (opts.writeState !== false) writeState(dir);
+  if (opts.writeState !== false) writeState(dir, TOKEN, socket);
   return { dir, requests, server };
 }
 
-function writeState(dir: string, token = TOKEN): void {
-  writeFileSync(join(dir, 'hook.json'), JSON.stringify({ version: 1, pid: process.pid, runtime: '0.2.0', socket: join(dir, 'hook.sock'), token }), { mode: 0o600 });
+function writeState(dir: string, token = TOKEN, socket = join(dir, 'hook.sock')): void {
+  writeFileSync(join(dir, 'hook.json'), JSON.stringify({ version: 1, pid: process.pid, runtime: '0.2.0', socket, token }), { mode: 0o600 });
+}
+
+/** A short directory for the socket, as the runtime makes one (mode 700). */
+function shortDir(): string {
+  const d = join(tempDir('takx-hook-s-'), 's');
+  mkdirSync(d, { mode: 0o700 });
+  return d;
 }
 
 const hook = (dir: string, ...args: string[]) => runCliAsync(['hook', ...args, '--hook', dir]);
@@ -160,6 +170,43 @@ describe('takx-reactive hook', () => {
     const r = await hook(f.dir, 'panels', '--timeout', '600');
     expect(r.status).toBe(2);
     expect(r.stderr).toContain('open to others');
+    expect(f.requests).toEqual([]);
+  });
+
+  it('#172: follows hook.json to a socket in another private directory', async () => {
+    const sd = shortDir();
+    const f = fakeHook({ socketDir: sd });
+    expect(existsSync(join(f.dir, 'hook.sock'))).toBe(false);
+    const r = await hook(f.dir, 'panels', '--timeout', '5000');
+    expect(r.status, r.stderr).toBe(0);
+    expect(f.requests.map((q) => [q.op, q.token])).toEqual([['panels', TOKEN]]);
+  });
+
+  it("#172: refuses a socket whose directory others can reach or that is a symlink, and sends it nothing", async () => {
+    const sd = shortDir();
+    const f = fakeHook({ socketDir: sd });
+    chmodSync(sd, 0o755);
+    const r = await hook(f.dir, 'panels', '--timeout', '600');
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('open to others');
+    chmodSync(sd, 0o700);
+    const link = join(tempDir('takx-hook-l-'), 'l');
+    symlinkSync(sd, link);
+    writeState(f.dir, TOKEN, join(link, 'hook.sock'));
+    const l = await hook(f.dir, 'panels', '--timeout', '600');
+    expect(l.status).toBe(2);
+    expect(l.stderr).toContain('symlinks are refused');
+    expect(f.requests).toEqual([]);
+  });
+
+  it('#172: a hook that could not open is reported at once, with its reason', async () => {
+    const f = fakeHook({ writeState: false });
+    writeFileSync(join(f.dir, 'hook.json'), JSON.stringify({ version: 1, pid: process.pid, runtime: '0.2.0', build: 'dev', error: 'hook.sock is 177 bytes, over a Unix socket\'s 107 (#172)' }), { mode: 0o600 });
+    const t0 = Date.now();
+    const r = await hook(f.dir, 'panels', '--timeout', '20000');
+    expect(r.status).toBe(2);
+    expect(Date.now() - t0).toBeLessThan(10_000);
+    expect(r.stderr).toContain('did not open: hook.sock is 177 bytes');
     expect(f.requests).toEqual([]);
   });
 

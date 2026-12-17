@@ -154,6 +154,25 @@ OUT=$WORK/$(printf 'x%.0s' $(seq 90)); mkdir -p "$OUT"; HOOK_DIR=""
 TMPDIR=$WORK hook_dir_classic && [[ $HOOK_DIR == "$WORK"/takx-hook.* ]] && [ "$(stat -c %a "$HOOK_DIR")" = 700 ] &&
   ok "a long --out gets a short temp hook dir (a socket path has ~107 bytes)" || bad "long out: $HOOK_DIR"
 touch "$HOOK_DIR/hook.json"; hook_dir_remove; [ ! -e "$HOOK_DIR" ] && ok "hook_dir_remove removes it" || bad "hook dir left"
+# #172: a short socket dir a killed TAKX left (named in hook.json) is removed with the hook dir; anything else it names
+# (not takx-hook-<n>, a symlink) is left alone. A hook that did not open is warned about and kept for summary.json.
+log() { echo "$*" >>"$WORK/log"; }; warn() { log "WARNING: $*"; }
+HOOK_ERROR=""
+hook_dir_create "$WORK/h172/hook"; mkdir -m 700 "$WORK/h172/takx-hook-123" "$WORK/h172/keep"; touch "$WORK/h172/takx-hook-123/hook.sock"
+printf '{"pid":1,"socket":"%s","token":"t"}' "$WORK/h172/takx-hook-123/hook.sock" >"$HOOK_DIR/hook.json"
+hook_dir_remove; [ ! -e "$WORK/h172/hook" ] && [ ! -e "$WORK/h172/takx-hook-123" ] && [ -z "$HOOK_ERROR" ] &&
+  ok "hook_dir_remove removes a short socket dir hook.json names (#172)" || bad "short socket dir left: $(ls "$WORK/h172")"
+ln -s "$WORK/h172/keep" "$WORK/h172/takx-hook-456"
+for target in "$WORK/h172/keep" "$WORK/h172/takx-hook-456"; do
+  hook_dir_create "$WORK/h172/hook"; printf '{"pid":1,"socket":"%s/hook.sock","token":"t"}' "$target" >"$HOOK_DIR/hook.json"; hook_dir_remove
+done
+[ -d "$WORK/h172/keep" ] && [ -L "$WORK/h172/takx-hook-456" ] && ok "hook_dir_remove leaves a socket dir that isn't a real takx-hook-<n>" ||
+  bad "removed what hook.json named: $(ls "$WORK/h172")"
+hook_dir_create "$WORK/h172/hook"; printf '{"pid":1,"error":"hook.sock is 177 bytes (#172)"}' >"$HOOK_DIR/hook.json"; : >"$WORK/log"
+hook_dir_remove; [ "$HOOK_ERROR" = "hook.sock is 177 bytes (#172)" ] && grep -q 'WARNING: the panel test hook did not open: hook.sock is 177' "$WORK/log" &&
+  ok "a hook that did not open is warned about and kept for summary.json (hookError)" || bad "hook error: '$HOOK_ERROR'"
+grep -q 'hookError: (if $hookError' "$SESSION" && grep -B3 'if \[ -d "\$WORK" \]; then' "$SESSION" | grep -q '^  hook_dir_remove' &&
+  ok "summary.json has hookError; an isolated session's cleanup runs hook_dir_remove before removing its work dir" || bad "hookError/iso_cleanup wiring"
 grep -q 'TAKX_REACTIVE_TEST_HOOK="$HOOK_DIR"' "$SESSION" && [ "$(grep -c 'TAKX_REACTIVE_TEST_HOOK="$HOOK_DIR"' "$SESSION")" = 5 ] &&
   grep -q -- '-u TAKX_REACTIVE_TEST_HOOK' "$SESSION" &&
   ok "the hook dir goes to both session TAKX launches, the copy's JVM wrapper, --cmd and --hand-over; never the owner's TAKX" ||

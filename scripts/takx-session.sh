@@ -357,8 +357,12 @@ stop_takx() {
 # TAKX must never load a jar under test, and never runs on the owner's ProjectData with one.
 # The panel test hook's directory (#150): private to the session (mode 700), so only the session's user reaches the
 # socket a dev runtime opens in it. A Unix socket's path is limited (~107 bytes), so a long --out uses a temp dir. An
-# isolated session's is in its work dir (removed with it, also by the slot watchdog).
+# isolated session's is in its work dir (removed with it, also by the slot watchdog). If <dir>/hook.sock is still too
+# long (a long TAKX_SLOTS_DIR), the runtime puts the socket in a short private dir of its own, takx-hook-<n> under
+# $XDG_RUNTIME_DIR or /tmp, names it in hook.json and removes it when TAKX exits (#172); hook_dir_remove removes it too if
+# TAKX was killed. A hook that could not open says why in hook.json: the session warns and summary.json has it (hookError).
 HOOK_DIR=""
+HOOK_ERROR=""
 hook_dir_create() {
   (umask 077 && mkdir -p "$1") && chmod 700 "$1" || { log "cannot create the panel test hook's directory $1"; return 1; }
   HOOK_DIR=$1
@@ -371,7 +375,22 @@ hook_dir_classic() {
   hook_dir_create "$d"
 }
 hook_dir_remove() {
-  if [ -n "$HOOK_DIR" ] && [ -d "$HOOK_DIR" ]; then rm -rf -- "$HOOK_DIR"; fi
+  local st sock sd
+  if [ -n "$HOOK_DIR" ] && [ -d "$HOOK_DIR" ]; then
+    st=$HOOK_DIR/hook.json
+    if [ -f "$st" ] && [ ! -L "$st" ]; then
+      HOOK_ERROR=$(jq -r '.error // empty' "$st" 2>/dev/null) || HOOK_ERROR=""
+      [ -n "$HOOK_ERROR" ] && warn "the panel test hook did not open: $HOOK_ERROR"
+      # A short socket dir (#172) left by a TAKX that was killed: only a real takx-hook-<n> directory of this user's.
+      sock=$(jq -r '.socket // empty' "$st" 2>/dev/null) || sock=""
+      sd=$(dirname -- "$sock")
+      if [ -n "$sock" ] && [ "$sd" != "$HOOK_DIR" ] && [[ $(basename -- "$sd") =~ ^takx-hook-[0-9]+$ ]] &&
+        [ -d "$sd" ] && [ ! -L "$sd" ] && [ "$(stat -c %u -- "$sd")" = "$(id -u)" ]; then
+        rm -rf -- "$sd"
+      fi
+    fi
+    rm -rf -- "$HOOK_DIR"
+  fi
   return 0
 }
 
@@ -2264,6 +2283,7 @@ summary() {
     --argjson displayLost "$DISPLAY_LOST" --argjson attempts "$ATTEMPT" --arg ownerRestart "$OWNER_RESTART" --arg displayAtCap "$DISPLAY_AT_CAP" \
     --argjson displayEvidence "$(printf '%s\n' "${DISPLAY_EVIDENCE[@]+"${DISPLAY_EVIDENCE[@]}"}" | jq -R . | jq -s 'map(select(. != ""))')" \
     --argjson handover "$handover" --argjson isolated "$(iso_summary)" --arg backend "$DISPLAY_BACKEND" --arg ownerDisplay "$OWNER_DISPLAY" --argjson ownerChanges "$OWNER_CHANGES" --argjson ownerLost "$OWNER_LOST" \
+    --arg hookError "$HOOK_ERROR" \
     --argjson sessionDisplays "$(printf '%s\n' "${PRIV_DISPLAYS[@]+"${PRIV_DISPLAYS[@]}"}" | jq -R . | jq -s 'map(select(. != ""))')" \
     '{verdict: $verdict, exit: $exit, out: $out, seconds: $secs, checks: {pass: $pass, fail: $fail, skip: $skip},
       results: {missing: $missing, invalid: $invalid, partial: $partial}, capHit: ($capHit == 1),
@@ -2272,12 +2292,14 @@ summary() {
       displayLost: $displayLost, attempts: $attempts, displayEvidence: $displayEvidence, ownerRestart: $ownerRestart,
       displayAtCap: (if $displayAtCap == "" then null else $displayAtCap end), handover: $handover, isolated: $isolated,
       display: {backend: (if $backend == "" then null else $backend end), sessionDisplays: (if $backend == "real" then [$ownerDisplay] else $sessionDisplays end),
-                ownerDisplay: $ownerDisplay, ownerDesktopChanges: $ownerChanges, ownerDisplayLost: ($ownerLost == 1)}}' \
+                ownerDisplay: $ownerDisplay, ownerDesktopChanges: $ownerChanges, ownerDisplayLost: ($ownerLost == 1)},
+      hookError: (if $hookError == "" then null else $hookError end)}' \
     >"$OUT/summary.json" 2>/dev/null
   local line="takx-session: $verdict (exit $FINAL_RC) checks pass=$CHECK_PASS fail=$CHECK_FAIL skip=$CHECK_SKIP missing=$RES_MISSING"
   [ -n "${CMD_RC:-}" ] && line="$line cmd=$CMD_RC"
   [ "$RUNS" != 1 ] && line="$line runs=$RUNS_DONE/$RUNS"
   [ "$CAP_HIT" = 1 ] && line="$line cap-hit"
+  [ -n "$HOOK_ERROR" ] && line="$line HOOK-NOT-OPENED"
   [ -n "$DISPLAY_AT_CAP" ] && [ "$DISPLAY_AT_CAP" != ok ] && line="$line display=$DISPLAY_AT_CAP"
   [ "$PARTIAL_FILES" -gt 0 ] && line="$line partial=$PARTIAL_FILES"
   [ "$DUMPS" -gt 0 ] && line="$line thread-dumps=$DUMPS"
@@ -2403,6 +2425,7 @@ iso_cleanup() {
   # Every violation fails the session, whatever the results said (as a hand-over violation does).
   if [ $((${#ISO_VIOLATIONS[@]} + ${#HANDOVER_VIOLATIONS[@]})) -gt 0 ] && [ "$FINAL_RC" != "$EXIT_INTERRUPTED" ]; then FINAL_RC=$EXIT_FAIL; fi
   BASELINE_OK=1 # the install's plugins/ is never touched
+  hook_dir_remove # before the work dir: reads hook.json for a hook error and a short socket dir to remove (#172)
   if [ -d "$WORK" ]; then
     (cd "$WORK" && find home tmp cache config share state -printf '%p %y %s\n' 2>/dev/null) >"$OUT/isolated/private-dirs.txt"
     rm -rf -- "$WORK" && log "removed the slot's work dir $WORK (the copy, its home and tmpdir)"

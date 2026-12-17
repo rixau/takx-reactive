@@ -1,11 +1,15 @@
-import { readFileSync, statSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import { connect } from 'node:net';
-import { join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 /**
  * Client of the runtime's panel test hook (#150; `PanelTestHook` in the dev runtime). The hook is a Unix socket in a
  * private directory (mode 700) with `hook.json` next to it: `{version, pid, runtime, build, socket, token,
  * startedAt}`. One JSON request per line, one JSON answer per line; every request carries the token.
+ * When `<dir>/hook.sock` would be over a Unix socket's path limit, the runtime puts the socket in a short private
+ * directory of its own and `socket` names it (#172); that directory is checked as `<dir>` is before the token is sent.
+ * A hook that could not open writes `{version, pid, runtime, build, error, startedAt}` instead, and the client reports
+ * the error at once.
  * `scripts/takx-session.sh` sets `TAKX_REACTIVE_TEST_HOOK` to the directory for its TAKX, `--cmd` and `--hand-over`.
  */
 export const HOOK_ENV = 'TAKX_REACTIVE_TEST_HOOK';
@@ -39,11 +43,14 @@ export class HookUnreachable extends Error {
   }
 }
 
-/** The directory must be the current user's and closed to others, as the runtime requires (POSIX only). */
+/**
+ * The directory must be the current user's and closed to others, and not a symlink, as the runtime requires (POSIX
+ * only).
+ */
 export function checkPrivateDir(dir: string): void {
   if (process.platform === 'win32') throw new HookUnreachable('the panel test hook is POSIX-only (Linux)');
-  const st = statSync(dir);
-  if (!st.isDirectory()) throw new HookUnreachable(`${dir} is not a directory`);
+  const st = lstatSync(dir);
+  if (!st.isDirectory()) throw new HookUnreachable(`${dir} is not a directory (symlinks are refused)`);
   if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
     throw new HookUnreachable(`${dir} is not yours (uid ${st.uid})`);
   }
@@ -66,8 +73,21 @@ export function readEndpoint(dir: string): HookEndpoint | null {
   } catch {
     return null;
   }
-  if (typeof s.socket !== 'string' || typeof s.token !== 'string' || typeof s.pid !== 'number') return null;
-  if (!alive(s.pid)) return null;
+  if (typeof s.pid !== 'number' || !alive(s.pid)) return null;
+  if (typeof s.error === 'string') throw new HookUnreachable(`the panel test hook in ${dir} did not open: ${s.error}`);
+  if (typeof s.socket !== 'string' || typeof s.token !== 'string') return null;
+  if (!isAbsolute(s.socket)) throw new HookUnreachable(`${join(dir, STATE_FILE)} names a socket that is not an absolute path: ${s.socket}`);
+  // A socket outside the hook's directory (#172): its directory must be as private, or another user could put their
+  // own socket there and be sent the token.
+  const sockDir = dirname(s.socket);
+  if (resolve(sockDir) !== resolve(dir)) {
+    try {
+      checkPrivateDir(sockDir);
+    } catch (e) {
+      if (e instanceof HookUnreachable) throw e;
+      return null; // gone: its TAKX is exiting
+    }
+  }
   return { dir, socket: s.socket, token: s.token, pid: s.pid, runtime: String(s.runtime ?? '') };
 }
 
