@@ -40,6 +40,10 @@ INSTALLED=$OWNER_STATE_DIR/installed
 # While a classic session has the owner's plugins set aside, it touches $OWNER_PLUGINS/heartbeat every this many seconds
 # (#249), so a recovery can tell a jar the killed session's --cmd dropped from one the owner added after the kill.
 HEARTBEAT_SECS=${TAKX_HEARTBEAT_SECS:-5}
+# ... and a jar is the owner's only if it changed more than 2 intervals plus this many seconds after the last heartbeat
+# (#251 review): under the memory pressure that likely caused the SIGKILL, the heartbeat itself can stall for a while
+# before the kill. A late owner's jar is only quarantined (warned, recoverable); a --cmd's jar kept would be loaded.
+HEARTBEAT_MARGIN=${TAKX_HEARTBEAT_MARGIN:-60}
 SPIKE_HOME=${TAKX_SPIKE_HOME:-$HOME/dev/takx-spike-atak-reactive}
 readonly SPIKE_JAR=plugin.reactspike-0.1.0.jar
 # A JVM whose command line runs TAKX's main class (TAKX's launcher execs java, so this is the TAKX process).
@@ -206,6 +210,7 @@ done
 is_int "$CAP" && [ "$CAP" -gt 0 ] || usage_error "--cap must be a positive number of seconds"
 is_int "$LOCK_WAIT" || usage_error "--lock-wait must be a number of seconds"
 is_int "$HEARTBEAT_SECS" && [ "$HEARTBEAT_SECS" -ge 1 ] || usage_error "TAKX_HEARTBEAT_SECS must be a positive number of seconds"
+is_int "$HEARTBEAT_MARGIN" || usage_error "TAKX_HEARTBEAT_MARGIN must be a number of seconds"
 for v in DISPLAY_WAIT DISPLAY_SETTLE DISPLAY_FROZEN RETRY_MIN OWNER_DISPLAY_WAIT DISPLAY_START_WAIT; do is_int "${!v}" || usage_error "TAKX_${v} must be a number of seconds"; done
 [ "$DISPLAY_START_WAIT" -ge 1 ] || usage_error "TAKX_DISPLAY_START_WAIT must be at least 1 second"
 is_int "$RUNS" && [ "$RUNS" -ge 1 ] && [ "$RUNS" -le "$MAX_RUNS" ] || usage_error "--runs must be 1 to $MAX_RUNS"
@@ -771,6 +776,7 @@ display_changed() {
 display_check_server() {
   owner_display_check
   iso_watch
+  owner_heartbeat_check
   [ -n "$DISPLAY_TOOL" ] && [ -n "$DISPLAY_FP" ] || return 0
   [ $(($(now) - DISPLAY_LAST_CHECK)) -ge 2 ] || return 0
   DISPLAY_LAST_CHECK=$(now)
@@ -1330,6 +1336,22 @@ owner_heartbeat_start() {
   setsid bash -c "$HEARTBEAT_SH" takx-session-heartbeat "$me" "$OWNER_PLUGINS" "$HEARTBEAT_SECS" </dev/null >/dev/null 2>&1 8>&- 9>&- &
   OWNER_HB_PID=$! OWNER_HB_START=$(proc_start $!)
 }
+# owner_heartbeat_check (during every wait, via display_check_server): at most once an interval, the session touches the
+# heartbeat itself too, and restarts the heartbeat process if it died early, so a stale heartbeat can't make a --cmd's
+# jar look like one the owner added after a kill (#251 review).
+OWNER_HB_LAST=0
+owner_heartbeat_check() {
+  [ -n "$OWNER_HB_PID" ] || return 0
+  [ $(($(now) - OWNER_HB_LAST)) -ge "$HEARTBEAT_SECS" ] || return 0
+  OWNER_HB_LAST=$(now)
+  [ "$(cat "$OWNER_PLUGINS/pid" 2>/dev/null)" = "$$" ] || return 0
+  touch -c "$OWNER_PLUGINS/heartbeat"
+  if ! proc_running "$OWNER_HB_PID" "$OWNER_HB_START"; then
+    warn "the heartbeat process (pid $OWNER_HB_PID) ended early; starting it again"
+    proc_reap "$OWNER_HB_PID" "$OWNER_HB_START" 5
+    owner_heartbeat_start
+  fi
+}
 owner_heartbeat_stop() {
   [ -n "$OWNER_HB_PID" ] || return 0
   proc_signal KILL "$OWNER_HB_PID" "$OWNER_HB_START" "$OWNER_HB_CMD"; proc_reap "$OWNER_HB_PID" "$OWNER_HB_START" 20
@@ -1337,7 +1359,7 @@ owner_heartbeat_stop() {
 }
 
 # owner_jar_after_kill FILE: in a recovery, FILE's ctime is later than OWNER_KILLED_UNTIL, so it changed after the
-# killed session's last heartbeat plus two intervals: after the kill, by the owner (#249). ctime, not mtime: cp -p, mv,
+# killed session's last heartbeat plus two intervals and the margin: after the kill, by the owner (#249). ctime, not mtime: cp -p, mv,
 # rsync -t or unzip keep an old mtime, but the kernel sets ctime on every write and rename and nothing sets it back.
 owner_jar_after_kill() {
   [ -n "$OWNER_KILLED_UNTIL" ] || return 1
@@ -1362,7 +1384,7 @@ owner_plugins_snapshot() {
   aside=$QUARANTINE_DIR/$(date -u +%Y%m%dT%H%M%SZ)-owner-plugins-$$
   rm -rf -- "$OWNER_PLUGINS".tmp-* # a record a killed session never finished (nothing was moved yet)
   mkdir -p "$tmp" && plugins_listing "$PLUGINS_DIR" >"$tmp/listing" && printf '%s\n' "$aside" >"$tmp/aside" && echo "$$" >"$tmp/pid" &&
-    echo "$HEARTBEAT_SECS" >"$tmp/heartbeat-secs" && : >"$tmp/heartbeat" &&
+    echo "$HEARTBEAT_SECS" >"$tmp/heartbeat-secs" && echo "$HEARTBEAT_MARGIN" >"$tmp/heartbeat-margin" && : >"$tmp/heartbeat" &&
     mv -T -- "$tmp" "$OWNER_PLUGINS" || { log "could not record plugins/ in $OWNER_PLUGINS"; rm -rf -- "$tmp"; return 1; }
   owner_heartbeat_start
   cp "$OWNER_PLUGINS/listing" "$OUT/plugins-before.txt" 2>/dev/null
@@ -1386,7 +1408,7 @@ owner_jar_listed() {
 # added (a --cmd, a hand-over command): moved to quarantine. In a recovery (the record is a killed session's), such a jar
 # (or an owner's jar whose bytes changed while its copy was set aside) is either the killed session's --cmd's doing or
 # the owner's, installed or upgraded by hand after the kill. Which one is decided by when it last changed (#249): after
-# the killed session's last heartbeat plus two intervals (owner_jar_after_kill), it is the owner's and stays (an
+# the killed session's last heartbeat plus two intervals and a margin (owner_jar_after_kill), it is the owner's and stays (an
 # upgraded jar's old copy goes to quarantine instead of over it), warned about and counted as expected in the check;
 # otherwise it is the killed session's and goes to quarantine like in the session's own cleanup, and the owner's copy
 # goes back. Nothing is deleted either way, and a record with no heartbeat (taken before #249) keeps nothing unknown.
@@ -1405,12 +1427,14 @@ owner_plugins_restore() {
     recover=1
     warn "the session with pid ${pid:-?} set the owner's plugins aside in $aside/ and ended without putting them back (it was killed); putting them back now"
     # Its last sign of life: the heartbeat's mtime; it can have run for at most one more interval after it (#249).
-    local hb secs
+    local hb secs margin
     hb=$(stat -c %.9Y -- "$OWNER_PLUGINS/heartbeat" 2>/dev/null)
     secs=$(cat "$OWNER_PLUGINS/heartbeat-secs" 2>/dev/null)
+    margin=$(cat "$OWNER_PLUGINS/heartbeat-margin" 2>/dev/null)
+    is_int "$margin" || margin=$HEARTBEAT_MARGIN
     if [ -n "$hb" ] && is_int "$secs"; then
-      OWNER_KILLED_UNTIL=$(awk -v h="$hb" -v s="$secs" 'BEGIN { printf "%.9f", h + 2 * s }')
-      log "the killed session's last heartbeat: $(date -u -d "@${hb%.*}" +%FT%TZ) (every ${secs}s); a jar that changed after $(date -u -d "@${OWNER_KILLED_UNTIL%.*}" +%FT%TZ) is taken as the owner's, any other unknown or changed jar as the killed session's"
+      OWNER_KILLED_UNTIL=$(awk -v h="$hb" -v s="$secs" -v m="$margin" 'BEGIN { printf "%.9f", h + 2 * s + m }')
+      log "the killed session's last heartbeat: $(date -u -d "@${hb%.*}" +%FT%TZ) (every ${secs}s, margin ${margin}s); a jar that changed after $(date -u -d "@${OWNER_KILLED_UNTIL%.*}" +%FT%TZ) is taken as the owner's, any other unknown or changed jar as the killed session's"
     else
       log "the killed session's record has no heartbeat: every unknown or changed jar is taken as the killed session's"
     fi
