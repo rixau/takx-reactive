@@ -78,6 +78,8 @@ function check(r: PreflightResult, id: string): CheckResult {
 }
 
 const has = (r: PreflightResult, id: string) => r.checks.some((c) => c.id === id);
+/** Failed runtime and plugin checks (machine-independent, unlike `r.ok`). */
+const runtimeFails = (r: PreflightResult) => r.checks.filter((c) => c.status === 'fail' && /^(?:runtime|plugins)\./.test(c.id)).map((c) => c.id);
 
 describe('a healthy machine', () => {
   it.skipIf(POSIX_STUBS)('outside a project: machine checks only, all ok', async () => {
@@ -347,7 +349,7 @@ describe('runtime under its Maven Central name (#148)', () => {
     expect(check(r, 'runtime.present').status).toBe('ok');
     // It bundles OpenJFX like any runtime: not reported as another plugin bundling JavaFX.
     expect(check(r, 'plugins.javafx').status).toBe('ok');
-    expect(r.ok).toBe(true);
+    expect(runtimeFails(r)).toEqual([]); // not r.ok: on Windows the JDK and Node checks are the real ones
   });
 
   it('several Maven-named runtimes and no TAKX-named one: rename one, remove the others', async () => {
@@ -433,7 +435,7 @@ describe("other plugins' bridge against the installed runtime (#148)", () => {
     expect(c.message).not.toContain('plugin.other-1.0.0.jar'); // no bridge
     expect(c.message).toContain('1 with an unknown bridge version skipped (plugin.source-1.0.0.jar)');
     expect(c.fix).toContain('Rebuild those plugins against takx-reactive 0.2.x');
-    expect(r.ok).toBe(true); // a warning: other plugins don't stop this project's dev or install
+    expect(runtimeFails(r)).toEqual([]); // a warning: other plugins don't stop this project's dev or install
   });
 
   it('ok when every bridge plugin matches, when none bundles it, or when the runtime version is unknown', async () => {
