@@ -24,6 +24,9 @@ DEFAULT_TAG="takx-5.8.0"
 REPO="${TAKX_RESOURCES_REPO:-${DEFAULT_REPO}}"
 TAG="${TAKX_RESOURCES_TAG:-${DEFAULT_TAG}}"
 TOKEN_ENV="${TAKX_RESOURCES_TOKEN_ENV:-}"
+# Whether a token variable was named at all (an empty name is an error, never "use the default token"; #283).
+TOKEN_ENV_GIVEN=0
+[ -z "${TAKX_RESOURCES_TOKEN_ENV+set}" ] || TOKEN_ENV_GIVEN=1
 
 # name sha256. Keep the jars in step with the takxJars list in build.gradle.
 JARS=(
@@ -45,6 +48,7 @@ Downloads the TAKX compile jars and the TAKX jar list into takx/ and checks each
   --tag TAG          the release tag (env TAKX_RESOURCES_TAG; default ${DEFAULT_TAG}).
   --token-env VAR    the environment variable holding the GitHub token, handed to gh as GH_TOKEN
                      (env TAKX_RESOURCES_TOKEN_ENV; default GH_TOKEN, then GITHUB_TOKEN, then \`gh auth login\`).
+                     An empty VAR (or an empty TAKX_RESOURCES_TOKEN_ENV) is an error, not the default.
   -h, --help         this help.
 
 Options may also be written --repo=OWNER/NAME. Options win over the environment.
@@ -61,11 +65,11 @@ while [ "$#" -gt 0 ]; do
         --list-only) LIST_ONLY=1 ;;
         --repo|--tag|--token-env)
             [ "$#" -ge 2 ] || die_usage "$1 needs a value"
-            case "$1" in --repo) REPO=$2 ;; --tag) TAG=$2 ;; --token-env) TOKEN_ENV=$2 ;; esac
+            case "$1" in --repo) REPO=$2 ;; --tag) TAG=$2 ;; --token-env) TOKEN_ENV=$2; TOKEN_ENV_GIVEN=1 ;; esac
             shift ;;
         --repo=*) REPO=${1#--repo=} ;;
         --tag=*) TAG=${1#--tag=} ;;
-        --token-env=*) TOKEN_ENV=${1#--token-env=} ;;
+        --token-env=*) TOKEN_ENV=${1#--token-env=}; TOKEN_ENV_GIVEN=1 ;;
         -h|--help) usage; exit 0 ;;
         *) die_usage "unknown argument: $1" ;;
     esac
@@ -73,16 +77,25 @@ while [ "$#" -gt 0 ]; do
 done
 
 # Validate before anything reaches gh. Values are checked against a whitelist, never evaluated, and only the
-# variable's name is ever printed, never its value.
-if ! [[ "${REPO}" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$ ]] || [[ "${REPO#*/}" =~ ^\.{1,2}$ ]]; then
-    die_usage "--repo (or TAKX_RESOURCES_REPO) must be OWNER/NAME: letters, digits and - in OWNER; letters, digits, . _ - in NAME"
-fi
-if ! [[ "${TAG}" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$ ]]; then
-    die_usage "--tag (or TAKX_RESOURCES_TAG) must start with a letter or digit and hold only letters, digits and . _ + -"
-fi
-if [ -n "${TOKEN_ENV}" ] && ! [[ "${TOKEN_ENV}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
-    die_usage "--token-env (or TAKX_RESOURCES_TOKEN_ENV) must be an environment variable name ([A-Za-z_][A-Za-z0-9_]*)"
-fi
+# variable's name is ever printed, never its value. The whitelists are ASCII whatever the caller's locale: under
+# en_US.UTF-8, bash's [A-Za-z] also matches letters such as é, so the checks run with LC_ALL=C (#283).
+validate() {
+    local LC_ALL=C
+    if ! [[ "${REPO}" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$ ]] || [[ "${REPO#*/}" =~ ^\.{1,2}$ ]]; then
+        die_usage "--repo (or TAKX_RESOURCES_REPO) must be OWNER/NAME: ASCII letters, digits and - in OWNER; ASCII letters, digits, . _ - in NAME"
+    fi
+    if ! [[ "${TAG}" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$ ]]; then
+        die_usage "--tag (or TAKX_RESOURCES_TAG) must start with an ASCII letter or digit and hold only ASCII letters, digits and . _ + -"
+    fi
+    if [ "${TOKEN_ENV_GIVEN}" = 1 ] && [ -z "${TOKEN_ENV}" ]; then
+        # Named but empty, e.g. --token-env "$NAME" with NAME unset: never fall back to GH_TOKEN/GITHUB_TOKEN.
+        die_usage "--token-env (or TAKX_RESOURCES_TOKEN_ENV) is empty; name the environment variable holding the token, or leave it out to use GH_TOKEN/GITHUB_TOKEN"
+    fi
+    if [ -n "${TOKEN_ENV}" ] && ! [[ "${TOKEN_ENV}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+        die_usage "--token-env (or TAKX_RESOURCES_TOKEN_ENV) must be an environment variable name ([A-Za-z_][A-Za-z0-9_]*, ASCII)"
+    fi
+}
+validate
 
 if [ "${LIST_ONLY}" = 1 ]; then JARS=("${LIST}"); else JARS+=("${LIST}"); fi
 

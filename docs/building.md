@@ -41,10 +41,12 @@ ACME_TAKX_TOKEN=... ./scripts/download-takx-jar.sh --repo acme/takx-resources --
   (`TAKX_RESOURCES_TAG`, default `takx-5.8.0`): the release to download from. Options win over the variables.
 - `--token-env VAR` (`TAKX_RESOURCES_TOKEN_ENV`): the environment variable that holds a token able to read that repo.
   It is handed to `gh` as `GH_TOKEN` in its environment only, and never printed. Without it, the script uses
-  `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth login`, as before.
+  `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth login`, as before. An empty variable name (`--token-env ""`, or
+  `TAKX_RESOURCES_TOKEN_ENV` set but empty) is a usage error (exit 64), not a fall-back to those (#283).
 - `--list-only` combines with all of them; `--help` lists them.
 
-The repo, tag and variable name are validated before anything reaches `gh`, and errors name them (never the token).
+The repo, tag and variable name are validated, ASCII-only whatever the locale, before anything reaches `gh`, and
+errors name them (never the token).
 The sha256s stay pinned in the script whatever the repo, so the copy's release must hold these four assets,
 byte-identical to TAKX 5.8.0's, under these names:
 
