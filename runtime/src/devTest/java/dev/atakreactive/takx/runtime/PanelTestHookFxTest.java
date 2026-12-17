@@ -703,6 +703,8 @@ class PanelTestHookFxTest
             // The answer was being written to the deaf client: that took the write deadline after the eval.
             assertTrue(System.nanoTime() - t0 < TimeUnit.SECONDS.toNanos(15), "slots freed by the deadlines");
             for (SocketChannel c : held) assertEquals(-1, readOrEnd(c), "the hook closed it");
+            awaitThreads("takx-reactive-test-hook-conn", 0);
+            awaitThreads("takx-reactive-test-hook-busy", 0);
         } finally
         {
             PanelTestHook.authTimeoutMs = auth;
@@ -743,5 +745,114 @@ class PanelTestHookFxTest
             assertEquals("too-large", a.get("error"));
         }
         ok(op("ping")); // the hook is fine
+    }
+
+    /**
+     * #220: a client that writes its request after the hook has answered {@code busy} gets that answer, not a broken
+     * pipe (the hook used to close a busy connection at once, before the client's write). A busy client that never
+     * sends anything is still closed, and no thread is left behind.
+     */
+    @Test
+    void aBusyClientThatWritesAfterTheAnswerGetsItNotABrokenPipe() throws Exception
+    {
+        final long auth = PanelTestHook.authTimeoutMs;
+        PanelTestHook.authTimeoutMs = 30_000; // the 8 held connections outlive the test's checks
+        final List<SocketChannel> held = new java.util.ArrayList<>();
+        try
+        {
+            for (int i = 0; i < PanelTestHook.MAX_CONNECTIONS; i++) held.add(connectRaw());
+            Thread.sleep(200); // every slot taken
+            try (SocketChannel late = connectRaw())
+            {
+                Thread.sleep(300); // the busy answer is written before this client writes, as by a slow or loaded client
+                Channels.newOutputStream(late).write(("{\"token\":\"" + token + "\",\"op\":\"ping\"}\n")
+                        .getBytes(StandardCharsets.UTF_8));
+                fails("busy", answer(late));
+                assertEquals(-1, readOrEnd(late), "then closed");
+            }
+            try (SocketChannel silent = connectRaw())
+            {
+                fails("busy", answer(silent));
+                final long t0 = System.nanoTime();
+                assertEquals(-1, readOrEnd(silent), "a busy client that sends nothing is closed at its deadline");
+                assertTrue(System.nanoTime() - t0 < TimeUnit.MILLISECONDS.toNanos(PanelTestHook.busyDrainMs + 5_000));
+            }
+            awaitThreads("takx-reactive-test-hook-busy", 0);
+        } finally
+        {
+            PanelTestHook.authTimeoutMs = auth;
+            for (SocketChannel c : held) c.close();
+        }
+        final long t0 = System.nanoTime();
+        Map<String, Object> r;
+        do
+        {
+            Thread.sleep(50);
+            r = op("ping");
+        } while (!Boolean.TRUE.equals(r.get("ok")) && System.nanoTime() - t0 < TimeUnit.SECONDS.toNanos(10));
+        ok(r); // the slots came back
+    }
+
+    /**
+     * #222 review: the hook closed between accepting a connection it answers {@code busy} and registering it. The
+     * reaper is gone by then, so the connection must be closed at once: no drain thread is left waiting on a silent
+     * client.
+     */
+    @Test
+    void closingTheHookWhileABusyClientIsAcceptedLeavesNoDrainBehind() throws Exception
+    {
+        final long auth = PanelTestHook.authTimeoutMs, drain = PanelTestHook.busyDrainMs;
+        PanelTestHook.authTimeoutMs = 60_000;
+        PanelTestHook.busyDrainMs = 60_000; // only close() can end the drain within the test
+        final PanelTestHook h = hook;
+        PanelTestHook.beforeBusyRegistered = h::close; // close() runs after accept, before the connection is registered
+        final List<SocketChannel> held = new java.util.ArrayList<>();
+        try
+        {
+            for (int i = 0; i < PanelTestHook.MAX_CONNECTIONS; i++) held.add(connectRaw());
+            Thread.sleep(200); // every slot taken
+            try (SocketChannel silent = connectRaw())
+            {
+                final long t0 = System.nanoTime();
+                final Path sock = dir.resolve(PanelTestHook.SOCKET);
+                while (Files.exists(sock) && System.nanoTime() - t0 < TimeUnit.SECONDS.toNanos(5)) Thread.sleep(20);
+                assertFalse(Files.exists(sock), "the hook was closed by the seam");
+                Thread.sleep(300); // the old code started its drain thread just after close() returned
+                awaitThreads("takx-reactive-test-hook-busy", 0); // before reading: a leaked drain would block the read
+                final String line = PanelTestHook.readLine(Channels.newInputStream(silent));
+                assertTrue(line == null || line.contains("\"busy\""), String.valueOf(line));
+                assertEquals(-1, readOrEnd(silent), "closed by the closing hook, not left draining");
+            }
+            for (SocketChannel c : held) assertEquals(-1, readOrEnd(c), "close() closed the held connections");
+            awaitThreads("takx-reactive-test-hook-conn", 0);
+        } finally
+        {
+            PanelTestHook.beforeBusyRegistered = null;
+            PanelTestHook.authTimeoutMs = auth;
+            PanelTestHook.busyDrainMs = drain;
+            for (SocketChannel c : held) c.close();
+            h.close();
+            hook = PanelTestHook.open(dir, "test"); // a fresh hook for the other tests
+            token = (String) ((Map<?, ?>) Json.parse(Files.readString(dir.resolve(PanelTestHook.STATE)))).get("token");
+        }
+        ok(op("ping"));
+    }
+
+    /** The next answer on an open connection. */
+    private static Map<String, Object> answer(SocketChannel c) throws IOException
+    {
+        @SuppressWarnings("unchecked") final Map<String, Object> m =
+                (Map<String, Object>) Json.parse(PanelTestHook.readLine(Channels.newInputStream(c)));
+        return m;
+    }
+
+    /** Waits up to 5 s until at most {@code max} live threads have this name. */
+    private static void awaitThreads(String name, long max) throws InterruptedException
+    {
+        final long t0 = System.nanoTime();
+        long n;
+        while ((n = Thread.getAllStackTraces().keySet().stream().filter(t -> t.isAlive() && t.getName().equals(name))
+                .count()) > max && System.nanoTime() - t0 < TimeUnit.SECONDS.toNanos(5)) Thread.sleep(50);
+        assertTrue(n <= max, n + " threads named " + name + " left");
     }
 }
