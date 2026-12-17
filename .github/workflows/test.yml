@@ -96,6 +96,11 @@ jobs:
       - uses: actions/checkout@v7
       - name: Test takx-session.sh's isolated mode (no TAKX needed)
         run: scripts/test/takx-session-isolated.test.sh
+      # The private display stage (#241): a stub Xvfb that hangs or fails; bounded tries, exit 6, cap, cleanup, no orphans.
+      - name: Test takx-session.sh's private display stage (no TAKX or X server needed)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: scripts/test/takx-session-display.test.sh
       # The owner's TAKX starts in a systemd user unit of its own (#233): a stub systemd-run and a fake TAKX.
       - name: Test how takx-session.sh starts the owner's TAKX (no TAKX needed)
         if: ${{ !cancelled() }}
