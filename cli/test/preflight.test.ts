@@ -28,7 +28,7 @@ import {
   zipBytes,
 } from './fixtures/runtimeJar';
 import { emptyBin, makeFakeJdk, makeFakeNodeBin, makeJavaLinkBin, makeMixedLinkBin } from './fixtures/toolchain';
-import { cleanupAll, makeFakeTakx, makeProject, freePort, runCli, TEMP_ROOT, tempDir, type FakeTakx } from './testkit';
+import { cleanupAll, ephemeralPort, makeFakeTakx, makeProject, runCli, TEMP_ROOT, tempDir, type FakeTakx } from './testkit';
 
 // The fake JDKs and Nodes (fixtures/toolchain.ts) are POSIX shell scripts and symlinks, so the tests that run them are
 // Linux-only. On Windows (cli-windows, #107) preflight runs against the real JDK and Node instead (windows-smoke-kit).
@@ -63,10 +63,13 @@ function machine(o: { runtime?: boolean; jdk?: string; nodeBin?: string; env?: N
   return { takx, jdk, nodeBin, env };
 }
 
-/** A scaffold-like project: marker, gradle.properties, web/ with base './' and node_modules. */
-function project(o: { version?: string; files?: Record<string, string>; devPort?: number; config?: string } = {}): string {
+/**
+ * A scaffold-like project: marker, gradle.properties, web/ with base './' and node_modules. The dev port comes from
+ * `ephemeralPort` (in process), not `freePort` (a Node child process: ~60 ms each on the Windows runner, more under load, #175).
+ */
+async function project(o: { version?: string; files?: Record<string, string>; devPort?: number; config?: string } = {}): Promise<string> {
   return makeProject({
-    config: o.config ?? { devPort: o.devPort ?? freePort() },
+    config: o.config ?? { devPort: o.devPort ?? (await ephemeralPort()) },
     files: {
       'gradle.properties': `takxReactive.version=${o.version ?? '0.1.0'}\ntakxReactive.buildWeb=true\n`,
       'web/package.json': '{"scripts":{"build":"vite build"}}',
@@ -115,7 +118,7 @@ describe('a healthy machine', () => {
 
   it.skipIf(POSIX_STUBS)('in a project (from a nested dir): project checks too, all ok', async () => {
     const m = machine();
-    const root = project();
+    const root = await project();
     mkdirSync(join(root, 'web', 'src'), { recursive: true });
     const r = await pf(m, { cwd: join(root, 'web', 'src') });
     expect(r.project).toEqual({ root, pluginId: 'test.plugin', bridgeVersion: '0.1.0' });
@@ -257,13 +260,13 @@ describe('Node', () => {
 
   it('missing node only warns in a project with takxReactive.buildWeb=false (not for --dev)', async () => {
     const m = machine({ nodeBin: emptyBin() });
-    const root = project({ files: { 'gradle.properties': 'takxReactive.version=0.1.0\ntakxReactive.buildWeb=false\n' } });
+    const root = await project({ files: { 'gradle.properties': 'takxReactive.version=0.1.0\ntakxReactive.buildWeb=false\n' } });
     expect(check(await pf(m, { cwd: root }), 'node').status).toBe('warn');
     expect(check(await pf(m, { cwd: root, dev: true }), 'node').status).toBe('fail');
   });
 
   it.skipIf(POSIX_STUBS)('missing web/node_modules warns', async () => {
-    const root = project();
+    const root = await project();
     rmSync(join(root, 'web', 'node_modules'), { recursive: true });
     const r = await pf(machine(), { cwd: root });
     expect(check(r, 'project.node-modules')).toMatchObject({ status: 'warn', fix: expect.stringContaining('npm') });
@@ -486,7 +489,7 @@ describe("other plugins' bridge against the installed runtime (#148)", () => {
     writeRuntimeJar(m.takx.pluginsDir, { version: '0.1.0' });
     writeBridgePluginJar(m.takx.pluginsDir, 'plugin.new-1.jar', { manifestVersion: '0.2.1' });
     writeBridgePluginJar(m.takx.pluginsDir, 'plugin.old-1.jar', { manifestVersion: '0.1.0' });
-    const root = project({ version: '0.2.0' });
+    const root = await project({ version: '0.2.0' });
 
     const plain = check(await pf(m, { cwd: root }), 'plugins.bridgeVersion');
     expect(plain.message).toContain('the installed runtime 0.1.0 (0.1.x)');
@@ -520,7 +523,7 @@ describe('runtime compatibility with the project bridge', () => {
   async function compat(runtime: Parameters<typeof writeRuntimeJar>[1], bridge: string, dev = false) {
     const m = machine({ runtime: false });
     writeRuntimeJar(m.takx.pluginsDir, { name: 'plugin.takx-reactive-runtime-x.jar', ...runtime });
-    return check(await pf(m, { cwd: project({ version: bridge }), dev }), 'runtime.compatible');
+    return check(await pf(m, { cwd: await project({ version: bridge }), dev }), 'runtime.compatible');
   }
 
   it('same major.minor is ok, whatever the patch', async () => {
@@ -542,7 +545,7 @@ describe('runtime compatibility with the project bridge', () => {
     expect((await compat({ version: null, build: 'release' }, '0.1.0')).status).toBe('warn');
     expect((await compat({ version: 'unknown' }, '0.1.0')).status).toBe('warn');
     const m = machine();
-    const root = project();
+    const root = await project();
     writeFileSync(join(root, 'gradle.properties'), 'takxReactive.buildWeb=true\n');
     const c = check(await pf(m, { cwd: root }), 'runtime.compatible');
     expect(c).toMatchObject({ status: 'warn', fix: expect.stringContaining('takxReactive.version') });
@@ -604,7 +607,7 @@ describe('other plugins bundling JavaFX', () => {
 
 describe('project', () => {
   it('an invalid marker fails', async () => {
-    const root = project({ config: '{"schemaVersion":1,"pluginId":"Bad Id","devPort":5180}' });
+    const root = await project({ config: '{"schemaVersion":1,"pluginId":"Bad Id","devPort":5180}' });
     const r = await pf(machine(), { cwd: root });
     expect(check(r, 'project.marker')).toMatchObject({ status: 'fail', message: expect.stringContaining('pluginId') });
     expect(r.ok).toBe(false);
@@ -615,7 +618,7 @@ describe('project', () => {
     const base = async (vite: string, pkg?: string) => {
       const files: Record<string, string> = { 'web/vite.config.ts': vite };
       if (pkg) files['web/package.json'] = pkg;
-      return check(await pf(m, { cwd: project({ files }) }), 'project.vite-base');
+      return check(await pf(m, { cwd: await project({ files }) }), 'project.vite-base');
     };
     expect((await base(SCAFFOLD_VITE)).status).toBe('ok');
     const slash = await base(`export default { base: '/', plugins: [] };`);
@@ -629,7 +632,7 @@ describe('project', () => {
   });
 
   it('no vite config fails', async () => {
-    const root = project();
+    const root = await project();
     rmSync(join(root, 'web', 'vite.config.ts'));
     expect(check(await pf(machine(), { cwd: root }), 'project.vite-base').status).toBe('fail');
     expect(resolveViteBase(join(root, 'web'))).toEqual({ kind: 'no-config' });
@@ -637,11 +640,11 @@ describe('project', () => {
 
   it('web/dist/index.html with root-absolute URLs fails; relative ones pass', async () => {
     const m = machine();
-    const bad = project({ files: { 'web/dist/index.html': '<script type="module" src="/assets/index-abc.js"></script><link href="./a.css">' } });
+    const bad = await project({ files: { 'web/dist/index.html': '<script type="module" src="/assets/index-abc.js"></script><link href="./a.css">' } });
     const c = check(await pf(m, { cwd: bad }), 'project.dist');
     expect(c.status).toBe('fail');
     expect(c.message).toContain('/assets/index-abc.js');
-    const good = project({ files: { 'web/dist/index.html': '<script type="module" src="./assets/index-abc.js"></script><a href="https://x/">x</a>' } });
+    const good = await project({ files: { 'web/dist/index.html': '<script type="module" src="./assets/index-abc.js"></script><a href="https://x/">x</a>' } });
     expect(check(await pf(m, { cwd: good }), 'project.dist').status).toBe('ok');
     expect(rootAbsoluteUrls(`<img src=/x.png><a href='//cdn/x'>`)).toEqual(['/x.png', '//cdn/x']);
   });
@@ -652,11 +655,11 @@ describe('project', () => {
     const port = await new Promise<number>((res) => server.listen(0, '127.0.0.1', () => res((server.address() as { port: number }).port)));
     try {
       if (port < 1024) return;
-      const root = project({ devPort: port });
+      const root = await project({ devPort: port });
       const c = check(await pf(m, { cwd: root }), 'project.dev-port');
       expect(c).toMatchObject({ status: 'warn', message: expect.stringContaining(`Port ${port} is in use`) });
       expect(check(await pf(m, { cwd: root, dev: true }), 'project.dev-port').status).toBe('fail');
-      const free = freePort();
+      const free = await ephemeralPort();
       expect(check(await pf(m, { cwd: root, dev: true, port: free }), 'project.dev-port')).toMatchObject({ status: 'ok', message: expect.stringContaining(String(free)) });
     } finally {
       await new Promise((r) => server.close(r));
@@ -683,7 +686,7 @@ describe('read-only', () => {
   it('changes nothing in TAKX or the project, even with failures', async () => {
     const m = machine();
     writeRuntimeJar(m.takx.pluginsDir, { name: 'plugin.takx-reactive-runtime-0.1.0-dev.jar', build: 'dev' });
-    const root = project({ files: { 'web/dist/index.html': '<script src="/a.js"></script>' } });
+    const root = await project({ files: { 'web/dist/index.html': '<script src="/a.js"></script>' } });
     const before = [snapshot(m.takx.home), snapshot(root)];
     const r = await pf(m, { cwd: root, dev: true });
     expect(r.ok).toBe(false);
@@ -801,22 +804,23 @@ describe('takx-reactive preflight (the built CLI)', () => {
     for (const s of ['runtime.mavenName', 'plugins.bridgeVersion', 'never add one beside it', 'takx-runtime-<v>.jar']) expect(h.stdout).toContain(s);
   });
 
-  it('a missing TAKX fails (the kit points TAKX_HOME at a missing temp path)', () => {
+  // A built-CLI spawn (these two also run on Windows): an explicit timeout, like the one above (#175).
+  it('a missing TAKX fails (the kit points TAKX_HOME at a missing temp path)', { timeout: 60_000 }, () => {
     const m = machine();
     const r = runCli(['preflight', '--json'], { env: cliEnv(m) });
     expect(r.status).toBe(1);
     expect(JSON.parse(r.stdout).checks[0]).toMatchObject({ id: 'takx.install', status: 'fail' });
   });
 
-  it('the test guard still refuses /opt/TAKX', () => {
+  it('the test guard still refuses /opt/TAKX', { timeout: 60_000 }, () => {
     const r = runCli(['preflight', '--takx', '/opt/TAKX']);
     expect(r.status).toBe(1);
     expect(r.stderr).toContain('Test guard');
   });
 
-  it.skipIf(POSIX_STUBS)('runs project checks from inside a project', () => {
+  it.skipIf(POSIX_STUBS)('runs project checks from inside a project', async () => {
     const m = machine();
-    const root = project();
+    const root = await project();
     const r = runCli(['preflight', '--json'], { takx: m.takx, cwd: join(root, 'web'), env: cliEnv(m) });
     expect(r.status, r.stderr).toBe(0);
     expect(JSON.parse(r.stdout).project.root).toBe(root);
