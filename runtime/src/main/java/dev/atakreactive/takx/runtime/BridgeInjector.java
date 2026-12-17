@@ -1,6 +1,7 @@
 package dev.atakreactive.takx.runtime;
 
 import javafx.application.Platform;
+import javafx.beans.Observable;
 import javafx.concurrent.Worker;
 import javafx.scene.web.WebEngine;
 import netscape.javascript.JSObject;
@@ -100,8 +101,14 @@ final class BridgeInjector
         //   CANCELLED -> READY for the same page (seen in TAKX), and JavaFX may publish the document only then;
         // - a hash or history.pushState route change moves the location but keeps the page (and the bridge);
         // - a new document has no window._takx until the next injection.
+        // Never ask WebKit for the DOM (#181): no getDocument(), and on documentProperty an InvalidationListener, which
+        // is told of a new document without computing it (a ChangeListener would call getDocument() on every load).
+        // WebKit's DOM classes implement org.w3c.dom.xpath (the JDK module jdk.xml.dom), which TAKX's plugin modules
+        // can't see: there getDocument() prints a NoClassDefFoundError and returns null (on the page blanked at TAKX's
+        // exit, the "Exception in thread "JavaFX Application Thread"" on stderr), and in a plain JVM without that
+        // module it can crash the JVM.
         eng.locationProperty().addListener((obs, old, location) -> recheck(eng, location));
-        eng.documentProperty().addListener((obs, old, doc) -> recheck(eng, eng.getLocation()));
+        eng.documentProperty().addListener((Observable obs) -> recheck(eng, eng.getLocation()));
         // The theme tokens as a user style sheet before the first load, so the page's first paint already has them
         // (#52); the injection then also sets them on <html> with the dark/light class (applyThemeNow).
         final ThemeTokens.Snapshot theme = ThemeWatcher.current();
@@ -132,7 +139,9 @@ final class BridgeInjector
     {
         try
         {
-            return eng.getDocument() != null && eng.executeScript("window." + BRIDGE_GLOBAL) == bridge;
+            // Not eng.getDocument() != null first: see the constructor (#181). Without a page, window._takx is undefined.
+            final Object b = bridge;
+            return b != null && eng.executeScript("window." + BRIDGE_GLOBAL) == b;
         } catch (RuntimeException e)
         {
             return false;
