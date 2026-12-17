@@ -145,3 +145,106 @@ export function writePluginJar(dir: string, name: string, entries: string[] = ['
   writeFileSync(p, zipBytes(Object.fromEntries([['META-INF/MANIFEST.MF', 'Manifest-Version: 1.0\r\n\r\n'], ...entries.map((e) => [e, 'x'])])));
   return p;
 }
+
+/**
+ * `BridgeBuildInfo.class` as javac 21 (`--release 17`) compiles lib/build.gradle's generated source with
+ * `VERSION = "0.2.0"` and `TAKX_VERSION = "5.8.0"`: real compiler output, to check the reader against.
+ */
+export const JAVAC_BRIDGE_BUILD_INFO_0_2_0 = Buffer.from(
+  'yv66vgAAAD0AFQoAAgADBwAEDAAFAAYBABBqYXZhL2xhbmcvT2JqZWN0AQAGPGluaXQ+AQADKClWBwAIAQAsZGV2L2F0YWtyZWFjdGl2ZS90YWt4L2JyaWRnZS9CcmlkZ2VCdWlsZEluZm8BAAdWRVJTSU9OAQASTGphdmEvbGFuZy9TdHJpbmc7AQANQ29uc3RhbnRWYWx1ZQgADQEABTAuMi4wAQAMVEFLWF9WRVJTSU9OCAAQAQAFNS44LjABAARDb2RlAQAPTGluZU51bWJlclRhYmxlAQAKU291cmNlRmlsZQEAFEJyaWRnZUJ1aWxkSW5mby5qYXZhADAABwACAAAAAgAYAAkACgABAAsAAAACAAwAGAAOAAoAAQALAAAAAgAPAAEAAgAFAAYAAQARAAAAIQABAAEAAAAFKrcAAbEAAAABABIAAAAKAAIAAAAKAAQACwABABMAAAACABQ=',
+  'base64',
+);
+
+/**
+ * A class file with `static final String` fields (name → value) carrying `ConstantValue` attributes, like the
+ * generated `BridgeBuildInfo`. The constant pool lists the values in `poolOrder` (default: the fields' order),
+ * so a test can put `TAKX_VERSION`'s value first and prove the reader goes by field, not by pool position.
+ */
+export function classWithConstants(fields: Record<string, string>, opts: { poolOrder?: string[] } = {}): Buffer {
+  const pool: Buffer[] = [];
+  let next = 1;
+  const utf8 = (s: string) => {
+    const b = Buffer.from(s, 'utf-8');
+    const e = Buffer.alloc(3);
+    e[0] = 1;
+    e.writeUInt16BE(b.length, 1);
+    pool.push(e, b);
+    return next++;
+  };
+  const ref = (tag: number, idx: number) => {
+    const e = Buffer.alloc(3);
+    e[0] = tag;
+    e.writeUInt16BE(idx, 1);
+    pool.push(e);
+    return next++;
+  };
+  // A Long first: two slots, which the reader must count.
+  const long = Buffer.alloc(9);
+  long[0] = 5;
+  pool.push(long);
+  next += 2;
+  const thisClass = ref(7, utf8('dev/atakreactive/takx/bridge/BridgeBuildInfo'));
+  const superClass = ref(7, utf8('java/lang/Object'));
+  const desc = utf8('Ljava/lang/String;');
+  const cv = utf8('ConstantValue');
+  const valueRef: Record<string, number> = {};
+  for (const name of opts.poolOrder ?? Object.keys(fields)) valueRef[name] = ref(8, utf8(fields[name]!));
+  const nameIdx: Record<string, number> = {};
+  for (const name of Object.keys(fields)) nameIdx[name] = utf8(name);
+  const head = Buffer.alloc(10);
+  head.writeUInt32BE(0xcafebabe, 0);
+  head.writeUInt16BE(61, 6);
+  head.writeUInt16BE(next, 8);
+  const mid = Buffer.alloc(10);
+  mid.writeUInt16BE(0x0030, 0); // final super
+  mid.writeUInt16BE(thisClass, 2);
+  mid.writeUInt16BE(superClass, 4);
+  mid.writeUInt16BE(0, 6); // interfaces
+  mid.writeUInt16BE(Object.keys(fields).length, 8);
+  const fieldBufs = Object.keys(fields).map((name) => {
+    const f = Buffer.alloc(16);
+    f.writeUInt16BE(0x0018, 0); // static final
+    f.writeUInt16BE(nameIdx[name]!, 2);
+    f.writeUInt16BE(desc, 4);
+    f.writeUInt16BE(1, 6);
+    f.writeUInt16BE(cv, 8);
+    f.writeUInt32BE(2, 10);
+    f.writeUInt16BE(valueRef[name]!, 14);
+    return f;
+  });
+  return Buffer.concat([head, ...pool, mid, ...fieldBufs, Buffer.alloc(4)]); // no methods, no attributes
+}
+
+export interface BridgePluginJarOptions {
+  /** `TAKX-Reactive-Version` in the manifest, as the scaffold's takx-reactive.gradle stamps it. */
+  manifestVersion?: string;
+  /** `BridgeBuildInfo.class`: a version string (built with {@link classWithConstants}), or the class bytes. */
+  buildInfo?: string | Buffer;
+  /** Merge the bridge's classes (default true). */
+  bridgeClasses?: boolean;
+}
+
+/**
+ * An app plugin jar that bundles the bridge: scaffold-style (`manifestVersion`, bridge classes merged) or built
+ * outside the scaffold (no manifest stamp, `BridgeBuildInfo.class` merged with the bridge).
+ */
+export function writeBridgePluginJar(dir: string, name: string, opts: BridgePluginJarOptions = {}): string {
+  const mf = ['Manifest-Version: 1.0', `Implementation-Title: ${name}`];
+  if (opts.manifestVersion !== undefined) mf.push(`TAKX-Reactive-Version: ${opts.manifestVersion}`);
+  const entries: Record<string, string | Buffer> = {
+    'META-INF/MANIFEST.MF': `${mf.join('\r\n')}\r\n\r\n`,
+    'com/acme/Plugin.class': 'x',
+  };
+  if (opts.bridgeClasses !== false) {
+    entries['dev/atakreactive/takx/bridge/TakxBridge.class'] = 'x';
+    entries['dev/atakreactive/takx/bridge/BridgeInfo.class'] = 'x';
+  }
+  if (opts.buildInfo !== undefined) {
+    entries['dev/atakreactive/takx/bridge/BridgeBuildInfo.class'] = Buffer.isBuffer(opts.buildInfo)
+      ? opts.buildInfo
+      : classWithConstants({ VERSION: opts.buildInfo, TAKX_VERSION: '5.8.0' }, { poolOrder: ['TAKX_VERSION', 'VERSION'] });
+  }
+  const p = join(dir, name);
+  writeFileSync(p, zipBytes(entries));
+  return p;
+}

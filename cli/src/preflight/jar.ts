@@ -171,3 +171,57 @@ export function classFileStrings(b: Buffer): string[] {
   }
   return out;
 }
+
+/**
+ * A class file's `static final String` constants, by field name: each field whose
+ * `ConstantValue` attribute points at a string. Reads the fields, not the order of the
+ * constant pool, so `BridgeBuildInfo`'s `VERSION` and `TAKX_VERSION` (both version-shaped)
+ * can't be mixed up.
+ */
+export function classStringConstants(b: Buffer): Record<string, string> {
+  if (b.length < 10 || b.readUInt32BE(0) !== 0xcafebabe) throw new Error('not a class file');
+  const count = b.readUInt16BE(8);
+  const utf8: (string | undefined)[] = [];
+  const stringRef: (number | undefined)[] = [];
+  let p = 10;
+  for (let i = 1; i < count; i++) {
+    const tag = b[p]!;
+    p += 1;
+    switch (tag) {
+      case 1: {
+        const len = b.readUInt16BE(p);
+        utf8[i] = b.toString('utf-8', p + 2, p + 2 + len);
+        p += 2 + len;
+        break;
+      }
+      case 8: stringRef[i] = b.readUInt16BE(p); p += 2; break;
+      case 7: case 16: case 19: case 20: p += 2; break;
+      case 15: p += 3; break;
+      case 3: case 4: case 9: case 10: case 11: case 12: case 17: case 18: p += 4; break;
+      case 5: case 6: p += 8; i++; break;
+      default: throw new Error(`bad constant pool tag ${tag}`);
+    }
+  }
+  p += 6; // access flags, this class, super class
+  const interfaces = b.readUInt16BE(p);
+  p += 2 + 2 * interfaces;
+  const fields = b.readUInt16BE(p);
+  p += 2;
+  const out: Record<string, string> = {};
+  for (let f = 0; f < fields; f++) {
+    const name = utf8[b.readUInt16BE(p + 2)];
+    const attrs = b.readUInt16BE(p + 6);
+    p += 8;
+    for (let a = 0; a < attrs; a++) {
+      const attrName = utf8[b.readUInt16BE(p)];
+      const len = b.readUInt32BE(p + 2);
+      if (attrName === 'ConstantValue' && len === 2 && name !== undefined) {
+        const ref = stringRef[b.readUInt16BE(p + 6)];
+        const s = ref !== undefined ? utf8[ref] : undefined;
+        if (s !== undefined) out[name] = s;
+      }
+      p += 6 + len;
+    }
+  }
+  return out;
+}
