@@ -214,6 +214,20 @@ describe('takx-reactive hook', () => {
     expect(n.stderr).toContain('hook answer: no-button: no button "Maybe"');
   });
 
+  it('#243: an answer whose dialog stayed open prints it but exits 1, unless --allow-open', async () => {
+    const f = fakeHook({ answer: (r) => (r.op === 'answer' ? { ok: true, value: { ...DIALOG, button: r.button, closed: false } } : { ok: true }) });
+    const a = await hook(f.dir, 'answer', 'Yes');
+    expect(a.status).toBe(1);
+    expect(JSON.parse(a.stdout)).toMatchObject({ closed: false });
+    expect(a.stderr).toContain('still-open');
+    expect((await hook(f.dir, 'answer', 'Yes', '--json')).status).toBe(1);
+    expect((await hook(f.dir, 'answer', 'Yes', '--allow-open')).status).toBe(0);
+    expect((await hook(f.dir, 'dialogs', '--allow-open')).status).toBe(1);
+    // A runtime that doesn't say closed: not a pass either.
+    const g = fakeHook({ answer: () => ({ ok: true, value: { id: 'dialog-1' } }) });
+    expect((await hook(g.dir, 'answer', 'Yes')).status).toBe(1);
+  });
+
   it('#228: dialog flags are for dialogs and answer only', async () => {
     const f = fakeHook();
     for (const args of [['hook', 'panels', '--title', 'x'], ['hook', 'eval', 'p', 'return 1', '--text', 'x'], ['hook', 'answer'],

@@ -69,6 +69,7 @@ class PanelTestHookDialogsFxTest
     void noDialogLeftOpen() throws Exception
     {
         PanelTestHookDialogs.beforePressQueued = null;
+        PanelTestHookDialogs.duringLookup = null;
         onEdt(() -> {
             for (Window w : Window.getWindows()) if (w instanceof Dialog) w.dispose();
             return null;
@@ -318,6 +319,56 @@ class PanelTestHookDialogsFxTest
                 release.countDown();
             }
         }
+    }
+
+    /**
+     * #243 review: the deadline comes while the EDT is still in the lookup task (it found the dialog, then the EDT is
+     * held). The answer is edt-timeout, and nothing is pressed later, when the EDT gets to run again.
+     */
+    @Test
+    void aLookupThatOutlivesTheDeadlineNeverPresses() throws Exception
+    {
+        final CompletableFuture<Integer> answer = confirm("Late?", "Late");
+        ok(ask(req("dialogs", 10_000).bool("wait", true)));
+        final CountDownLatch release = new CountDownLatch(1);
+        PanelTestHookDialogs.duringLookup = () -> {
+            try
+            {
+                release.await(20, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored)
+            {
+                // released
+            }
+        };
+        final long t0 = System.nanoTime();
+        final Map<String, Object> r = ask(req("answer", 700).string("button", "Yes"));
+        final long ms = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
+        PanelTestHookDialogs.duringLookup = null;
+        fails("edt-timeout", r);
+        assertTrue(ms >= 600 && ms < 3_000, ms + " ms");
+        release.countDown(); // the lookup task finishes now, after the hook gave up on it
+        Thread.sleep(1_000);  // time for any press it might (wrongly) have queued
+        assertFalse(answer.isDone(), "pressed after the edt-timeout");
+        assertEquals(1, ((List<?>) ok(ask(req("dialogs", 10_000)))).size(), "still open, unanswered");
+        ok(ask(req("answer", 10_000).string("button", "No")));
+        assertEquals(JOptionPane.NO_OPTION, answer.get(10, TimeUnit.SECONDS));
+    }
+
+    /** #243 review: a password field's contents are never read into a dialog's text. */
+    @Test
+    void aPasswordFieldIsMasked() throws Exception
+    {
+        final CompletableFuture<Integer> answer = new CompletableFuture<>();
+        SwingUtilities.invokeLater(() -> answer.complete(JOptionPane.showConfirmDialog(null,
+                new Object[] {"Sign in", new javax.swing.JPasswordField("hunter2")}, "Secret",
+                JOptionPane.OK_CANCEL_OPTION)));
+        final List<Map<String, Object>> listed = ok(ask(req("dialogs", 10_000).bool("wait", true)));
+        final String text = (String) listed.get(0).get("text");
+        assertFalse(text.contains("hunter2"), text);
+        assertEquals("Sign in\n" + PanelTestHookDialogs.MASKED, text);
+        fails("no-dialog", ask(req("answer", 300).string("button", "OK").string("text", "hunter2")));
+        ok(ask(req("answer", 10_000).string("button", "Cancel")));
+        assertEquals(JOptionPane.CANCEL_OPTION, answer.get(10, TimeUnit.SECONDS));
     }
 
     @Test

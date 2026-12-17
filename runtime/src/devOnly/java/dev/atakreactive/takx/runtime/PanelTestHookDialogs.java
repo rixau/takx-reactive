@@ -4,6 +4,7 @@ import javax.swing.AbstractButton;
 import javax.swing.JButton;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
+import javax.swing.JPasswordField;
 import javax.swing.SwingUtilities;
 import javax.swing.text.JTextComponent;
 import java.awt.Component;
@@ -38,11 +39,13 @@ import static dev.atakreactive.takx.runtime.PanelTestHook.HookError;
  * <b>Matching.</b> {@code dialog} is an id from {@code dialogs} ({@code dialog-<n>}: stable while that dialog exists,
  * never reused); {@code title} and {@code text} are substrings of the dialog's title and text. {@code text} is a
  * {@link JOptionPane}'s message as given (a string message exactly, newlines included), or else the text of the
- * dialog's labels and text components, one per line, with HTML tags removed.
+ * dialog's labels and text components, one per line, with HTML tags removed. A password field is never read: it reads
+ * as {@value #MASKED}.
  * <p>
  * <b>Threads.</b> Everything that touches Swing runs on the EDT in short tasks queued with {@code invokeLater}
- * ({@link PanelTestHook#onEdt}): one reads the dialogs, and the press is a task of its own, so the hook's thread
- * never waits on whatever the button's listeners do (a listener may show the next modal dialog). No EDT task waits
+ * ({@link PanelTestHook#onEdt}): one only reads the dialogs; once it has returned in time, the hook's thread queues
+ * the press as a task of its own (so a read the hook gave up on never presses anything), and never waits on whatever
+ * the button's listeners do (a listener may show the next modal dialog). No EDT task waits
  * on anything, the JavaFX thread included; the hook's thread polls every {@value #POLL_MS} ms until the request's
  * deadline. A press the EDT hasn't run by the deadline is cancelled (it will not happen later) and answered
  * {@code edt-timeout}. The hook never answers a dialog by itself: only an {@code answer} request presses a button,
@@ -54,9 +57,13 @@ final class PanelTestHookDialogs
 {
     static final long POLL_MS = 50;
     static final String ID_PREFIX = "dialog-";
+    /** What a password field reads as in a dialog's {@code text}: never its contents. */
+    static final String MASKED = "[password field: masked]";
 
-    /** Tests only: runs on the EDT just before a press is queued (to block the EDT between finding and pressing). */
+    /** Tests only: runs on the hook's thread just before a press is queued (to block the EDT before the press runs). */
     static volatile Runnable beforePressQueued;
+    /** Tests only: runs on the EDT at the end of a lookup that found the dialog (to hold the lookup past the deadline). */
+    static volatile Runnable duringLookup;
     /** EDT only: the id given to each dialog the hook has seen. Weak, so a disposed dialog is not kept. */
     private static final Map<Window, String> ids = new WeakHashMap<>();
     /** EDT only. */
@@ -205,6 +212,7 @@ final class PanelTestHookDialogs
         if (!c.isVisible()) return;
         String t = null;
         if (c instanceof JLabel l) t = l.getText();
+        else if (c instanceof JPasswordField) t = MASKED; // never its contents (#243 review)
         else if (c instanceof JTextComponent tc) t = tc.getText();
         if (t != null && !t.isBlank()) out.add(plain(t));
         if (c instanceof Container k && !(c instanceof AbstractButton) && !(c instanceof JTextComponent))
@@ -280,7 +288,7 @@ final class PanelTestHookDialogs
             final Found last = found;
             try
             {
-                found = PanelTestHook.onEdt(() -> pressIfOpen(f, button), timeout, deadline);
+                found = PanelTestHook.onEdt(() -> findOpen(f, button), timeout, deadline);
             } catch (HookError e)
             {
                 // A poll that runs out of time after the EDT has answered at least once: answered as what it last saw.
@@ -293,7 +301,7 @@ final class PanelTestHookDialogs
             if (remainingMs(deadline) <= POLL_MS) throw new HookError(found.code, found.why + " within " + timeout + " ms");
             sleep(POLL_MS);
         }
-        final Found pressing = found;
+        final Found pressing = new Found(found.seen, found.button, queuePress(found), null, null);
         // Wait for the press to run, then for the dialog to close. The EDT tasks only read state.
         boolean closed = false;
         while (true)
@@ -331,10 +339,10 @@ final class PanelTestHookDialogs
     }
 
     /**
-     * EDT. Finds the one matching dialog with an enabled {@code button} and queues its press as a task of its own (so
-     * the reading task returns at once, whatever the listeners do), or says why there is none.
+     * EDT. Finds the one matching dialog with an enabled {@code button}, or says why there is none. Only reads: the
+     * press is queued by the hook's thread once this has returned in time ({@link #queuePress}).
      */
-    private static Found pressIfOpen(Filter f, String button) throws HookError
+    private static Found findOpen(Filter f, String button) throws HookError
     {
         final List<Seen> all = open();
         final List<Seen> matching = new ArrayList<>();
@@ -373,7 +381,20 @@ final class PanelTestHookDialogs
                     + labels + ")", disabled ? "button-disabled" : "no-button");
         }
         final Seen s = with.get(0);
-        final AbstractButton x = s.button(button);
+        final Runnable seam = duringLookup;
+        if (seam != null) seam.run();
+        return new Found(s, s.button(button), null, null, null);
+    }
+
+    /**
+     * The hook's thread: queues the press of {@code found}'s button as an EDT task of its own, once the lookup task has
+     * returned in time (#243 review: the lookup only reads, so a lookup the hook gave up on never presses anything). The
+     * press runs only if it is still {@code QUEUED}: the hook cancels it with a compare-and-set at the deadline.
+     */
+    private static AtomicInteger queuePress(Found found)
+    {
+        final Seen s = found.seen;
+        final AbstractButton x = found.button;
         final AtomicInteger press = new AtomicInteger(QUEUED);
         final Runnable seam = beforePressQueued;
         if (seam != null) seam.run();
@@ -386,7 +407,7 @@ final class PanelTestHookDialogs
             if (!press.compareAndSet(QUEUED, PRESSED)) return; // cancelled at the deadline: never pressed late
             x.doClick(0);
         });
-        return new Found(s, x, press, null, null);
+        return press;
     }
 
     private static long remainingMs(long deadline)
