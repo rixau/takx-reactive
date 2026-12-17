@@ -151,6 +151,17 @@ describe('takx-reactive hook', () => {
     expect((await hook(f.dir, 'show', 'my-plugin', '--json', '--allow-unsettled')).status).toBe(0);
   });
 
+  it('#213: a hide/show answer without settled (an older dev runtime) is unsettled too', async () => {
+    const value = { plugin: 'my-plugin', panel: 'web', paused: true, showing: false, changed: true };
+    const f = fakeHook({ answer: (r) => (r.op === 'show' || r.op === 'hide' ? { ok: true, value } : { ok: true }) });
+    const r = await hook(f.dir, 'hide', 'my-plugin');
+    expect(r.status).toBe(1);
+    expect(JSON.parse(r.stdout)).toEqual(value);
+    expect(r.stderr).toContain('hook hide: unsettled');
+    expect((await hook(f.dir, 'hide', 'my-plugin', '--json')).status).toBe(1);
+    expect((await hook(f.dir, 'hide', 'my-plugin', '--allow-unsettled')).status).toBe(0);
+  });
+
   it('#205: a hide the runtime refuses (not docked, timeout) exits 1 with its code', async () => {
     const f = fakeHook({ answer: (r) => (r.op === 'hide' ? { ok: false, error: 'not-docked', message: 'my-plugin was not docked with ReactiveDocking.dock' } : { ok: true }) });
     const r = await hook(f.dir, 'hide', 'my-plugin');

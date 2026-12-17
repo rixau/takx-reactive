@@ -117,9 +117,10 @@ export const hook = defineCommand({
       writeFileSync(file, Buffer.from(v.png, 'base64'));
       answer = { ...answer, value: { file, width: v.width, height: v.height } };
     }
-    // #213: a hide/show answered at the deadline before its state had settled is not a pass unless asked.
+    // #213: a hide/show answer that doesn't say settled: true (answered at the deadline before its state had settled,
+    // or from a runtime that doesn't say) is not a pass unless asked.
     const unsettled =
-      answer.ok && (op === 'hide' || op === 'show') && (answer.value as { settled?: unknown } | undefined)?.settled === false && !flags['allow-unsettled'];
+      answer.ok && (op === 'hide' || op === 'show') && (answer.value as { settled?: unknown } | undefined)?.settled !== true && !flags['allow-unsettled'];
     if (flags.json) {
       log.out(JSON.stringify(answer));
       return answer.ok && !unsettled ? 0 : 1;
@@ -128,7 +129,7 @@ export const hook = defineCommand({
     if (answer.value === undefined) return 0;
     log.out(flags.raw && typeof answer.value === 'string' ? answer.value : JSON.stringify(answer.value));
     if (unsettled) {
-      throw new CliError(`hook ${op}: unsettled: the panel reported ${op === 'show' ? 'shown' : 'hidden'} but had not settled by the deadline (give a longer --timeout, or pass --allow-unsettled)`);
+      throw new CliError(`hook ${op}: unsettled: the panel reported ${op === 'show' ? 'shown' : 'hidden'} but the runtime did not say it had settled by the deadline (give a longer --timeout, or pass --allow-unsettled)`);
     }
     return 0;
   },
