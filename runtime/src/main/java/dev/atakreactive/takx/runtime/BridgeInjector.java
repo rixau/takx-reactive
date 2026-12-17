@@ -27,9 +27,10 @@ import java.util.function.BooleanSupplier;
  *   threading rule in BHV-TX-04). It delivers on the runtime's own event channel, a {@code takx:<name>}
  *   {@code CustomEvent} on {@code window} ({@link #EVENT_PREFIX}, #185), open for a page from its injection on; no
  *   page code is needed for it.</li>
- *   <li>While the panel is paused, plugin and host events are queued, not dropped (#186): bounded
- *   ({@link #DEFAULT_PAUSED_QUEUE_CAPACITY}; on overflow the oldest is dropped and counted), with "latest only" event
- *   names keeping one value each, and delivered in order when the panel resumes, after {@code dropDownVisible true}.
+ *   <li>While the panel is paused, plugin and host events are queued, not dropped (#186): bounded by count and by
+ *   bytes ({@link #DEFAULT_PAUSED_QUEUE_CAPACITY}, {@link #DEFAULT_PAUSED_QUEUE_MAX_BYTES}; on overflow the oldest is
+ *   dropped and counted), host events under a budget of their own so neither evicts the other (#226), with "latest
+ *   only" event names keeping one value each, and delivered in order when the panel resumes, after {@code dropDownVisible true}.
  *   The queue belongs to the page that held the bridge when the events were queued: a new injection (a page load)
  *   or {@link #release()} discards it.</li>
  * </ul>
@@ -74,6 +75,22 @@ final class BridgeInjector
     static final int DEFAULT_PAUSED_QUEUE_CAPACITY = 256;
     /** The largest capacity a panel may set ({@code ReactivePanel.Builder.pausedQueueCapacity}). */
     static final int MAX_PAUSED_QUEUE_CAPACITY = 10_000;
+    /**
+     * How many bytes of the plugin's own events a paused panel queues by default (#226): the UTF-8 size of each queued
+     * event's delivery script (its name, its JSON and about 300 bytes of wrapper). On overflow the oldest are dropped
+     * and counted, as for the count. "Latest only" events don't count toward it.
+     */
+    static final long DEFAULT_PAUSED_QUEUE_MAX_BYTES = 8L << 20;
+    /** The smallest and largest byte caps a panel may set ({@code ReactivePanel.Builder.pausedQueueMaxBytes}). */
+    static final long MIN_PAUSED_QUEUE_MAX_BYTES = 1L << 10;
+    static final long MAX_PAUSED_QUEUE_MAX_BYTES = 64L << 20;
+    /**
+     * Host events (the host event bus) queue under their own budget while paused, apart from the plugin's events
+     * (#226): by default this many events ...
+     */
+    static final int DEFAULT_PAUSED_HOST_EVENT_CAPACITY = 128;
+    /** ... and this many bytes (each envelope's script is at most about 128 KiB, {@link HostEventRules}). */
+    static final long DEFAULT_PAUSED_HOST_EVENT_MAX_BYTES = 2L << 20;
 
     private final String owner;
     private volatile Object bridge; // strong reference on purpose (gotcha 5); dropped by release()
@@ -84,7 +101,8 @@ final class BridgeInjector
     private final java.util.concurrent.atomic.AtomicBoolean noChannelLogged = new java.util.concurrent.atomic.AtomicBoolean();
     private boolean paused; // guarded by this: the last state setPaused was given (EDT)
     private boolean pausedOnFx; // FX thread: the gate gated sends see; set in order with them by setPaused's task
-    private boolean overflowLogged; // FX thread: an overflow was logged during the current pause
+    private boolean overflowLogged; // FX thread: a plugin-event overflow was logged during the current pause
+    private boolean hostOverflowLogged; // FX thread: a host-event overflow was logged during the current pause (#226)
     private final PausedQueue queue = new PausedQueue();
     private volatile boolean visibleOnFx; // written only on the FX thread, by emitVisibility's task
     private volatile Object panelInfo; // runtime-owned, injected as window._takxPanel; strong reference (gotcha 5)
@@ -277,7 +295,7 @@ final class BridgeInjector
     void emit(String event, String json)
     {
         refuseReserved(event);
-        send(event, json, true, null, null, true);
+        send(event, json, true, null, null, true, false);
     }
 
     /**
@@ -289,20 +307,20 @@ final class BridgeInjector
     void emit(String event, String json, BooleanSupplier deliverIf)
     {
         refuseReserved(event);
-        send(event, json, true, null, deliverIf, true);
+        send(event, json, true, null, deliverIf, true, false);
     }
 
     /**
      * The host event bus's delivery (#30, Phase 3 step 2): {@code envelope} on
-     * {@link HostEventRules#CHANNEL}, pause-gated like every event (queued while paused, in the same queue and under
-     * the same capacity as the plugin's events, #186), queued with {@code runLater} (FIFO, never re-entrant), and
+     * {@link HostEventRules#CHANNEL}, pause-gated like every event (queued while paused, #186, under a budget of its
+     * own, apart from the plugin's events, #226), queued with {@code runLater} (FIFO, never re-entrant), and
      * delivered only if {@code stillWanted} holds on the JavaFX thread when it is delivered. The only way to that name:
      * {@link #emit} refuses names starting with {@code __takx}.
      */
     void emitHostEvent(String envelope, BooleanSupplier stillWanted)
     {
         send(HostEventRules.CHANNEL, Objects.requireNonNull(envelope, "envelope"), true, null,
-                Objects.requireNonNull(stillWanted, "stillWanted"), false);
+                Objects.requireNonNull(stillWanted, "stillWanted"), false, true);
     }
 
     /** Names starting with {@code __takx} are the runtime's own channels (#10, #30): no plugin may send on them. */
@@ -324,7 +342,7 @@ final class BridgeInjector
     {
         // Not logged when no page holds the channel: a panel shown before its first load always sends one, and the
         // page reads the visibility from window._takxPanel when it starts.
-        send(event, String.valueOf(visible), false, () -> visibleOnFx = visible, null, false);
+        send(event, String.valueOf(visible), false, () -> visibleOnFx = visible, null, false, false);
     }
 
     /** The visibility of the last {@link #emitVisibility} the FX thread processed (false before any). FX thread. */
@@ -338,9 +356,10 @@ final class BridgeInjector
      *                     say so in the log, once per panel (#146: a dropped event used to leave no trace). Not for the
      *                     same-origin navigation window (#195), where the outgoing page still holds the bridge and gets
      *                     the event.
+     * @param host         a host event bus delivery: queued under the host events' budget while paused (#226)
      */
     private void send(String event, String json, boolean gated, Runnable onFxFirst, BooleanSupplier deliverIf,
-                      boolean logNoChannel)
+                      boolean logNoChannel, boolean host)
     {
         final String script = emitScript(event, json); // every Java -> JS send, visibility included
         Platform.runLater(() -> {
@@ -359,7 +378,7 @@ final class BridgeInjector
             }
             if (gated && pausedOnFx)
             {
-                enqueue(event, script, deliverIf);
+                enqueue(event, script, deliverIf, host);
                 return;
             }
             deliver(eng, event, script, deliverIf);
@@ -379,18 +398,19 @@ final class BridgeInjector
         }
     }
 
-    /** FX thread: the panel is paused; keep the event for its resume (#186). */
-    private void enqueue(String event, String script, BooleanSupplier deliverIf)
+    /** FX thread: the panel is paused; keep the event for its resume (#186), under its budget (#226). */
+    private void enqueue(String event, String script, BooleanSupplier deliverIf, boolean host)
     {
-        final int overflow = queue.add(new Queued(event, script, deliverIf, injections.get()));
+        final int overflow = queue.add(new Queued(event, script, deliverIf, injections.get(), host));
         if (overflow == 0) return;
         dropped.addAndGet(overflow);
-        if (!overflowLogged)
+        if (host ? !hostOverflowLogged : !overflowLogged)
         {
-            overflowLogged = true;
-            ReactiveRuntime.log.info("[takx-reactive] {}: the paused panel's event queue is full ({} events); the "
-                    + "oldest are dropped until it resumes (eventsDroppedWhilePaused counts them). Logged once per "
-                    + "pause.", owner, queue.capacity());
+            if (host) hostOverflowLogged = true;
+            else overflowLogged = true;
+            ReactiveRuntime.log.info("[takx-reactive] {}: the paused panel's queue for {} is full ({}); the oldest "
+                    + "are dropped until it resumes (eventsDroppedWhilePaused counts them). Logged once per pause.",
+                    owner, host ? "host events" : "its own events", queue.limits(host));
         }
     }
 
@@ -525,7 +545,11 @@ final class BridgeInjector
             paused = nowPaused;
             Platform.runLater(() -> {
                 pausedOnFx = nowPaused;
-                if (nowPaused) overflowLogged = false;
+                if (nowPaused)
+                {
+                    overflowLogged = false;
+                    hostOverflowLogged = false;
+                }
                 else flush();
             });
         }
@@ -545,6 +569,31 @@ final class BridgeInjector
         queue.configure(capacity, java.util.Set.copyOf(latestOnly));
     }
 
+    /**
+     * Sets the byte cap of the plugin's queued events, and the host events' own count and byte caps (#226). Before any
+     * event is sent (the panel's constructor). Any thread.
+     */
+    void setPausedQueueBytes(long maxBytes, int hostCapacity, long hostMaxBytes)
+    {
+        requireBytes("paused queue max bytes", maxBytes);
+        requireBytes("paused host event max bytes", hostMaxBytes);
+        if (hostCapacity < 0 || hostCapacity > MAX_PAUSED_QUEUE_CAPACITY)
+        {
+            throw new IllegalArgumentException("paused host event capacity must be 0.." + MAX_PAUSED_QUEUE_CAPACITY
+                    + ": " + hostCapacity);
+        }
+        queue.configureBytes(maxBytes, hostCapacity, hostMaxBytes);
+    }
+
+    static void requireBytes(String what, long bytes)
+    {
+        if (bytes < MIN_PAUSED_QUEUE_MAX_BYTES || bytes > MAX_PAUSED_QUEUE_MAX_BYTES)
+        {
+            throw new IllegalArgumentException(what + " must be " + MIN_PAUSED_QUEUE_MAX_BYTES + ".."
+                    + MAX_PAUSED_QUEUE_MAX_BYTES + ": " + bytes);
+        }
+    }
+
     /** Events dropped because the paused queue overflowed (#186; before 0.2, every event sent while paused). Any thread. */
     long droppedWhilePaused()
     {
@@ -555,6 +604,12 @@ final class BridgeInjector
     int pausedQueueSize()
     {
         return queue.size();
+    }
+
+    /** Bytes queued right now for the plugin's events ({@code host} false) or host events. Any thread. */
+    long pausedQueueBytes(boolean host)
+    {
+        return queue.bytes(host);
     }
 
     /** True while this injector still references the bridge object or a custom bridge. Any thread. */
@@ -625,36 +680,74 @@ final class BridgeInjector
         return injectedLocation;
     }
 
-    /** An event kept for the panel's resume, for the page of injection {@code page}. */
-    record Queued(String event, String script, BooleanSupplier deliverIf, int page)
+    /**
+     * An event kept for the panel's resume, for the page of injection {@code page}. {@code host}: a host event bus
+     * delivery, counted against the host budget, not the plugin's (#226). {@code bytes}: the UTF-8 size of
+     * {@code script}, what the queue holds for it.
+     */
+    record Queued(String event, String script, BooleanSupplier deliverIf, int page, boolean host, long bytes)
     {
+        Queued(String event, String script, BooleanSupplier deliverIf, int page, boolean host)
+        {
+            this(event, script, deliverIf, page, host, HostEventRules.utf8Length(script, Long.MAX_VALUE - 4));
+        }
     }
 
     /**
      * The paused panel's event queue (#186). Added to and drained on the JavaFX thread; cleared from any thread
      * ({@link #release()}), hence the lock. FIFO; a "latest only" name keeps one entry, at the position of its latest
-     * emit, and never counts toward the capacity.
+     * emit, and never counts toward a budget. Every other entry counts toward one of two budgets, each a count and a
+     * byte cap (#226): the plugin's own events, and host events. Overflow of a budget drops the oldest entries of that
+     * budget only, so host traffic never evicts the plugin's events, nor the reverse.
      */
     static final class PausedQueue
     {
+        /** One budget's limits and what it holds now. */
+        private static final class Budget
+        {
+            int capacity;
+            long maxBytes;
+            int count;
+            long bytes;
+
+            Budget(int capacity, long maxBytes)
+            {
+                this.capacity = capacity;
+                this.maxBytes = maxBytes;
+            }
+        }
+
         private final java.util.ArrayDeque<Queued> items = new java.util.ArrayDeque<>();
         private final java.util.Map<String, Queued> latest = new java.util.HashMap<>();
-        private int capacity = DEFAULT_PAUSED_QUEUE_CAPACITY;
+        private final Budget plugin = new Budget(DEFAULT_PAUSED_QUEUE_CAPACITY, DEFAULT_PAUSED_QUEUE_MAX_BYTES);
+        private final Budget host = new Budget(DEFAULT_PAUSED_HOST_EVENT_CAPACITY, DEFAULT_PAUSED_HOST_EVENT_MAX_BYTES);
         private java.util.Set<String> latestOnly = java.util.Set.of();
-        private int ordinary; // entries that count toward capacity
 
         synchronized void configure(int cap, java.util.Set<String> names)
         {
-            capacity = cap;
+            plugin.capacity = cap;
             latestOnly = names;
         }
 
-        synchronized int capacity()
+        /** The byte cap of the plugin's events, and the host events' count and byte caps (#226). */
+        synchronized void configureBytes(long pluginMaxBytes, int hostCapacity, long hostMaxBytes)
         {
-            return capacity;
+            plugin.maxBytes = pluginMaxBytes;
+            host.capacity = hostCapacity;
+            host.maxBytes = hostMaxBytes;
         }
 
-        /** Adds {@code q}; returns how many events overflow dropped (0 or 1). */
+        /** {@code host}: the host events' limits, as "N events, B bytes" for the overflow log line. */
+        synchronized String limits(boolean hostBudget)
+        {
+            final Budget b = hostBudget ? host : plugin;
+            return b.capacity + " events, " + b.maxBytes + " bytes";
+        }
+
+        /**
+         * Adds {@code q}; returns how many events overflow dropped: the oldest entries of {@code q}'s budget until
+         * {@code q} fits, or {@code q} itself (1) if it can never fit (a capacity of 0, or larger than the byte cap).
+         */
         synchronized int add(Queued q)
         {
             if (latestOnly.contains(q.event()))
@@ -664,22 +757,23 @@ final class BridgeInjector
                 items.addLast(q);
                 return 0;
             }
-            if (capacity == 0) return 1;
+            final Budget b = q.host() ? host : plugin;
+            if (b.capacity == 0 || q.bytes() > b.maxBytes) return 1;
             int overflow = 0;
-            if (ordinary >= capacity)
+            for (java.util.Iterator<Queued> it = items.iterator();
+                 it.hasNext() && (b.count >= b.capacity || b.bytes + q.bytes() > b.maxBytes); )
             {
-                for (java.util.Iterator<Queued> it = items.iterator(); it.hasNext(); )
-                {
-                    final Queued old = it.next();
-                    if (latest.get(old.event()) == old) continue; // a latest-only entry: never evicted
-                    it.remove();
-                    ordinary--;
-                    overflow = 1;
-                    break;
-                }
+                final Queued old = it.next();
+                if (old.host() != q.host()) continue; // the other budget's entry: never evicted for this one
+                if (latest.get(old.event()) == old) continue; // a latest-only entry: never evicted
+                it.remove();
+                b.count--;
+                b.bytes -= old.bytes();
+                overflow++;
             }
             items.addLast(q);
-            ordinary++;
+            b.count++;
+            b.bytes += q.bytes();
             return overflow;
         }
 
@@ -694,12 +788,21 @@ final class BridgeInjector
         {
             items.clear();
             latest.clear();
-            ordinary = 0;
+            plugin.count = 0;
+            plugin.bytes = 0;
+            host.count = 0;
+            host.bytes = 0;
         }
 
         synchronized int size()
         {
             return items.size();
+        }
+
+        /** Bytes the plugin's events ({@code host} false) or host events hold right now. */
+        synchronized long bytes(boolean hostBudget)
+        {
+            return (hostBudget ? host : plugin).bytes;
         }
     }
 
