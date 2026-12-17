@@ -47,6 +47,10 @@ final class AssetServer implements AutoCloseable
      * attributes and CSS-in-JS libraries insert them); they can't load anything from elsewhere. Workers may also come
      * from {@code blob:} (inline workers); they inherit this policy. Known gap: OpenJFX 21.0.5 doesn't apply
      * connect-src to {@code <link rel=preload as=fetch>} (#7).
+     * <p>
+     * Only directives the bundled WebKit (JavaFX 21) recognises: it logs any other on every page load, as it did for
+     * {@code manifest-src} (#180). It doesn't fetch web app manifests at all, and {@code default-src 'none'} would cover
+     * them if it did. CspDirectivesFxTest checks the policy in a real WebView.
      */
     static final String CONTENT_SECURITY_POLICY = String.join("; ",
             "default-src 'none'",
@@ -57,7 +61,6 @@ final class AssetServer implements AutoCloseable
             "font-src 'self' data:",
             "media-src 'self' data: blob:",
             "worker-src 'self' blob:",
-            "manifest-src 'self'",
             "frame-src 'self'",
             "child-src 'self'",
             "frame-ancestors 'self'",
