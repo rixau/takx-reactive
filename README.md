@@ -822,7 +822,9 @@ in the plugin under test, through the **panel test hook** of the dev runtime (`t
   default the web root); the panel can be left out when the plugin has one. `hide` and `show`
   ([#205](https://github.com/rixau/takx-reactive/issues/205)) do what a click on TAKX's dock does
   (`IUISpaceManager.hideComponent`/`showComponent` on the EDT, for a panel docked with `ReactiveDocking`) and answer once
-  the panel reports paused or resumed; `panels` shows each panel's `paused` state. Page work runs on the JavaFX thread,
+  the panel reports paused or resumed and has settled; an answer that reached the deadline before settling says
+  `settled: false` and exits 1 unless `--allow-unsettled`
+  ([#213](https://github.com/rixau/takx-reactive/issues/213)); `panels` shows each panel's `paused` state. Page work runs on the JavaFX thread,
   never the EDT (which gets only `hide`'s and `show`'s dock calls, never waiting on anything), and every request has a timeout (default 30 s, at most 120 s), so a hung page is a test failure
   (`fx-thread-timeout`, `timeout`), not a hung test. Exit codes: 0, 1 (the operation failed; its error code on stderr),
   2 (no hook answered). The wire protocol (one JSON line each way) is in

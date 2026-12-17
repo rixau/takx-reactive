@@ -424,6 +424,7 @@ class PanelTestHookFxTest
             assertEquals(Boolean.FALSE, v.get("paused"), v.toString());
             assertEquals(2.0, v.get("resumes"), "transient attach, then the main frame: " + v);
             assertEquals(1.0, v.get("pauses"), v.toString());
+            assertEquals(Boolean.TRUE, v.get("settled"), v.toString());
             assertEquals(dock.main, onEdt(() -> SwingUtilities.getWindowAncestor(d)), "answered in the main window");
             assertEquals(Boolean.TRUE, ok(op("wait", "plugin", owner, "until", "return window._takxPanel.isVisible()",
                     "timeoutMs", "5000")), "the page was told it is visible");
@@ -459,6 +460,20 @@ class PanelTestHookFxTest
                 return null;
             });
             assertFalse(d.isPaused());
+
+            // #213: a deadline shorter than the settle window. The panel reaches the wanted state but can't have held it
+            // for settleMs, so the answer says settled false rather than looking like a settled one.
+            v = value(op("hide", "plugin", owner, "timeoutMs", "450"));
+            assertEquals(Boolean.FALSE, v.get("showing"), v.toString());
+            assertEquals(Boolean.TRUE, v.get("paused"), v.toString());
+            assertEquals(Boolean.FALSE, v.get("settled"), "hidden, but not for settleMs yet: " + v);
+            v = value(op("show", "plugin", owner, "timeoutMs", "450"));
+            assertEquals(Boolean.TRUE, v.get("showing"), v.toString());
+            assertEquals(Boolean.FALSE, v.get("settled"), "shown after the double attach, but not for settleMs: " + v);
+            // Given the time, the same state is answered settled.
+            v = value(op("show", "plugin", owner, "timeoutMs", "5000"));
+            assertEquals(Boolean.FALSE, v.get("changed"), v.toString());
+            assertEquals(Boolean.TRUE, v.get("settled"), v.toString());
 
             // A dock that does nothing: a timeout at the request's deadline, naming the state, not a hang.
             dock.inert = true;
