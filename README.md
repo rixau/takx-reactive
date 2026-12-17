@@ -136,6 +136,9 @@ npx @takx-reactive/cli build --install        # your plugin
 under the name TAKX needs ([Installing the runtime](#installing-the-runtime)). It is new in 0.2.0: with the 0.1.x
 CLI, or on Windows, install the runtime by hand as that section says. `build --install` copies the plugin's jar and
 moves older versions of the plugin aside (never deleting them). Both stop and restart a running TAKX after asking.
+On Linux the CLI starts TAKX in a systemd user unit of its own (`systemd-run --user`), so closing the terminal or
+session that ran it doesn't stop TAKX; where that isn't available it warns and starts TAKX itself
+(`TAKX_REACTIVE_SYSTEMD_RUN=off` skips the unit).
 
 Then start "My Plugin" in TAKX's Plugins panel: TAKX doesn't auto-start app plugins. `preflight` now passes. On
 Windows, close TAKX and copy `build/libs/plugin.com.acme.myplugin-0.1.0.jar` into its `plugins/` folder.

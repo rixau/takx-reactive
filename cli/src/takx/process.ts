@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { CliError } from '../lib/errors';
 import { formatCommand } from '../lib/exec';
@@ -208,10 +208,18 @@ export async function start(opts: StartOptions): Promise<number> {
   log.step(`Starting TAKX: ${formatCommand(install.launcher, args)}`);
   let exited: { code: number | null; signal: NodeJS.Signals | null } | undefined;
   let startError: Error | undefined;
-  const child = spawn(install.launcher, args, { cwd: install.home, env, detached: true, stdio: 'ignore' });
-  child.on('error', (e) => (startError = e));
-  child.on('exit', (code, signal) => (exited = { code, signal }));
-  child.unref();
+  const unit = startInUnit({ launcher: install.launcher, home: install.home, args, env, platform: opts.platform ?? process.platform, log, takxJvms: () => findRunning(opts.takx, env) });
+  if (unit === 'running') {
+    const pids = findRunning(opts.takx, env);
+    log.done(`TAKX is running (pid ${pids.join(', ')})`);
+    return pids[0]!;
+  }
+  if (unit === null) {
+    const child = spawn(install.launcher, args, { cwd: install.home, env, detached: true, stdio: 'ignore' });
+    child.on('error', (e) => (startError = e));
+    child.on('exit', (code, signal) => (exited = { code, signal }));
+    child.unref();
+  }
 
   const timeoutMs = opts.timeoutMs ?? timeoutFrom(env, START_TIMEOUT_ENV, DEFAULT_START_TIMEOUT_MS);
   const end = Date.now() + timeoutMs;
@@ -230,8 +238,103 @@ export async function start(opts: StartOptions): Promise<number> {
       );
     }
     if (Date.now() >= end) {
-      throw new CliError(`No TAKX JVM appeared within ${Math.round(timeoutMs / 1000)} s of running ${install.launcher}.`, 1, 'Start TAKX yourself to see why.');
+      throw new CliError(
+        `No TAKX JVM appeared within ${Math.round(timeoutMs / 1000)} s of running ${install.launcher}${unit ? ` in ${unit}` : ''}.`,
+        1,
+        unit ? `See its output with: journalctl --user -u ${unit}` : 'Start TAKX yourself to see why.',
+      );
     }
     await sleep(100);
   }
+}
+
+/**
+ * Where TAKX is started in a unit of its own (#233): the `systemd-run` to use, or null for a plain detached child.
+ * `TAKX_REACTIVE_SYSTEMD_RUN` names one (a path or a command on PATH), or turns it off (`0`, `off`). Linux only. Under
+ * the CLI tests' guard (`TAKX_REACTIVE_TEST_TAKX_ROOT`) only an explicit one is used, so no test ever starts a real unit.
+ */
+export const SYSTEMD_RUN_ENV = 'TAKX_REACTIVE_SYSTEMD_RUN';
+export function systemdRun(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string | null {
+  if (platform !== 'linux') return null;
+  const v = env[SYSTEMD_RUN_ENV];
+  if (v === '0' || v === 'off') return null;
+  if (v) return v;
+  if (process.env[TEST_ROOT_ENV] || env[TEST_ROOT_ENV]) return null;
+  return 'systemd-run';
+}
+
+/**
+ * The caller's variables a TAKX started in a unit gets (a unit starts from the user manager's environment, not the
+ * caller's): the display and its scale (GDK_SCALE, GDK_DPI_SCALE, #155), and the TAKX_* and INSTALL4J_* variables (a takx-session.sh hand-over's session, results,
+ * hook and isolation variables, #78, #150). Passed by name (`-E NAME`), so no value is on a command line.
+ */
+export function unitEnvNames(env: NodeJS.ProcessEnv): string[] {
+  return Object.keys(env)
+    .filter((k) => env[k] !== undefined && /^(DISPLAY|XAUTHORITY|WAYLAND_DISPLAY|GDK_SCALE|GDK_DPI_SCALE|TAKX_[A-Za-z0-9_]*|INSTALL4J_[A-Za-z0-9_]*)$/.test(k))
+    .sort();
+}
+
+/** This process's OOM score adjustment, if it can be read: a TAKX in its own unit keeps it (an isolated session's 1000). */
+function ownOomScoreAdj(): number | null {
+  try {
+    const v = Number(readFileSync('/proc/self/oom_score_adj', 'utf-8').trim());
+    return Number.isInteger(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Start TAKX's launcher in a transient systemd user unit of its own (`takx-<UTC time>-<pid>.service`), outside the
+ * caller's process tree and cgroup (#233): a TAKX started as a child of a terminal, tmux or an agent's session lives in
+ * that scope's cgroup, and systemd stops every process in it when the scope is stopped or OOM-killed. Returns the unit's
+ * name, 'running' if systemd-run failed but a TAKX JVM is running anyway (never a second start), or null where a unit
+ * can't be used (not Linux, turned off, systemd-run missing or failing, e.g. no user bus): the caller then starts TAKX
+ * as a detached child, as before, and a failure is warned about.
+ */
+export function startInUnit(opts: {
+  launcher: string;
+  home: string;
+  args: string[];
+  env: NodeJS.ProcessEnv;
+  platform: NodeJS.Platform;
+  log: Logger;
+  takxJvms?: () => number[];
+}): string | 'running' | null {
+  const cmd = systemdRun(opts.env, opts.platform);
+  if (!cmd) return null;
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+  const unit = `takx-${stamp}-${process.pid}.service`;
+  const adj = ownOomScoreAdj();
+  const argv = [
+    '--user',
+    '--collect',
+    '--quiet',
+    `--unit=${unit}`,
+    '--description=TAKX (started by takx-reactive)',
+    `--working-directory=${opts.home}`,
+    '-p',
+    'StandardInput=null',
+    ...(adj !== null && adj > 0 ? ['-p', `OOMScoreAdjust=${adj}`] : []),
+    ...unitEnvNames(opts.env).flatMap((k) => ['-E', k]),
+    '--',
+    opts.launcher,
+    ...opts.args,
+  ];
+  const r = spawnSync(cmd, argv, { env: opts.env, stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf-8', timeout: 20_000 });
+  if (r.status === 0 && !r.error) {
+    opts.log.detail(`TAKX runs in its own systemd user unit ${unit}, outside this command's session`);
+    return unit;
+  }
+  const why = r.error ? r.error.message : `exit ${r.status ?? r.signal}${r.stderr?.trim() ? `: ${r.stderr.trim().split('\n')[0]}` : ''}`;
+  // systemd-run timed out on the bus reply, but the unit started: never start a second TAKX.
+  if (!r.error?.message.includes('ENOENT') && (opts.takxJvms?.() ?? []).length) {
+    opts.log.warn(`${cmd} failed (${why}), but a TAKX JVM is running: taking it as the one started in ${unit}.`);
+    return 'running';
+  }
+  opts.log.warn(
+    `Couldn't start TAKX in a systemd user unit of its own (${cmd} ${why}); starting it from this command instead. ` +
+      `It then stops with this command's terminal or session scope (set ${SYSTEMD_RUN_ENV}=off to skip the unit).`,
+  );
+  return null;
 }

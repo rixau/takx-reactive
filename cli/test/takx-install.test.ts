@@ -9,7 +9,7 @@ import { createLogger, type Logger } from '../src/lib/log';
 import { resolveTakxHome, TEST_ROOT_ENV } from '../src/lib/takxHome';
 import { backupId, backupRoot, listBackups, moveFile, moveFile as moveFileReal, restoreHint, stateDir } from '../src/takx/backup';
 import { countJarsOf, install, jarPattern, parseJarName, restartAfterInstall, restoreBackup, RUNTIME_ID } from '../src/takx/install';
-import { checkSessionLock, findRunning, launcherArgs, start, stop } from '../src/takx/process';
+import { checkSessionLock, findRunning, launcherArgs, start, stop, systemdRun, SYSTEMD_RUN_ENV, unitEnvNames } from '../src/takx/process';
 import { cleanupAll, makeFakeTakx, tempDir, waitFor } from './testkit';
 
 afterEach(cleanupAll);
@@ -552,3 +552,105 @@ describe('stop and start', () => {
   });
 });
 
+
+// #233: a TAKX the CLI starts (restartAfterInstall for build --install and install-runtime, dev) runs in a systemd
+// user unit of its own, outside the caller's process tree and cgroup, with a warned fallback. A stub systemd-run
+// stands in for the real one: it records its arguments and then runs the command as a unit would, detached, with
+// only the variables named by -E (a unit starts from the user manager's environment, not the caller's).
+const SYSTEMD_RUN_STUB = `#!/usr/bin/env bash
+D="$(cd "$(dirname "$0")" && pwd)"
+printf '%s\\n' "$@" >"$D/argv"
+if [ -f "$D/fail" ]; then echo "Failed to connect to bus: No medium found" >&2; exit 1; fi
+envs=(PATH=/usr/bin:/bin) wd=/
+while [ $# -gt 0 ]; do
+  case $1 in
+    --) shift; break ;;
+    -E) envs+=("$2=$(printenv "$2")"); shift 2 ;;
+    -p) shift 2 ;;
+    --working-directory=*) wd=\${1#*=}; shift ;;
+    *) shift ;;
+  esac
+done
+(cd "$wd" && exec setsid env -i "\${envs[@]}" "$@") </dev/null >/dev/null 2>&1 &
+exit 0
+`;
+
+describe('TAKX starts in a systemd user unit of its own (#233)', () => {
+  function stub(fail = false): { path: string; argv: () => string[] } {
+    const dir = tempDir('takx-cli-systemd-run-');
+    const path = join(dir, 'systemd-run');
+    writeFileSync(path, SYSTEMD_RUN_STUB);
+    chmodSync(path, 0o755);
+    if (fail) writeFileSync(join(dir, 'fail'), '');
+    return { path, argv: () => (existsSync(join(dir, 'argv')) ? readFileSync(join(dir, 'argv'), 'utf-8').split('\n').slice(0, -1) : []) };
+  }
+  function capture(): { log: Logger; text: () => string } {
+    const lines: string[] = [];
+    const sink = { write: (s: string) => (lines.push(s), true) };
+    return { log: createLogger(sink, sink, { NO_COLOR: '1' }), text: () => lines.join('') };
+  }
+  const environOf = (pid: number) => readFileSync(`/proc/${pid}/environ`, 'utf-8').split('\0').filter(Boolean);
+
+  it.runIf(process.platform === 'linux')('restartAfterInstall starts TAKX through systemd-run --user, with only the display and TAKX variables', async () => {
+    const { fake, env, takx } = setup({ 'plugin.takx-reactive-runtime-0.1.0.jar': 'old' });
+    const sr = stub();
+    const pd = tempDir('takx-cli-pd-');
+    const e = { ...env, [SYSTEMD_RUN_ENV]: sr.path, DISPLAY: ':77', XAUTHORITY: '/x/auth', TAKX_PROJECTDATA_DIR: pd, NOT_FOR_TAKX: 'secret' };
+    const { log, text } = capture();
+    const pid = await restartAfterInstall({ failure: undefined, stopped: true, start: false, takx, id: RUNTIME_ID, before: 1, what: 'runtime', log, env: e });
+    expect(pid).not.toBeNull();
+    expect(fake.jvmPids()).toEqual([pid]);
+    const argv = sr.argv();
+    expect(argv.slice(0, 3)).toEqual(['--user', '--collect', '--quiet']);
+    const unit = argv.find((a) => a.startsWith('--unit='))!.slice('--unit='.length);
+    expect(unit).toMatch(/^takx-\d{8}T\d{6}Z-\d+\.service$/);
+    expect(argv).toContain(`--working-directory=${fake.home}`);
+    const names = argv.flatMap((a, i) => (argv[i - 1] === '-E' ? [a] : []));
+    expect(names).toEqual(expect.arrayContaining(['DISPLAY', 'XAUTHORITY', 'TAKX_PROJECTDATA_DIR', 'TAKX_HOME']));
+    expect(names).not.toContain('NOT_FOR_TAKX');
+    // Names only: no value is on systemd-run's command line.
+    expect(argv.join(' ')).not.toContain('/x/auth');
+    expect(argv.slice(argv.indexOf('--') + 1)).toEqual([fake.launcher, `-J-Dprojectdata.dir=${pd}`]);
+    // The JVM got the named variables (the stub, like a unit, passes nothing else) and the hand-over's ProjectData.
+    const environ = environOf(pid!);
+    expect(environ).toEqual(expect.arrayContaining(['DISPLAY=:77', 'XAUTHORITY=/x/auth', `TAKX_PROJECTDATA_DIR=${pd}`]));
+    expect(environ.some((v) => v.startsWith('NOT_FOR_TAKX='))).toBe(false);
+    expect(await fake.waitForEvent(new RegExp(`^start pid=${pid} `))).toContain(`-Dprojectdata.dir=${pd}`);
+    expect(text()).toContain(`TAKX runs in its own systemd user unit ${unit}`);
+    expect(text()).not.toContain("Couldn't start TAKX in a systemd user unit");
+  });
+
+  it.runIf(process.platform === 'linux')('systemd-run failing (no user bus): a warning, then TAKX is started from the command, as before', async () => {
+    const { fake, env, takx } = setup({ 'plugin.takx-reactive-runtime-0.1.0.jar': 'old' });
+    const sr = stub(true);
+    const { log, text } = capture();
+    const e = { ...env, [SYSTEMD_RUN_ENV]: sr.path, NOT_FOR_TAKX: 'kept' };
+    const pid = await restartAfterInstall({ failure: undefined, stopped: true, start: false, takx, id: RUNTIME_ID, before: 1, what: 'runtime', log, env: e });
+    expect(sr.argv()).toContain('--user');
+    expect(fake.jvmPids()).toEqual([pid]);
+    expect(text()).toMatch(/Couldn't start TAKX in a systemd user unit of its own \(.*systemd-run exit 1: Failed to connect to bus: No medium found\); starting it from this command instead/);
+    // The fallback is the old detached child, with the caller's whole environment.
+    expect(environOf(pid!)).toContain('NOT_FOR_TAKX=kept');
+    expect(fake.events().filter((l) => l.startsWith('start pid='))).toHaveLength(1);
+  });
+
+  it.runIf(process.platform === 'linux')('a missing systemd-run: a warning and the fallback', async () => {
+    const { fake, env, takx } = setup();
+    const { log, text } = capture();
+    const pid = await start({ takx, log, env: { ...env, [SYSTEMD_RUN_ENV]: join(tempDir('takx-cli-none-'), 'systemd-run') } });
+    expect(fake.jvmPids()).toEqual([pid]);
+    expect(text()).toMatch(/Couldn't start TAKX in a systemd user unit of its own \(.*ENOENT/);
+  });
+
+  it('which systemd-run: Linux only, can be turned off, and only an explicit one under the test guard', () => {
+    expect(systemdRun({ [SYSTEMD_RUN_ENV]: '/x/systemd-run' }, 'linux')).toBe('/x/systemd-run');
+    expect(systemdRun({ [SYSTEMD_RUN_ENV]: '/x/systemd-run' }, 'win32')).toBeNull();
+    expect(systemdRun({ [SYSTEMD_RUN_ENV]: 'off' }, 'linux')).toBeNull();
+    expect(systemdRun({ [SYSTEMD_RUN_ENV]: '0' }, 'linux')).toBeNull();
+    // test/setup.ts sets the guard for every test: no test ever starts a real unit.
+    expect(systemdRun({}, 'linux')).toBeNull();
+    expect(unitEnvNames({ GDK_SCALE: '2', GDK_BACKEND: 'x11', DISPLAY: ':0', XAUTHORITY: 'a', WAYLAND_DISPLAY: 'w', TAKX_SESSION_DIR: 's', INSTALL4J_NO_DB: 'true', HOME: '/h', PATH: '/p', TAKXY: 'n', GH_TOKEN: 't', TAKX_X: undefined })).toEqual([
+      'DISPLAY', 'GDK_SCALE', 'INSTALL4J_NO_DB', 'TAKX_SESSION_DIR', 'WAYLAND_DISPLAY', 'XAUTHORITY',
+    ]);
+  });
+});
