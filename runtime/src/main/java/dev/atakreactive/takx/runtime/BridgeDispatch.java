@@ -13,10 +13,18 @@ import java.util.Objects;
  * <p>
  * Every page call to a bridge passes through {@link #dispatch}: the single place that knows the panel, the bridge, the
  * method and the call's duration ({@link Interceptor}), for async methods (#189) and the slow-call watchdog (#190).
+ * <p>
+ * An async method ({@link BridgeMethod#async()}, #189): {@code dispatch} converts the arguments on the JavaFX thread,
+ * hands the call to the panel's {@link AsyncCalls} and returns at once; the {@link Interceptor} then runs on the
+ * plugin's bridge thread, around the method alone, exactly as it runs on the JavaFX thread for a synchronous call.
  */
 public final class BridgeDispatch
 {
-    /** Runs one page call; the default just runs it. Package-private: the runtime's own hook (#189, #190, tests). */
+    /**
+     * Runs one page call; the default just runs it. Package-private: the runtime's own hook (#189, #190, tests). Called
+     * on the thread the method runs on: the JavaFX thread for a synchronous method, the plugin's bridge thread for an
+     * async one ({@link #isAsync}); {@code call.run()} is the method itself, its duration the method's.
+     */
     interface Interceptor
     {
         Object call(BridgeDispatch dispatch, String method, Call call) throws Throwable;
@@ -35,6 +43,8 @@ public final class BridgeDispatch
     private final Object target; // strong reference: the page only holds this dispatcher weakly (gotcha 5)
     private final BridgeSurface surface;
     private volatile Interceptor interceptor = DIRECT;
+    /** Where async calls go (#189): the panel's; null outside a panel, where an async call rejects. */
+    private volatile AsyncCalls async;
 
     BridgeDispatch(String owner, String name, Object target)
     {
@@ -50,6 +60,10 @@ public final class BridgeDispatch
      * refused argument or result) is written as its {@code toString()} into {@code error}'s {@code e} and the page's
      * function throws a JS {@code Error} with that message, so the page sees the text 0.1 showed but never the
      * Java exception object.
+     * <p>
+     * For an async method (#189), {@code error} is the call's {@code r} with the promise's settle functions: after
+     * the arguments are converted here, the call is handed to {@link AsyncCalls} and this returns null at once. A
+     * call refused here (bad argument, too many pending, no panel) writes {@code e} and the page rejects at once.
      *
      * @param method a {@link BridgeMethod} method of the bridge; any other name fails the call
      * @param args   the page's normalised arguments (a JS array)
@@ -64,15 +78,20 @@ public final class BridgeDispatch
             final BridgeSurface.Exposed e = surface.method(method);
             if (e == null || args == null) throw new IllegalArgumentException("no bridge method " + method);
             final Object[] a = BridgeSurface.arguments(e, args, undef);
-            return interceptor.call(this, method, () -> {
-                try
+            if (e.async())
+            {
+                for (Object v : a)
                 {
-                    return BridgeSurface.result(e, e.method().invoke(target, a));
-                } catch (InvocationTargetException ex)
-                {
-                    throw ex.getCause() == null ? ex : ex.getCause();
+                    if (v instanceof JSObject) throw new AsyncCalls.Refused(name + "." + method + " is async and can't "
+                            + "take a JS object (only the JavaFX thread may use one); pass JSON text");
                 }
-            });
+                final AsyncCalls calls = async;
+                if (calls == null) throw new AsyncCalls.Refused(name + "." + method + " is async, and this bridge "
+                        + "isn't in a panel");
+                calls.start(this, e, () -> interceptor.call(this, method, () -> invoke(e, a)), error);
+                return null;
+            }
+            return interceptor.call(this, method, () -> invoke(e, a));
         } catch (Throwable t)
         {
             if (error == null) return null;
@@ -85,6 +104,30 @@ public final class BridgeDispatch
             }
             return null;
         }
+    }
+
+    /** The bridge method itself, its result converted for the page; its own exception thrown as is. */
+    private Object invoke(BridgeSurface.Exposed e, Object[] a) throws Throwable
+    {
+        try
+        {
+            return BridgeSurface.result(e, e.method().invoke(target, a));
+        } catch (InvocationTargetException ex)
+        {
+            throw ex.getCause() == null ? ex : ex.getCause();
+        }
+    }
+
+    /** True if {@code method} is an async method of the bridge (#189). */
+    boolean isAsync(String method)
+    {
+        final BridgeSurface.Exposed e = surface.method(method);
+        return e != null && e.async();
+    }
+
+    void setAsync(AsyncCalls calls)
+    {
+        this.async = calls;
     }
 
     /** The plugin id of the panel. */

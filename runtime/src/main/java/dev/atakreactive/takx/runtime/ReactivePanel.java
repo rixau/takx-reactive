@@ -383,10 +383,19 @@ public final class ReactivePanel extends JPanel
         return injector.customNames();
     }
 
-    /** Every page call to this panel's bridges runs through {@code i} (#187; #189/#190 and tests). Any thread. */
+    /**
+     * Every page call to this panel's bridges runs through {@code i} (#187; #189/#190 and tests), on the thread the
+     * method runs on (the JavaFX thread, or the plugin's bridge thread for an async method). Any thread.
+     */
     void setBridgeInterceptor(BridgeDispatch.Interceptor i)
     {
         injector.setInterceptor(i);
+    }
+
+    /** This panel's async bridge calls (#189). Any thread. */
+    AsyncCalls asyncCalls()
+    {
+        return injector.asyncCalls();
     }
 
     /** The plugin's WebView user data directory ({@code <ProjectData>/takx-reactive/<owner>/webview}). */
@@ -657,7 +666,9 @@ public final class ReactivePanel extends JPanel
     /**
      * Destroys the panel: releases the WebView (the page is blanked and the WebView dropped from the panel), the
      * reference to the bridge object, and this panel's hold on the plugin's asset server (the server keeps running,
-     * so the plugin's next panel gets the same origin). Only the host calls it, from its {@code stop()}, after
+     * so the plugin's next panel gets the same origin). Async bridge calls still pending are cancelled (interrupted,
+     * their results dropped) and the panel's hold on the plugin's bridge executor is released: the plugin's last
+     * panel shuts it down, without waiting for it (#189). Only the host calls it, from its {@code stop()}, after
      * removing the panel from TAKX; nothing in the runtime does. EDT; idempotent. Never calls
      * {@code Platform.exit()}: the FX runtime is shared by every plugin and can't be restarted in this JVM.
      * <p>
@@ -918,7 +929,7 @@ public final class ReactivePanel extends JPanel
         /**
          * The core bridge, exposed to the page as {@code window._takx}: a JS object with one function per
          * {@link BridgeMethod} method of {@code bridge}, never the object itself (#187). The functions call it on the
-         * JavaFX thread. The panel keeps a strong reference to it. A {@link PanelBridge} (the takx-reactive bridge) has
+         * JavaFX thread (an async method on the plugin's bridge threads, #189). The panel keeps a strong reference to it. A {@link PanelBridge} (the takx-reactive bridge) has
          * its version checked against the runtime's before the page loads.
          * <p>
          * <b>Optional</b> (#188). It is what {@code @takx-reactive/sdk} calls ({@code new TakxBridge(programEnvironment)}):
@@ -972,7 +983,10 @@ public final class ReactivePanel extends JPanel
          *   an interface method covers its implementations. A bridge with no marked method logs a warning naming it
          *   when the panel is built; each panel logs every bridge's methods at its first injection.
          *   {@link BridgeMethods#exposedBy} lists them for a unit test.</li>
-         *   <li>Marked methods run on the JavaFX thread, which every panel shares: keep them short.</li>
+         *   <li>Marked methods run on the JavaFX thread, which every panel shares: keep them short. A method that does
+         *   network I/O or anything else that can block is {@code @BridgeMethod(async = true)} (#189): the page gets a
+         *   {@code Promise} and the method runs on the plugin's bridge threads, with a timeout
+         *   ({@link BridgeMethod#async()}).</li>
          * </ul>
          *
          * @throws IllegalArgumentException the name is invalid, reserved or already used on this panel, the object
