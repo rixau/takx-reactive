@@ -41,7 +41,8 @@ class ConversionFxTest
             final String golden;
             try (var in = ConversionFxTest.class.getResourceAsStream("conversion-golden.json"))
             {
-                golden = in == null ? "<no golden>" : new String(in.readAllBytes(), StandardCharsets.UTF_8).strip();
+                golden = in == null ? "<no golden>" : new String(in.readAllBytes(), StandardCharsets.UTF_8)
+                        .replace("\r\n", "\n").strip(); // a Windows checkout may have CRLF
             }
             // The one deliberate difference: 0.1 gave the page a live java.lang.Character for a char result; the
             // proxy never hands the page a Java object, so it sends the character as a string (#187).
