@@ -410,6 +410,12 @@
       "decision": "#25"
     },
     {
+      "export": "AsyncBridgeMethod",
+      "category": "takx-only",
+      "reason": "Type of a custom bridge's async method (@BridgeMethod(async = true)): a function returning a Promise of the result. atak-reactive's bridge calls are all synchronous.",
+      "decision": "#189"
+    },
+    {
       "export": "NoCoreBridgeError",
       "category": "takx-only",
       "reason": "Thrown for a call inside TAKX in a panel without a core bridge (no window._takx: the plugin registered only custom bridges).",

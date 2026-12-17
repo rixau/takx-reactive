@@ -297,3 +297,29 @@ Every domain relies on them. Terms:
   TAKX: `getPluginShapes()` lists it and `updateShape`/`removeShape` act on it. Another plugin's `removeShape` on it: `'false'`.
 - **Refs:** JM-addMarker, JM-removeMarker, JM-addShape, JM-updateShape, JM-removeShape, JM-getPluginMarkers, JM-getPluginShapes, JM-createMapGroup, JM-removeMapGroup, JM-sendCot; BHV-MI-10, BHV-MI-34, BHV-GE-11, BHV-GE-13, BHV-GE-14, BHV-GE-36.
 - **Decision:** #43 §4.
+
+### BHV-TX-12 — Async custom bridge methods return a promise (#189)
+- **Rule:** A bridge method marked `@BridgeMethod(async = true)` (any bridge; the core bridge has none) is a page
+  function that returns a `Promise` at once. Its arguments are converted on the JavaFX thread exactly as for a
+  synchronous call; a wrong argument count, a JS object argument, more than 64 calls pending on the page, or a full
+  executor (256 waiting) reject at once, without calling Java. The method runs on the plugin's bridge executor: at most 4
+  daemon threads named `takx-reactive-<plugin id>-bridge-N`, shared by the plugin's panels, shut down (interrupting what
+  runs, never waiting) when its last panel is destroyed; never on the JavaFX thread or the EDT. The promise resolves
+  with the result converted as for a synchronous call (`void`: `undefined`), or rejects with a JS `Error` whose message
+  is the synchronous call's error text (the exception's `toString()`). A call that runs longer than its timeout
+  (`timeoutMillis`, default 30 000 ms, at most 600 000) rejects with `"<bridge>.<method> timed out after N ms"`, is
+  logged with the plugin and the method, and is interrupted; its late result is dropped. Each call settles once. A
+  result reaches only the page that made the call: after a reload or navigation, or `destroy()`, it is dropped and the
+  calls still pending are interrupted. While the panel is paused the result is queued with its events, in order, outside
+  their budgets (BHV-TX-07), and delivered on resume. No Java object reaches the page: the result comes back as a
+  self-contained script that dispatches the runtime's `takx:__takxAsyncResult` event with only JS literals, which the
+  page object's own listener turns into the call's settle; the runtime holds no page object across time. An async
+  method may not take or return a `JSObject`. Marks that disagree on `async` or `timeoutMillis` between a method and
+  what it overrides or implements, and a `timeoutMillis` on a synchronous method, are refused when the bridge is
+  registered.
+- **TAKX:** new; atak-reactive's bridge calls are all synchronous. #147: a synchronous custom bridge method that did
+  network I/O stalled every panel (one JavaFX thread per TAKX), and one that took the AWT lock froze TAKX.
+- **Verify:** `AsyncBridgeFxTest` (promise at once, values, errors, timeout, reload, pause, destroy, the pending cap;
+  a blocked call in one plugin while another plugin's synchronous call and the JavaFX thread answer);
+  `AsyncBridgeSurfaceTest`; the Arsenal-shaped fixture's `long-call-async` and `async-call-keeps-panels-responsive`.
+- **Refs:** none: custom bridges are the plugin's own API, not the contract's
