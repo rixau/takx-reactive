@@ -54,7 +54,13 @@ class BridgeInjectorTest
 
     private static BridgeInjector.Queued q(String event, String data)
     {
-        return new BridgeInjector.Queued(event, data, null, 1);
+        return new BridgeInjector.Queued(event, data, null, 1, false);
+    }
+
+    /** A host event bus delivery (#226). */
+    private static BridgeInjector.Queued h(String data)
+    {
+        return new BridgeInjector.Queued(HostEventRules.CHANNEL, data, null, 1, true);
     }
 
     private static List<String> drained(BridgeInjector.PausedQueue queue)
@@ -116,5 +122,104 @@ class BridgeInjectorTest
         assertEquals(0, dropped);
         queue.add(q("status", "s2"));
         assertEquals(BridgeInjector.DEFAULT_PAUSED_QUEUE_CAPACITY + 1, queue.size());
+    }
+
+    // --- byte caps and the host events' own budget (#226)
+
+    @Test
+    void queuedSizeIsTheScriptsUtf8Bytes()
+    {
+        assertEquals(3, q("e", "abc").bytes());
+        assertEquals(2 + 3 + 4, q("e", "\u00e9\u20ac\ud83d\ude00").bytes(), "2-, 3- and 4-byte UTF-8");
+    }
+
+    @Test
+    void byteCapDropsTheOldestUntilTheNewEventFitsAndCountsEach()
+    {
+        final BridgeInjector.PausedQueue queue = new BridgeInjector.PausedQueue();
+        queue.configure(BridgeInjector.DEFAULT_PAUSED_QUEUE_CAPACITY, Set.of("status"));
+        queue.configureBytes(1000, BridgeInjector.DEFAULT_PAUSED_HOST_EVENT_CAPACITY,
+                BridgeInjector.DEFAULT_PAUSED_HOST_EVENT_MAX_BYTES);
+        int dropped = 0;
+        dropped += queue.add(q("status", "s".repeat(900))); // latest-only: no bytes counted, never evicted
+        dropped += queue.add(q("a", "a".repeat(300)));
+        dropped += queue.add(q("b", "b".repeat(300)));
+        dropped += queue.add(q("c", "c".repeat(300)));
+        assertEquals(0, dropped, "900 bytes of 1000: fits");
+        assertEquals(900, queue.bytes(false));
+        dropped += queue.add(q("d", "d".repeat(500))); // 1400: dropping a leaves 1100, so b goes too
+        assertEquals(2, dropped, "each byte-cap eviction is counted");
+        assertEquals(800, queue.bytes(false));
+        assertEquals(1, queue.add(q("huge", "x".repeat(1001))), "larger than the cap on its own: dropped, counted");
+        assertEquals(List.of("status", "c", "d"), queue.drain().stream().map(BridgeInjector.Queued::event).toList());
+        assertEquals(0, queue.bytes(false), "drain frees the bytes");
+    }
+
+    @Test
+    void aFloodOfHostEventsNeverEvictsThePluginsOwnEvents()
+    {
+        final BridgeInjector.PausedQueue queue = new BridgeInjector.PausedQueue();
+        queue.configure(3, Set.of());
+        queue.configureBytes(BridgeInjector.DEFAULT_PAUSED_QUEUE_MAX_BYTES, 2, 1000);
+        int dropped = 0;
+        dropped += queue.add(q("a", "1"));
+        dropped += queue.add(q("b", "2"));
+        for (int i = 1; i <= 100; i++) dropped += queue.add(h("h" + i));
+        assertEquals(98, dropped, "the host budget (2 events) overflowed 98 times");
+        dropped += queue.add(q("c", "3"));
+        assertEquals(98, dropped, "the plugin's own budget still had room");
+        assertEquals(List.of("a=1", "b=2", HostEventRules.CHANNEL + "=h99", HostEventRules.CHANNEL + "=h100",
+                "c=3"), drained(queue));
+    }
+
+    @Test
+    void thePluginsOverflowNeverEvictsHostEvents()
+    {
+        final BridgeInjector.PausedQueue queue = new BridgeInjector.PausedQueue();
+        queue.configure(1, Set.of());
+        int dropped = 0;
+        dropped += queue.add(h("h1"));
+        dropped += queue.add(q("a", "1"));
+        dropped += queue.add(q("b", "2"));
+        assertEquals(1, dropped, "a is dropped, not the older host event");
+        assertEquals(List.of(HostEventRules.CHANNEL + "=h1", "b=2"), drained(queue));
+    }
+
+    @Test
+    void hostByteCapDropsOldestHostEvents()
+    {
+        final BridgeInjector.PausedQueue queue = new BridgeInjector.PausedQueue();
+        queue.configureBytes(BridgeInjector.DEFAULT_PAUSED_QUEUE_MAX_BYTES, 100, 1024);
+        int dropped = 0;
+        dropped += queue.add(q("a", "p".repeat(5000))); // the plugin's bytes don't count toward the host cap
+        for (int i = 0; i < 4; i++) dropped += queue.add(h(i + "h".repeat(399)));
+        assertEquals(2, dropped, "400-byte host events, 1024-byte cap: two fit");
+        assertEquals(800, queue.bytes(true));
+        assertEquals(5000, queue.bytes(false));
+        assertEquals(1, queue.add(h("h".repeat(1025))), "a host event larger than the host cap is dropped");
+        assertEquals(List.of("a", HostEventRules.CHANNEL, HostEventRules.CHANNEL),
+                queue.drain().stream().map(BridgeInjector.Queued::event).toList());
+    }
+
+    @Test
+    void hostCapacityZeroDropsEveryHostEvent()
+    {
+        final BridgeInjector.PausedQueue queue = new BridgeInjector.PausedQueue();
+        queue.configureBytes(BridgeInjector.DEFAULT_PAUSED_QUEUE_MAX_BYTES, 0, BridgeInjector.MIN_PAUSED_QUEUE_MAX_BYTES);
+        assertEquals(1, queue.add(h("h")));
+        assertEquals(0, queue.add(q("a", "1")));
+        assertEquals(List.of("a=1"), drained(queue));
+    }
+
+    @Test
+    void byteCapsAreRangeChecked()
+    {
+        final BridgeInjector inj = new BridgeInjector("bytes-test", new Object());
+        assertThrows(IllegalArgumentException.class, () -> inj.setPausedQueueBytes(1023, 1, 1024));
+        assertThrows(IllegalArgumentException.class, () -> inj.setPausedQueueBytes((64L << 20) + 1, 1, 1024));
+        assertThrows(IllegalArgumentException.class, () -> inj.setPausedQueueBytes(1024, -1, 1024));
+        assertThrows(IllegalArgumentException.class, () -> inj.setPausedQueueBytes(1024, 10_001, 1024));
+        assertThrows(IllegalArgumentException.class, () -> inj.setPausedQueueBytes(1024, 1, 1023));
+        inj.setPausedQueueBytes(1024, 0, 64L << 20);
     }
 }

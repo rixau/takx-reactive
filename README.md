@@ -372,7 +372,7 @@ TAKX has no Android intents, so takx-reactive replaces `sendBroadcast` and `useI
 on its own plugin's namespace, and on another plugin's `<id>/inbox/...`; `takx/...` belongs to the runtime. Every plugin
 can subscribe to every exact topic (no wildcards), so don't put secrets in a payload; `event.from` names the
 publisher. Events are delivered asynchronously, to the publisher
-too (`event.self`), and are queued while a panel is hidden, like its other events (see [Events](#events)). Payloads are at most 64 KiB, with rate limits per panel.
+too (`event.self`), and are queued while a panel is hidden, in order with its other events but under their own budget (see [Events](#events)). Payloads are at most 64 KiB, with rate limits per panel.
 Java code publishes and subscribes through `ReactiveRuntime.hostEvents(pluginId)`.
 
 ```tsx
@@ -440,12 +440,21 @@ dropped** (#186). When it comes back, the page gets `dropDownVisible` `true`, th
 were emitted, each once, before anything emitted after. The queue is bounded and belongs to the page:
 
 - At most 256 events per panel (`ReactivePanel.builder(...).pausedQueueCapacity(n)`, up to 10 000; `0` drops them as
-  0.1 did). When it is full, the oldest queued event is dropped and counted in `ReactivePanel.eventsDroppedWhilePaused()`.
+  0.1 did) and at most 8 MiB of them (`.pausedQueueMaxBytes(bytes)`, 1 KiB to 64 MiB; an event's size is the UTF-8 size of
+  the script that delivers it: its name and JSON as escaped JS string literals, so quotes and backslashes count twice and
+  `<`/`>` six times (typical JSON about 1.2–1.5× its raw size), plus about 300 bytes) (#226). When a new event doesn't fit, the oldest queued events are dropped until
+  it does, each counted in `ReactivePanel.eventsDroppedWhilePaused()`; an event larger than the byte cap on its own is
+  dropped and counted.
+- Host events have a budget of their own: at most 128 events and 2 MiB (`.pausedHostEventBudget(count, bytes)`; count
+  0 to 10 000, `0` drops them while hidden) (#226). Their overflow drops only older host events, so another plugin
+  publishing a lot on a topic you subscribe to can't push your own queued events out, nor the reverse. Overflow is
+  counted in the same `eventsDroppedWhilePaused()`.
 - For a state-like event (sign-in status, a selection), `.latestOnlyWhilePaused("sign-in", ...)` keeps only its last
-  value: a newer emit replaces the queued one. These take no capacity and are never dropped for room.
+  value: a newer emit replaces the queued one. These take no capacity, count toward neither byte cap, and are never
+  dropped for room.
 - A page load or `destroy()` discards the queue: events queued for one page never reach the next.
 - `emit(event, json, deliverIf)` asks `deliverIf` when the queue is delivered, not when it was emitted. Host events
-  are queued the same way and delivered only if the page is still subscribed.
+  are queued in the same order and delivered only if the page is still subscribed.
 - The built-in map item, CoT, location and preference streams don't queue: they skip delivery while hidden and the
   SDK's hooks re-read on `dropDownVisible` `true`, so they show the current state, not a replay.
 

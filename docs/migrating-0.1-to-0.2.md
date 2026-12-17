@@ -85,6 +85,11 @@ everything emitted while it was hidden.
   that matters.
 - `.pausedQueueCapacity(n)`: the bound for the other events (0 to 10 000). `.pausedQueueCapacity(0)` restores 0.1's
   behaviour: every event emitted while hidden is dropped (latest-only names are still kept).
+- `.pausedQueueMaxBytes(bytes)`: the byte bound for those events (default 8 MiB, 1 KiB to 64 MiB). A plugin that emits
+  large JSON (map snapshots, track lists) while hidden hits this before the count; the oldest are dropped first.
+- `.pausedHostEventBudget(count, bytes)`: host events (the host event bus) queue under their own bound, 128 events and
+  2 MiB by default, so a busy topic can't push your own events out. `.pausedHostEventBudget(0, ...)` drops host events
+  while hidden; `.pausedQueueCapacity(0)` no longer does.
 - A producer that emits continuously (a stream, a timer) should still stop in `LifecycleListener.paused()` and restart
   in `resumed()`, as before: otherwise it fills the queue and the oldest events are dropped.
 

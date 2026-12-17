@@ -114,6 +114,16 @@ public final class ReactivePanel extends JPanel
     public static final int DEFAULT_PAUSED_QUEUE_CAPACITY = BridgeInjector.DEFAULT_PAUSED_QUEUE_CAPACITY;
     /** The largest {@link Builder#pausedQueueCapacity} (#186). */
     public static final int MAX_PAUSED_QUEUE_CAPACITY = BridgeInjector.MAX_PAUSED_QUEUE_CAPACITY;
+    /** The default of {@link Builder#pausedQueueMaxBytes}: 8 MiB (#226). */
+    public static final long DEFAULT_PAUSED_QUEUE_MAX_BYTES = BridgeInjector.DEFAULT_PAUSED_QUEUE_MAX_BYTES;
+    /** The smallest byte cap {@link Builder#pausedQueueMaxBytes} and {@link Builder#pausedHostEventBudget} take: 1 KiB. */
+    public static final long MIN_PAUSED_QUEUE_MAX_BYTES = BridgeInjector.MIN_PAUSED_QUEUE_MAX_BYTES;
+    /** The largest byte cap {@link Builder#pausedQueueMaxBytes} and {@link Builder#pausedHostEventBudget} take: 64 MiB. */
+    public static final long MAX_PAUSED_QUEUE_MAX_BYTES = BridgeInjector.MAX_PAUSED_QUEUE_MAX_BYTES;
+    /** The default event count of {@link Builder#pausedHostEventBudget} (#226). */
+    public static final int DEFAULT_PAUSED_HOST_EVENT_CAPACITY = BridgeInjector.DEFAULT_PAUSED_HOST_EVENT_CAPACITY;
+    /** The default byte cap of {@link Builder#pausedHostEventBudget}: 2 MiB (#226). */
+    public static final long DEFAULT_PAUSED_HOST_EVENT_MAX_BYTES = BridgeInjector.DEFAULT_PAUSED_HOST_EVENT_MAX_BYTES;
 
     /**
      * Told about the panel's pause, resume and destroy, on the EDT. This is where an app plugin stops and restarts
@@ -179,6 +189,7 @@ public final class ReactivePanel extends JPanel
         navigationPolicy = new NavigationPolicy(NavigationPolicy.originOf(pageUrl));
         injector = new BridgeInjector(owner, b.bridge, b.custom.snapshot());
         injector.setPausedQueue(b.pausedQueueCapacity, b.latestOnly); // #186
+        injector.setPausedQueueBytes(b.pausedQueueMaxBytes, b.pausedHostEventCapacity, b.pausedHostEventMaxBytes); // #226
         panelName = PanelNames.acquire(owner, b.panelName != null ? b.panelName : PanelNames.fromWebRoot(b.webRoot));
         injector.setPanelInfo(new PanelInfo(injector::visibleOnFx));
         hostEvents = new PanelHostEvents(HostEventBus.instance(), owner, panelName, this::deliverHostEvent);
@@ -437,8 +448,8 @@ public final class ReactivePanel extends JPanel
 
     /**
      * The host event bus's delivery to this panel's page (#30, Phase 3 step 2):
-     * package-private, so only the runtime's bus reaches {@code __takxHostEvent}. Pause-gated (queued while paused
-     * with the plugin's events, #186), queued with {@code runLater}; any thread, never waits.
+     * package-private, so only the runtime's bus reaches {@code __takxHostEvent}. Pause-gated (queued while paused,
+     * #186, under the host events' own budget, {@link Builder#pausedHostEventBudget}, #226), queued with {@code runLater}; any thread, never waits.
      */
     void deliverHostEvent(String envelope, java.util.function.BooleanSupplier stillWanted)
     {
@@ -580,7 +591,10 @@ public final class ReactivePanel extends JPanel
     }
 
     /**
-     * Events dropped because the paused panel's queue was full (#186): each overflow drops the oldest queued event.
+     * Events dropped because the paused panel's queue was full (#186): each overflow drops the oldest queued event
+     * of the same budget, whether the count or the byte cap was reached (#226; the plugin's events and host events
+     * have separate budgets, see {@link Builder#pausedQueueMaxBytes} and {@link Builder#pausedHostEventBudget}). An
+     * event too large for its byte cap on its own is dropped and counted too.
      * Events queued and delivered on resume, a "latest only" value replaced by a newer one, and events discarded
      * because the page was replaced or the panel destroyed are not counted. (Before 0.2 every event sent while paused
      * was dropped and counted here.) Any thread.
@@ -594,6 +608,12 @@ public final class ReactivePanel extends JPanel
     int pausedQueueSize()
     {
         return injector.pausedQueueSize();
+    }
+
+    /** Bytes queued right now for the plugin's events ({@code host} false) or host events (#226). Any thread. */
+    long pausedQueueBytes(boolean host)
+    {
+        return injector.pausedQueueBytes(host);
     }
 
     /** True while the panel still references its bridge or a custom bridge (until {@link #destroy()}). Any thread. */
@@ -830,6 +850,9 @@ public final class ReactivePanel extends JPanel
         private int height = 900;
         private ConsoleRouter.Sink consoleSink = ConsoleRouter.LOG;
         private int pausedQueueCapacity = DEFAULT_PAUSED_QUEUE_CAPACITY;
+        private long pausedQueueMaxBytes = DEFAULT_PAUSED_QUEUE_MAX_BYTES;
+        private int pausedHostEventCapacity = DEFAULT_PAUSED_HOST_EVENT_CAPACITY;
+        private long pausedHostEventMaxBytes = DEFAULT_PAUSED_HOST_EVENT_MAX_BYTES;
         private final java.util.Set<String> latestOnly = new java.util.LinkedHashSet<>();
 
         private Builder(String owner, ClassLoader loader)
@@ -934,8 +957,10 @@ public final class ReactivePanel extends JPanel
          * at most {@value ReactivePanel#MAX_PAUSED_QUEUE_CAPACITY}). They are delivered in order when it resumes,
          * after {@code dropDownVisible true}. When the queue is full the oldest queued event is dropped and counted
          * in {@link ReactivePanel#eventsDroppedWhilePaused()}. Events named in {@link #latestOnlyWhilePaused} don't
-         * count toward it. {@code 0} queues nothing: every event sent while paused is dropped, as in 0.1.
-         * Host events (the host event bus) share this queue.
+         * count toward it. {@code 0} queues nothing: every event the plugin sends while paused is dropped, as in 0.1.
+         * The queued events' size is capped too ({@link #pausedQueueMaxBytes}). Host events (the host event bus) don't
+         * count toward either: they have their own budget ({@link #pausedHostEventBudget}), so they never push the
+         * plugin's events out (#226).
          *
          * @throws IllegalArgumentException {@code capacity} is negative or above the maximum
          */
@@ -947,6 +972,51 @@ public final class ReactivePanel extends JPanel
                         + ": " + capacity);
             }
             this.pausedQueueCapacity = capacity;
+            return this;
+        }
+
+        /**
+         * How many bytes of the plugin's own events the panel queues while it is paused (#226; default
+         * {@value ReactivePanel#DEFAULT_PAUSED_QUEUE_MAX_BYTES} bytes, 8 MiB; {@value ReactivePanel#MIN_PAUSED_QUEUE_MAX_BYTES}
+         * to {@value ReactivePanel#MAX_PAUSED_QUEUE_MAX_BYTES}). An event's size is the UTF-8 size of the script that
+         * delivers it: its name and JSON as escaped JS string literals (quotes and backslashes count twice, {@code <} and
+         * {@code >} six times; typical JSON about 1.2–1.5 times its raw size) and about 300 bytes. When a new event doesn't fit, the oldest queued events
+         * are dropped until it does, and counted in {@link ReactivePanel#eventsDroppedWhilePaused()}, as for
+         * {@link #pausedQueueCapacity}; an event larger than the cap on its own is dropped and counted. Events named in
+         * {@link #latestOnlyWhilePaused} don't count toward it; host events have their own budget
+         * ({@link #pausedHostEventBudget}).
+         *
+         * @throws IllegalArgumentException {@code maxBytes} is outside the range
+         */
+        public Builder pausedQueueMaxBytes(long maxBytes)
+        {
+            BridgeInjector.requireBytes("pausedQueueMaxBytes", maxBytes);
+            this.pausedQueueMaxBytes = maxBytes;
+            return this;
+        }
+
+        /**
+         * The budget of host events (the host event bus, other plugins' publishes) queued while the panel is paused
+         * (#226): at most {@code capacity} events (default {@value ReactivePanel#DEFAULT_PAUSED_HOST_EVENT_CAPACITY},
+         * 0 to {@value ReactivePanel#MAX_PAUSED_QUEUE_CAPACITY}) and {@code maxBytes} bytes (default
+         * {@value ReactivePanel#DEFAULT_PAUSED_HOST_EVENT_MAX_BYTES}, 2 MiB; the range of {@link #pausedQueueMaxBytes}).
+         * Separate from the plugin's own budget: a flood of host events drops only older host events, never the
+         * plugin's queued events, and the reverse. Overflow drops the oldest host event and is counted in
+         * {@link ReactivePanel#eventsDroppedWhilePaused()}. {@code capacity 0} drops every host event sent while
+         * paused.
+         *
+         * @throws IllegalArgumentException a value is outside its range
+         */
+        public Builder pausedHostEventBudget(int capacity, long maxBytes)
+        {
+            if (capacity < 0 || capacity > MAX_PAUSED_QUEUE_CAPACITY)
+            {
+                throw new IllegalArgumentException("pausedHostEventBudget capacity must be 0.."
+                        + MAX_PAUSED_QUEUE_CAPACITY + ": " + capacity);
+            }
+            BridgeInjector.requireBytes("pausedHostEventBudget maxBytes", maxBytes);
+            this.pausedHostEventCapacity = capacity;
+            this.pausedHostEventMaxBytes = maxBytes;
             return this;
         }
 

@@ -279,6 +279,100 @@ class ReactivePanelLifecycleFxTest
         assertEquals(0, p.pausedQueueSize());
     }
 
+    /** A hidden panel built with {@code configure}'s queue options; returns it with its window. */
+    private ReactivePanel hiddenPanel(String owner, TestBridge b, JFrame[] f,
+                                      java.util.function.UnaryOperator<ReactivePanel.Builder> configure) throws Exception
+    {
+        final ReactivePanel p = onEdt(() -> {
+            final ReactivePanel panel = configure.apply(ReactivePanel.builder(owner, ReactivePanelLifecycleFxTest.class)
+                    .webRoot("testweb").bridge(b).consoleSink((o, p_, m, s, l) -> { })).build();
+            panels.add(panel);
+            f[0] = frame(panel);
+            return panel;
+        });
+        await("page ready", () -> !b.ready.isEmpty());
+        await("shown", () -> p.resumeCount() == 1);
+        onEdt(() -> {
+            f[0].setVisible(false);
+            return null;
+        });
+        await("pause", p::isPaused);
+        return p;
+    }
+
+    /** The events named {@code e}, {@code __takxHostEvent} or {@code status} since {@code before}. */
+    private static List<String> queuedKinds(TestBridge b, int before)
+    {
+        final List<String> got = new ArrayList<>();
+        for (String e : b.eventsSince(before))
+        {
+            if (e.startsWith("e ") || e.startsWith(HostEventRules.CHANNEL + " ") || e.startsWith("status ")) got.add(e);
+        }
+        return got;
+    }
+
+    /**
+     * The plugin's queued events are capped in bytes too (#226): an event that doesn't fit drops the oldest until it
+     * does, each counted like a count overflow; one larger than the cap on its own is dropped and counted.
+     */
+    @Test
+    void pausedQueueByteCapDropsTheOldestAndCountsThem() throws Exception
+    {
+        final TestBridge b = new TestBridge();
+        final JFrame[] f = new JFrame[1];
+        final ReactivePanel p = hiddenPanel("lc-bytes", b, f, x -> x.pausedQueueMaxBytes(4096));
+        final int before = b.events.size();
+        final String big = "\"" + "x".repeat(1500) + "\"";
+        p.emit("e", "1");
+        p.emit("e", big);
+        p.emit("e", big);
+        p.emit("e", big);                               // over 4 KiB: drops e 1 and the first big one
+        p.emit("e", "\"" + "y".repeat(5000) + "\"");  // larger than the cap: dropped on its own
+        p.emit("e", "2");
+        await("queued", () -> p.eventsDroppedWhilePaused() == 3 && p.pausedQueueSize() == 3);
+        assertTrue(p.pausedQueueBytes(false) <= 4096, "bytes held: " + p.pausedQueueBytes(false));
+        onEdt(() -> {
+            f[0].setVisible(true);
+            return null;
+        });
+        await("resume", () -> !p.isPaused());
+        await("the queued events", () -> b.eventsSince(before).contains("e 2"));
+        Thread.sleep(300);
+        assertEquals(List.of("e " + big, "e " + big, "e 2"), queuedKinds(b, before));
+        assertEquals(3, p.eventsDroppedWhilePaused());
+        assertEquals(0, p.pausedQueueBytes(false));
+    }
+
+    /**
+     * Host events have their own budget (#226): another plugin flooding a subscribed topic while the panel is hidden
+     * drops only older host events; the plugin's own queued events all arrive, in order, on show.
+     */
+    @Test
+    void aFloodOfHostEventsWhileHiddenLeavesThePluginsOwnEventsIntact() throws Exception
+    {
+        final TestBridge b = new TestBridge();
+        final JFrame[] f = new JFrame[1];
+        final ReactivePanel p = hiddenPanel("lc-host-flood", b, f,
+                x -> x.pausedQueueCapacity(3).pausedHostEventBudget(2, ReactivePanel.MIN_PAUSED_QUEUE_MAX_BYTES));
+        final int before = b.events.size();
+        p.emit("e", "1");
+        p.emit("e", "2");
+        for (int i = 1; i <= 50; i++) p.deliverHostEvent("{\"n\":" + i + "}", () -> true);
+        p.emit("e", "3");
+        await("queued", () -> p.pausedQueueSize() == 5);
+        assertEquals(48, p.eventsDroppedWhilePaused(), "only host events overflowed");
+        onEdt(() -> {
+            f[0].setVisible(true);
+            return null;
+        });
+        await("resume", () -> !p.isPaused());
+        await("the queued events", () -> b.eventsSince(before).contains("e 3"));
+        Thread.sleep(300);
+        assertEquals(List.of("e 1", "e 2", HostEventRules.CHANNEL + " {\"n\":49}",
+                HostEventRules.CHANNEL + " {\"n\":50}", "e 3"), queuedKinds(b, before));
+        assertEquals(48, p.eventsDroppedWhilePaused());
+    }
+
     /**
      * TAKX's showComponent attaches a collapsed panel twice (#184): resume, pause, resume. The queue is delivered on
      * the first resume and never again.
