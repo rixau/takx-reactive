@@ -151,10 +151,11 @@ Sessions used to start and stop TAKX on the owner's desktop (`$DISPLAY`) many ti
 | `TAKX_SESSION_DISPLAY` | Backend |
 |---|---|
 | `auto` (default) | **Xvfb** if it is on `PATH` (`Xvfb -displayfd … -screen 0 1920x1080x24`): no window anywhere, independent of the desktop. Else **Xephyr** (`-no-host-grab -parent <window> -screen 1920x1080`), nested in the owner's display but drawing into a window that is never mapped (`x-host-window.py`), so the window manager never manages, shows or focuses it. Else the owner's display, with a loud `NO PRIVATE DISPLAY` warning in `session.log` and `backend=real(NO-PRIVATE-DISPLAY)` on the summary line. |
-| `xvfb`, `xephyr` | That backend; the owner's display with the same warning if it isn't installed or doesn't start. |
+| `xvfb`, `xephyr` | That backend; the owner's display with the same warning if it isn't installed. |
 | `real` | The owner's display, as before #126. For debugging; no warning. |
 
 - The server gets the first display number from `:100` up with neither a lock file (`/tmp/.X<n>-lock`) nor a socket, never one the desktop uses (`:0` while it is down, for example), its own cookie (`<out>/private-display/xauthority`), no TCP, and its own process session (a Ctrl-C in the terminal reaches the script, not the server, so cleanup stops TAKX cleanly first). Its log is `<out>/private-display/server.log`.
+- **Starting it is bounded** (#241): up to 3 tries, each waiting at most 15 s (`TAKX_DISPLAY_START_WAIT`) and never past the session cap. A try that fails is killed and reaped within seconds, whatever state it is in (only the session's own child is signalled: start time and parent, or start time and command line). If no try starts, the session ends with exit 6 before TAKX is touched, not on the owner's desktop; at the cap, exit 2. Cleanup stops whatever a try left, also with `DISPLAY` unset.
 - `DISPLAY` and `XAUTHORITY` point at it for everything the session starts: every TAKX run, `--cmd` and the `--hand-over` command (and any TAKX it starts).
 - **The owner's TAKX** (the restart at the end of a session, `--hold`, a waiter giving up) always runs on the owner's real display with the owner's `DISPLAY` and `XAUTHORITY`. `--hold` never starts a private display.
 - It is stopped on every exit path: in cleanup after the session's TAKX has stopped (normal end, failure, cap, Ctrl-C, SIGTERM, SIGHUP, lost display). If the script is SIGKILLed, even with its whole process group and even while the private display is still starting, a watchdog in its own process session stops the server and host-window keeper within ~3 s: it starts before the first of them is forked, and each of them records its pid, start time and command line before it execs. If the watchdog dies too, the next session stops the leftovers recorded in `/tmp/takx-reactive.state/private-display`, but only a process whose pid, start time and command line all still match the record: a reused pid is logged and left alone. The same identity check is made immediately before every signal the session sends to its X server, keeper or watchdog (cleanup, a lost-display restart, a failed start), so a pid freed by an exited server is never signalled.
@@ -302,7 +303,7 @@ takx-session: PASS (exit 0) checks pass=3 fail=0 skip=0 missing=0 plugins=restor
 | 3 | TAKX failed to start (no JVM, it exited, no `--ready-pattern` within 180 s, or no `$DISPLAY`) while the display stayed up, or, with `--runs`, needed SIGKILL to stop between runs. |
 | 4 | Timed out waiting for the lock (an isolated session: for a slot, or for enough free memory). TAKX was not touched. |
 | 5 | The TAKX install isn't in a state the script can reset (stock jar missing or changed, can't write). |
-| 6 | `DISPLAY-LOST`: the X display went away before the results, and the one retry also lost it, or it didn't come back in time (see "A lost display"). |
+| 6 | `DISPLAY-LOST`: the X display went away before the results, and the one retry also lost it, or it didn't come back in time (see "A lost display"); or the session's private display didn't start in 3 tries (#241). |
 | 64 | Usage error, including a missing `--expect` or a non-empty `--out`. |
 | 130 | Interrupted (Ctrl-C, SIGTERM, SIGHUP); cleanup still ran. |
 

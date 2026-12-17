@@ -68,6 +68,9 @@ DISPLAY_FROZEN=${TAKX_DISPLAY_FROZEN:-15}
 RETRY_MIN=${TAKX_RETRY_MIN:-60}
 # After the cap, in cleanup: how long to wait for a lost display before restarting the owner's TAKX on it.
 OWNER_DISPLAY_WAIT=${TAKX_OWNER_DISPLAY_WAIT:-60}
+# The private display (#126): how long each of its PRIV_TRIES tries waits for the server, within the cap (#241).
+DISPLAY_START_WAIT=${TAKX_DISPLAY_START_WAIT:-15}
+readonly PRIV_TRIES=3
 readonly MAX_ATTEMPTS=2
 # Isolated sessions (#150): a pool of SLOTS slots (flock on $SLOTS_DIR/<n>.lock) instead of the global lock. Each
 # slot has its own copy of the install, home, tmpdir, display and state dir. The default of 3 comes from measurement:
@@ -150,7 +153,7 @@ Hold:
 
 Exit codes: 0 all checks passed; 1 a check (or --cmd) failed; 2 results missing or the cap was hit;
             3 TAKX failed to start; 4 lock (or isolated slot or memory) wait timed out; 5 TAKX install not in a resettable state;
-            6 the X display went away (twice, or didn't come back); 64 usage error;
+            6 the X display went away (twice, or didn't come back), or the private display didn't start; 64 usage error;
             130 interrupted (Ctrl-C / SIGTERM).
 EOF
 }
@@ -195,7 +198,8 @@ done
 
 is_int "$CAP" && [ "$CAP" -gt 0 ] || usage_error "--cap must be a positive number of seconds"
 is_int "$LOCK_WAIT" || usage_error "--lock-wait must be a number of seconds"
-for v in DISPLAY_WAIT DISPLAY_SETTLE DISPLAY_FROZEN RETRY_MIN OWNER_DISPLAY_WAIT; do is_int "${!v}" || usage_error "TAKX_${v} must be a number of seconds"; done
+for v in DISPLAY_WAIT DISPLAY_SETTLE DISPLAY_FROZEN RETRY_MIN OWNER_DISPLAY_WAIT DISPLAY_START_WAIT; do is_int "${!v}" || usage_error "TAKX_${v} must be a number of seconds"; done
+[ "$DISPLAY_START_WAIT" -ge 1 ] || usage_error "TAKX_DISPLAY_START_WAIT must be at least 1 second"
 is_int "$RUNS" && [ "$RUNS" -ge 1 ] && [ "$RUNS" -le "$MAX_RUNS" ] || usage_error "--runs must be 1 to $MAX_RUNS"
 case $APP_MODE in start|background) ;; *) usage_error "--app-mode must be start or background" ;; esac
 case $RESTORE in auto|always|never) ;; *) usage_error "--restore must be auto, always or never" ;; esac
@@ -872,7 +876,9 @@ wait_for_display() {
 #   auto (default)  Xvfb if it is installed (no window anywhere); else Xephyr, nested in the owner's display but
 #                   inside a host window that is never mapped (-parent), so mutter never manages, shows or focuses
 #                   it; else the owner's display, with a loud warning.
-#   xvfb, xephyr    that backend (the real display, with a warning, if it can't be started).
+#   xvfb, xephyr    that backend.
+# An installed backend that doesn't start in PRIV_TRIES tries of DISPLAY_START_WAIT seconds each (within the cap) ends
+# the session with exit 6 before TAKX is touched, not on the owner's display (#241).
 #   real            the owner's display, as before #126 (for debugging).
 # The owner's TAKX (restart after a session, --hold, a waiter giving up) always runs on the owner's display
 # (OWNER_DISPLAY) with the owner's environment. Lost-display detection (#59) watches the session's display; the
@@ -891,6 +897,7 @@ PRIV_WATCH_PID=""      # the watchdog that stops both if this script dies
 PRIV_PID_START="" PRIV_PID_CMD="" PRIV_HOST_START="" PRIV_HOST_CMD="" PRIV_WATCH_START="" PRIV_WATCH_CMD=""
 PRIV_STARTS=0
 PRIV_DISPLAYS=()       # every private display this session started (two after a lost-display retry)
+PRIV_STRAYS=()         # "PID START" of a failed try's server that had not exited when it was given up on (#241)
 OWNER_FP=""            # the owner's display when the session started (or last changed)
 OWNER_CHANGES=0        # changes of the owner's display seen during the session
 OWNER_LAST_CHECK=0
@@ -905,20 +912,51 @@ proc_cmd() { tr '\0' ' ' <"/proc/$1/cmdline" 2>/dev/null | sed 's/ $//'; }
 proc_matches() { [ -n "$1" ] && [ -n "$2" ] && [ -d "/proc/$1" ] && [ "$(proc_start "$1")" = "$2" ] && [ "$(proc_cmd "$1")" = "$3" ]; }
 # cmd_line ARG...: the command line /proc/PID/cmdline will show once a process has exec'd ARG... (as proc_cmd prints it).
 cmd_line() { printf '%s\0' "$@" | tr '\0' ' ' | sed 's/ $//'; }
+# proc_state PID: its state letter (R, S, Z, ...), or nothing once it is gone. proc_ppid PID: its parent's pid.
+proc_state() { sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f1; }
+proc_ppid() { sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f2; }
 # proc_running PID START: the process forked with that start time hasn't exited (it may not have exec'd yet). Only for
-# waiting; a signal always goes through proc_signal.
-proc_running() { [ -n "$1" ] && [ -n "$2" ] && [ "$(proc_start "$1")" = "$2" ] && [ "$(proc_cmd "$1")" != "" ]; }
-# proc_signal SIG PID START CMDLINE: send SIG only if the pid's start time and command line still match, checked
-# immediately before the signal, so a reused pid never gets it (review round 2 on PR #130).
-proc_signal() { proc_matches "$2" "$3" "$4" && kill "-$1" "$2" 2>/dev/null; }
-# proc_stop PID START CMDLINE: SIGTERM, then SIGKILL if it is still that process 5 s later. Returns 1 if it wasn't.
+# waiting; a signal always goes through proc_signal. By its state, not its command line: while a child execs (the
+# subshell into setsid, setsid into the server), /proc/PID/cmdline can read empty for a moment, which counted as an
+# exit and failed a private display that was starting (#241).
+proc_running() {
+  local s
+  [ -n "$1" ] && [ -n "$2" ] && [ "$(proc_start "$1")" = "$2" ] || return 1
+  s=$(proc_state "$1"); [ -n "$s" ] && [ "$s" != Z ] && [ "$s" != X ]
+}
+# proc_ours PID START: this script's own child, forked with that start time, not yet exited. Its pid can't be reused
+# until this script reaps it, so this identifies it whatever its command line is at the moment, e.g. halfway through
+# exec'ing the server, when proc_matches can't yet (#241: a server killed then was never signalled, and the wait for it
+# hung the session).
+proc_ours() { proc_running "$1" "$2" && [ "$(proc_ppid "$1")" = "$$" ]; }
+# proc_is PID START CMDLINE: that process: proc_matches, or (for a child of this script) proc_ours.
+proc_is() { proc_matches "$1" "$2" "$3" || proc_ours "$1" "$2"; }
+# proc_signal SIG PID START CMDLINE: send SIG only if the pid is still that process (proc_is), checked immediately
+# before the signal, so a reused pid never gets it (review round 2 on PR #130).
+proc_signal() { proc_is "$2" "$3" "$4" && kill "-$1" "$2" 2>/dev/null; }
+# proc_reap PID START [TENTHS]: reap a child once it has exited, waiting at most TENTHS tenths of a second (default 50)
+# for it to exit. Never a bare `wait` on a process that may still run (#241: that hung the session for good). A pid that
+# is now another process is not waited for.
+proc_reap() {
+  local i=0 st
+  while :; do
+    st=$(proc_start "$1")
+    if [ -z "$st" ]; then wait "$1" 2>/dev/null; return 0; fi
+    [ "$st" = "$2" ] || return 0
+    if ! proc_running "$1" "$2"; then wait "$1" 2>/dev/null; return 0; fi
+    [ "$i" -lt "${3:-50}" ] || { warn "pid $1 still running after $(( ${3:-50} / 10 ))s; not waiting for it"; return 1; }
+    sleep 0.1; i=$((i + 1))
+  done
+}
+# proc_stop PID START CMDLINE: SIGTERM, then SIGKILL if it is still that process 5 s later, then reap it (bounded).
+# Returns 1 if it wasn't that process.
 proc_stop() {
   local t0
   proc_signal TERM "$@" || return 1
   t0=$(now)
-  while proc_matches "$@" && [ $(($(now) - t0)) -lt 5 ]; do sleep 0.1; done
-  if proc_matches "$@"; then warn "private display: pid $1 still running 5s after SIGTERM; sending SIGKILL"; proc_signal KILL "$@"; fi
-  wait "$1" 2>/dev/null
+  while proc_is "$@" && [ $(($(now) - t0)) -lt 5 ]; do sleep 0.1; done
+  if proc_is "$@"; then warn "private display: pid $1 still running 5s after SIGTERM; sending SIGKILL"; proc_signal KILL "$@"; fi
+  proc_reap "$1" "$2" 20
   return 0
 }
 # proc_self_record DISPLAY|- CMDLINE RECORD: run by a forked child just before it execs CMDLINE. Appends "PID START
@@ -973,8 +1011,9 @@ owner_display_env() {
   if [ -n "$OWNER_XAUTH_SET" ]; then export XAUTHORITY=$OWNER_XAUTH; else unset XAUTHORITY; fi
 }
 
-# private_display_start: choose the backend and start the private X server (DISPLAY/XAUTHORITY then point at it), or
-# fall back to the owner's display with a loud warning.
+# private_display_start: choose the backend and start the private X server (DISPLAY/XAUTHORITY then point at it). With
+# no backend installed, the owner's display with a loud warning. Returns EXIT_DISPLAY if the server didn't start,
+# EXIT_NO_RESULTS at the cap.
 private_display_start() {
   local want
   want=$(display_backend_choice)
@@ -987,9 +1026,15 @@ private_display_start() {
     fi
     return 0
   fi
-  if private_display_launch "$want"; then return 0; fi
-  DISPLAY_BACKEND=real
-  private_display_warn "the private $want server did not start (see $OUT/private-display/)"
+  local rc=0
+  private_display_launch "$want" || rc=$?
+  [ "$rc" = 0 ] && return 0
+  DISPLAY_BACKEND=""
+  [ "$rc" = 2 ] && return "$EXIT_NO_RESULTS" # the cap, logged
+  # No fallback to the owner's desktop (#241): an installed backend that can't start is an environment failure, and
+  # the desktop is what the private display exists to keep TAKX off (#126).
+  log "private display: the $want server did not start (see $OUT/private-display/); TAKX is not started (exit $EXIT_DISPLAY)"
+  return "$EXIT_DISPLAY"
 }
 private_display_warn() {
   warn "**************************************************************************************************"
@@ -1039,10 +1084,18 @@ private_display_launch() {
   # A display number from PRIV_DISPLAY_MIN up, never one the desktop uses (:0, :1, ... while it is down, review round
   # 1 on PR #130): the first with neither a lock file nor a socket. -displayfd only says when the server is ready. If
   # another server takes the number first, the next free one is tried.
-  for try in 1 2 3; do
+  # Every step is bounded (#241): each try waits at most DISPLAY_START_WAIT seconds, and never past the cap; a server
+  # that didn't start is killed and reaped (bounded); after PRIV_TRIES tries the session gives up (exit 6).
+  local wait_s
+  for ((try = 1; try <= PRIV_TRIES; try++)); do
+    wait_s=$(time_left)
+    if [ "$wait_s" -le 0 ]; then
+      CAP_HIT=1; log "session cap (${CAP}s) hit while starting the private display (try $try)"; private_display_kill; return 2
+    fi
+    [ "$wait_s" -le "$DISPLAY_START_WAIT" ] || wait_s=$DISPLAY_START_WAIT
     n=$(free_display_number) || { log "private display: no free display number in :$PRIV_DISPLAY_MIN-:$((PRIV_DISPLAY_MIN + 99))"; private_display_kill; return 1; }
     rm -f "$auth" "$fdfile"
-    xauth -q -f "$auth" add ":$n" . "$cookie" 2>/dev/null || { log "private display: xauth failed"; private_display_kill; return 1; }
+    timeout -k 2 5 xauth -q -f "$auth" add ":$n" . "$cookie" 2>/dev/null || { log "private display: xauth failed"; private_display_kill; return 1; }
     # Its own session, so a Ctrl-C in the terminal doesn't take the display down before cleanup has stopped TAKX.
     local server=("${args[@]}" ":$n" -displayfd 3 -auth "$auth" -nolisten tcp -noreset)
     private_display_watchdog "$record"
@@ -1051,15 +1104,23 @@ private_display_launch() {
       exec setsid "${server[@]}" </dev/null >>"$dir/server.log" 2>&1 3>"$fdfile" 9>&-) &
     PRIV_PID=$! PRIV_PID_START=$(proc_start $!)
     t0=$(now)
-    while [ $(($(now) - t0)) -lt 15 ] && proc_running "$PRIV_PID" "$PRIV_PID_START"; do
+    while [ $(($(now) - t0)) -lt "$wait_s" ] && proc_running "$PRIV_PID" "$PRIV_PID_START"; do
       grep -q -x "$n" "$fdfile" 2>/dev/null && break
       sleep 0.1
     done
     grep -q -x "$n" "$fdfile" 2>/dev/null && proc_running "$PRIV_PID" "$PRIV_PID_START" && break
-    log "private display: $kind did not start on :$n (try $try): $(tail -n 2 "$dir/server.log" 2>/dev/null | tr '\n' ' ')"
-    proc_signal KILL "$PRIV_PID" "$PRIV_PID_START" "$PRIV_PID_CMD"; wait "$PRIV_PID" 2>/dev/null; PRIV_PID=""
+    log "private display: $kind did not start on :$n within ${wait_s}s (try $try/$PRIV_TRIES): $(proc_running "$PRIV_PID" "$PRIV_PID_START" && echo "still running, killed" || echo exited); $(tail -n 2 "$dir/server.log" 2>/dev/null | tr '\n' ' ')"
+    proc_signal KILL "$PRIV_PID" "$PRIV_PID_START" "$PRIV_PID_CMD"
+    proc_reap "$PRIV_PID" "$PRIV_PID_START" 50 || {
+      warn "private display: the server of try $try (pid $PRIV_PID) has not exited; it is stopped again at the end"
+      PRIV_STRAYS+=("$PRIV_PID $PRIV_PID_START")
+    }
+    PRIV_PID=""
   done
-  [ -n "$PRIV_PID" ] || { private_display_kill; return 1; }
+  if [ -z "$PRIV_PID" ]; then
+    log "private display: $kind did not start in $PRIV_TRIES tries (see $dir/server.log)"
+    private_display_kill; return 1
+  fi
   export DISPLAY=:$n XAUTHORITY=$auth
   DISPLAY_BACKEND=$kind
   PRIV_DISPLAYS+=(":$n")
@@ -1071,7 +1132,7 @@ private_display_launch() {
     sleep 0.2
   done
   # Every signal checks the command line recorded before the fork; warn if the server's is not that one.
-  [ "$(proc_cmd "$PRIV_PID")" = "$PRIV_PID_CMD" ] || warn "private display: pid $PRIV_PID's command line is not the expected one; it will not be signalled ($(proc_cmd "$PRIV_PID" | cut -c1-120))"
+  [ "$(proc_cmd "$PRIV_PID")" = "$PRIV_PID_CMD" ] || warn "private display: pid $PRIV_PID's command line is not the expected one; only this session stops it (as its own child), its watchdog won't ($(proc_cmd "$PRIV_PID" | cut -c1-120))"
   log "display backend: $kind, private display $DISPLAY (${PRIV_SCREEN}, pid $PRIV_PID$( [ -n "$PRIV_HOST_PID" ] && echo ", in never-mapped host window $win on $OWNER_DISPLAY, keeper pid $PRIV_HOST_PID"), watchdog pid $PRIV_WATCH_PID); the owner's display ${OWNER_DISPLAY:-<unset>} is not used by the session's TAKX"
   return 0
 }
@@ -1094,20 +1155,34 @@ private_display_watchdog() {
 # the pid's start time and command line still match (the process may have died and its pid been reused).
 private_display_kill() {
   if [ -n "$PRIV_WATCH_PID" ]; then
-    proc_signal KILL "$PRIV_WATCH_PID" "$PRIV_WATCH_START" "$PRIV_WATCH_CMD"; wait "$PRIV_WATCH_PID" 2>/dev/null
+    proc_signal KILL "$PRIV_WATCH_PID" "$PRIV_WATCH_START" "$PRIV_WATCH_CMD"; proc_reap "$PRIV_WATCH_PID" "$PRIV_WATCH_START" 20
   fi
   PRIV_WATCH_PID=""
   [ -n "$PRIV_PID" ] && proc_stop "$PRIV_PID" "$PRIV_PID_START" "$PRIV_PID_CMD"
   [ -n "$PRIV_HOST_PID" ] && proc_stop "$PRIV_HOST_PID" "$PRIV_HOST_START" "$PRIV_HOST_CMD"
   PRIV_PID=""; PRIV_HOST_PID=""
-  rm -f "$STATE_DIR/private-display"
+  # A failed try's server that hadn't exited (only this script's own child is signalled: proc_ours). If one still
+  # runs, the record stays, for the next session's private_display_leftover.
+  local s sp ss keep=0
+  for s in "${PRIV_STRAYS[@]+"${PRIV_STRAYS[@]}"}"; do
+    read -r sp ss <<<"$s"
+    proc_ours "$sp" "$ss" && kill -KILL "$sp" 2>/dev/null
+    proc_reap "$sp" "$ss" 20 || keep=1
+  done
+  PRIV_STRAYS=()
+  [ "$keep" = 1 ] || rm -f "$STATE_DIR/private-display"
 }
 
 # private_display_stop: at the end of the session (every exit path) or before a restart; DISPLAY goes back to the owner's.
 private_display_stop() {
-  [ -n "$PRIV_PID" ] || return 0
+  if [ -z "$PRIV_PID" ]; then
+    # Between tries, or after the last failed one (#241): the watchdog, a host-window keeper or a stray may still run.
+    if [ -n "$PRIV_WATCH_PID$PRIV_HOST_PID" ] || [ ${#PRIV_STRAYS[@]} -gt 0 ]; then private_display_kill; fi
+    return 0
+  fi
   owner_display_check force
-  local d=$DISPLAY
+  # DISPLAY may be unset here: a server forked but not yet up when the session ended has not been exported (#241).
+  local d=${DISPLAY:-<unset>}
   private_display_kill
   owner_display_env
   log "private display $d ($DISPLAY_BACKEND) stopped"
@@ -1966,8 +2041,10 @@ iso_watchdog_start() {
 # Its whole process group: a `sleep` it is running holds the slot's lock fd too, and would keep the slot for 2 s more.
 iso_watchdog_stop() {
   [ -n "$ISO_WATCH_PID" ] || return 0
-  proc_matches "$ISO_WATCH_PID" "$ISO_WATCH_START" "$ISO_WATCH_CMD" && kill -KILL -- "-$ISO_WATCH_PID" 2>/dev/null
-  wait "$ISO_WATCH_PID" 2>/dev/null
+  # Before its setsid (a cleanup right after the start) it has no group yet: then the process alone.
+  proc_is "$ISO_WATCH_PID" "$ISO_WATCH_START" "$ISO_WATCH_CMD" &&
+    { kill -KILL -- "-$ISO_WATCH_PID" 2>/dev/null || kill -KILL "$ISO_WATCH_PID" 2>/dev/null; }
+  proc_reap "$ISO_WATCH_PID" "$ISO_WATCH_START" 20
   ISO_WATCH_PID=""
 }
 
@@ -2787,7 +2864,7 @@ fi
 # hand-over command. Stopped in cleanup, on every exit path.
 STAGE="private display"
 OWNER_FP=$(owner_display_fp)
-private_display_start
+private_display_start || exit $?
 [ "$DISPLAY_BACKEND" = real ] || log "owner's display ${OWNER_DISPLAY:-<unset>}: $OWNER_FP"
 
 if [ "$ISOLATED" = 1 ]; then
@@ -2944,7 +3021,11 @@ while [ "$MODE" = session ]; do
   STAGE="wait for display"
   # A private display that died is not coming back: the retry gets a new one (#126).
   if [ "$DISPLAY_BACKEND" != real ] && ! private_display_alive; then
-    if ! private_display_restart; then log "could not start a new private display for the retry"; ABORT_RC=$EXIT_DISPLAY; break; fi
+    if ! private_display_restart; then
+      # At the cap the session ends with the cap's exit code, as documented, not the display's (#241).
+      if [ "$CAP_HIT" = 1 ]; then ABORT_RC=$EXIT_NO_RESULTS; else log "could not start a new private display for the retry"; ABORT_RC=$EXIT_DISPLAY; fi
+      break
+    fi
   fi
   if ! wait_for_display; then ABORT_RC=$EXIT_DISPLAY; break; fi
   if [ "$(time_left)" -lt "$RETRY_MIN" ]; then
