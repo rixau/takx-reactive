@@ -69,6 +69,7 @@ Each check has a stable id, so a later ticket can add one or flip one when it re
 |---|---|
 | `page-loaded` | The panel loaded and the page found its bridges |
 | `custom-bridges-present` | `hook panels` lists `_authBridge` and `_apiBridge`; the page found every method of `bridge-contract.json`; reports whether the core `_takx` is there (#151) |
+| `unmarked-method-unreachable` | Each bridge's page object has exactly its `@BridgeMethod` methods (the contract); the public, unmarked `AuthBridge.sessionToken`, `getClass` and the core bridge's Java-facing methods are `undefined` from the page (#187) |
 | `no-sdk-in-bundle` | `check-no-sdk.sh` on the jar under test |
 | `runtime-event-channel` | The page defines no `window.__atakBridge` and nothing else did: its events come on the runtime's `takx:<name>` channel (#185) |
 | `in-takx-from-first-script` | The page's first script knew it runs in TAKX from `navigator.userAgent` (`TakxReactive/`), before any injection (#185) |
@@ -81,7 +82,8 @@ Each check has a stable id, so a later ticket can add one or flip one when it re
 | `takx-log-no-error` | The session's `takx.log` has the fixture's `start()` line and a runtime line (else the check would see nothing), and no ERROR line from the runtime (`takx-reactive-*` loggers) or the fixture (`arsenal-shaped`) in the session's `takx.log` |
 | `takx-log-no-error-at-exit` | (`run.sh`, after the session) the same over the session's `takx.log`, `error.log`, `output.log` and `launcher.out`, TAKX's exit included |
 
-Plus `BridgeContractTest` in `plugin/` (Gradle `test`, run by `build.sh`).
+Plus `BridgeContractTest` in `plugin/` (Gradle `test`, run by `build.sh`): each bridge's `@BridgeMethod` methods
+(`BridgeMethods.exposedBy`) are exactly `web/src/bridge-contract.json` (#187).
 
 ## The workarounds
 
@@ -89,7 +91,13 @@ Each is marked `WORKAROUND(#finding, removed by #ticket)` in the source.
 
 | Workaround | Where | Finding | Replaced by |
 |---|---|---|---|
-| Only the page's contract is public on a bridge; everything else is package-private, and `BridgeContractTest` reflects over each bridge's public methods | `plugin/` bridges, `BridgeContractTest` | #151 | #187 |
 | A full `TakxBridge` is registered (map, CoT, preference API) because `bridge(...)` is required | `ArsenalShapedPlugin.showPanel` | #151 | #188 |
 | Long work runs on worker threads and answers through `ReactivePanel.emit` | `AuthBridge.signIn`, `ApiBridge.request`/`fetchImage` | #147 | #189 |
 | An image that needs the plugin's session is fetched in Java and handed over as a base64 `data:` URI | `ApiBridge.fetchImage` | #149 | Phase 3 |
+
+Replaced so far:
+
+- **#151, opt-in bridge methods (#187).** 0.1: only the page's contract was public on a bridge, everything else
+  package-private, and `BridgeContractTest` reflected over `getMethods()`. Now each contract method is `@BridgeMethod`,
+  `BridgeContractTest` compares `BridgeMethods.exposedBy` with the contract, a public Java-facing method
+  (`AuthBridge.sessionToken`) is fine, and `unmarked-method-unreachable` checks it is `undefined` from the page.

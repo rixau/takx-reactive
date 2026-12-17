@@ -1,5 +1,7 @@
 package dev.atakreactive.takx.example;
 
+import dev.atakreactive.takx.runtime.BridgeMethod;
+
 import java.lang.ref.WeakReference;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -44,6 +46,7 @@ public final class ExampleCustomBridge
     }
 
     /** Which bridge object answered. JavaFX thread. */
+    @BridgeMethod
     public String who()
     {
         calls.incrementAndGet();

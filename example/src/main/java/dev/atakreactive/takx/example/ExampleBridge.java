@@ -1,5 +1,7 @@
 package dev.atakreactive.takx.example;
 
+import dev.atakreactive.takx.runtime.BridgeMethod;
+
 import dev.atakreactive.takx.bridge.TakxBridge;
 import gov.takx.api.configuration.IProgramEnvironment;
 
@@ -74,6 +76,7 @@ public class ExampleBridge extends TakxBridge
     }
 
     /** Called by the page when it receives {@code takxready}. */
+    @BridgeMethod
     public void pageReady(String json)
     {
         ready.add(json);
@@ -83,6 +86,7 @@ public class ExampleBridge extends TakxBridge
     }
 
     /** Called by the page for each event it receives. */
+    @BridgeMethod
     public void eventReceived(String event, String data)
     {
         final String entry = event + " " + data;

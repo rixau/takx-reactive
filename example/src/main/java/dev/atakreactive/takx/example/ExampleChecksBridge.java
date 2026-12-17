@@ -1,5 +1,7 @@
 package dev.atakreactive.takx.example;
 
+import dev.atakreactive.takx.runtime.BridgeMethod;
+
 import dev.atakreactive.takx.bridge.PreferencesStore;
 import dev.atakreactive.takx.example.truth.TakxTruth;
 import gov.takx.api.preferences.IUserPreferenceManager;
@@ -183,6 +185,7 @@ public final class ExampleChecksBridge
      * on the EDT (the JavaFX thread waits up to 2 s, like a bridge read; the EDT never waits on it). {@code 'null'}
      * outside a headless run, without a globe, or on a timeout.
      */
+    @BridgeMethod
     public String metresPerPixel()
     {
         final DoubleSupplier reader = scaleReader;
@@ -317,6 +320,7 @@ public final class ExampleChecksBridge
      * read on the EDT (the JavaFX thread waits up to 2 s, like a bridge read; the EDT never waits on it).
      * {@code 'null'} outside a headless run, for no such shape, or on a timeout.
      */
+    @BridgeMethod
     public String shapeTruth(String uid)
     {
         final TakxTruth t = shapeTruth;
@@ -358,6 +362,7 @@ public final class ExampleChecksBridge
      * {@link #OTHER_PLUGIN}'s owner tag, as another takx-reactive plugin would; {@code "delete"} removes it. Queued to the EDT;
      * {@code 'true'} if queued, {@code 'false'} outside a headless run or for another op.
      */
+    @BridgeMethod
     public String foreignShape(String op, String uid)
     {
         final TakxTruth t = shapeTruth;
@@ -405,6 +410,7 @@ public final class ExampleChecksBridge
     volatile java.util.function.BinaryOperator<String> demoReader;
 
     /** {@link #demoReader}, run on the EDT (the JavaFX thread waits up to 2 s). {@code 'null'} outside a headless run. */
+    @BridgeMethod
     public String demoTruth(String what, String arg)
     {
         final java.util.function.BinaryOperator<String> reader = demoReader;

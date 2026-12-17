@@ -1,9 +1,12 @@
 package {{package}};
 
+import dev.atakreactive.takx.runtime.BridgeMethod;
+
 /**
  * The page's side of {@link TakxReactiveSelfCheck} ({@code window.takxReactiveSelfCheck}, called by
  * {@code web/src/selfCheck.ts} on each {@code takxready}). Added by {@code takx-reactive init --self-check}; delete it
- * before shipping. A named public class: WebKit calls its methods, and TAKX's indexer refuses anonymous ones.
+ * before shipping. A named public class: TAKX's indexer refuses anonymous ones. The page can call only the methods
+ * marked {@code @BridgeMethod}.
  */
 public final class TakxReactiveSelfCheckBridge
 {
@@ -12,6 +15,7 @@ public final class TakxReactiveSelfCheckBridge
     private volatile String[] firstDevStatus;
 
     /** JavaFX thread. The page's location, what {@code getVersionInfo()} says, and how many takxready it has seen. */
+    @BridgeMethod
     public void pageReady(String href, String sdk, String bridge, String runtime, String nativeBridge, String mismatch,
             String readyEvents)
     {
@@ -22,6 +26,7 @@ public final class TakxReactiveSelfCheckBridge
      * JavaFX thread. For {@code takx-reactive dev}: the page load's id, the App's React state (an id kept in
      * {@code useState}), the heading it shows, and the long-poll HMR channel's counts as JSON (empty outside dev).
      */
+    @BridgeMethod
     public void devStatus(String loadId, String mountId, String heading, String hmr)
     {
         final String[] s = new String[] { s(loadId), s(mountId), s(heading), s(hmr) };

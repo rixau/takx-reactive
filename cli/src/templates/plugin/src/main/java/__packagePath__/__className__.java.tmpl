@@ -74,7 +74,8 @@ public class {{className}} extends AAppPlugin
     {
         if (panel != null) return;
         // window._takx: the takx-reactive bridge (what @takx-reactive/sdk calls). To give the page Java methods of
-        // your own, subclass TakxBridge in a named public class, or add one with builder.addBridge(name, object).
+        // your own, add a named public class with builder.addBridge(name, object) and mark each method the page may
+        // call with @dev.atakreactive.takx.runtime.BridgeMethod: the page sees only marked methods.
         final ReactivePanel.Builder builder = ReactivePanel.builder(PLUGIN_ID, {{className}}.class)
                 .bridge(new TakxBridge(programEnvironment));
         final TakxReactiveSelfCheck selfCheck = TakxReactiveSelfCheck.attach(builder); // @if:selfCheck
