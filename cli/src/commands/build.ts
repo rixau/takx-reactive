@@ -230,7 +230,8 @@ gradle.rootProject { p ->
 const INSTALL_CHECKS = /^(?:takx\.|runtime\.)/;
 
 async function installPreflight(cwd: string, takxFlag: string | undefined, env: NodeJS.ProcessEnv, log: Logger): Promise<PreflightResult> {
-  const pf = await runPreflight({ cwd, takx: takxFlag, env });
+  // No toolchain probes: they'd start a JVM only to be ignored; the build fails on a bad JDK with Gradle's message (#257).
+  const pf = await runPreflight({ cwd, takx: takxFlag, env, toolchain: false });
   const relevant = pf.checks.filter((c) => INSTALL_CHECKS.test(c.id));
   const print = (c: CheckResult, as: 'warn' | 'error') => {
     log[as](`${c.title}: ${c.message}`);
