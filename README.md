@@ -358,11 +358,11 @@ export function Markers() {
 | `getTheme()` | TAKX's look and feel, one-shot. TAKX-only. |
 | `getVersionInfo()` | SDK, bridge, runtime and TAKX versions, and any mismatch. TAKX-only. |
 | `isSupported(method)` | Whether a bridge method is reachable, without calling it. TAKX-only. |
-| `isNative()` | `true` inside TAKX, `false` in a plain browser (where a mock answers). |
+| `isNative()` | `true` inside TAKX once `window._takx` is there, `false` in a plain browser (where a mock answers) and in a panel without a core bridge. |
 | `on(event, fn)` / `off(event, fn)` | Low-level event subscription, also for your own Java events. |
 
-Inside TAKX, a plain function called before the bridge arrives throws `BridgeNotReadyError`; the mock answers only in
-a plain browser. Where a function behaves differently on TAKX, its `behaviour` entry in
+Inside TAKX, a plain function called before the bridge arrives throws `BridgeNotReadyError`, and one called in a panel
+without a core bridge (custom bridges only, #188) throws `NoCoreBridgeError`; the mock answers only in a plain browser. Where a function behaves differently on TAKX, its `behaviour` entry in
 [`sdk/parity-allowlist.json`](sdk/parity-allowlist.json) says how.
 
 ### The host event bus
