@@ -258,7 +258,7 @@ public final class ReactivePanel extends JPanel
         // Before the first load, so it holds for every script of every page (the bundle and a dev server alike): the
         // SDK's marker that it runs inside TAKX, where it must never fall back to its mock bridge (PR #33).
         eng.setUserAgent(userAgent(eng.getUserAgent()));
-        ConsoleRouter.instance().register(v, owner, panelName, consoleSink);
+        ConsoleRouter.instance().register(v, owner, panelName, navigationPolicy.origin(), consoleSink);
         eng.setOnError(ev -> ReactiveRuntime.log.warn("[takx-reactive] {}: WebEngine error: {}", owner,
                 SessionToken.redact(ev.getMessage())));
         // Before the first load: the page may only navigate within its own origin (#7).

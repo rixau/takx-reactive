@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ConsoleRouterTest
@@ -193,5 +194,100 @@ class ConsoleRouterTest
         router.route(bad, "x", "s", 1);
         router.route(good, "y", "s", 1);
         assertEquals(List.of("y"), b);
+    }
+
+    /**
+     * WebKit quotes a refused route request's full URL (#261): the panel's own origin loses its query and fragment in
+     * the message and the source, the token is still redacted by the log line, and other text is kept.
+     */
+    @Test
+    void panelOriginUrlsLoseTheirQueryAndTheTokenIsRedacted()
+    {
+        final String token = SessionToken.random().value();
+        final String origin = "http://127.0.0.1:41234";
+        final String base = origin + "/" + token + "/";
+        final List<String> lines = new ArrayList<>();
+        final Object view = new Object();
+        router.register(view, "plugin-a", "web", origin,
+                (o, p, m, s, l) -> lines.add(ConsoleRouter.logLine(o, p, m, s, l)));
+
+        router.route(view, "Refused to execute script from '" + base + "x/text.js?secret=42&k=v' because its MIME type "
+                + "('text/plain') is not executable, and strict MIME type checking is enabled.", base + "index.html", 0);
+        router.route(view, "Failed to load resource: the server responded with a status of 404 (Not Found)",
+                base + "x/icon/7?apikey=abc#frag", 0);
+        router.route(view, "Refused to load the image \"" + base + "x/a#secret-frag\" because it violates the "
+                + "following Content Security Policy directive: \"img-src 'self'\".\n", base + "app.js?v=1", 12);
+        router.route(view, "Not allowed: " + base + "x/b?q=1. Also HTTP://127.0.0.1:41234/x?Q=2, then " + base + "c",
+                "", 0);
+
+        final String t = token.substring(0, 4) + "…";
+        final String red = origin + "/" + t + "/";
+        assertEquals(List.of(
+                "[console:plugin-a/web] Refused to execute script from '" + red + "x/text.js?…' because its MIME type "
+                        + "('text/plain') is not executable, and strict MIME type checking is enabled. ("
+                        + red + "index.html:0)",
+                "[console:plugin-a/web] Failed to load resource: the server responded with a status of 404 (Not Found) ("
+                        + red + "x/icon/7?…:0)",
+                "[console:plugin-a/web] Refused to load the image \"" + red + "x/a?…\" because it violates the following "
+                        + "Content Security Policy directive: \"img-src 'self'\". (" + red + "app.js?…:12)",
+                "[console:plugin-a/web] Not allowed: " + red + "x/b?…. Also HTTP://127.0.0.1:41234/x?…, then " + red
+                        + "c (:0)"), lines);
+        for (String line : lines)
+        {
+            assertFalse(line.contains(token), line);
+            assertFalse(line.contains("secret") || line.contains("apikey") || line.contains("v=1"), line);
+        }
+    }
+
+    /** Only the panel's origin is scrubbed: another origin, another port (even a prefix of it) and plain text stay. */
+    @Test
+    void otherOriginsAndTextAreKept()
+    {
+        final List<String> a = new ArrayList<>();
+        final Object view = new Object();
+        router.register(view, "plugin-a", "web", "http://127.0.0.1:4123", (o, p, m, s, l) -> a.add(m + "|" + s));
+        final String other = "Blocked https://tiles.example/z/1?key=k and http://127.0.0.1:41234/p?q=1 "
+                + "and http://127.0.0.1:4123x?y; what?#no";
+        router.route(view, other, "https://cdn.example/a.js?v=2", 1);
+        router.route(view, "Origin http://127.0.0.1:4123 is not allowed", "http://127.0.0.1:4123", 1);
+        assertEquals(List.of(other + "|https://cdn.example/a.js?v=2",
+                "Origin http://127.0.0.1:4123 is not allowed|http://127.0.0.1:4123"), a);
+
+        assertEquals("x", ConsoleRouter.withoutQueries("x", null));
+        assertEquals(null, ConsoleRouter.withoutQueries(null, "http://h:1"));
+        assertEquals("http://h:1?…", ConsoleRouter.withoutQueries("http://h:1?a", "http://h:1"));
+        assertEquals("http://h:1#…".replace("#", "?"), ConsoleRouter.withoutQueries("http://h:1#a", "http://h:1"));
+    }
+
+    /** A view registered without an origin (and the unknown fallback) only gets the token redacted, as before. */
+    @Test
+    void noOriginScrubsNothing()
+    {
+        final List<String> a = new ArrayList<>();
+        final Object view = new Object();
+        router.register(view, "plugin-a", "web", (o, p, m, s, l) -> a.add(m));
+        router.route(view, "see http://127.0.0.1:1/x?q=1", "s", 1);
+        router.route(new Object(), "stray http://127.0.0.1:1/x?q=1", "s", 1);
+        assertEquals(List.of("see http://127.0.0.1:1/x?q=1"), a);
+        assertEquals(List.of("unknown/unknown|stray http://127.0.0.1:1/x?q=1"), fallback);
+    }
+
+    /** WebKit quotes a URL on its scheme's default port without the port; the stored origin always has one. */
+    @Test
+    void defaultPortOriginsAlsoMatchWithoutThePort()
+    {
+        final String http = new NavigationPolicy("http://localhost").origin();
+        final String https = new NavigationPolicy("https://dev.example").origin();
+        assertEquals("http://localhost:80", http);
+        assertEquals("https://dev.example:443", https);
+        assertEquals("Refused 'http://localhost/x?…' and 'http://localhost:80/y?…', 'http://localhost?…'",
+                ConsoleRouter.withoutQueries(
+                        "Refused 'http://localhost/x?q=1' and 'http://localhost:80/y?q=2', 'http://localhost?z'", http));
+        assertEquals("https://dev.example/a?… HTTPS://DEV.EXAMPLE?…",
+                ConsoleRouter.withoutQueries("https://dev.example/a?k=1 HTTPS://DEV.EXAMPLE#f", https));
+        // The port boundary still holds, and another scheme or a non-default port isn't widened.
+        final String kept = "http://localhost:8080/x?q=1 http://localhostx/y?q=1 https://localhost/z?q=1 "
+                + "http://dev.example/a?k=1";
+        assertEquals(kept, ConsoleRouter.withoutQueries(kept, http));
     }
 }
