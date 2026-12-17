@@ -9,13 +9,16 @@
 #       ./gradlew publishToMavenLocal into DIR (default build/staging-deploy), POMs carrying <scm><tag>SHA</tag>
 #       (default: HEAD). Builds the jars if needed. Leaves only dev/atakreactive/<artifact>/<version>/.
 #   scripts/publish-maven.sh sign    [--dir DIR] (--throwaway | key from $SIGNING_KEY, $SIGNING_PASSWORD)
-#       Writes <file>.asc, .md5 and .sha1 for every artifact file, and DIR.pubkey.asc (the public key, for verify).
+#       Writes <file>.asc, .md5, .sha1, .sha256 and .sha512 for every artifact file, and DIR.pubkey.asc (the public key,
+#       for verify). Central requires .md5/.sha1 and serves .sha256/.sha512 when the bundle carries them (#148): a
+#       consumer pins the runtime by the .sha256 Central serves beside it.
 #       --throwaway generates a one-day key in a temporary keyring first (dry runs, tests); never a real key.
 #   scripts/publish-maven.sh verify  [--dir DIR] [--unsigned] [--strict] [--commit SHA]
 #       What Central checks that can be checked offline: every published artifactId (from */build.gradle) and only
 #       those, at version.txt; a POM, jar, sources and javadoc jar each; a valid .asc from DIR.pubkey.asc and matching
-#       .md5/.sha1 for every file (not with --unsigned); POM coordinates, name, description, url, license, developer,
-#       scm; no dependencies; no TAKX or JavaFX jars; takx-runtime is a release build and takx-runtime-dev a dev build.
+#       .md5/.sha1/.sha256/.sha512 for every file (not with --unsigned); POM coordinates, name, description, url,
+#       license, developer, scm; no dependencies; no TAKX or JavaFX jars; takx-runtime is a release build and
+#       takx-runtime-dev a dev build.
 #       Without --strict, a PENDING license or a missing/other scm tag is a warning; with it, an error.
 #   scripts/publish-maven.sh upload  [--dir DIR] --commit SHA (--dry-run | --publish) [--manual]
 #       Verifies (--strict when publishing), zips the bundle and, with --publish, uploads it to the Central Portal
@@ -77,6 +80,9 @@ done
 ARTIFACTS=$(grep -hoE "^\s*artifactId\s*=\s*'[^']+'" "$ROOT"/*/build.gradle | sed -E "s/.*'([^']+)'/\1/" | sort -u)
 [ -n "$ARTIFACTS" ] || die "found no artifactIds in */build.gradle"
 PUBKEY="$DIR.pubkey.asc"
+
+# The checksum files sign writes beside every artifact file, and verify checks (each <file>.<sum> is <sum>sum's hex).
+CHECKSUMS='md5 sha1 sha256 sha512'
 
 # Files Central needs signatures and checksums for: everything in a version directory that isn't one itself.
 artifact_files() {
@@ -149,6 +155,8 @@ cmd_sign() {
       || die "signing ${f#"$DIR"/} failed (wrong \$SIGNING_PASSWORD?)"
     md5sum "$f" | cut -d' ' -f1 | tr -d '\n' > "$f.md5"
     sha1sum "$f" | cut -d' ' -f1 | tr -d '\n' > "$f.sha1"
+    sha256sum "$f" | cut -d' ' -f1 | tr -d '\n' > "$f.sha256"
+    sha512sum "$f" | cut -d' ' -f1 | tr -d '\n' > "$f.sha512"
     n=$((n + 1))
   done < <(artifact_files)
   say "signed and checksummed $n files; public key in ${PUBKEY#"$ROOT"/}"
@@ -256,12 +264,12 @@ PY
         status=$(gpg --batch --status-fd 1 --verify "$f.asc" "$f" 2>/dev/null || true)
         echo "$status" | grep -q '^\[GNUPG:\] VALIDSIG ' || problems+=("$rel.asc is not a valid signature of $rel by ${PUBKEY##*/}")
       fi
-      for sum in md5 sha1; do
+      for sum in $CHECKSUMS; do
         if [ ! -f "$f.$sum" ]; then problems+=("$rel has no .$sum"); continue; fi
         [ "$(tr -d '[:space:]' < "$f.$sum")" = "$(${sum}sum "$f" | cut -d' ' -f1)" ] || problems+=("$rel.$sum doesn't match the file")
       done
     done < <(artifact_files)
-    say "checked $n files for a signature, an md5 and a sha1"
+    say "checked $n files for a signature and an md5, sha1, sha256 and sha512"
   fi
 
   for msg in "${warnings[@]}"; do warn "$msg"; done
