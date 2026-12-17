@@ -93,12 +93,11 @@ load now owner_display_env record_takx launch_takx owner_takx_spawn owner_unit_s
 SYSTEMD_RUN_TIMEOUT=20
 log() { echo "$*" >>"$WORK/log"; }
 warn() { log "WARNING: $*"; }
-# Everything launch_takx owner checks first passes here: a display that answers, no unfinished hand-over, plugins/ at
-# the baseline. takx_pids finds the fake TAKX only.
+# Everything launch_takx owner checks first passes here: a display that answers, no unfinished hand-over, plugins/ as
+# before the session (#244; takx-session-owner-plugins.test.sh covers that). takx_pids finds the fake TAKX only.
 display_state() { echo yes; }
 handover_recover() { return 0; }
-reset_plugins() { return 0; }
-plugins_match_baseline() { return 0; }
+owner_plugins_ready() { return 0; }
 takx_pids() { ours | head -n1; }
 TAKX_HOME=$WORK/takx STATE_DIR=$WORK/state ISOLATED=0 TAKX_PID=""
 # The owner's display, as the script records it at its start; the session's own (private) display is set now.
