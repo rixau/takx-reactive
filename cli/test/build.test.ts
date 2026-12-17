@@ -1,7 +1,7 @@
 // `takx-reactive build` and `build --install`, run as the built CLI against a project whose ./gradlew is a stub
 // (makeBuildableProject) and the fake TAKX install. Real Gradle on a real scaffold: cli/test/scaffold-build.sh.
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -21,6 +21,15 @@ afterEach(cleanupAll);
 
 const JAR = 'plugin.com.acme.map-0.1.0.jar';
 
+/**
+ * Per-test limit for this file (#257). A case spawns the built CLI 1-6 times, and each CLI spawns the stub gradlew
+ * and, with --install, flock and the fake TAKX: 0.25-1 s locally, several times that on a loaded CI runner, where
+ * vitest's 5 s default failed a case once. A hang is not left to this limit: every CLI run has its own
+ * (runCli's 30 s), as do the CLI's waits on TAKX (TAKX_REACTIVE_STOP_TIMEOUT / START_TIMEOUT). 20 s is what
+ * cli-windows gives the in-process tests (#175).
+ */
+const SPAWN_TEST_TIMEOUT_MS = 20_000;
+
 /** A fake TAKX with a compatible runtime installed (what `build --install` needs). */
 function takxWithRuntime(plugins: Record<string, string> = {}): FakeTakx {
   const t = makeFakeTakx({ plugins });
@@ -33,7 +42,7 @@ function backupDirs(stderr: string): string[] {
   return [...stderr.matchAll(/-> (\S.*\/replaced\/[^/]+)\//g)].map((m) => m[1]!);
 }
 
-describe('build', () => {
+describe('build', { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
   it('outside a project: says how to make one', () => {
     const r = runCli(['build']);
     expect(r.status).toBe(1);
@@ -171,7 +180,7 @@ describe('build', () => {
   });
 });
 
-describe('build --install', () => {
+describe('build --install', { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
   it('into an empty plugins/ (TAKX not running): installs, moves nothing, does not start TAKX', () => {
     const t = takxWithRuntime();
     const p = makeBuildableProject();
@@ -184,6 +193,22 @@ describe('build --install', () => {
     expect(r.stderr).toContain('TAKX was not running');
     expect(t.events()).toEqual([]);
     expect(r.stdout.trim()).toBe(join(p.root, 'build', 'libs', JAR));
+  });
+
+  it("doesn't run java or node: preflight's toolchain checks are skipped, Gradle checks its own JDK (#257)", () => {
+    const t = takxWithRuntime();
+    const p = makeBuildableProject();
+    const bin = join(t.home, '..', 'toolchain-bin');
+    const ran = join(bin, 'ran');
+    mkdirSync(bin);
+    for (const tool of ['java', 'node']) {
+      writeFileSync(join(bin, tool), `#!/bin/sh\necho ${tool} >> '${ran}'\nexit 1\n`);
+      chmodSync(join(bin, tool), 0o755);
+    }
+    const r = runCli(['build', '--install'], { cwd: p.root, takx: t, env: { PATH: `${bin}:${process.env.PATH}`, JAVA_HOME: undefined } });
+    expect(r.status, r.stderr).toBe(0);
+    expect(t.plugins()).toContain(JAR);
+    expect(existsSync(ran) ? readFileSync(ran, 'utf-8') : '').toBe('');
   });
 
   it('over an older version: the old jar is moved to the backup (not deleted), foreign jars are left alone', () => {
@@ -280,7 +305,8 @@ describe('build --install', () => {
     expect(r.stderr).toMatch(/TAKX is running \(pid \d+\)/);
   });
 
-  it('a TAKX that ignores SIGTERM: fails without --force (no SIGKILL, nothing installed); --force kills it', async () => {
+  // Waits out two real 1 s stop timeouts on a fake TAKX process, and restarts it: ~3 s locally, so more room (#257).
+  it('a TAKX that ignores SIGTERM: fails without --force (no SIGKILL, nothing installed); --force kills it', { timeout: 30_000 }, async () => {
     const t = takxWithRuntime();
     t.setIgnoreSigterm(true);
     const pid = await t.start();
