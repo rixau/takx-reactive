@@ -17,6 +17,8 @@
 #   cli-dist         the built CLI's --version and banner equal version.txt              needs: CLI built
 #   scaffold         a non-local `init` scaffold references only published coordinates
 #                    at version.txt, and the SDK at exactly version.txt                  needs: CLI built
+#   readme-status    README.md's status line (`> **Status: ...**`, #148) names version.txt and doesn't call it
+#                    "not released"/"unreleased"/"not published" (README.md's status is what npm and GitHub show)
 #   pack             `npm pack --dry-run` of sdk/ and cli/ ships what must ship, and
 #                    nothing that mustn't, TAKX's internals included: no TAKX jar list,
 #                    and (with the private list at hand: $TAKX_JAR_LIST or
@@ -38,7 +40,10 @@
 #                      package.json has "private": true (#100's guard, per component since #109). Added to every run with a registry check, so a publish run fails while the
 #                      licence is unpicked; other runs only print a notice (see `pack`). scripts/check-license.sh
 #                      stays the full licence gate (POMs, LICENSE, jars).
-# Groups: source = versions example-version sdk-dist cli-dist scaffold pack (no TAKX jars needed);
+#   readme-released    README.md's status line says version.txt is released: readme-status, and not "in development"
+#                      or "in progress" (#183). Added to every run with a registry check, like publishable; other
+#                      runs only print a notice (see readme-status). docs/releasing.md has the edit.
+# Groups: source = versions example-version readme-status sdk-dist cli-dist scaffold pack (no TAKX jars needed);
 #         jars = bridge-jar runtime-jars example-jar; all = source + jars (the default). Registry checks are never
 #         in a group.
 #
@@ -62,7 +67,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-SOURCE_CHECKS=(versions example-version sdk-dist cli-dist scaffold pack)
+SOURCE_CHECKS=(versions example-version readme-status sdk-dist cli-dist scaffold pack)
 JAR_CHECKS=(bridge-jar runtime-jars example-jar)
 [ ${#CHECKS[@]} -eq 0 ] && CHECKS=(all)
 EXPANDED=()
@@ -71,8 +76,9 @@ for c in "${CHECKS[@]}"; do
     source) EXPANDED+=("${SOURCE_CHECKS[@]}") ;;
     jars) EXPANDED+=("${JAR_CHECKS[@]}") ;;
     all) EXPANDED+=("${SOURCE_CHECKS[@]}" "${JAR_CHECKS[@]}") ;;
-    unpublished) EXPANDED+=(publishable unpublished-maven unpublished-npm) ;;
-    unpublished-maven|unpublished-npm|published-maven) EXPANDED+=(publishable "$c") ;;
+    unpublished) EXPANDED+=(publishable readme-released unpublished-maven unpublished-npm) ;;
+    unpublished-maven|unpublished-npm|published-maven) EXPANDED+=(publishable readme-released "$c") ;;
+    readme-status|readme-released) EXPANDED+=("$c") ;;
     versions|example-version|sdk-dist|cli-dist|scaffold|pack|bridge-jar|runtime-jars|example-jar|publishable)
       EXPANDED+=("$c") ;;
     *) echo "check-release: unknown check \"$c\" (see --help)" >&2; exit 2 ;;
@@ -161,6 +167,33 @@ check_example_version() {
   if [ ! -f "$f" ]; then fail "example/version.txt is missing"; return; fi
   local p; p=$(semver_problem "$(tr -d '[:space:]' < "$f")"); [ -n "$p" ] && fail "example/version.txt $p"
 }
+
+# README.md's status line (#148, #183): the first line starting `> **Status:`. While a version is being built it reads
+# `> **Status: <V> in development; <previous> is released.**`; the release edit makes it `> **Status: <V>, released.**`.
+readme_status_line() { [ -f "$ROOT/README.md" ] && grep -m1 -E '^> \*\*Status:' "$ROOT/README.md"; }
+readme_in_development() { grep -qiE 'in development|in progress' <<< "$1"; }
+
+# Both checks fail on a missing or stale line; readme-status only notes "in development", readme-released fails on it.
+readme_status_problems() { # <released: true|false>
+  local line v_re
+  if ! line=$(readme_status_line); then fail "README.md has no status line (\`> **Status: $V ...**\`)"; return; fi
+  v_re=$(printf '%s' "$V" | sed 's/[.]/\\./g')
+  # The version as a whole token: 0.2.0 isn't 10.2.0, 0.2.0.1 or 0.2.0-rc.1.
+  grep -qE "(^|[^0-9A-Za-z.-])$v_re([^0-9A-Za-z.-]|[.]([^0-9A-Za-z]|\$)|\$)" <<< "$line" \
+    || fail "README.md's status line doesn't name version.txt's $V: $line"
+  grep -qiE 'not released|unreleased|not published' <<< "$line" \
+    && fail "README.md's status line says a version isn't released: $line"
+  if readme_in_development "$line"; then
+    if [ "$1" = true ]; then
+      fail "README.md's status line still says $V is in development: make it \`> **Status: $V, released.**\` (docs/releasing.md)"
+    else
+      note "README.md's status line says $V is in development; a publish run fails (readme-released)"
+    fi
+  fi
+  return 0
+}
+check_readme_status() { readme_status_problems false; }
+check_readme_released() { readme_status_problems true; }
 
 check_sdk_dist() {
   local f stamps
