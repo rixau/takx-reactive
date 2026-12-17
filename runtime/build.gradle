@@ -209,7 +209,32 @@ test {
         exceptionFormat 'full'
         showStandardStreams = false
     }
+    exclude '**/HiddenXmlDomFxTest*' // its own JVM, below
 }
+
+// TAKX's plugin modules can't see the JDK module jdk.xml.dom (org.w3c.dom.xpath), which WebKit's DOM classes need
+// (#181). HiddenXmlDomFxTest loads the runtime and JavaFX again in a class loader that hides it the same way, which
+// needs a JVM where JavaFX was never loaded: this task's own.
+def hiddenXmlDomTest = tasks.register('hiddenXmlDomTest', Test) {
+    description = 'Runs HiddenXmlDomFxTest: the runtime in a loader without org.w3c.dom.xpath, as in TAKX (#181).'
+    group = 'verification'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform()
+    filter { includeTestsMatching 'dev.atakreactive.takx.runtime.HiddenXmlDomFxTest' }
+    def dataDir = layout.buildDirectory.dir('test-data-hidden-xml-dom')
+    doFirst { delete dataDir }
+    systemProperty 'projectdata.dir', dataDir.get().asFile.absolutePath
+    def cp = sourceSets.test.runtimeClasspath
+    inputs.files(cp).withPropertyName('hiddenXmlDomClasspath')
+    doFirst { systemProperty 'takxReactive.hiddenXmlDomClasspath', cp.asPath }
+    testLogging {
+        events 'passed', 'skipped', 'failed'
+        exceptionFormat 'full'
+        showStandardStreams = false
+    }
+}
+tasks.named('check') { dependsOn hiddenXmlDomTest }
 
 base {
     archivesName = 'plugin.takx-reactive-runtime'
