@@ -309,7 +309,7 @@ final class BridgeInjector
             final java.util.function.Predicate<String> expected = runtimePage;
             if (expected != null && expected.test(location)) return; // the runtime's own page (dev waiting page, #77)
             ReactiveRuntime.log.error("[takx-reactive] {}: not injecting the bridge into {}: not the panel's origin {}",
-                    owner, NavigationLock.forLog(location), policy.origin());
+                    owner, NavigationLock.forLogWithoutQuery(location), policy.origin());
             return;
         }
         asyncCalls.pageChanged(); // the previous page's async calls can only be dropped now (#189)
@@ -379,7 +379,7 @@ final class BridgeInjector
         ReactiveRuntime.log.info("[takx-reactive] {}: bridge injected as window.{}{} and {} dispatched (load #{}, {})",
                 owner, core != null ? BRIDGE_GLOBAL : PANEL_GLOBAL + " (no core bridge, no window." + BRIDGE_GLOBAL + ")",
                 extras.isEmpty() ? "" : ", custom bridges " + extras.keySet(), READY_EVENT, n,
-                SessionToken.redact(location));
+                NavigationLock.forLogWithoutQuery(location));
     }
 
     /**

@@ -33,7 +33,11 @@ import java.util.function.LongSupplier;
  *   so a page in a {@code console.log} loop can't flood the shared TAKX log. One line says how many, written when
  *   the panel next logs after its second, by a timer about a second later if it doesn't, or when it is
  *   unregistered (destroyed), whichever comes first;</li>
- *   <li>messages are cut at {@link #MAX_MESSAGE} characters.</li>
+ *   <li>messages are cut at {@link #MAX_MESSAGE} characters;</li>
+ *   <li>URLs of the panel's own origin lose their query and fragment, in the message and the source (#261): WebKit
+ *   quotes a refused request's full URL ("Refused to execute script from '...?q=...'"), and a plugin route's query
+ *   is the page's and the handler's data (#227). Other text, other origins' URLs included, is kept. The sink still
+ *   redacts the session token.</li>
  * </ul>
  * The routing table is keyed by the view object (weakly, so a forgotten registration can't keep a WebView alive)
  * and is only touched on the JavaFX thread, where WebKit calls the listener.
@@ -60,11 +64,16 @@ final class ConsoleRouter
         @Override
         public void accept(String owner, String panel, String message, String source, int line)
         {
-            // Script URLs and location.href hold the asset server's session token; never log it in full.
-            console.info("[console:{}/{}] {} ({}:{})", owner, panel, SessionToken.redact(message),
-                    SessionToken.redact(source), line);
+            console.info("{}", logLine(owner, panel, message, source, line));
         }
     };
+
+    /** {@link #LOG}'s line. Script URLs and location.href hold the session token; never log it in full. */
+    static String logLine(String owner, String panel, String message, String source, int line)
+    {
+        return "[console:" + owner + "/" + panel + "] " + SessionToken.redact(message) + " ("
+                + SessionToken.redact(source) + ":" + line + ")";
+    }
 
     static final String UNKNOWN_OWNER = "unknown";
     static final int MAX_LINES_PER_SECOND = 200;
@@ -77,15 +86,17 @@ final class ConsoleRouter
     {
         final String owner;
         final String panel;
+        final String origin; // scheme://host:port whose URLs lose their query, or null
         final Sink sink;
         long windowStart = Long.MIN_VALUE;
         int inWindow;
         long dropped;
 
-        Route(String owner, String panel, Sink sink)
+        Route(String owner, String panel, String origin, Sink sink)
         {
             this.owner = owner;
             this.panel = panel;
+            this.origin = origin;
             this.sink = sink;
         }
     }
@@ -109,7 +120,7 @@ final class ConsoleRouter
 
     ConsoleRouter(Sink fallback, LongSupplier nanoClock, Scheduler scheduler)
     {
-        this.unknown = new Route(UNKNOWN_OWNER, UNKNOWN_OWNER, fallback);
+        this.unknown = new Route(UNKNOWN_OWNER, UNKNOWN_OWNER, null, fallback);
         this.clock = nanoClock;
         this.scheduler = scheduler;
     }
@@ -151,7 +162,17 @@ final class ConsoleRouter
     /** Routes the console of {@code view} to {@code sink}, tagged with {@code owner} and {@code panel}. */
     void register(Object view, String owner, String panel, Sink sink)
     {
-        routes.put(view, new Route(owner, panel, sink));
+        register(view, owner, panel, null, sink);
+    }
+
+    /**
+     * Routes the console of {@code view} to {@code sink}, tagged with {@code owner} and {@code panel}; URLs of
+     * {@code origin} ({@code scheme://host:port}, the panel's page origin, or null for none) reach the sink without
+     * their query and fragment.
+     */
+    void register(Object view, String owner, String panel, String origin, Sink sink)
+    {
+        routes.put(view, new Route(owner, panel, origin, sink));
     }
 
     /** Stops routing {@code view}, first reporting any lines its rate limit dropped. FX thread. */
@@ -179,7 +200,8 @@ final class ConsoleRouter
             if (pending.add(r)) scheduler.later(this::flushDue); // reported even if the page goes quiet
             return;
         }
-        deliver(r, escape(trimLineEnd(message), MAX_MESSAGE), escape(source, MAX_SOURCE), line);
+        deliver(r, escape(withoutQueries(trimLineEnd(message), r.origin), MAX_MESSAGE),
+                escape(withoutQueries(source, r.origin), MAX_SOURCE), line);
     }
 
     /** FX thread (the timer's task): reports drops of every panel whose window has ended. */
@@ -224,6 +246,60 @@ final class ConsoleRouter
         int end = s.length();
         while (end > 0 && (s.charAt(end - 1) == '\n' || s.charAt(end - 1) == '\r')) end--;
         return s.substring(0, end);
+    }
+
+    /**
+     * {@code text} with the query and fragment of every URL of {@code origin} replaced by {@code ?…} (#261), like
+     * {@link NavigationLock#forLogWithoutQuery}. A URL of the origin starts with it (scheme and host compared without
+     * case) followed by {@code /}, {@code ?}, {@code #} or the end, so {@code :4123} never matches {@code :41234}; it
+     * ends at whitespace, a quote or {@code <>}, which WebKit percent-encodes inside a URL. Sentence punctuation right
+     * before that end is kept. Everything else is unchanged; {@code null} origin or text returns {@code text}.
+     */
+    static String withoutQueries(String text, String origin)
+    {
+        if (text == null || origin == null || origin.isEmpty()) return text;
+        final int n = origin.length();
+        StringBuilder b = null;
+        int copied = 0;
+        int i = 0;
+        while (i + n <= text.length())
+        {
+            final boolean atUrl = text.regionMatches(true, i, origin, 0, n)
+                    && (i + n == text.length() || "/?#".indexOf(text.charAt(i + n)) >= 0);
+            if (!atUrl)
+            {
+                i++;
+                continue;
+            }
+            int end = i + n;
+            while (end < text.length() && !urlEnds(text.charAt(end))) end++;
+            int cut = end;
+            for (int j = i + n; j < end; j++)
+            {
+                final char c = text.charAt(j);
+                if (c == '?' || c == '#')
+                {
+                    cut = j;
+                    break;
+                }
+            }
+            if (cut < end)
+            {
+                int keep = end; // sentence punctuation after the URL ("...?q=1.") stays
+                while (keep > cut + 1 && ".,;:!)]".indexOf(text.charAt(keep - 1)) >= 0) keep--;
+                if (b == null) b = new StringBuilder(text.length());
+                b.append(text, copied, cut).append("?…").append(text, keep, end);
+                copied = end;
+            }
+            i = end;
+        }
+        if (b == null) return text;
+        return b.append(text, copied, text.length()).toString();
+    }
+
+    private static boolean urlEnds(char c)
+    {
+        return Character.isWhitespace(c) || c == '\'' || c == '"' || c == '`' || c == '<' || c == '>';
     }
 
     /**
