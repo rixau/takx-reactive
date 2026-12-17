@@ -15,9 +15,9 @@ What makes it different from the example:
   directly. `check-no-sdk.sh` checks that the web app doesn't depend on the SDK and that the bundle has none of the
   SDK's string markers (each marker is first checked to still be in `sdk/src`).
 - **Network I/O.** The bridges call a fake registry API (`FakeApi.java`) that the plugin runs on `127.0.0.1` in TAKX's
-  own process, because isolated sessions have their network inputs off: a short synchronous request, a long one on a
-  worker thread that answers through `ReactivePanel.emit`, a sign-in whose result arrives as an event, and an image that
-  needs the session.
+  own process, because isolated sessions have their network inputs off: a short synchronous request, a long one as an
+  async bridge method that returns a `Promise` (#189), an async sign-in whose state also arrives as an event, and an
+  image that needs the session.
 - **No test code in the jar.** `e2e/` drives the page from outside, only through the dev runtime's panel test hook
   (`takx-reactive hook wait/eval/click/text/hide/show`), with no helper in the plugin: `hook hide`/`show` (#205) collapse
   the panel to its dock button and bring it back, as a person's click on TAKX's dock does.
@@ -32,7 +32,7 @@ What makes it different from the example:
 | `check-no-sdk.sh` | No SDK dependency and no SDK code in the bundle (`web/dist`, or a jar's `web/`) |
 | `plugin/` | The plugin: `ArsenalShapedPlugin` (the panel, `FakeApi` on loopback, a worker pool), `AuthBridge`, `ApiBridge`; `BridgeContractTest` |
 | `web/` | The page: React and Vite, no SDK. `src/host.ts` holds the workarounds; `src/bridge-contract.json` is the bridges' contract, which the page and `BridgeContractTest` both read |
-| `e2e/run.sh` | The headless e2e: an isolated TAKX session with the dev runtime and the fixture, `e2e/fixture-e2e.mjs` as its `--cmd` |
+| `e2e/run.sh` | The headless e2e: an isolated TAKX session with the dev runtime, the fixture and the example plugin alongside, `e2e/fixture-e2e.mjs` as its `--cmd` |
 
 ## Running it
 
@@ -68,6 +68,7 @@ Each check has a stable id, so a later ticket can add one or flip one when it re
 | Id | What |
 |---|---|
 | `page-loaded` | The panel loaded and the page found its bridges |
+| `panel-shown` | `hook show` brings the fixture's panel up (the example plugin, installed alongside, docks in the same place and may cover it); the page hears `dropDownVisible: true` |
 | `custom-bridges-present` | `hook panels` lists `_authBridge` and `_apiBridge`; the page found every method of `bridge-contract.json` |
 | `core-bridge-absent` | The panel has no core bridge (#188): `window._takx` doesn't exist, no global on `window` offers the core bridge's map, marker, CoT, preference or host event write API, `_takxPanel` is there, and `takx.log` says the version was checked against the bridge jar the plugin carries |
 | `unmarked-method-unreachable` | Each bridge's page object has exactly its `@BridgeMethod` methods (the contract); the public, unmarked `AuthBridge.sessionToken` and `getClass` are `undefined` from the page (#187) |
@@ -76,8 +77,9 @@ Each check has a stable id, so a later ticket can add one or flip one when it re
 | `in-takx-from-first-script` | The page's first script knew it runs in TAKX from `navigator.userAgent` (`TakxReactive/`), before any injection (#185) |
 | `waited-for-takxready` | The page's first bridge call came after `takxready` or after the bridges were already there |
 | `sync-call-returns` | Click "Ping the API": the synchronous `_apiBridge.get('/ping')` answer is shown |
-| `long-call-via-emit` | Click "Slow request" (1.5 s on a worker): the page answers at once meanwhile (the JavaFX thread isn't blocked), then shows the `fixture-api` event's answer and the worker's name |
-| `sign-in-via-emit` | Click "Sign in": the result arrives as a `fixture-auth` event |
+| `long-call-async` | Click "Slow request" (1.5 s, an async bridge method, #189): `_apiBridge.request` returns a `Promise`, the page answers at once meanwhile (the JavaFX thread isn't blocked), then shows the promise's answer and the bridge thread's name (`takx-reactive-arsenal-shaped-bridge-N`) |
+| `async-call-keeps-panels-responsive` | A 5 s async call: for its first 3.5 s the fixture's page, its synchronous `_apiBridge.get` and the example plugin's panel (installed alongside) each answer a hook round trip in under 1.2 s; then the promise resolves (#189) |
+| `sign-in-via-emit` | Click "Sign in" (async, #189): the session state arrives as a `fixture-auth` event |
 | `image-data-uri` | Click "Load the icon": an image that needs the session, shown from a `data:` URI (#149) |
 | `hidden-event-delivered-on-show` | Sign out, hide the panel (`hook hide`), sign in while hidden (the `fixture-auth` event is emitted while the panel is paused): the hidden page still shows "signed out". Show it (`hook show`): the queued event arrives once, after `dropDownVisible: true`, and the page shows the sign-in from the event, with no re-read (#186; `fixture-auth` is `latestOnlyWhilePaused`) |
 | `takx-log-no-error` | The session's `takx.log` has the fixture's `start()` line and a runtime line (else the check would see nothing), and no ERROR line from the runtime (`takx-reactive-*` loggers) or the fixture (`arsenal-shaped`) in the session's `takx.log` |
@@ -92,10 +94,17 @@ Each is marked `WORKAROUND(#finding, removed by #ticket)` in the source.
 
 | Workaround | Where | Finding | Replaced by |
 |---|---|---|---|
-| Long work runs on worker threads and answers through `ReactivePanel.emit` | `AuthBridge.signIn`, `ApiBridge.request`/`fetchImage` | #147 | #189 |
 | An image that needs the plugin's session is fetched in Java and handed over as a base64 `data:` URI | `ApiBridge.fetchImage` | #149 | Phase 3 |
 
 Replaced so far:
+
+- **#147, async bridge methods (#189).** 0.1: a bridge method ran on the JavaFX thread that every panel shares, so
+  `AuthBridge.signIn`, `ApiBridge.request` and `fetchImage` started work on the plugin's own worker pool, returned at
+  once, and answered through `ReactivePanel.emit` (`fixture-api`), with request ids the page matched up. Now each is
+  `@BridgeMethod(async = true)`: the page gets a `Promise`, the runtime runs the method on the plugin's bridge threads,
+  and the plugin has no worker pool. `long-call-async` (was `long-call-via-emit`) and
+  `async-call-keeps-panels-responsive` check it; `BridgeContractTest` checks which methods are async. The sign-in
+  still pushes the session as `fixture-auth`: it is state every view listens to, not a reply.
 
 - **#151, no core bridge (#188).** 0.1: `bridge(...)` was required, so the panel registered a full `TakxBridge` and its
   page got the map, marker, CoT and preference API it never used. Now `showPanel` registers only `_authBridge` and

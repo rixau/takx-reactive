@@ -23,4 +23,16 @@ public final class BridgeMethods
     {
         return BridgeSurface.of(type).names();
     }
+
+    /**
+     * The names of a bridge's async methods ({@link BridgeMethod#async()}, #189), sorted: the functions of
+     * {@code window.<name>} that return a {@code Promise}.
+     *
+     * @throws IllegalArgumentException as {@link #exposedBy}
+     */
+    public static List<String> asyncBy(Class<?> type)
+    {
+        final BridgeSurface s = BridgeSurface.of(type);
+        return s.names().stream().filter(n -> s.method(n).async()).toList();
+    }
 }

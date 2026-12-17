@@ -2,11 +2,14 @@
 # The Arsenal-shaped fixture (#184) in an isolated TAKX session beside the owner's TAKX, driven only through the dev
 # runtime's panel test hook (#150): e2e/fixture-e2e.mjs is the session's --cmd, the fixture runs no checks of its own
 # (--checks none). After the session, the session's copies of TAKX's logs are checked for ERROR lines from the runtime
-# or the fixture (TAKX's exit included). Prints one line per check; exit 0 only if every check passed.
+# or the fixture (TAKX's exit included). The example plugin is installed alongside, so a check can show that the
+# fixture's slow async call leaves another plugin's panel responsive (#189). Prints one line per check; exit 0 only if
+# every check passed.
 #
 # Usage: fixtures/arsenal-shaped/e2e/run.sh [--no-build] [takx-session.sh options, e.g. --out DIR]
-#   --no-build  use the dev runtime jar, the fixture jar and the CLI already built (CI builds them in an earlier step)
-#   (default)   build them: ./gradlew :runtime:devJar, fixtures/arsenal-shaped/build.sh (which publishes this
+#   --no-build  use the dev runtime jar, the example jar, the fixture jar and the CLI already built (CI builds them in
+#               an earlier step)
+#   (default)   build them: ./gradlew :runtime:devJar :example:jar, fixtures/arsenal-shaped/build.sh (which publishes this
 #               checkout's bridge and runtime to a scratch Maven repository first, or uses $MAVEN_REPO_LOCAL), the CLI
 # Either way the jars must have been built from this checkout's sources as they are now (check-fresh.sh, by content),
 # or it stops and says what to rebuild.
@@ -17,6 +20,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 FIXTURE=$(cd "$HERE/.." && pwd)
 ROOT=$(cd "$FIXTURE/../.." && pwd)
 V=$(tr -d '[:space:]' <"$ROOT/version.txt")
+EV=$(tr -d '[:space:]' <"$ROOT/example/version.txt")
 BUILD=1 OUT="" PASS=()
 while [ $# -gt 0 ]; do
   case $1 in
@@ -27,7 +31,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ "$BUILD" = 1 ]; then
-  (cd "$ROOT" && timeout 900 ./gradlew --no-daemon -q :runtime:devJar)
+  (cd "$ROOT" && timeout 900 ./gradlew --no-daemon -q :runtime:devJar :example:jar)
   timeout 1500 "$FIXTURE/build.sh"   # publishes this checkout's bridge and runtime first (or checks $MAVEN_REPO_LOCAL's)
   [ -d "$ROOT/cli/node_modules" ] || (cd "$ROOT/cli" && timeout 600 npm ci --no-audit --no-fund --loglevel=error)
   [ -f "$ROOT/cli/dist/index.cjs" ] || (cd "$ROOT/cli" && timeout 600 npm run build --silent)
@@ -35,7 +39,8 @@ fi
 
 RT=$ROOT/runtime/build/libs/plugin.takx-reactive-runtime-$V-dev.jar
 JAR=$FIXTURE/plugin/build/libs/plugin.arsenal-shaped-fixture-0.1.0.jar
-for f in "$RT" "$JAR" "$ROOT/cli/dist/index.cjs"; do
+EX=$ROOT/example/build/libs/plugin.takx-reactive-example-$EV.jar
+for f in "$RT" "$JAR" "$EX" "$ROOT/cli/dist/index.cjs"; do
   [ -f "$f" ] || { echo "arsenal-shaped e2e: $f is missing$([ "$BUILD" = 0 ] && echo ' (--no-build: build it first)')" >&2; exit 5; }
 done
 # Either way the jars must have been built from this checkout's sources as they are now (a jar from an older build
@@ -52,8 +57,9 @@ OUT=$(cd "$OUT" && pwd)
 
 rc=0
 timeout --kill-after=30 900 "$ROOT/scripts/takx-session.sh" --isolated --cap 600 \
-  --jar "$STAGE/plugin.takx-reactive-runtime-$V.jar" --jar "$JAR" \
-  --app 'dev.atakreactive.takx.fixture.arsenal/Arsenal-shaped fixture' --checks none --expect arsenal-shaped-e2e \
+  --jar "$STAGE/plugin.takx-reactive-runtime-$V.jar" --jar "$JAR" --jar "$EX" \
+  --app 'dev.atakreactive.takx.fixture.arsenal/Arsenal-shaped fixture' --app 'dev.atakreactive.takx.example/takx-reactive Example' \
+  --checks none --expect arsenal-shaped-e2e \
   --cmd "FIXTURE_JAR=$(printf %q "$JAR") node $(printf %q "$HERE/fixture-e2e.mjs")" \
   --out "$OUT" ${PASS[@]+"${PASS[@]}"} || rc=$?
 

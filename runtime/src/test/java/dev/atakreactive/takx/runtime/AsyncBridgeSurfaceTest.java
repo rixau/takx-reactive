@@ -115,6 +115,8 @@ class AsyncBridgeSurfaceTest
         assertTrue(s.method("quick").async());
         assertEquals(1500, s.method("quick").timeoutMillis());
         assertTrue(s.method("quick").returnsVoid());
+        assertEquals(java.util.List.of("fetch", "quick"), BridgeMethods.asyncBy(Mixed.class));
+        assertEquals(java.util.List.of("fetch", "now", "quick"), BridgeMethods.exposedBy(Mixed.class));
     }
 
     @Test

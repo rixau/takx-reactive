@@ -65,6 +65,17 @@ class BridgeContractTest
         }
     }
 
+    /**
+     * The long calls are async (#189): the page gets a Promise, and they run on the plugin's bridge threads. 0.1's
+     * workaround was a worker pool plus an event (#147).
+     */
+    @Test
+    void theLongCallsAreAsyncAndTheShortOnesAreNot()
+    {
+        assertEquals(java.util.List.of("fetchImage", "request"), BridgeMethods.asyncBy(ApiBridge.class));
+        assertEquals(java.util.List.of("signIn"), BridgeMethods.asyncBy(AuthBridge.class));
+    }
+
     /** A public method without the mark is not page API: AuthBridge has one on purpose. */
     @Test
     void aPublicUnmarkedMethodIsNotPageApi() throws Exception

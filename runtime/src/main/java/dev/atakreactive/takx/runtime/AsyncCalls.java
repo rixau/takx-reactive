@@ -142,7 +142,7 @@ final class AsyncCalls
         {
             throw new Refused(what + ": too many async calls pending (" + pending + "); wait for some to settle");
         }
-        final Pending p = new Pending(what, d.name(), e.timeoutMillis(), e.returnsVoid(), pg, k);
+        final Pending p = new Pending(this, what, d.name(), e.timeoutMillis(), e.returnsVoid(), pg, k);
         synchronized (this)
         {
             if (closed) throw new Refused(what + ": the panel is destroyed");
@@ -212,9 +212,13 @@ final class AsyncCalls
         return timedOut.get();
     }
 
-    /** One call. */
-    private final class Pending implements Result
+    /**
+     * One call. Static, not an inner class: TAKX indexes the runtime jar with Jandex 2.4.3, which fails on an inner
+     * class's constructor here (JandexIndexTest).
+     */
+    private static final class Pending implements Result
     {
+        final AsyncCalls calls;
         final String what;
         final long timeoutMillis;
         final boolean returnsVoid;
@@ -227,8 +231,9 @@ final class AsyncCalls
         private volatile boolean ok;
         private volatile Object value;
 
-        Pending(String what, String tag, long timeoutMillis, boolean returnsVoid, int page, int k)
+        Pending(AsyncCalls calls, String what, String tag, long timeoutMillis, boolean returnsVoid, int page, int k)
         {
+            this.calls = calls;
             this.what = what;
             this.tag = tag;
             this.timeoutMillis = timeoutMillis;
@@ -265,9 +270,9 @@ final class AsyncCalls
         void timeOut()
         {
             if (!settled.compareAndSet(false, true)) return;
-            timedOut.incrementAndGet();
+            calls.timedOut.incrementAndGet();
             ReactiveRuntime.log.warn("[takx-reactive] {}: async bridge call window.{} timed out after {} ms; the "
-                    + "page's promise is rejected and the call interrupted", owner, what, timeoutMillis);
+                    + "page's promise is rejected and the call interrupted", calls.owner, what, timeoutMillis);
             final Future<?> f = future;
             if (f != null) f.cancel(true);
             send(false, what + " timed out after " + timeoutMillis + " ms");
@@ -285,7 +290,7 @@ final class AsyncCalls
         {
             this.ok = good;
             this.value = v;
-            delivery.deliver(page, this);
+            calls.delivery.deliver(page, this);
         }
 
         /** Cancelled: never delivered. */
@@ -300,8 +305,8 @@ final class AsyncCalls
         @Override
         public boolean claim()
         {
-            if (live.remove(this)) return true;
-            discarded.incrementAndGet(); // cancelled by a new page or destroy() after it settled
+            if (calls.live.remove(this)) return true;
+            calls.discarded.incrementAndGet(); // cancelled by a new page or destroy() after it settled
             return false;
         }
 
@@ -315,7 +320,7 @@ final class AsyncCalls
         @Override
         public void discard()
         {
-            if (live.remove(this)) discarded.incrementAndGet();
+            if (calls.live.remove(this)) calls.discarded.incrementAndGet();
         }
     }
 }
