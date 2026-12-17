@@ -231,7 +231,7 @@ npx @takx-reactive/cli install-runtime --version <v> --sha256 <hex>       # anot
 **From Maven Central, rename `takx-runtime-<v>.jar` to `plugin.takx-reactive-runtime-<v>.jar`; under any other name
 TAKX cannot resolve app plugins' `@PluginDependency`.** TAKX matches `@PluginDependency("plugin.takx-reactive-runtime")`
 against the start of each jar's file name. A `takx-runtime-<v>.jar` doesn't match: TAKX loads it as a module nothing
-uses (unpacking about 86 MB on every start), and, with no other runtime, every plugin that needs one fails (#148). The 0.1.x GitHub releases carry the jar under its Maven name too.
+uses (unpacking about 86 MB on every start), and, with no other runtime, every plugin that needs one fails (#148). The 0.1.1 GitHub release also carries the jar under its Maven name; the 0.1.0 release has no runtime jar (get it from Maven Central).
 
 **Replace a runtime, never add one beside it: two runtime jars make every dependent plugin fail.** With two files
 that match (`-0.1.0` beside `-0.1.1`), TAKX can't tell which one a plugin means and deploys none of the plugins that
