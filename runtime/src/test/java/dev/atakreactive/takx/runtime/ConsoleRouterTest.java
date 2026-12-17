@@ -271,4 +271,23 @@ class ConsoleRouterTest
         assertEquals(List.of("see http://127.0.0.1:1/x?q=1"), a);
         assertEquals(List.of("unknown/unknown|stray http://127.0.0.1:1/x?q=1"), fallback);
     }
+
+    /** WebKit quotes a URL on its scheme's default port without the port; the stored origin always has one. */
+    @Test
+    void defaultPortOriginsAlsoMatchWithoutThePort()
+    {
+        final String http = new NavigationPolicy("http://localhost").origin();
+        final String https = new NavigationPolicy("https://dev.example").origin();
+        assertEquals("http://localhost:80", http);
+        assertEquals("https://dev.example:443", https);
+        assertEquals("Refused 'http://localhost/x?…' and 'http://localhost:80/y?…', 'http://localhost?…'",
+                ConsoleRouter.withoutQueries(
+                        "Refused 'http://localhost/x?q=1' and 'http://localhost:80/y?q=2', 'http://localhost?z'", http));
+        assertEquals("https://dev.example/a?… HTTPS://DEV.EXAMPLE?…",
+                ConsoleRouter.withoutQueries("https://dev.example/a?k=1 HTTPS://DEV.EXAMPLE#f", https));
+        // The port boundary still holds, and another scheme or a non-default port isn't widened.
+        final String kept = "http://localhost:8080/x?q=1 http://localhostx/y?q=1 https://localhost/z?q=1 "
+                + "http://dev.example/a?k=1";
+        assertEquals(kept, ConsoleRouter.withoutQueries(kept, http));
+    }
 }

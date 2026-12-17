@@ -253,11 +253,24 @@ final class ConsoleRouter
      * {@link NavigationLock#forLogWithoutQuery}. A URL of the origin starts with it (scheme and host compared without
      * case) followed by {@code /}, {@code ?}, {@code #} or the end, so {@code :4123} never matches {@code :41234}; it
      * ends at whitespace, a quote or {@code <>}, which WebKit percent-encodes inside a URL. Sentence punctuation right
-     * before that end is kept. Everything else is unchanged; {@code null} origin or text returns {@code text}.
+     * before that end is kept. An origin on its scheme's default port ({@code http} 80, {@code https} 443) also
+     * matches without the port, as WebKit quotes such URLs. Everything else is unchanged; {@code null} origin or text
+     * returns {@code text}.
      */
     static String withoutQueries(String text, String origin)
     {
         if (text == null || origin == null || origin.isEmpty()) return text;
+        final String out = withoutQueriesOf(text, origin);
+        final String lower = origin.toLowerCase(java.util.Locale.ROOT);
+        String bare = null;
+        if (lower.startsWith("http://") && lower.endsWith(":80")) bare = origin.substring(0, origin.length() - 3);
+        if (lower.startsWith("https://") && lower.endsWith(":443")) bare = origin.substring(0, origin.length() - 4);
+        // The port-less form is followed by /?# or the end, so "host:80/..." (already scrubbed) never matches again.
+        return bare == null ? out : withoutQueriesOf(out, bare);
+    }
+
+    private static String withoutQueriesOf(String text, String origin)
+    {
         final int n = origin.length();
         StringBuilder b = null;
         int copied = 0;
