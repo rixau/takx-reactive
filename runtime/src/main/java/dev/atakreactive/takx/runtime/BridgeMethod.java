@@ -13,8 +13,8 @@ import java.lang.annotation.Target;
  * Java method through the runtime. Nothing else of the object is reachable from the page: no unmarked method, no
  * field, nothing inherited from {@code Object} ({@code getClass()}, {@code wait()}, ...).
  * <ul>
- *   <li>The method must be public and not static. It may be declared on the bridge's class, a superclass or an
- *   interface (a default method included); a mark on a method also marks every method that overrides or implements
+ *   <li>The method must be public and not static. It may be declared on the bridge's class, a superclass (a
+ *   package-private one included, #235) or an interface (a default method included); a mark on a method also marks every method that overrides or implements
  *   it, so an interface can declare a page contract and a class implement it without repeating the marks. That holds
  *   for a generic interface too ({@code get(T)} marked covers {@code get(String)}), unless two methods of that name
  *   and arity could implement it: then the bridge is refused.</li>

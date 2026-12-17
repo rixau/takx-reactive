@@ -59,7 +59,7 @@
   };
   // Accessors on window: the runtime's setMember goes through them. In 0.1 they received the Java object.
   var held = {};
-  ['_takx', '_takxPanel', 'sec'].forEach(function (k) {
+  ['_takx', '_takxPanel', 'sec', 'inh'].forEach(function (k) {
     Object.defineProperty(window, k, {
       configurable: true,
       get: function () { return held[k]; },
@@ -87,15 +87,18 @@
     out.secNames = own(sec);
     out.takxNames = own(window._takx);
     out.panelNames = own(window._takxPanel);
-    out.frozen = Object.isFrozen(sec) && Object.isFrozen(window._takx) && Object.isFrozen(window._takxPanel);
+    // #235: a bridge whose marked methods come from a package-private superclass, through javac's synthetic copies.
+    out.inhNames = own(window.inh);
+    out.frozen = Object.isFrozen(sec) && Object.isFrozen(window._takx) && Object.isFrozen(window._takxPanel)
+      && Object.isFrozen(window.inh);
     out.protoIsObject = Object.getPrototypeOf(sec) === Object.prototype;
     out.toStringIsJs = sec.toString === Object.prototype.toString && String(sec) === '[object Object]';
     out.kind = toStr(sec);
     var forbidden = ['secret', 'inheritedUnmarked', 'hiddenDefault', 'staticMethod', 'getClass', 'hashCode', 'equals',
       'wait', 'notify', 'notifyAll', 'publicField', 'finalField', 'staticField', 'forbidden', 'dispatch', 'go',
-      'target', 'class', 'constructorOf'];
+      'target', 'class', 'constructorOf', 'hiddenUnmarked', 'ownUnmarked', 'calls'];
     var reachable = '';
-    [['sec', sec], ['_takx', window._takx], ['_takxPanel', window._takxPanel]].forEach(function (p) {
+    [['sec', sec], ['_takx', window._takx], ['_takxPanel', window._takxPanel], ['inh', window.inh]].forEach(function (p) {
       forbidden.forEach(function (k) {
         var v;
         try { v = p[1][k]; } catch (e) { v = undefined; }
@@ -126,6 +129,10 @@
       viaApply: attempt(function () { return sec.ok.apply(null, ['y']); }),
       viaCall: attempt(function () { return sec.ok.call(sec, 'z'); }),
       visible: attempt(function () { return window._takxPanel.isVisible(); }),
+      inhHi: attempt(function () { return window.inh.hi(); }),
+      inhEcho: attempt(function () { return window.inh.echo('e'); }),
+      inhOverridden: attempt(function () { return window.inh.overridden(); }),
+      inhOwn: attempt(function () { return window.inh.own(); }),
     };
     try { sec.boom(); } catch (e) {
       out.errorKind = typeof e + ',' + (e instanceof Error) + ',' + typeof e.getStackTrace + ',' + typeof e.getClass + ',' + toStr(e) + ',' + Object.getOwnPropertyNames(e).join('/');

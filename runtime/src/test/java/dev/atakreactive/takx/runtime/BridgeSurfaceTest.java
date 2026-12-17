@@ -1,6 +1,14 @@
 package dev.atakreactive.takx.runtime;
 
+import dev.atakreactive.takx.runtime.inherited.AmbiguousKeyedBridge;
+import dev.atakreactive.takx.runtime.inherited.GenericBridge;
+import dev.atakreactive.takx.runtime.inherited.InheritedBridge;
+import dev.atakreactive.takx.runtime.inherited.KeyedBridge;
+import dev.atakreactive.takx.runtime.inherited.PublicBaseBridge;
 import org.junit.jupiter.api.Test;
+
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
@@ -10,6 +18,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -175,6 +184,75 @@ class BridgeSurfaceTest
 
     public static class MarkedPrivateSuper extends PrivateMark
     {
+    }
+
+    /**
+     * #235: javac gives a public class extending a package-private one a public synthetic copy of each public method
+     * it inherits from it, and getMethods() lists only the copy. A marked one is exposed as the real method, an
+     * unmarked one isn't, and no synthetic method is ever an exposed method.
+     */
+    @Test
+    void aMarkedMethodInheritedFromAPackagePrivateClassIsExposedAsTheRealMethod() throws Exception
+    {
+        // The shape the ticket names: the listed hi() is javac's copy, declared on the public class.
+        final Method copy = InheritedBridge.class.getMethod("hi");
+        assertTrue(copy.isBridge() && copy.isSynthetic() && copy.getDeclaringClass() == InheritedBridge.class,
+                "javac no longer adds a visibility bridge: " + copy);
+        assertEquals(List.of("echo", "hi", "overridden", "own"), BridgeMethods.exposedBy(InheritedBridge.class));
+        final BridgeSurface s = BridgeSurface.of(InheritedBridge.class);
+        final InheritedBridge bridge = new InheritedBridge();
+        for (String name : s.names())
+        {
+            final Method m = s.method(name).method();
+            assertFalse(m.isSynthetic() || m.isBridge(), "a synthetic method is exposed: " + m);
+            assertTrue(m.isAnnotationPresent(BridgeMethod.class) || name.equals("overridden"), m.toString());
+        }
+        final Method hi = s.method("hi").method();
+        assertEquals("HiddenBase", hi.getDeclaringClass().getSimpleName());
+        assertFalse(Modifier.isPublic(hi.getDeclaringClass().getModifiers()));
+        // What BridgeDispatch does with it: the real method runs, virtually.
+        assertEquals("hi from InheritedBridge", hi.invoke(bridge));
+        assertEquals("echo:x", s.method("echo").method().invoke(bridge, "x"));
+        assertEquals(List.of(String.class), List.of(s.method("echo").types()));
+        assertEquals("sub", s.method("overridden").method().invoke(bridge));
+        assertEquals(2, bridge.calls.get());
+        assertNull(s.method("hiddenUnmarked"));
+        assertNull(s.method("ownUnmarked"));
+        assertEquals(0, bridge.forbidden.get());
+        assertTrue(s.script().contains("o[\"hi\"]=function(){") && !s.script().contains("hiddenUnmarked"), s.script());
+
+        // The generic-method rule through a copy: get(T) implemented as get(String) in the hidden class...
+        assertEquals(List.of("get"), BridgeMethods.exposedBy(KeyedBridge.class));
+        final Method get = BridgeSurface.of(KeyedBridge.class).method("get").method();
+        assertEquals(List.of(String.class), List.of(get.getParameterTypes()));
+        assertFalse(get.isSynthetic());
+        assertEquals("key:k", get.invoke(new KeyedBridge(), "k"));
+        // ...a generic method of the hidden class itself, erased...
+        assertEquals(List.of("put"), BridgeMethods.exposedBy(GenericBridge.class));
+        assertEquals("put:v", BridgeSurface.of(GenericBridge.class).method("put").method().invoke(new GenericBridge(), "v"));
+        // ...and its ambiguity refusal still holds.
+        assertRefused(AmbiguousKeyedBridge.class, "is marked on a generic method and 2 methods");
+    }
+
+    @Test
+    void aMarkedMethodInheritedFromAPublicClassIsExposedToo() throws Exception
+    {
+        assertFalse(PublicBaseBridge.class.getMethod("hi").isSynthetic(), "a public base gets no copies");
+        assertEquals(List.of("hi"), BridgeMethods.exposedBy(PublicBaseBridge.class));
+        final Method hi = BridgeSurface.of(PublicBaseBridge.class).method("hi").method();
+        assertEquals("PublicBase", hi.getDeclaringClass().getSimpleName());
+        assertEquals("hi from public base", hi.invoke(new PublicBaseBridge()));
+    }
+
+    @Test
+    void onlyAVisibilityBridgeResolvesToAnotherMethod() throws Exception
+    {
+        // Covariant and generic bridges stay unresolved: their real method is listed beside them.
+        for (Method m : Covariant.class.getMethods()) if (m.isBridge()) assertNull(BridgeSurface.hiddenDeclaration(m), m.toString());
+        for (Method m : StringGetter.class.getMethods()) if (m.isBridge()) assertNull(BridgeSurface.hiddenDeclaration(m), m.toString());
+        assertNull(BridgeSurface.hiddenDeclaration(InheritedBridge.class.getMethod("own")));
+        assertEquals("HiddenBase", BridgeSurface.hiddenDeclaration(InheritedBridge.class.getMethod("hiddenUnmarked"))
+                .getDeclaringClass().getSimpleName());
     }
 
     @Test

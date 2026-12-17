@@ -99,10 +99,12 @@ final class BridgeSurface
         this.type = type;
         final Map<String, Exposed> found = new java.util.TreeMap<>();
         refuseHiddenMarks(type);
-        for (Method m : type.getMethods())
+        for (Method listed : type.getMethods())
         {
-            // Not javac's bridge methods (a covariant or generic override): the real method is listed too.
-            if (Modifier.isStatic(m.getModifiers()) || m.isBridge() || m.isSynthetic() || !marked(type, m)) continue;
+            // Not javac's bridge methods for a covariant or generic override: the real method is listed too. A
+            // visibility bridge (#235) stands for a method of a non-public superclass, which is listed instead.
+            final Method m = listed.isBridge() || listed.isSynthetic() ? hiddenDeclaration(listed) : listed;
+            if (m == null || Modifier.isStatic(m.getModifiers()) || !marked(type, m)) continue;
             final String name = m.getName();
             if (found.containsKey(name))
             {
@@ -166,13 +168,14 @@ final class BridgeSurface
         // the only non-bridge method of that name and arity; otherwise the mark is ambiguous and refused.
         for (Method b : type.getMethods())
         {
-            if (!b.isBridge() || !b.getName().equals(m.getName()) || b.getParameterCount() != m.getParameterCount()) continue;
+            if (!b.isBridge() || hiddenDeclaration(b) != null || !b.getName().equals(m.getName())
+                    || b.getParameterCount() != m.getParameterCount()) continue;
             if (!b.isAnnotationPresent(BridgeMethod.class) && !declaredMarked(type, b.getName(), b.getParameterTypes())) continue;
             int candidates = 0;
             for (Method c : type.getMethods())
             {
-                if (!c.isBridge() && !Modifier.isStatic(c.getModifiers()) && c.getName().equals(m.getName())
-                        && c.getParameterCount() == m.getParameterCount()) candidates++;
+                if ((!c.isBridge() || hiddenDeclaration(c) != null) && !Modifier.isStatic(c.getModifiers())
+                        && c.getName().equals(m.getName()) && c.getParameterCount() == m.getParameterCount()) candidates++;
             }
             if (candidates != 1)
             {
@@ -183,6 +186,39 @@ final class BridgeSurface
             return true;
         }
         return false;
+    }
+
+    /**
+     * The method a visibility bridge stands for (#235), or null if {@code m} is not one. A public class extending a
+     * non-public one gets from javac a public synthetic bridge copy of each public method it inherits from it, with
+     * the same signature, delegating to it with {@code super}; {@code getMethods()} then lists only the copy. The
+     * copy is recognised by elimination: a bridge for a generic or covariant override delegates to a method of the
+     * same name and arity declared next to it, so a bridge with none beside it, whose exact signature (return type
+     * included) a non-public superclass declares as a public, non-synthetic method, is a visibility bridge. Anything
+     * else stays a bridge and is never exposed itself.
+     */
+    static Method hiddenDeclaration(Method m)
+    {
+        if (!m.isBridge()) return null;
+        final Class<?> owner = m.getDeclaringClass();
+        for (Method d : owner.getDeclaredMethods())
+        {
+            if (!d.isBridge() && !d.isSynthetic() && d.getName().equals(m.getName())
+                    && d.getParameterCount() == m.getParameterCount()) return null; // a generic or covariant override
+        }
+        for (Class<?> c = owner.getSuperclass(); c != null && c != Object.class; c = c.getSuperclass())
+        {
+            for (Method d : c.getDeclaredMethods())
+            {
+                if (!d.getName().equals(m.getName()) || d.getReturnType() != m.getReturnType()
+                        || !Arrays.equals(d.getParameterTypes(), m.getParameterTypes())) continue;
+                // The first declaration up the chain is the one super resolves to; only a real, public method of a
+                // non-public class is what a visibility bridge copies.
+                return !d.isBridge() && !d.isSynthetic() && Modifier.isPublic(d.getModifiers())
+                        && !Modifier.isStatic(d.getModifiers()) && !Modifier.isPublic(c.getModifiers()) ? d : null;
+            }
+        }
+        return null;
     }
 
     /** True if a supertype of {@code type} declares a marked, non-static, non-private {@code name(params)}. */
