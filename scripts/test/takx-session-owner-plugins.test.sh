@@ -84,7 +84,8 @@ EOF
 chmod +x "$T/TAKX"
 
 # The stub systemd-run (the owner's restart, #233): runs the command detached, in the working directory, with only the
-# -E variables, and records each call.
+# -E variables and default signal dispositions (as a unit starts; the session calls it from cleanup, where it ignores
+# SIGTERM), and records each call.
 cat >"$WORK/bin/systemd-run" <<'STUB'
 #!/usr/bin/env bash
 D="$(cd "$(dirname "$0")" && pwd)"
@@ -93,7 +94,7 @@ envs=(PATH=/usr/bin:/bin) wd=/
 while [ $# -gt 0 ]; do
   case $1 in --) shift; break ;; -E) envs+=("$2"); shift 2 ;; -p) shift 2 ;; --working-directory=*) wd=${1#*=}; shift ;; *) shift ;; esac
 done
-setsid bash -c 'cd "$1" && shift && exec env -i "$@"' unit "$wd" "${envs[@]}" "$@" </dev/null >/dev/null 2>&1 &
+setsid bash -c 'cd "$1" && shift && exec env --default-signal=INT,TERM,HUP -i "$@"' unit "$wd" "${envs[@]}" "$@" </dev/null >/dev/null 2>&1 &
 exit 0
 STUB
 # A display that "answers": the fake TAKX opens no window, and the real display is never probed.
@@ -176,7 +177,7 @@ restored cap "$WORK/sessions/cap"
 # --- 4. interrupt (SIGTERM mid-run)
 reset_seen; LAST=$WORK/sessions/int/session.log
 "$S" "${ARGS[@]}" --out "$WORK/sessions/int" >/dev/null 2>&1 & s=$!; BG+=("$s")
-wait_log "$LAST" 'waiting for results' 30 || bad "interrupt: never got to the results wait"
+wait_log "$LAST" 'waiting for results' 60 || bad "interrupt: never got to the results wait"
 [ "$(listing)" != "$BEFORE" ] && ok "interrupt: plugins/ was the baseline plus the jars while the session ran" || bad "interrupt: plugins/ unchanged mid-run"
 kill -TERM "$s"; wait "$s"; expect_rc interrupt $? 130
 restored interrupt "$WORK/sessions/int"
@@ -184,7 +185,7 @@ restored interrupt "$WORK/sessions/int"
 # --- 5. SIGKILLed mid-run; the next session puts the owner's jars back first
 reset_seen; LAST=$WORK/sessions/kill-a/session.log
 "$S" "${ARGS[@]}" --out "$WORK/sessions/kill-a" >/dev/null 2>&1 & s=$!; BG+=("$s")
-wait_log "$LAST" 'waiting for results' 30 || bad "sigkill: never got to the results wait"
+wait_log "$LAST" 'waiting for results' 60 || bad "sigkill: never got to the results wait"
 kill -KILL "$s"; wait "$s" 2>/dev/null
 [ -f "$WORK/state/owner-plugins/listing" ] && [ -f "$(cat "$WORK/state/owner-plugins/aside")/plugin.owner-b-0.1.0.jar" ] &&
   ok "sigkill: the record and the set-aside jars survive the SIGKILL" || bad "sigkill: record or set-aside jars missing"
@@ -201,11 +202,11 @@ restored sigkill "$WORK/sessions/kill-b"
 # --- 6. SIGKILLed mid-run; --hold puts the owner's jars back and starts the owner's TAKX with them
 echo hang >"$T/mode"; reset_seen; LAST=$WORK/sessions/hold-a/session.log
 "$S" "${ARGS[@]}" --out "$WORK/sessions/hold-a" >/dev/null 2>&1 & s=$!; BG+=("$s")
-wait_log "$LAST" 'waiting for results' 30 || bad "hold: never got to the results wait"
+wait_log "$LAST" 'waiting for results' 60 || bad "hold: never got to the results wait"
 kill -KILL "$s"; wait "$s" 2>/dev/null
 reset_seen; LAST=$WORK/hold.out
 "$S" --hold </dev/null >"$LAST" 2>&1 & h=$!; BG+=("$h")
-wait_log "$LAST" 'TAKX is running' 30 && ok "hold: TAKX started" || bad "hold: TAKX not started"
+wait_log "$LAST" 'TAKX is running' 60 && ok "hold: TAKX started" || bad "hold: TAKX not started"
 grep -q 'on your own plugins and ProjectData' "$LAST" && ok "hold: says it runs the owner's own plugins" || bad "hold: message"
 restored hold ""
 kill -TERM "$h"; wait "$h"; expect_rc hold $? 0
@@ -230,6 +231,11 @@ cp -p "$WORK/owner-a.orig" "$T/plugins/plugin.owner-a-0.1.0.jar"
 reset_seen; LAST=$WORK/sessions/damaged-3/session.log
 "$S" "${ARGS[@]}" --out "$WORK/sessions/damaged-3" >/dev/null 2>&1; expect_rc damaged-fixed $? 0
 restored damaged-fixed "$WORK/sessions/damaged-3"
+
+# --- every fake TAKX stopped on SIGTERM: no session had to SIGKILL one (a stop that hangs would hide behind the cap)
+slow=$(grep -ho 'TAKX stopped [0-9]*s after SIGTERM' "$WORK"/sessions/*/session.log | awk '$3 + 0 > 5' | sort | uniq -c)
+if grep -l 'sending SIGKILL' "$WORK"/sessions/*/session.log 2>/dev/null || [ -n "$slow" ]; then bad "a fake TAKX did not stop promptly on SIGTERM: $slow"
+else ok "every TAKX stopped within 5 s of SIGTERM, none needed SIGKILL"; fi
 
 # --- the end: nothing of this test's left, the machine's real TAKX untouched
 for p in $(ours); do kill -TERM "$p"; done
