@@ -40,7 +40,8 @@ says how it differs from atak-reactive and why (an issue, or "as atak-reactive")
   before that (before the first load completes, between loads) they are dropped and the first such drop of a panel's
   own events is logged once per panel, naming the event (not the visibility event, and not during the same-origin
   navigation window, where the outgoing page still holds the bridge and gets the event). Events emitted from one thread
-  reach the page in order. Delivery is fire-and-forget. While the panel is paused, events are dropped (BHV-TX-07).
+  reach the page in order. Delivery is fire-and-forget. While the panel is paused, events are queued and delivered on
+  resume (BHV-TX-07, #186).
 - **TAKX:** atak-reactive spliced raw JSON into the script; TAKX parses (#9). atak-reactive and TAKX 0.1 delivered only
   through `window.__atakBridge.emit`, which only the SDK defined, so a page without the SDK lost every event silently
   (#146); the channel is #185's.
@@ -88,10 +89,12 @@ says how it differs from atak-reactive and why (an issue, or "as atak-reactive")
 - **Refs:** EV-dropDownVisible
 
 ### BHV-HO-09 — Events while the panel is off screen
-- **Rule:** See BHV-TX-07: dropped, never queued, never replayed into a new page.
-- **TAKX:** atak-reactive held them in the view's queue and replayed them (BHV-HI-31). TAKX picks drop and re-sync
-  (#8).
-- **Verify:** Pause the panel, emit from Java, resume: the page doesn't get the event.
+- **Rule:** See BHV-TX-07: queued (bounded, with per-event "latest only"), delivered once on resume after
+  `dropDownVisible true`, never replayed into a new page.
+- **TAKX:** atak-reactive held them in the view's queue without limit and replayed them (BHV-HI-31). TAKX 0.1 dropped
+  them and relied on a re-sync (#8); 0.2 queues them, bounded (#186), because a page that didn't re-read showed stale
+  state (#146).
+- **Verify:** Pause the panel, emit from Java, resume: the page gets `dropDownVisible true`, then the event, once.
 - **Refs:** EV-dropDownVisible
 
 ### BHV-HO-10 — TAKX listeners exist only while something needs them

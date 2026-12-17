@@ -27,6 +27,11 @@ import java.util.function.BooleanSupplier;
  *   threading rule in BHV-TX-04). It delivers on the runtime's own event channel, a {@code takx:<name>}
  *   {@code CustomEvent} on {@code window} ({@link #EVENT_PREFIX}, #185), open for a page from its injection on; no
  *   page code is needed for it.</li>
+ *   <li>While the panel is paused, plugin and host events are queued, not dropped (#186): bounded
+ *   ({@link #DEFAULT_PAUSED_QUEUE_CAPACITY}; on overflow the oldest is dropped and counted), with "latest only" event
+ *   names keeping one value each, and delivered in order when the panel resumes, after {@code dropDownVisible true}.
+ *   The queue belongs to the page that held the bridge when the events were queued: a new injection (a page load)
+ *   or {@link #release()} discards it.</li>
  * </ul>
  */
 final class BridgeInjector
@@ -61,15 +66,25 @@ final class BridgeInjector
      * call is the runtime's and not dispatch the event on the channel a second time (#185).
      */
     static final String DELIVERING_FLAG = "__takxDelivering";
+    /**
+     * How many events a paused panel queues by default (#186), not counting "latest only" events (one slot per name).
+     * On overflow the oldest queued event is dropped and counted in {@link #droppedWhilePaused()}.
+     */
+    static final int DEFAULT_PAUSED_QUEUE_CAPACITY = 256;
+    /** The largest capacity a panel may set ({@code ReactivePanel.Builder.pausedQueueCapacity}). */
+    static final int MAX_PAUSED_QUEUE_CAPACITY = 10_000;
 
     private final String owner;
     private volatile Object bridge; // strong reference on purpose (gotcha 5); dropped by release()
     private volatile Map<String, Object> custom; // name -> custom bridge; strong references (gotcha 5); release() empties
     private final AtomicInteger injections = new AtomicInteger();
-    private final AtomicLong dropped = new AtomicLong();
+    private final AtomicLong dropped = new AtomicLong(); // overflow drops of the paused queue only (#186)
     /** Set once an event was dropped because no page held the channel; that is logged once per panel (#185). */
     private final java.util.concurrent.atomic.AtomicBoolean noChannelLogged = new java.util.concurrent.atomic.AtomicBoolean();
-    private volatile boolean paused; // the panel is paused: emit() drops events (#8)
+    private boolean paused; // guarded by this: the last state setPaused was given (EDT)
+    private boolean pausedOnFx; // FX thread: the gate gated sends see; set in order with them by setPaused's task
+    private boolean overflowLogged; // FX thread: an overflow was logged during the current pause
+    private final PausedQueue queue = new PausedQueue();
     private volatile boolean visibleOnFx; // written only on the FX thread, by emitVisibility's task
     private volatile Object panelInfo; // runtime-owned, injected as window._takxPanel; strong reference (gotcha 5)
     private volatile WebEngine engine; // set and used on the FX thread
@@ -215,6 +230,7 @@ final class BridgeInjector
         {
             injectCustom(window, e.getKey(), e.getValue());
         }
+        queue.clear(); // events queued for the previous page never reach this one (#186)
         injectedLocation = location; // opens the event channel to this page (#185), before takxready
         applyThemeNow(eng); // before takxready, so the page's ready handler sees the tokens
         final int n = injections.incrementAndGet();
@@ -251,7 +267,8 @@ final class BridgeInjector
     /**
      * Pushes an event to the page on the runtime's channel ({@link #emitScript}). Any thread; returns at once.
      * Dropped if no page currently holds the bridge (before the first injection, or between loads; the first such
-     * drop is logged, once per panel), or if the panel is paused when the event reaches the JavaFX thread.
+     * drop is logged, once per panel). Queued if the panel is paused when the event reaches the JavaFX thread, and
+     * delivered when it resumes (#186).
      *
      * @param event event name
      * @param json  the event's data as a JSON value; null sends {@code null}
@@ -264,8 +281,9 @@ final class BridgeInjector
 
     /**
      * {@link #emit(String, String)}, delivered only if {@code deliverIf} is still true when the event reaches the
-     * JavaFX thread (checked there, after the pause check, just before the script runs). The bridge uses it so a
-     * stream stopped or reset by the page drops events already on their way (spec BHV-TX-06, BHV-CO-04).
+     * JavaFX thread (checked there, just before the script runs; for an event queued while paused, when the queue is
+     * delivered). The bridge uses it so a stream stopped or reset by the page drops events already on their way (spec
+     * BHV-TX-06, BHV-CO-04).
      */
     void emit(String event, String json, BooleanSupplier deliverIf)
     {
@@ -275,8 +293,9 @@ final class BridgeInjector
 
     /**
      * The host event bus's delivery (#30, Phase 3 step 2): {@code envelope} on
-     * {@link HostEventRules#CHANNEL}, pause-gated like every event, queued with {@code runLater} (FIFO, never
-     * re-entrant), and delivered only if {@code stillWanted} holds on the JavaFX thread. The only way to that name:
+     * {@link HostEventRules#CHANNEL}, pause-gated like every event (queued while paused, in the same queue and under
+     * the same capacity as the plugin's events, #186), queued with {@code runLater} (FIFO, never re-entrant), and
+     * delivered only if {@code stillWanted} holds on the JavaFX thread when it is delivered. The only way to that name:
      * {@link #emit} refuses names starting with {@code __takx}.
      */
     void emitHostEvent(String envelope, BooleanSupplier stillWanted)
@@ -337,20 +356,69 @@ final class BridgeInjector
                 }
                 return;
             }
-            if (gated && paused)
+            if (gated && pausedOnFx)
             {
-                dropped.incrementAndGet();
+                enqueue(event, script, deliverIf);
                 return;
             }
-            if (deliverIf != null && !deliverIf.getAsBoolean()) return;
-            try
-            {
-                eng.executeScript(script);
-            } catch (RuntimeException e)
-            {
-                ReactiveRuntime.log.warn("[takx-reactive] {}: emit {} failed", owner, event, e);
-            }
+            deliver(eng, event, script, deliverIf);
         });
+    }
+
+    /** FX thread: runs one event's script, if {@code deliverIf} (null: always) still holds. */
+    private void deliver(WebEngine eng, String event, String script, BooleanSupplier deliverIf)
+    {
+        if (deliverIf != null && !deliverIf.getAsBoolean()) return;
+        try
+        {
+            eng.executeScript(script);
+        } catch (RuntimeException e)
+        {
+            ReactiveRuntime.log.warn("[takx-reactive] {}: emit {} failed", owner, event, e);
+        }
+    }
+
+    /** FX thread: the panel is paused; keep the event for its resume (#186). */
+    private void enqueue(String event, String script, BooleanSupplier deliverIf)
+    {
+        final int overflow = queue.add(new Queued(event, script, deliverIf, injections.get()));
+        if (overflow == 0) return;
+        dropped.addAndGet(overflow);
+        if (!overflowLogged)
+        {
+            overflowLogged = true;
+            ReactiveRuntime.log.info("[takx-reactive] {}: the paused panel's event queue is full ({} events); the "
+                    + "oldest are dropped until it resumes (eventsDroppedWhilePaused counts them). Logged once per "
+                    + "pause.", owner, queue.capacity());
+        }
+    }
+
+    /**
+     * FX thread, on resume: delivers the queued events in order, each only if the page they were queued for still
+     * holds the bridge (same injection) and its {@code deliverIf} still holds. Runs after the {@code dropDownVisible
+     * true} that {@code ReactivePanel} sends just before {@link #setPaused setPaused(false)}.
+     */
+    private void flush()
+    {
+        final java.util.List<Queued> items = queue.drain();
+        if (items.isEmpty()) return;
+        final WebEngine eng = engine;
+        final int page = injections.get();
+        int discarded = 0;
+        for (Queued q : items)
+        {
+            if (detached || eng == null || injectedLocation == null || q.page() != page)
+            {
+                discarded++;
+                continue;
+            }
+            deliver(eng, q.event(), q.script(), q.deliverIf());
+        }
+        if (discarded > 0)
+        {
+            ReactiveRuntime.log.debug("[takx-reactive] {}: {} queued events discarded on resume: the page they were "
+                    + "queued for is gone", owner, discarded);
+        }
     }
 
     /**
@@ -442,16 +510,50 @@ final class BridgeInjector
         return engine != null;
     }
 
-    /** Pauses or resumes event delivery. Any thread; applies to events that reach the JavaFX thread after it. */
-    void setPaused(boolean paused)
+    /**
+     * Pauses or resumes event delivery. Any thread (the EDT in practice); returns at once. The change reaches the
+     * JavaFX thread in order with the events sent before it: events that get there while paused are queued (#186), and
+     * a resume delivers the queue there, in order, before any event sent after it. Repeats of the current state do
+     * nothing.
+     */
+    void setPaused(boolean nowPaused)
     {
-        this.paused = paused;
+        synchronized (this)
+        {
+            if (paused == nowPaused) return;
+            paused = nowPaused;
+            Platform.runLater(() -> {
+                pausedOnFx = nowPaused;
+                if (nowPaused) overflowLogged = false;
+                else flush();
+            });
+        }
     }
 
-    /** Events dropped because the panel was paused. Any thread. */
+    /**
+     * Sets the paused queue's capacity (events, not counting "latest only" ones) and the event names that keep only
+     * their latest value while paused (#186). Before any event is sent (the panel's constructor). Any thread.
+     */
+    void setPausedQueue(int capacity, java.util.Set<String> latestOnly)
+    {
+        if (capacity < 0 || capacity > MAX_PAUSED_QUEUE_CAPACITY)
+        {
+            throw new IllegalArgumentException("paused queue capacity must be 0.." + MAX_PAUSED_QUEUE_CAPACITY + ": "
+                    + capacity);
+        }
+        queue.configure(capacity, java.util.Set.copyOf(latestOnly));
+    }
+
+    /** Events dropped because the paused queue overflowed (#186; before 0.2, every event sent while paused). Any thread. */
     long droppedWhilePaused()
     {
         return dropped.get();
+    }
+
+    /** Events queued for the panel's resume right now. Any thread. */
+    int pausedQueueSize()
+    {
+        return queue.size();
     }
 
     /** True while this injector still references the bridge object or a custom bridge. Any thread. */
@@ -493,6 +595,7 @@ final class BridgeInjector
     {
         detached = true;
         injectedLocation = null;
+        queue.clear();
     }
 
     /**
@@ -518,6 +621,84 @@ final class BridgeInjector
     String injectedLocation()
     {
         return injectedLocation;
+    }
+
+    /** An event kept for the panel's resume, for the page of injection {@code page}. */
+    record Queued(String event, String script, BooleanSupplier deliverIf, int page)
+    {
+    }
+
+    /**
+     * The paused panel's event queue (#186). Added to and drained on the JavaFX thread; cleared from any thread
+     * ({@link #release()}), hence the lock. FIFO; a "latest only" name keeps one entry, at the position of its latest
+     * emit, and never counts toward the capacity.
+     */
+    static final class PausedQueue
+    {
+        private final java.util.ArrayDeque<Queued> items = new java.util.ArrayDeque<>();
+        private final java.util.Map<String, Queued> latest = new java.util.HashMap<>();
+        private int capacity = DEFAULT_PAUSED_QUEUE_CAPACITY;
+        private java.util.Set<String> latestOnly = java.util.Set.of();
+        private int ordinary; // entries that count toward capacity
+
+        synchronized void configure(int cap, java.util.Set<String> names)
+        {
+            capacity = cap;
+            latestOnly = names;
+        }
+
+        synchronized int capacity()
+        {
+            return capacity;
+        }
+
+        /** Adds {@code q}; returns how many events overflow dropped (0 or 1). */
+        synchronized int add(Queued q)
+        {
+            if (latestOnly.contains(q.event()))
+            {
+                final Queued previous = latest.put(q.event(), q);
+                if (previous != null) items.removeFirstOccurrence(previous); // superseded, not counted as a drop
+                items.addLast(q);
+                return 0;
+            }
+            if (capacity == 0) return 1;
+            int overflow = 0;
+            if (ordinary >= capacity)
+            {
+                for (java.util.Iterator<Queued> it = items.iterator(); it.hasNext(); )
+                {
+                    final Queued old = it.next();
+                    if (latest.get(old.event()) == old) continue; // a latest-only entry: never evicted
+                    it.remove();
+                    ordinary--;
+                    overflow = 1;
+                    break;
+                }
+            }
+            items.addLast(q);
+            ordinary++;
+            return overflow;
+        }
+
+        synchronized java.util.List<Queued> drain()
+        {
+            final java.util.List<Queued> out = java.util.List.copyOf(items);
+            clear();
+            return out;
+        }
+
+        synchronized void clear()
+        {
+            items.clear();
+            latest.clear();
+            ordinary = 0;
+        }
+
+        synchronized int size()
+        {
+            return items.size();
+        }
     }
 
     private static void requireFx()

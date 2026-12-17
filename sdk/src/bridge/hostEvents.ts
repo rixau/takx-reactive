@@ -45,7 +45,8 @@ function refusalOf(result: string): HostEventRefusal {
 /**
  * Publishes `payload` (any JSON value; `undefined` sends `null`) on `topic`, a `<namespace>/<name>` string. Every
  * page and Java listener subscribed to the topic gets it, this page included (`event.self`), asynchronously:
- * never before this call returns. A paused panel drops it (not queued).
+ * never before this call returns. A paused panel queues it and gets it when it is shown again, if still subscribed
+ * (TAKX 0.2, #186).
  *
  * A page may publish on its own plugin's namespace (`<own plugin id>/...`), and on another plugin's inbox
  * (`<other plugin id>/inbox/...`). The runtime stamps the sender; the page can't choose it.

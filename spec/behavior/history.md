@@ -97,7 +97,7 @@ likely to get wrong. Each **Rule** is the TAKX rule; where a domain clause alrea
 - **Refs:** EV-preferenceChanged, EV-mapClick
 
 ### BHV-HI-24 — Detaching pauses the panel; only the host destroys it
-- **Rule:** Taking the panel off screen pauses it (events dropped, `dropDownVisible false`); it is never destroyed
+- **Rule:** Taking the panel off screen pauses it (events queued, BHV-TX-07; `dropDownVisible false`); it is never destroyed
   by TAKX moving it. `ReactivePanel.destroy()` is the host's, idempotent. A host pause is separate from a detach.
 - **TAKX:** done in Phase 1 (#8).
 - **Verify:** `scripts/takx-session.sh --checks phase1` (`lifecycle-*`).

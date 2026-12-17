@@ -52,3 +52,39 @@ SDK").
 
 **Panel visibility.** `visibilitychange` never fires in a TAKX panel: listen for `takx:dropDownVisible` and read
 `window._takxPanel.isVisible()`.
+
+## Events emitted while the panel is hidden are queued, not dropped (#186)
+
+**What changed.** In 0.1 every event emitted while the panel was paused (collapsed to its dock button, moving into a
+pop-out window, or paused by the plugin with `ReactivePanel.pause()`) was dropped, so a page had to re-read its state
+on `dropDownVisible` `true` or show stale data (#146). In 0.2 those events are queued and delivered when the panel comes
+back: first `dropDownVisible` `true`, then the queued events in emit order, each once. Host events are queued the same
+way. The queue is bounded (256 events by default; the oldest is dropped when it is full) and belongs to the page: a
+page load or `destroy()` discards it. The built-in map item, CoT, location and preference streams are unchanged: they
+still skip delivery while hidden, and the SDK's hooks still re-read on `dropDownVisible` `true`.
+
+**What a page may now see that it didn't.** Events it used to miss: right after `dropDownVisible` `true`, a burst of
+everything emitted while it was hidden.
+
+- A page that re-reads its state on `dropDownVisible` `true` keeps working. It may now also get the queued events after
+  the re-read; for state-like events that is the same value again. If your handler isn't idempotent (it appends to a
+  list, counts, plays a sound, shows a toast per event), check that it copes with the burst, or drop the re-read and
+  rely on the events.
+- A page that never re-read (the bug #146 describes) now shows the current state without changes.
+
+**What a plugin can tune** on `ReactivePanel.builder(...)`:
+
+- `.latestOnlyWhilePaused("sign-in", "selection")`: for state-like events, keep only the last value while hidden, so the
+  page gets one current value instead of every intermediate one. Recommended for any event whose last value is all
+  that matters.
+- `.pausedQueueCapacity(n)`: the bound for the other events (0 to 10 000). `.pausedQueueCapacity(0)` restores 0.1's
+  behaviour: every event emitted while hidden is dropped (latest-only names are still kept).
+- A producer that emits continuously (a stream, a timer) should still stop in `LifecycleListener.paused()` and restart
+  in `resumed()`, as before: otherwise it fills the queue and the oldest events are dropped.
+
+**Java code that read `ReactivePanel.eventsDroppedWhilePaused()`:** it now counts only events dropped because the queue
+was full, not every event emitted while paused. In 0.2 it stays at 0 unless the queue overflows.
+
+**`emit(event, json, deliverIf)`:** for a queued event `deliverIf` is asked when the queue is delivered on resume, not
+when the event was emitted. A producer stopped while the panel was hidden therefore doesn't have its stale events
+delivered.
