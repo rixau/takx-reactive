@@ -895,23 +895,29 @@ private TakxPlugins.LoadResult settle(Entry e, Path jar, boolean wrote, TakxPlug
 /**
  * Downloads to {@code part}, checks the sha256, moves it to {@code jar}; true if it wrote {@code jar}. A file already
  * there with the same bytes: false, nothing written (load then says what TAKX has, e.g. REFUSED "already loaded").
- * One with other bytes: an IOException, before any load.
+ * One with other bytes: an IOException, before any load. Synchronized, and {@code part} is created new: of two
+ * installs of the same plugin at once (a double click), the second finds the first's jar and writes nothing.
  */
-private boolean downloadVerified(Entry e, Path part, Path jar) throws IOException
+private synchronized boolean downloadVerified(Entry e, Path part, Path jar) throws IOException
 {
     if (Files.exists(jar, LinkOption.NOFOLLOW_LINKS))
     {
         if (Files.isRegularFile(jar, LinkOption.NOFOLLOW_LINKS) && e.sha256().equals(sha256(jar))) return false;
         throw new IOException(jar.getFileName() + " is already in plugins/ with other bytes: not replaced");
     }
-    download(e.url(), part);                                       // your HTTP client, with its own timeouts
-    if (!e.sha256().equals(sha256(part)))
+    try
     {
-        Files.delete(part);
-        throw new IOException("sha256 mismatch: " + e.fileName());
+        try (OutputStream out = Files.newOutputStream(part, StandardOpenOption.CREATE_NEW))
+        {
+            download(e.url(), out);                                // your HTTP client, with its own timeouts
+        }
+        if (!e.sha256().equals(sha256(part))) throw new IOException("sha256 mismatch: " + e.fileName());
+        Files.move(part, jar, StandardCopyOption.ATOMIC_MOVE);
+        return true;
+    } finally
+    {
+        Files.deleteIfExists(part);
     }
-    Files.move(part, jar, StandardCopyOption.ATOMIC_MOVE);
-    return true;
 }
 ```
 
