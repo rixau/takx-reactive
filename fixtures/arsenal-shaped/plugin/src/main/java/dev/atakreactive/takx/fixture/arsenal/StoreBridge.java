@@ -54,6 +54,8 @@ public final class StoreBridge
     /** The most {@link #install} waits for TAKX: below {@link #INSTALL_TIMEOUT_MS}, leaving time to answer. */
     static final long MAX_WAIT_MS = 60_000;
     static final long MIN_WAIT_MS = 500;
+    /** Kept free at the end of {@link #install}'s timeout for its follow-up after {@code load} returns. */
+    static final long MARGIN_MS = 15_000;
     /** {@link #installed}'s timeout: TakxPlugins waits at most 5 s for each of its EDT lookups. */
     static final long LIST_TIMEOUT_MS = 15_000;
 
@@ -146,11 +148,20 @@ public final class StoreBridge
     @BridgeMethod(async = true, timeoutMillis = INSTALL_TIMEOUT_MS)
     public String install(String key, String waitMillis) throws IOException
     {
+        final long started = System.nanoTime();
         final Item item = catalog.stream().filter(i -> i.key().equals(key)).findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("not in the catalog: " + key));
-        final Duration wait = Duration.ofMillis(clamp(waitMillis));
         final Path target = pluginsDir.resolve(item.file());
         final boolean wrote = place(item, target);
+        // The wait for TAKX is what is left of this method's own timeout after the "download", minus a margin, so the
+        // page's promise never times out while load still waits (a result after that would reach no one).
+        final long left = INSTALL_TIMEOUT_MS - MARGIN_MS - Duration.ofNanos(System.nanoTime() - started).toMillis();
+        if (left < MIN_WAIT_MS)
+        {
+            if (wrote) deleteQuietly(target);
+            throw new IOException("no time left to wait for TAKX after writing " + item.file() + ": not installed");
+        }
+        final Duration wait = Duration.ofMillis(Math.min(clamp(waitMillis), left));
         final TakxPlugins.LoadResult r = TakxPlugins.load(target, wait);
         if (r.status() == TakxPlugins.Status.PENDING)
         {
@@ -160,7 +171,7 @@ public final class StoreBridge
                 final ReactivePanel p = panel;
                 if (p != null && !p.isDestroyed()) p.emit(EVENT, json);
             }, followUp);
-            return result(item, r, null);
+            return result(item, r, (Swap) null);
         }
         return settle(item, target, wrote, r);
     }
@@ -168,31 +179,11 @@ public final class StoreBridge
     /** What a final result means for the store's record and for {@code plugins/}; returns the result's JSON. */
     private String settle(Item item, Path target, boolean wrote, TakxPlugins.LoadResult r)
     {
-        String replaced = null;
+        Swap swap = null;
         switch (r.status())
         {
             case LOADED_STARTED, LOADED_NOT_STARTED, LOADED -> installed.put(item.id(), item);
-            case RESTART_REQUIRED -> {
-                // A new version of a loaded module: it takes effect at TAKX's next start. Only if this store installed
-                // the old one (its own record, never a guess from family or file name) does it move that jar out of
-                // plugins/, so TAKX then finds only the new one.
-                final Item previous = installed.get(item.id());
-                if (previous != null && !previous.file().equals(item.file()))
-                {
-                    try
-                    {
-                        Files.createDirectories(replacedDir);
-                        Files.move(pluginsDir.resolve(previous.file()),
-                                replacedDir.resolve(Instant.now().toEpochMilli() + "-" + previous.file()));
-                        replaced = previous.file();
-                        installed.put(item.id(), item);
-                    } catch (IOException e)
-                    {
-                        ArsenalShapedPlugin.log.warn("[arsenal-shaped] store: could not move {} out of plugins/",
-                                previous.file(), e);
-                    }
-                }
-            }
+            case RESTART_REQUIRED -> swap = restartRequired(item, target, wrote);
             case REFUSED, FAILED -> {
                 // Not loaded: don't leave a jar behind that TAKX would pick up at its next start.
                 if (wrote) deleteQuietly(target);
@@ -201,8 +192,66 @@ public final class StoreBridge
             }
         }
         ArsenalShapedPlugin.log.info("[arsenal-shaped] store: {} -> {}{}", item.file(), r.status(),
-                replaced == null ? "" : " (moved " + replaced + " out of plugins/)");
-        return result(item, r, replaced);
+                swap == null ? "" : " (" + swap.note() + ")");
+        return result(item, r, swap);
+    }
+
+    /**
+     * What {@code RESTART_REQUIRED} did: the old jar moved out of {@code plugins/} ({@code replaced}), or the new one
+     * taken back out ({@code removed}), and why, for the page.
+     */
+    record Swap(String replaced, String removed, String note)
+    {
+    }
+
+    /**
+     * {@code RESTART_REQUIRED}: a new version of a loaded module, which takes effect at TAKX's next start. Two versions
+     * in {@code plugins/} are ambiguous (#148), so either the old one leaves or the new one does:
+     * <ul>
+     *   <li>this store installed the old one (its own record, never a guess from family or file name) and can move it
+     *   out of {@code plugins/}: the new one stays, for the restart;</li>
+     *   <li>it has no record of the old one, or the move fails (on Windows a jar TAKX loaded is usually locked): the
+     *   new jar it just wrote is removed again, and the page is told the update didn't happen.</li>
+     * </ul>
+     */
+    Swap restartRequired(Item item, Path target, boolean wrote)
+    {
+        final Item previous = installed.get(item.id());
+        String why;
+        if (previous == null || previous.file().equals(item.file()))
+        {
+            why = "this store has no record of installing the loaded version";
+        } else
+        {
+            try
+            {
+                Files.createDirectories(replacedDir);
+                Files.move(pluginsDir.resolve(previous.file()),
+                        replacedDir.resolve(Instant.now().toEpochMilli() + "-" + previous.file()));
+                installed.put(item.id(), item);
+                return new Swap(previous.file(), null, "moved " + previous.file() + " out of plugins/; "
+                        + item.file() + " loads at TAKX's next start");
+            } catch (IOException e)
+            {
+                ArsenalShapedPlugin.log.warn("[arsenal-shaped] store: could not move {} out of plugins/",
+                        previous.file(), e);
+                why = "could not move " + previous.file() + " out of plugins/ (" + e + ")";
+            }
+        }
+        if (wrote)
+        {
+            deleteQuietly(target);
+            return new Swap(null, item.file(), why + ": removed " + item.file() + " again, so TAKX doesn't find two "
+                    + "versions; nothing changes at the next start");
+        }
+        return new Swap(null, null, why + ": " + item.file() + " was already in plugins/ before this install and "
+                + "is left as it was; TAKX may find two versions at its next start");
+    }
+
+    /** Tests: as if this store had installed {@code item}. */
+    void recordInstalled(Item item)
+    {
+        installed.put(item.id(), item);
     }
 
     /**
@@ -211,6 +260,10 @@ public final class StoreBridge
      */
     private synchronized boolean place(Item item, Path target) throws IOException
     {
+        if (!safeJarName(item.file()) || !pluginsDir.equals(target.getParent()))
+        {
+            throw new IOException(item.file() + " is not a plain jar file name in plugins/: not installed");
+        }
         if (Files.exists(target, LinkOption.NOFOLLOW_LINKS))
         {
             if (Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) && item.sha256().equals(sha256(target))) return false;
@@ -236,7 +289,7 @@ public final class StoreBridge
         }
     }
 
-    private static String result(Item item, TakxPlugins.LoadResult r, String replaced)
+    private static String result(Item item, TakxPlugins.LoadResult r, Swap swap)
     {
         final StringBuilder jars = new StringBuilder("[");
         for (TakxPlugins.Jar j : r.jars())
@@ -254,7 +307,9 @@ public final class StoreBridge
         }
         return "{\"key\":" + Json.str(item.key()) + ",\"file\":" + Json.str(item.file()) + ",\"status\":"
                 + Json.str(r.status().name()) + ",\"reason\":" + Json.str(r.reason()) + ",\"jars\":" + jars + "],\"apps\":"
-                + apps + "],\"replaced\":" + Json.str(replaced) + "}";
+                + apps + "],\"replaced\":" + Json.str(swap == null ? null : swap.replaced()) + ",\"removed\":"
+                + Json.str(swap == null ? null : swap.removed()) + ",\"note\":" + Json.str(swap == null ? null : swap.note())
+                + "}";
     }
 
     static List<Item> readCatalog() throws IOException
@@ -268,11 +323,24 @@ public final class StoreBridge
                 if (line.isBlank()) continue;
                 final String[] f = line.split("\t");
                 if (f.length != 5) throw new IOException("store/catalog.tsv: bad line " + line);
+                if (!safeJarName(f[2])) throw new IOException("store/catalog.tsv: not a plain jar file name: " + f[2]);
                 out.add(new Item(f[0], f[1], f[2], f[3], Long.parseLong(f[4])));
             }
             return out;
         }
     }
+
+    /**
+     * A catalog's file name may only name a jar directly in {@code plugins/}: a store's catalog is downloaded, so
+     * {@code ../x.jar} or an absolute path must never get as far as a write.
+     */
+    static boolean safeJarName(String name)
+    {
+        return name != null && SAFE_JAR_NAME.matcher(name).matches() && Path.of(name).getFileName().toString().equals(name);
+    }
+
+    private static final java.util.regex.Pattern SAFE_JAR_NAME =
+            java.util.regex.Pattern.compile("[A-Za-z0-9][A-Za-z0-9._+-]*\\.jar");
 
     private static long clamp(String waitMillis)
     {

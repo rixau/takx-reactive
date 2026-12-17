@@ -16,13 +16,17 @@ interface InstallResult {
   status: string;
   reason: string | null;
   replaced: string | null;
+  /** RESTART_REQUIRED without a replaceable old jar: the new jar was taken back out of plugins/. */
+  removed: string | null;
+  note: string | null;
 }
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 /** How long an install waits for TAKX: `data-wait-ms` on #store, else the store's maximum. */
 const DEFAULT_WAIT_MS = '60000';
 const waitMs = (): string => document.getElementById('store')?.dataset.waitMs ?? DEFAULT_WAIT_MS;
 const summary = (r: InstallResult): string =>
-  `${r.status}${r.replaced ? ` (replaced ${r.replaced})` : ''}${r.reason ? `: ${r.reason}` : ''}`;
+  `${r.status}${r.replaced ? ` (replaced ${r.replaced})` : ''}${r.removed ? ` (not updated: removed ${r.removed})` : ''}` +
+  `${r.reason ? `: ${r.reason}` : ''}${r.note ? ` [${r.note}]` : ''}`;
 
 export function Store({ ready }: { ready: boolean }) {
   const [catalog, setCatalog] = useState<CatalogItem[]>([]);

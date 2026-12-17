@@ -25,7 +25,9 @@ What makes it different from the example:
   jar carries under `store/` (as `.bin`), with their sha256s in `store/catalog.tsv`; the store checks each against it
   before writing it to `plugins/`. The page names a catalog entry, never a path. The store keeps its own record of what
   it installed and, on `RESTART_REQUIRED` for a new version of one of its own, moves the old jar out of `plugins/` (to
-  `arsenal-store/replaced/` under TAKX's working directory). The e2e runs in an isolated session, so those jars only
+  `arsenal-store/replaced/` under TAKX's working directory); with no record of the old jar, or when the move fails, it
+  takes the new jar back out of `plugins/` and the result says the update didn't happen (`StoreBridgeTest`). Catalog
+  file names must be plain jar names in `plugins/`, and the wait for TAKX is what is left of `install`'s timeout. The e2e runs in an isolated session, so those jars only
   ever reach the session's copy of TAKX.
 - **No test code in the jar.** `e2e/` drives the page from outside, only through the dev runtime's panel test hook
   (`takx-reactive hook wait/eval/click/text/hide/show`), with no helper in the plugin: `hook hide`/`show` (#205) collapse
@@ -40,7 +42,7 @@ What makes it different from the example:
 | `check-fresh.sh` | Fails unless a built jar was built from this checkout's sources as they are now, by content (#209) |
 | `source-hash.sh` | The content hash of a set of sources that the jars carry and `check-fresh.sh` recomputes |
 | `check-no-sdk.sh` | No SDK dependency and no SDK code in the bundle (`web/dist`, or a jar's `web/`) |
-| `plugin/` | The plugin: `ArsenalShapedPlugin` (the panel, `FakeApi` on loopback), `AuthBridge`, `ApiBridge`, `StoreBridge` (the store, #231); `BridgeContractTest`; `src/storeItem/` the store items' template, built into `store/` |
+| `plugin/` | The plugin: `ArsenalShapedPlugin` (the panel, `FakeApi` on loopback), `AuthBridge`, `ApiBridge`, `StoreBridge` (the store, #231); `BridgeContractTest`, `StoreBridgeTest`; `src/storeItem/` the store items' template, built into `store/` |
 | `web/` | The page: React and Vite, no SDK. `src/host.ts` holds the workarounds; `src/bridge-contract.json` is the bridges' contract, which the page and `BridgeContractTest` both read |
 | `e2e/run.sh` | The headless e2e: an isolated TAKX session with the dev runtime, the fixture and the example plugin alongside, `e2e/fixture-e2e.mjs` as its `--cmd` |
 

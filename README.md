@@ -794,22 +794,49 @@ which ships in the runtime: no reflection into TAKX in your plugin. It has three
 A store's install, as an async bridge method ([Async methods](#async-methods-network-io-and-anything-else-that-can-block)):
 
 ```java
-@BridgeMethod(async = true, timeoutMillis = 90_000)
+private static final Pattern JAR_NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._+-]*\\.jar");
+private static final long TIMEOUT_MS = 120_000, MARGIN_MS = 15_000;
+
+@BridgeMethod(async = true, timeoutMillis = TIMEOUT_MS)
 public String install(String catalogId) throws Exception
 {
+    final long started = System.nanoTime();
     final Entry e = catalog.get(catalogId);                        // the page names an entry, never a path or URL
-    final Path plugins = Path.of(System.getProperty("user.dir"), "plugins");
+    // The catalog is downloaded too: its file name must be a plain jar name that stays in plugins/.
+    final Path plugins = Path.of(System.getProperty("user.dir"), "plugins").toRealPath();
     final Path jar = plugins.resolve(e.fileName());
+    if (!JAR_NAME.matcher(e.fileName()).matches() || !plugins.equals(jar.getParent()))
+        throw new IllegalArgumentException("not a plain jar name: " + e.fileName());
     downloadVerified(e.url(), e.sha256(), plugins.resolve("." + e.fileName() + ".part"), jar);  // check, then move
-    final TakxPlugins.LoadResult r = TakxPlugins.load(jar, Duration.ofSeconds(60));          // below 90 s
+    // Wait for TAKX only for what is left of this method's timeout after the download, minus a margin.
+    final long left = TIMEOUT_MS - MARGIN_MS - (System.nanoTime() - started) / 1_000_000;
+    if (left < 1_000) { Files.delete(jar); throw new TimeoutException("no time left to ask TAKX"); }
+    final TakxPlugins.LoadResult r = TakxPlugins.load(jar, Duration.ofMillis(left));
     if (r.status() == TakxPlugins.Status.PENDING)
     {
         // later() completes on the EDT: hand the follow-up to a thread of your own
-        r.later().thenAcceptAsync(fin -> panel.emit("store-install", toJson(e, fin)), storeExecutor);
+        r.later().thenAcceptAsync(fin -> panel.emit("store-install", toJson(e, settle(e, jar, fin))), storeExecutor);
+        return toJson(e, r);
     }
-    return toJson(e, r);
+    return toJson(e, settle(e, jar, r));
+}
+
+private TakxPlugins.LoadResult settle(Entry e, Path jar, TakxPlugins.LoadResult r) throws IOException
+{
+    switch (r.status())
+    {
+        case LOADED_STARTED, LOADED_NOT_STARTED, LOADED -> record(e, jar);   // your own record of what you installed
+        case REFUSED, FAILED -> Files.deleteIfExists(jar);                   // else TAKX loads it at its next start
+        case RESTART_REQUIRED -> replaceAtRestart(e, jar);                   // see "Replacing, not adding"
+        default -> { }
+    }
+    return r;
 }
 ```
+
+(`settle` throws `IOException`; in the `later()` lambda, wrap it or catch it.) A jar that `load` refused or failed
+to deploy is still in `plugins/`, and TAKX would load it at its next start with nothing in your record: delete it, as
+`settle` does, unless you keep it on purpose for the restart and record that.
 
 **Where plugins live.** TAKX loads plugins from `plugins/` under its working directory (`System.getProperty("user.dir")`).
 `load` takes only regular `.jar` files directly in that folder (no symbolic links), compared by real path. Write a
@@ -827,8 +854,9 @@ it, and the buttons Yes, No and Close. TAKX's load call returns only once someon
 you:
 
 - `load` blocks the calling thread until the dialog is answered or your `timeout` passes. From an async bridge
-  method that is one of your plugin's 4 bridge threads, so pick a `timeout` well below the method's `timeoutMillis`.
-  Otherwise the page's promise times out before `load` returns.
+  method that is one of your plugin's 4 bridge threads. Give it at most what is left of the method's `timeoutMillis`
+  after the download and the check, minus a margin (as the example does), or download before you start counting.
+  Otherwise the page's promise times out while `load` still waits, and the result `load` returns then reaches no one.
 - When your `timeout` passes first, you get `PENDING` and the dialog stays open: nothing cancels it. The final result
   arrives through `result.later()`, which completes on the EDT, so hand any further work (including another
   `TakxPlugins` call) to your own thread.
@@ -865,10 +893,13 @@ same call (next paragraph). Every load is logged with the calling class, each ja
 versions side by side in `plugins/` are ambiguous ([#148](https://github.com/rixau/takx-reactive/issues/148)): replace
 the file, never add a second one beside it. And TAKX can't unload a module, so a new version of a loaded module can't
 be hot-loaded. `load` answers `RESTART_REQUIRED` and leaves TAKX alone: move the old jar out of `plugins/` and ask the
-person to restart TAKX, or it finds both at its next start.
+person to restart TAKX, or it finds both at its next start. If you can't (you have no record of installing the old
+jar, or the move fails), take the new jar back out of `plugins/` and tell the person the update didn't happen; never
+leave both. **On Windows** the move usually fails while TAKX runs, since a jar it loaded is locked: keep the new jar
+outside `plugins/` and swap the two before TAKX's next start (or ask the person to do it with TAKX closed).
 
 **Updating yourself.** The same, with `ownJar`: write the new jar to `plugins/` under its new name, move or delete
-the jar `ownJar` names (Linux keeps a running jar's open file), and ask for a restart. `load` of your own new version is
+the jar `ownJar` names (on Linux; on Windows, see above), and ask for a restart. `load` of your own new version is
 `RESTART_REQUIRED`.
 
 **Keep your own record.** A plugin's `family` is free text its vendor writes, so a jar that declares the family you

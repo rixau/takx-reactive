@@ -83,7 +83,7 @@ class BridgeContractTest
     @Test
     void theStoresWaitIsBelowItsInstallTimeout()
     {
-        assertTrue(StoreBridge.MAX_WAIT_MS + 15_000 <= StoreBridge.INSTALL_TIMEOUT_MS);
+        assertTrue(StoreBridge.MAX_WAIT_MS + StoreBridge.MARGIN_MS <= StoreBridge.INSTALL_TIMEOUT_MS);
     }
 
     /** A public method without the mark is not page API: AuthBridge has one on purpose. */
