@@ -40,9 +40,14 @@ final class NavigationLock
     private volatile boolean policyClientInstalled;
     /** Dev builds only (#77): the dev-server waiting page's exception, or null. */
     private final DevServerWait devWait;
+    /** URLs a plugin route answers (#227): never the panel's page (main frame), only a frame's or a sub-resource. */
+    private final java.util.function.Predicate<String> routePage;
+    private volatile WebPage page;
 
-    private NavigationLock(String owner, NavigationPolicy policy, String homeUrl, DevServerWait devWait)
+    private NavigationLock(String owner, NavigationPolicy policy, String homeUrl, DevServerWait devWait,
+                           java.util.function.Predicate<String> routePage)
     {
+        this.routePage = routePage;
         this.owner = owner;
         this.policy = policy;
         this.homeUrl = homeUrl;
@@ -69,9 +74,21 @@ final class NavigationLock
     static NavigationLock install(WebEngine eng, NavigationPolicy policy, String owner, String homeUrl,
                                   boolean usePolicyClient, DevServerWait devWait)
     {
+        return install(eng, policy, owner, homeUrl, usePolicyClient, devWait, null);
+    }
+
+    /**
+     * As above, plus the plugin routes of the panel's asset server (#227): a navigation of the main frame to a URL
+     * {@code routePage} accepts is refused, so a route's response (whatever the plugin fetched) never becomes the
+     * panel's page. Frames may still load one: its {@link AssetServer#ROUTE_CONTENT_SECURITY_POLICY} sandboxes it.
+     */
+    static NavigationLock install(WebEngine eng, NavigationPolicy policy, String owner, String homeUrl,
+                                  boolean usePolicyClient, DevServerWait devWait,
+                                  java.util.function.Predicate<String> routePage)
+    {
         if (!Platform.isFxApplicationThread()) throw new IllegalStateException("not on the JavaFX thread");
         if (devWait != null && RuntimeBuildInfo.RELEASE) throw new IllegalStateException("dev-only exception in a release build");
-        final NavigationLock lock = new NavigationLock(owner, policy, homeUrl, devWait);
+        final NavigationLock lock = new NavigationLock(owner, policy, homeUrl, devWait, routePage);
         if (usePolicyClient) lock.installPolicyClient(eng);
         eng.setCreatePopupHandler(features -> {
             lock.block(NavigationPolicy.Action.NEW_WINDOW, "(window.open)");
@@ -94,6 +111,7 @@ final class NavigationLock
                         owner);
             }
             f.set(page, new Client());
+            this.page = page;
             policyClientInstalled = true;
         } catch (ReflectiveOperationException | RuntimeException e)
         {
@@ -152,7 +170,18 @@ final class NavigationLock
 
     private boolean decide(NavigationPolicy.Action action, URL url)
     {
+        return decide(action, url, false);
+    }
+
+    /** @param mainFrame the navigation would replace the panel's page itself */
+    private boolean decide(NavigationPolicy.Action action, URL url, boolean mainFrame)
+    {
         final String s = url == null ? null : url.toExternalForm();
+        if (mainFrame && routePage != null && s != null && routePage.test(s))
+        {
+            blockRoute(action, s);
+            return false;
+        }
         if (devWait != null)
         {
             final Boolean d = devWait.decide(action, s);
@@ -175,6 +204,30 @@ final class NavigationLock
             ReactiveRuntime.log.warn("[takx-reactive] {}: blocked {} to {} (only {} is allowed; {} blocked so far)",
                     owner, action.name().toLowerCase(java.util.Locale.ROOT).replace('_', ' '), forLog(url),
                     policy.origin(), n);
+        }
+    }
+
+    private void blockRoute(NavigationPolicy.Action action, String url)
+    {
+        final long n = blocked.incrementAndGet();
+        if (n <= LOG_FIRST || n % LOG_EVERY == 0)
+        {
+            ReactiveRuntime.log.warn("[takx-reactive] {}: blocked {} of the panel's page to {}: a plugin route is "
+                    + "never opened as the page ({} blocked so far)", owner,
+                    action.name().toLowerCase(java.util.Locale.ROOT).replace('_', ' '), forLog(url), n);
+        }
+    }
+
+    /** True if {@code frame} is the page's main frame (the panel's page), or if that can't be told (fail closed). */
+    private boolean isMainFrame(long frame)
+    {
+        final WebPage p = page;
+        try
+        {
+            return p == null || frame == p.getMainFrame();
+        } catch (RuntimeException e)
+        {
+            return true;
         }
     }
 
@@ -217,13 +270,13 @@ final class NavigationLock
         @Override
         public boolean permitNavigateAction(long frame, URL url)
         {
-            return decide(NavigationPolicy.Action.NAVIGATE, url);
+            return decide(NavigationPolicy.Action.NAVIGATE, url, isMainFrame(frame));
         }
 
         @Override
         public boolean permitRedirectAction(long frame, URL url)
         {
-            return decide(NavigationPolicy.Action.REDIRECT, url);
+            return decide(NavigationPolicy.Action.REDIRECT, url, isMainFrame(frame));
         }
 
         @Override
@@ -235,13 +288,13 @@ final class NavigationLock
         @Override
         public boolean permitSubmitDataAction(long frame, URL url, String method)
         {
-            return decide(NavigationPolicy.Action.SUBMIT, url);
+            return decide(NavigationPolicy.Action.SUBMIT, url, isMainFrame(frame));
         }
 
         @Override
         public boolean permitResubmitDataAction(long frame, URL url, String method)
         {
-            return decide(NavigationPolicy.Action.SUBMIT, url);
+            return decide(NavigationPolicy.Action.SUBMIT, url, isMainFrame(frame));
         }
 
         @Override

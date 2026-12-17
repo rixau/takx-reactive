@@ -770,6 +770,53 @@ public boolean openUrl(String url) throws Exception
   (250), `takx.reactive.slowCall.hangMillis` (3000) and `takx.reactive.slowCall.logIntervalMillis` (60000). They are read
   once, when the first panel's bridges are created.
 
+### Serving resources the plugin fetches
+
+A page can't load anything from another origin (the CSP), and a credential must never reach the page. To show an
+image (or a font, a document, JSON) that your plugin has to fetch with its own session, give the panel a **route**: a
+handler for a path prefix on the panel's own asset server (#227). The page loads it with a plain relative URL, the
+browser does the rest, and the bytes never cross the bridge as base64:
+
+```java
+panel = ReactivePanel.builder(PLUGIN_ID, MyPlugin.class)
+        .addBridge("_api", apiBridge)
+        .addRoute("/x/icon/", req -> {                       // a route thread: may block, never the FX thread or EDT
+            if (!req.path().matches("[0-9]{1,9}")) return RouteResponse.notFound(); // the page's input: validate it
+            final byte[] png = api.fetchIcon(req.path());   // with the plugin's credential, in Java
+            return png == null ? RouteResponse.notFound() : RouteResponse.ok("image/png", png);
+        })
+        .build();
+```
+
+```tsx
+<img src={`x/icon/${app.id}`} alt="" />  {/* relative to index.html: http://127.0.0.1:<port>/<session token>/x/icon/42 */}
+```
+
+- **The credential stays in Java.** The page only sees the response bytes; the handler gets the method, the path below
+  the prefix (decoded and checked like the bundle's file paths) and the raw query, never the page's headers.
+- **Same security as the bundle.** Routes answer only behind the asset server's session token (other local processes
+  get `403`), `GET` and `HEAD` only (`405` otherwise), and the page's CSP doesn't change (`img-src 'self'` already
+  covers it). A handler returns a status, a content type and bytes (`RouteResponse`): it can't set headers, redirect
+  (`3xx`), or serve JavaScript or WebAssembly (each a `500`, logged), and a body is at most 16 MiB.
+- **A route never becomes a page with your bridges.** Route responses carry a stricter policy (`sandbox`,
+  `script-src 'none'`): an HTML or SVG document from a route opened in an `<iframe>` runs no script and has an opaque
+  origin, the navigation lock refuses to open a route as the panel's page, and the bridges are never injected into
+  one. Use routes for images, styles, fonts, media and data the page fetches, not for pages.
+- **Bounded, off the shared threads.** Handlers run on the asset server's own route threads
+  (`takx-reactive-<plugin id>-route-N`, 4 of them, 32 requests waiting at most; one more gets `503`), never on the
+  JavaFX thread, the EDT or the threads serving your bundle, so a slow upstream never stalls `index.html` or another
+  plugin. A handler gets 10 s by default (`addRoute(prefix, handler, Duration)` sets 1 ms to 2 min), then the page
+  gets `504` and the thread is interrupted; an exception is a `500`. Each is logged with the plugin and prefix, the
+  session token redacted and the query never logged.
+- **Prefixes** start and end with `/` (`/x/`, `/icons/v1/`), segments of `[A-Za-z0-9._-]`, not `/` and nothing under
+  `/__takx`. The longest prefix wins, and a route wins over bundle files under its prefix.
+- **Lifetime.** Panels with the same web root share an asset server, so a route serves all their pages while the panel
+  that added it lives; two such panels may add one prefix only with the same handler object. When the panel is
+  destroyed its routes go, and the server (kept for the TAKX run so the origin stays) holds no handler of a stopped
+  plugin.
+- **Dev server:** with `takx-reactive dev` the page comes from Vite's origin, so a relative route URL doesn't reach the
+  asset server.
+
 ## Embedded views
 
 0.1.0 has no counterpart of atak-reactive's `ReactiveWebView` example: the example plugin has no `Embedded` page. The

@@ -73,6 +73,8 @@ public final class ReactivePanel extends JPanel
     private final AssetServers.Lease assets;
     private final String pageUrl;
     private final NavigationPolicy navigationPolicy;
+    /** True for a URL a plugin route of this panel's asset server answers (#227). */
+    private final java.util.function.Predicate<String> routePage;
     private volatile NavigationLock navigationLock; // set on the FX thread
     /** Dev builds with a dev URL only (#77): the waiting page shown while the dev server doesn't answer. */
     private final DevServerWait devWait;
@@ -130,6 +132,19 @@ public final class ReactivePanel extends JPanel
     public static final int DEFAULT_PAUSED_HOST_EVENT_CAPACITY = BridgeInjector.DEFAULT_PAUSED_HOST_EVENT_CAPACITY;
     /** The default byte cap of {@link Builder#pausedHostEventBudget}: 2 MiB (#226). */
     public static final long DEFAULT_PAUSED_HOST_EVENT_MAX_BYTES = BridgeInjector.DEFAULT_PAUSED_HOST_EVENT_MAX_BYTES;
+    /** How long a {@link RouteHandler} may take before the page gets {@code 504}, unless its route says otherwise (#227). */
+    public static final long DEFAULT_ROUTE_TIMEOUT_MILLIS = 10_000;
+    /** The longest timeout a route may have: 2 minutes. */
+    public static final long MAX_ROUTE_TIMEOUT_MILLIS = 120_000;
+    /** The largest body a {@link RouteResponse} may have: 16 MiB. */
+    public static final int MAX_ROUTE_BODY_BYTES = 16 * 1024 * 1024;
+    /**
+     * Route threads per asset server (#227): this many handlers run at once; up to {@link #ROUTE_QUEUE} more requests
+     * wait, and the next one gets {@code 503}.
+     */
+    public static final int ROUTE_THREADS = 4;
+    /** Route requests that may wait for a route thread per asset server; the next one gets {@code 503} (#227). */
+    public static final int ROUTE_QUEUE = 32;
 
     /**
      * Told about the panel's pause, resume and destroy, on the EDT. This is where an app plugin stops and restarts
@@ -182,7 +197,8 @@ public final class ReactivePanel extends JPanel
         try
         {
             Files.createDirectories(webViewDir);
-            assets = AssetServers.acquire(owner, b.loader, b.webRoot, RuntimeData.portFile(owner, b.webRoot));
+            assets = AssetServers.acquire(owner, b.loader, b.webRoot, RuntimeData.portFile(owner, b.webRoot),
+                    List.copyOf(b.routes.values()));
         } catch (IOException e)
         {
             throw new UncheckedIOException("could not start the asset server for " + owner, e);
@@ -194,6 +210,10 @@ public final class ReactivePanel extends JPanel
         devWait = DevServerWait.create(owner, devUrl, assets.server());
         navigationPolicy = new NavigationPolicy(NavigationPolicy.originOf(pageUrl));
         injector = new BridgeInjector(owner, b.bridge, b.custom.snapshot());
+        // A plugin route's document never gets the bridges (#227), whichever panel of the server registered it.
+        final AssetServer server = assets.server();
+        routePage = server::isRouteUrl;
+        injector.setRoutePage(routePage);
         injector.setPausedQueue(b.pausedQueueCapacity, b.latestOnly); // #186
         injector.setPausedQueueBytes(b.pausedQueueMaxBytes, b.pausedHostEventCapacity, b.pausedHostEventMaxBytes); // #226
         panelName = PanelNames.acquire(owner, b.panelName != null ? b.panelName : PanelNames.fromWebRoot(b.webRoot));
@@ -242,7 +262,7 @@ public final class ReactivePanel extends JPanel
         eng.setOnError(ev -> ReactiveRuntime.log.warn("[takx-reactive] {}: WebEngine error: {}", owner,
                 SessionToken.redact(ev.getMessage())));
         // Before the first load: the page may only navigate within its own origin (#7).
-        navigationLock = NavigationLock.install(eng, navigationPolicy, owner, pageUrl, true, devWait);
+        navigationLock = NavigationLock.install(eng, navigationPolicy, owner, pageUrl, true, devWait, routePage);
         injector.attach(eng, navigationPolicy);
         if (devWait != null)
         {
@@ -353,6 +373,12 @@ public final class ReactivePanel extends JPanel
     DevServerWait devServerWait()
     {
         return devWait;
+    }
+
+    /** Tests (#227): route documents the bridge injector refused. */
+    long routePagesRefused()
+    {
+        return injector.routePagesRefused();
     }
 
     /** Tests: the WebView, or null before it is created and after {@link #destroy()}. */
@@ -903,6 +929,7 @@ public final class ReactivePanel extends JPanel
         private int pausedHostEventCapacity = DEFAULT_PAUSED_HOST_EVENT_CAPACITY;
         private long pausedHostEventMaxBytes = DEFAULT_PAUSED_HOST_EVENT_MAX_BYTES;
         private final java.util.Set<String> latestOnly = new java.util.LinkedHashSet<>();
+        private final java.util.Map<String, Routes.Route> routes = new java.util.LinkedHashMap<>();
 
         private Builder(String owner, ClassLoader loader)
         {
@@ -1117,6 +1144,85 @@ public final class ReactivePanel extends JPanel
                 BridgeInjector.refuseReserved(e);
                 latestOnly.add(e);
             }
+            return this;
+        }
+
+        /**
+         * Serves {@code prefix} on the panel's asset server with {@code handler} (#227): the page loads the plugin's own
+         * sub-resources from its own origin, for example an image the plugin fetches with its credential, which never
+         * reaches the page:
+         * <pre>{@code
+         * panel = ReactivePanel.builder(PLUGIN_ID, MyPlugin.class)
+         *         .addRoute("/x/icon/", req -> {            // a route thread, never the JavaFX thread or the EDT
+         *             if (!req.path().matches("[0-9]{1,9}")) return RouteResponse.notFound();
+         *             final byte[] png = api.fetchIcon(req.path()); // with the plugin's session, in Java
+         *             return png == null ? RouteResponse.notFound() : RouteResponse.ok("image/png", png);
+         *         })
+         *         .build();
+         * // the page: <img src="x/icon/42">  (relative to index.html)
+         * }</pre>
+         * <ul>
+         *   <li><b>Prefix:</b> starts and ends with {@code /}, one or more segments of {@code [A-Za-z0-9._-]} (not
+         *   {@code .} or {@code ..}), at most 128 characters; not {@code /} and nothing under {@code /__takx}, the
+         *   runtime's. It is relative to the bundle's {@code index.html}: {@code /x/icon/} answers
+         *   {@code http://127.0.0.1:<port>/<session token>/x/icon/...}. The longest matching prefix wins, and a route
+         *   wins over the bundle's files under its prefix. A prefix can be added once per builder.</li>
+         *   <li><b>Requests:</b> only after the asset server's session-token check, so other local processes still
+         *   get {@code 403}. Only {@code GET} and {@code HEAD} reach the handler (others: {@code 405}). The handler
+         *   gets the method, the path below the prefix and the raw query ({@link RouteRequest}); a path with
+         *   {@code .}/{@code ..} or empty segments, backslashes or control characters is {@code 400} without calling
+         *   it.</li>
+         *   <li><b>Responses</b> ({@link RouteResponse}): status, content type and body only. The handler can't set
+         *   headers or redirect, and can't serve JavaScript; at most {@link ReactivePanel#MAX_ROUTE_BODY_BYTES} bytes.
+         *   Every response gets the asset server's headers, with a stricter policy than the page's: a route document
+         *   (HTML, SVG) opened in a frame is sandboxed with no script; the navigation lock refuses to open a route
+         *   as the panel's page, and the bridges are never injected into one. Use routes for images, fonts, media,
+         *   styles and data the page fetches.</li>
+         *   <li><b>Threads:</b> the handler runs on the asset server's route threads
+         *   ({@value ReactivePanel#ROUTE_THREADS}, named {@code takx-reactive-<plugin id>-route-N}), never on the
+         *   JavaFX thread, the EDT or the threads serving the bundle, so it may do network I/O. A handler that doesn't
+         *   answer within {@value ReactivePanel#DEFAULT_ROUTE_TIMEOUT_MILLIS} ms (see
+         *   {@link #addRoute(String, RouteHandler, java.time.Duration)}) gets {@code 504} and is interrupted; with
+         *   every thread busy and {@value ReactivePanel#ROUTE_QUEUE} requests waiting, the next is {@code 503}; a handler that
+         *   throws gets {@code 500}. Each is logged with the plugin and prefix, the request path's session token
+         *   redacted; the query is never logged.</li>
+         *   <li><b>Lifetime:</b> panels with the same web root share one asset server, so a route is served to all
+         *   their pages while the panel that added it lives. Two such panels may add one prefix only with the same
+         *   handler object and timeout ({@link #build()} throws otherwise). When the panel is destroyed its routes
+         *   go: the server, kept for the rest of the TAKX run, holds no handler of a stopped plugin, and requests
+         *   for the prefix fall through to the bundle ({@code 404}).</li>
+         *   <li><b>Dev server:</b> with a dev-server override the page's origin is the dev server's, so a relative
+         *   route URL doesn't reach the asset server.</li>
+         * </ul>
+         *
+         * @throws IllegalArgumentException the prefix is invalid, reserved or already added to this builder
+         */
+        public Builder addRoute(String prefix, RouteHandler handler)
+        {
+            return addRoute(prefix, handler, java.time.Duration.ofMillis(DEFAULT_ROUTE_TIMEOUT_MILLIS));
+        }
+
+        /**
+         * {@link #addRoute(String, RouteHandler)} with its own timeout: 1 ms to
+         * {@value ReactivePanel#MAX_ROUTE_TIMEOUT_MILLIS} ms.
+         *
+         * @throws IllegalArgumentException as there, or the timeout is out of range
+         */
+        public Builder addRoute(String prefix, RouteHandler handler, java.time.Duration timeout)
+        {
+            Objects.requireNonNull(handler, "handler");
+            Objects.requireNonNull(timeout, "timeout");
+            final long ms;
+            try
+            {
+                ms = timeout.toMillis();
+            } catch (ArithmeticException e)
+            {
+                throw new IllegalArgumentException("route timeout out of range: " + timeout);
+            }
+            final Routes.Route r = new Routes.Route(prefix, handler, ms);
+            if (routes.containsKey(prefix)) throw new IllegalArgumentException("route " + prefix + " added twice");
+            routes.put(prefix, r);
             return this;
         }
 

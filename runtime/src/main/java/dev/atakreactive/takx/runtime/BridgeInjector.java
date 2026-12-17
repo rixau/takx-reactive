@@ -294,6 +294,16 @@ final class BridgeInjector
         if (detached) return;
         final String location = eng.getLocation();
         if (location == null || location.isEmpty() || location.startsWith("about:")) return; // blanked by dispose
+        final java.util.function.Predicate<String> route = routePage;
+        if (route != null && route.test(location))
+        {
+            // A plugin route's response as the page (#227): whatever the plugin fetched never gets the bridges. The
+            // navigation lock refuses this navigation; this holds even if it got through anyway.
+            routePagesRefused.incrementAndGet();
+            ReactiveRuntime.log.error("[takx-reactive] {}: not injecting the bridge into {}: a plugin route is never "
+                    + "a bridged page", owner, NavigationLock.forLog(location));
+            return;
+        }
         if (!policy.allows(NavigationPolicy.Action.NAVIGATE, location))
         {
             final java.util.function.Predicate<String> expected = runtimePage;
@@ -705,6 +715,22 @@ final class BridgeInjector
     /** Runs on the JavaFX thread before every injection, before the bridge's {@code pageLoading}. */
     /** Pages of the runtime itself that never get the bridge, without an error in the log (#77). */
     private volatile java.util.function.Predicate<String> runtimePage;
+
+    /** URLs a plugin route answers (#227): never injected into. */
+    private volatile java.util.function.Predicate<String> routePage;
+    private final java.util.concurrent.atomic.AtomicLong routePagesRefused = new java.util.concurrent.atomic.AtomicLong();
+
+    /** Plugin routes (#227): a document at a URL {@code isRoute} accepts never gets the bridges. */
+    void setRoutePage(java.util.function.Predicate<String> isRoute)
+    {
+        this.routePage = isRoute;
+    }
+
+    /** Loads of a route document that the injector refused (tests). Any thread. */
+    long routePagesRefused()
+    {
+        return routePagesRefused.get();
+    }
 
     /** Dev builds (#77): the dev-server waiting page is expected to be bridge-less; don't log it as an error. */
     void setRuntimePage(java.util.function.Predicate<String> isRuntimePage)
