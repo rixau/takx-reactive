@@ -12,8 +12,8 @@ import { refuseOnWindows } from '../lib/platform';
 import { requireProject, type Project } from '../lib/project';
 import { inspectTakxInstall, resolveTakxHome, type ResolvedTakxHome } from '../lib/takxHome';
 import { restoreHint } from '../takx/backup';
-import { install } from '../takx/install';
-import { checkSessionLock, start, stop } from '../takx/process';
+import { countJarsOf, install, restartAfterInstall } from '../takx/install';
+import { checkSessionLock, stop } from '../takx/process';
 import { runPreflight, type CheckResult, type PreflightResult } from '../preflight';
 import { checkCompatibility } from '../preflight/runtime';
 
@@ -260,6 +260,7 @@ async function installJar(
   checkSessionLock(env, 'Nothing was installed.');
   const name = jar.split(/[\\/]/).pop()!;
   const stopped = await stop({ takx, log, yes: opts.yes, force: opts.force, purpose: `to install ${name}`, env });
+  const before = countJarsOf(inst.pluginsDir, project.config.pluginId);
   let failure: unknown;
   try {
     log.step(`Installing ${name} into ${inst.pluginsDir}`);
@@ -277,15 +278,5 @@ async function installJar(
     failure = e;
   }
 
-  if (stopped.stopped.length || opts.start) {
-    try {
-      await start({ takx, log, env });
-    } catch (e) {
-      if (failure) log.error(`Couldn't restart TAKX either: ${(e as Error).message}`);
-      else throw new CliError(`The plugin was installed, but TAKX didn't start again: ${(e as Error).message}`, 1, (e as CliError).hint);
-    }
-  } else {
-    log.detail('TAKX was not running; start it to load the plugin (or pass --start).');
-  }
-  if (failure) throw failure;
+  await restartAfterInstall({ failure, stopped: stopped.stopped.length > 0, start: opts.start, takx, id: project.config.pluginId, before, what: 'plugin', log, env });
 }

@@ -3,7 +3,7 @@
 // The pin tests use a second build of the CLI made with TAKX_REACTIVE_RUNTIME_SHA256 set, as publish.yml builds it.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { type AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -11,6 +11,7 @@ import { pathToFileURL } from 'node:url';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { runInstallRuntime } from '../src/commands/install-runtime';
 import { CliError } from '../src/lib/errors';
+import { createLogger } from '../src/lib/log';
 import { centralRepo, parseSha256File } from '../src/takx/download';
 import { runtimeJarBytes, writeBridgePluginJar, writeRuntimeJar } from './fixtures/runtimeJar';
 import { CLI_DIR, cleanupAll, makeFakeTakx, REPO_VERSION, runCli, runCliAsync, TEMP_ROOT, tempDir, type FakeTakx, waitFor } from './testkit';
@@ -277,6 +278,75 @@ describe('install-runtime: TAKX running, sessions, Windows', () => {
     expect(json.takx.stopped).toEqual([pid]);
     expect(t.jvmPids()).toEqual([json.takx.started]);
     expect(t.plugins()).toEqual([TARGET]);
+  });
+
+  describe('a move or the copy that fails part-way (#201)', () => {
+    const enospc = () => Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+    function running() {
+      const t = makeFakeTakx();
+      t.addRuntime('0.1.0');
+      t.addRuntime('0.1.1', { build: 'dev' });
+      const lines: string[] = [];
+      const sink = { write: (s: string) => (lines.push(s), true) };
+      const log = createLogger(sink, sink, { NO_COLOR: '1' });
+      const env = { ...process.env, ...central(fakeCentral({ [V]: { jar: GOOD } })), TAKX_HOME: t.home, XDG_STATE_HOME: tempDir('takx-state-'), TAKX_LOCK_FILE: join(t.home, '..', 'none.lock') };
+      return { t, log, env, lines };
+    }
+
+    it('the copy fails and moving the old runtimes back fails too: TAKX is not started again, and the restore commands are printed', async () => {
+      const { t, log, env, lines } = running();
+      const pid = await t.start();
+      // Moving out works; the copy fails; moving back into plugins/ fails.
+      const moveFile = (from: string, to: string) => {
+        if (to.startsWith(`${t.pluginsDir}/`)) throw enospc();
+        renameSync(from, to);
+      };
+      let err: CliError | undefined;
+      try {
+        await runInstallRuntime({ env, log, pin: GOOD_SHA, yes: true, installFs: { moveFile, copyFile: () => { throw enospc(); } } });
+      } catch (e) {
+        err = e as CliError;
+      }
+      expect(err).toBeInstanceOf(CliError);
+      expect(t.plugins()).toEqual([]); // no runtime, and no partial file
+      expect(t.jvmPids()).toEqual([]); // stopped, and not started again
+      expect(lines.join('')).toMatch(/Stopped TAKX[^]*TAKX was not started again: the failed install moved 2 runtime jars out of .+ and couldn't put them back, so TAKX would run without the runtime\./);
+      expect(lines.join('')).not.toMatch(/Starting TAKX/);
+      expect(err!.message).toMatch(/Can't copy .*ENOSPC.*moving 2 jars back into .* failed too/);
+      const mv = err!.hint!.split('\n').slice(1).map((l) => l.trim());
+      expect(mv).toHaveLength(2);
+      for (const l of mv) expect(l).toMatch(new RegExp(`^mv \\S+/replaced/[^/]+/plugin\\.takx-reactive-runtime-\\S+\\.jar '${t.pluginsDir}/'$`));
+      expect(pid).toBeGreaterThan(0);
+    });
+
+    it('a failed first install on a TAKX with no runtime: TAKX is started again, as it was running before', async () => {
+      const t = makeFakeTakx();
+      const lines: string[] = [];
+      const sink = { write: (s: string) => (lines.push(s), true) };
+      const log = createLogger(sink, sink, { NO_COLOR: '1' });
+      const env = { ...process.env, ...central(fakeCentral({ [V]: { jar: GOOD } })), TAKX_HOME: t.home, XDG_STATE_HOME: tempDir('takx-state-'), TAKX_LOCK_FILE: join(t.home, '..', 'none.lock') };
+      const pid = await t.start();
+      await expect(runInstallRuntime({ env, log, pin: GOOD_SHA, yes: true, installFs: { copyFile: () => { throw enospc(); } } })).rejects.toThrow(/Can't copy .*ENOSPC/);
+      expect(t.plugins()).toEqual([]);
+      await waitFor(() => t.jvmPids().length === 1, 5000, 'TAKX');
+      expect(t.jvmPids()).not.toEqual([pid]);
+      expect(lines.join('')).not.toContain('not started again');
+    });
+
+    it('a move that fails on the 2nd runtime: the 1st is moved back and TAKX is started again with it', async () => {
+      const { t, log, env, lines } = running();
+      const before = snapshot(t);
+      await t.start();
+      let n = 0;
+      const moveFile = (from: string, to: string) => {
+        if (!to.startsWith(`${t.pluginsDir}/`) && n++ === 1) throw enospc();
+        renameSync(from, to);
+      };
+      await expect(runInstallRuntime({ env, log, pin: GOOD_SHA, yes: true, installFs: { moveFile } })).rejects.toThrow(/Can't move .*ENOSPC.*Nothing was installed: the 1 jar moved out of .* was moved back\./);
+      expect(snapshot(t)).toEqual(before);
+      await waitFor(() => t.jvmPids().length === 1, 5000, 'TAKX');
+      expect(lines.join('')).toMatch(/Starting TAKX/);
+    });
   });
 
   it('--start starts a TAKX that was not running', async () => {
