@@ -94,8 +94,10 @@ import java.util.concurrent.atomic.AtomicLong;
  * reports it: hidden and paused (or never shown yet), or shown and resumed (still paused if its host paused it), and
  * has stayed so, with no further pause or resume, for {@link #settleMs}, since TAKX's {@code showComponent} attaches
  * a collapsed panel twice (a transient window, then the main frame). The value is the panel as {@code panels} lists
- * it, plus {@code showing} and {@code changed} (false when it was already so, and nothing was asked of the dock).
- * Out of time: {@code timeout}.</li>
+ * it, plus {@code showing}, {@code changed} (false when it was already so, and nothing was asked of the dock) and
+ * {@code settled} (#213): false when the deadline came, or the EDT was busy at it, before the state had held for
+ * {@link #settleMs}; the panel was in the wanted state but may still be in TAKX's transient first attach.
+ * Out of time, not in that state: {@code timeout}.</li>
  * </ul>
  * {@code click}, {@code text} and {@code fill} wait for the element to exist ({@code no-element} at the deadline).
  * <b>Panels</b> are named as {@link ReactivePanel} knows them: {@code plugin} is its owner and {@code panel} its
@@ -1164,14 +1166,17 @@ final class PanelTestHook implements AutoCloseable
                 s = onEdt(() -> DockState.of(p), timeout, deadline);
             } catch (HookError e)
             {
-                if ("edt-timeout".equals(e.code) && last != null && last.is(show)) return docked(p, last, changed);
+                // The EDT was busy at the deadline: the last state read is answered, marked unsettled (#213).
+                if ("edt-timeout".equals(e.code) && last != null && last.is(show)) return docked(p, last, changed, false);
                 throw e;
             }
             final long now = System.nanoTime();
             if (!s.is(show) || !s.sameCounts(last)) since = now;
             final boolean settled = s.is(show) && TimeUnit.NANOSECONDS.toMillis(now - since) >= settleMs;
-            // At the deadline a panel that is already so is answered as so; it just hadn't settled for settleMs yet.
-            if (settled || (s.is(show) && remainingMs(deadline) <= POLL_MS)) return docked(p, s, changed);
+            if (settled) return docked(p, s, changed, true);
+            // At the deadline a panel that is already so is answered as so, with settled false (#213): it may still be
+            // in TAKX's transient first attach, so a caller that needs the final state can tell.
+            if (s.is(show) && remainingMs(deadline) <= POLL_MS) return docked(p, s, changed, false);
             if (remainingMs(deadline) <= 0)
             {
                 throw new HookError("timeout", label(req) + " did not report " + (show ? "shown and resumed"
@@ -1183,7 +1188,7 @@ final class PanelTestHook implements AutoCloseable
         }
     }
 
-    private static Map<String, Object> docked(ReactivePanel p, DockState s, boolean changed)
+    private static Map<String, Object> docked(ReactivePanel p, DockState s, boolean changed, boolean settled)
     {
         final Map<String, Object> out = new LinkedHashMap<>(describe(p));
         out.put("paused", s.paused);
@@ -1191,6 +1196,7 @@ final class PanelTestHook implements AutoCloseable
         out.put("resumes", (double) s.resumes);
         out.put("showing", s.showing);
         out.put("changed", changed);
+        out.put("settled", settled);
         return out;
     }
 

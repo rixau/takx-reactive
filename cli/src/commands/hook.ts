@@ -46,6 +46,7 @@ export const hook = defineCommand({
     until: { type: 'string', value: '<js>', description: 'wait: until this function body returns a truthy value' },
     raw: { type: 'boolean', description: 'Print a string value as is, not as JSON' },
     json: { type: 'boolean', description: 'Print the whole answer ({ok, value} or {ok, error, message})' },
+    'allow-unsettled': { type: 'boolean', description: 'hide/show: exit 0 on an answer that had not settled by the deadline' },
   },
   maxPositionals: 4,
   details: [
@@ -59,8 +60,10 @@ export const hook = defineCommand({
     'many times it has paused and resumed.',
     "hide collapses the panel to its dock button and show brings it back, as a click on TAKX's dock",
     'does (the panel must have been docked with ReactiveDocking). Each answers once the panel reports',
-    'paused or resumed and has settled, printing the panel with showing, paused and changed (false',
-    'when it already was).',
+    'paused or resumed and has settled, printing the panel with showing, paused, changed (false',
+    'when it already was) and settled. settled is false when the deadline came before the state had',
+    'held long enough (it may still be in TAKX\'s transient first attach): the panel is printed, but',
+    'the exit is 1 unless --allow-unsettled.',
     `Exit 0 on success, 1 when the operation fails (its error code on stderr), ${EXIT_NO_HOOK} when no hook answers.`,
   ],
   async run({ flags, positionals, cwd, env, log }) {
@@ -76,6 +79,7 @@ export const hook = defineCommand({
     if ((flags.selector !== undefined || flags.until !== undefined) && op !== 'wait') {
       throw new UsageError('--selector and --until are for wait.');
     }
+    if (flags['allow-unsettled'] && op !== 'hide' && op !== 'show') throw new UsageError('--allow-unsettled is for hide and show.');
     if (flags.selector !== undefined && flags.until !== undefined) throw new UsageError('Give --selector or --until, not both.');
     let timeout = DEFAULT_TIMEOUT_MS;
     if (flags.timeout !== undefined) {
@@ -113,13 +117,20 @@ export const hook = defineCommand({
       writeFileSync(file, Buffer.from(v.png, 'base64'));
       answer = { ...answer, value: { file, width: v.width, height: v.height } };
     }
+    // #213: a hide/show answer that doesn't say settled: true (answered at the deadline before its state had settled,
+    // or from a runtime that doesn't say) is not a pass unless asked.
+    const unsettled =
+      answer.ok && (op === 'hide' || op === 'show') && (answer.value as { settled?: unknown } | undefined)?.settled !== true && !flags['allow-unsettled'];
     if (flags.json) {
       log.out(JSON.stringify(answer));
-      return answer.ok ? 0 : 1;
+      return answer.ok && !unsettled ? 0 : 1;
     }
     if (!answer.ok) throw new CliError(`hook ${op}: ${answer.error}: ${answer.message}`);
     if (answer.value === undefined) return 0;
     log.out(flags.raw && typeof answer.value === 'string' ? answer.value : JSON.stringify(answer.value));
+    if (unsettled) {
+      throw new CliError(`hook ${op}: unsettled: the panel reported ${op === 'show' ? 'shown' : 'hidden'} but the runtime did not say it had settled by the deadline (give a longer --timeout, or pass --allow-unsettled)`);
+    }
     return 0;
   },
 });

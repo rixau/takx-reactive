@@ -41,7 +41,7 @@ function fakeHook(opts: { writeState?: boolean; socketDir?: string; answer?: (r:
           return { ok: true, value: [{ plugin: 'my-plugin', panel: 'web', loaded: true, paused: true, pauses: 1, resumes: 1 }] };
         case 'hide':
         case 'show':
-          return { ok: true, value: { plugin: r.plugin, panel: 'web', paused: r.op === 'hide', showing: r.op === 'show', changed: true } };
+          return { ok: true, value: { plugin: r.plugin, panel: 'web', paused: r.op === 'hide', showing: r.op === 'show', changed: true, settled: true } };
         case 'text':
           return { ok: true, value: 'Settings' };
         case 'screenshot':
@@ -124,7 +124,7 @@ describe('takx-reactive hook', () => {
     const f = fakeHook();
     const h = await hook(f.dir, 'hide', 'my-plugin/web', '--timeout', '5000');
     expect(h.status, h.stderr).toBe(0);
-    expect(JSON.parse(h.stdout)).toEqual({ plugin: 'my-plugin', panel: 'web', paused: true, showing: false, changed: true });
+    expect(JSON.parse(h.stdout)).toEqual({ plugin: 'my-plugin', panel: 'web', paused: true, showing: false, changed: true, settled: true });
     const s = await hook(f.dir, 'show', 'my-plugin');
     expect(s.status, s.stderr).toBe(0);
     expect(JSON.parse(s.stdout)).toMatchObject({ paused: false, showing: true });
@@ -133,6 +133,33 @@ describe('takx-reactive hook', () => {
       { op: 'show', plugin: 'my-plugin', token: TOKEN, timeoutMs: expect.any(Number) },
     ]);
     expect(f.requests[0]!.timeoutMs as number).toBeLessThanOrEqual(5000);
+  });
+
+  it('#213: an unsettled hide/show prints the panel but exits 1, unless --allow-unsettled', async () => {
+    const value = { plugin: 'my-plugin', panel: 'web', paused: false, showing: true, changed: true, settled: false };
+    const f = fakeHook({ answer: (r) => (r.op === 'show' || r.op === 'hide' ? { ok: true, value } : { ok: true }) });
+    const r = await hook(f.dir, 'show', 'my-plugin', '--timeout', '400');
+    expect(r.status).toBe(1);
+    expect(JSON.parse(r.stdout)).toEqual(value);
+    expect(r.stderr).toContain('hook show: unsettled');
+    const j = await hook(f.dir, 'hide', 'my-plugin', '--json');
+    expect(j.status).toBe(1);
+    expect(JSON.parse(j.stdout)).toEqual({ ok: true, value });
+    const a = await hook(f.dir, 'show', 'my-plugin', '--allow-unsettled');
+    expect(a.status, a.stderr).toBe(0);
+    expect(JSON.parse(a.stdout)).toEqual(value);
+    expect((await hook(f.dir, 'show', 'my-plugin', '--json', '--allow-unsettled')).status).toBe(0);
+  });
+
+  it('#213: a hide/show answer without settled (an older dev runtime) is unsettled too', async () => {
+    const value = { plugin: 'my-plugin', panel: 'web', paused: true, showing: false, changed: true };
+    const f = fakeHook({ answer: (r) => (r.op === 'show' || r.op === 'hide' ? { ok: true, value } : { ok: true }) });
+    const r = await hook(f.dir, 'hide', 'my-plugin');
+    expect(r.status).toBe(1);
+    expect(JSON.parse(r.stdout)).toEqual(value);
+    expect(r.stderr).toContain('hook hide: unsettled');
+    expect((await hook(f.dir, 'hide', 'my-plugin', '--json')).status).toBe(1);
+    expect((await hook(f.dir, 'hide', 'my-plugin', '--allow-unsettled')).status).toBe(0);
   });
 
   it('#205: a hide the runtime refuses (not docked, timeout) exits 1 with its code', async () => {
@@ -252,7 +279,7 @@ describe('takx-reactive hook', () => {
   it('usage errors', async () => {
     const f = fakeHook();
     for (const args of [['hook'], ['hook', 'nope'], ['hook', 'eval', 'my-plugin'], ['hook', 'click', 'BAD/x', '#a'],
-      ['hook', 'panels', '--selector', '#a'], ['hook', 'hide'], ['hook', 'show', 'p', 'extra'], ['hook', 'hide', 'p', '--until', 'x'], ['hook', 'wait', 'p', '--selector', 'a', '--until', 'b'], ['hook', 'panels', '--timeout', 'x']]) {
+      ['hook', 'panels', '--selector', '#a'], ['hook', 'hide'], ['hook', 'show', 'p', 'extra'], ['hook', 'hide', 'p', '--until', 'x'], ['hook', 'wait', 'p', '--selector', 'a', '--until', 'b'], ['hook', 'panels', '--timeout', 'x'], ['hook', 'eval', 'p', 'return 1', '--allow-unsettled']]) {
       const r = await runCliAsync([...args, '--hook', f.dir]);
       expect(r.status, args.join(' ')).toBe(1);
     }

@@ -424,6 +424,7 @@ class PanelTestHookFxTest
             assertEquals(Boolean.FALSE, v.get("paused"), v.toString());
             assertEquals(2.0, v.get("resumes"), "transient attach, then the main frame: " + v);
             assertEquals(1.0, v.get("pauses"), v.toString());
+            assertEquals(Boolean.TRUE, v.get("settled"), v.toString());
             assertEquals(dock.main, onEdt(() -> SwingUtilities.getWindowAncestor(d)), "answered in the main window");
             assertEquals(Boolean.TRUE, ok(op("wait", "plugin", owner, "until", "return window._takxPanel.isVisible()",
                     "timeoutMs", "5000")), "the page was told it is visible");
@@ -460,6 +461,20 @@ class PanelTestHookFxTest
             });
             assertFalse(d.isPaused());
 
+            // #213: a deadline shorter than the settle window. The panel reaches the wanted state but can't have held it
+            // for settleMs, so the answer says settled false rather than looking like a settled one.
+            v = value(op("hide", "plugin", owner, "timeoutMs", "450"));
+            assertEquals(Boolean.FALSE, v.get("showing"), v.toString());
+            assertEquals(Boolean.TRUE, v.get("paused"), v.toString());
+            assertEquals(Boolean.FALSE, v.get("settled"), "hidden, but not for settleMs yet: " + v);
+            v = value(op("show", "plugin", owner, "timeoutMs", "450"));
+            assertEquals(Boolean.TRUE, v.get("showing"), v.toString());
+            assertEquals(Boolean.FALSE, v.get("settled"), "shown after the double attach, but not for settleMs: " + v);
+            // Given the time, the same state is answered settled.
+            v = value(op("show", "plugin", owner, "timeoutMs", "5000"));
+            assertEquals(Boolean.FALSE, v.get("changed"), v.toString());
+            assertEquals(Boolean.TRUE, v.get("settled"), v.toString());
+
             // A dock that does nothing: a timeout at the request's deadline, naming the state, not a hang.
             dock.inert = true;
             final long t0 = System.nanoTime();
@@ -477,6 +492,71 @@ class PanelTestHookFxTest
             });
         }
         fails("no-panel", op("hide", "plugin", owner, "timeoutMs", "2000"));
+    }
+
+    /**
+     * #213: the panel reaches the wanted state, then the EDT is kept busy past the deadline, so the hook's next state
+     * read doesn't run: the last state read is answered, ok, with settled false (not an edt-timeout, not settled).
+     */
+    @Test
+    void aBusyEdtAfterThePanelIsShownIsAnUnsettledAnswer() throws Exception
+    {
+        loaded();
+        final String owner = "hook-dock-busy";
+        final ReactivePanel d = onEdt(() -> ReactivePanel.builder(owner, PanelTestHookFxTest.class).webRoot("hookweb")
+                .bridge(new TestBridge()).consoleSink((o, p_, m, s, l) -> { }).build());
+        final FakeDock dock = onEdt(FakeDock::new);
+        PanelDocks.register(d, dock);
+        final CountDownLatch release = new CountDownLatch(1);
+        try
+        {
+            ok(op("wait", "plugin", owner, "timeoutMs", "60000"));
+            final long t0 = System.nanoTime();
+            final java.util.concurrent.CompletableFuture<Map<String, Object>> answer =
+                    java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                        try
+                        {
+                            return op("show", "plugin", owner, "timeoutMs", "700");
+                        } catch (IOException e)
+                        {
+                            throw new java.io.UncheckedIOException(e);
+                        }
+                    });
+            // Shown in the main frame (the second attach), and the hook has had time to read it.
+            while (onEdt(d::resumeCount) < 2)
+            {
+                assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0) < 600, "not shown in time");
+                Thread.sleep(5);
+            }
+            Thread.sleep(60);
+            // Then the EDT is busy until well past the 700 ms deadline (and the 750 ms settle window).
+            SwingUtilities.invokeLater(() -> {
+                try
+                {
+                    release.await(3, TimeUnit.SECONDS);
+                } catch (InterruptedException ignored)
+                {
+                    // released
+                }
+            });
+            final Map<String, Object> r = answer.get(10, TimeUnit.SECONDS);
+            final long ms = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
+            final Map<String, Object> v = value(r);
+            assertEquals(Boolean.TRUE, v.get("showing"), v.toString());
+            assertEquals(Boolean.FALSE, v.get("paused"), v.toString());
+            assertEquals(Boolean.TRUE, v.get("changed"), v.toString());
+            assertEquals(Boolean.FALSE, v.get("settled"), "answered from the last read, not settled: " + v);
+            assertTrue(ms >= 600 && ms < 3_000, "answered at the deadline, while the EDT was still busy: " + ms + " ms");
+            assertEquals(1L, release.getCount(), "the EDT was still busy when the answer came");
+        } finally
+        {
+            release.countDown();
+            onEdt(() -> {
+                d.destroy();
+                dock.dispose();
+                return null;
+            });
+        }
     }
 
     /** A blocked EDT is an edt-timeout at the deadline; the JavaFX thread is never involved, so pages still answer. */
