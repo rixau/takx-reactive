@@ -31,8 +31,6 @@ import java.util.concurrent.atomic.AtomicInteger;
  *   <li>{@code window._authBridge}: {@link AuthBridge}, sign-in whose result arrives later as an event.</li>
  *   <li>{@code window._apiBridge}: {@link ApiBridge}, a short synchronous request, a long one on a worker thread, and
  *   an image as a {@code data:} URI.</li>
- *   <li>{@code window._fixtureDock}: {@link DockBridge}, hides and shows the panel the way a person does from TAKX's
- *   dock, because the panel test hook can't (yet) do that from outside.</li>
  * </ul>
  * It carries the 0.1 workarounds a real plugin needs, each marked {@code WORKAROUND(#N)} with the ticket that is
  * expected to remove it (fixtures/arsenal-shaped/README.md lists them). No test code: fixtures/arsenal-shaped/e2e
@@ -62,7 +60,6 @@ public class ArsenalShapedPlugin extends AAppPlugin
     /** The JS names the page reads (web/src/bridge-contract.json). */
     static final String AUTH_BRIDGE = "_authBridge";
     static final String API_BRIDGE = "_apiBridge";
-    static final String DOCK_BRIDGE = "_fixtureDock";
     /** Events pushed to the page. */
     static final String AUTH_EVENT = "fixture-auth";
     static final String API_EVENT = "fixture-api";
@@ -108,7 +105,6 @@ public class ArsenalShapedPlugin extends AAppPlugin
         final ApiClient client = new ApiClient(api.baseUrl(), auth);
         final AuthBridge authBridge = new AuthBridge(client, auth, workers);
         final ApiBridge apiBridge = new ApiBridge(client, workers);
-        final DockBridge dockBridge = new DockBridge(uiSpaceManager);
         final ReactivePanel p = ReactivePanel.builder(PLUGIN_ID, ArsenalShapedPlugin.class)
                 // WORKAROUND(#151, removed by #188): the builder requires a core bridge, so the page gets TakxBridge's whole API
                 // (map, markers, CoT, preferences) although it uses none of it. Removed when a panel can be built
@@ -116,11 +112,9 @@ public class ArsenalShapedPlugin extends AAppPlugin
                 .bridge(new TakxBridge(programEnvironment))
                 .addBridge(AUTH_BRIDGE, authBridge)
                 .addBridge(API_BRIDGE, apiBridge)
-                .addBridge(DOCK_BRIDGE, dockBridge)
                 .build();
         authBridge.attach(p);
         apiBridge.attach(p);
-        dockBridge.attach(p);
         final URL icon = ArsenalShapedPlugin.class.getClassLoader().getResource("icons/fixture.png");
         ReactiveDocking.dock(uiSpaceManager, p, TITLE, icon);
         panel = p;

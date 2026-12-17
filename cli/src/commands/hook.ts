@@ -8,7 +8,7 @@ import { findHook, HOOK_ENV, HookUnreachable, parseTarget, request, type HookAns
  * `takx-reactive hook`: drives a takx-reactive panel from outside TAKX through the dev runtime's panel test hook
  * (#150), for end-to-end tests: no test code in the plugin. Prints the answer's value as JSON on stdout.
  */
-const OPS = ['ping', 'panels', 'wait', 'eval', 'click', 'text', 'fill', 'screenshot'] as const;
+const OPS = ['ping', 'panels', 'wait', 'eval', 'click', 'text', 'fill', 'screenshot', 'hide', 'show'] as const;
 type Op = (typeof OPS)[number];
 /** Positionals after the op: the target (if any), then the op's own. */
 const ARITY: Record<Op, { target: boolean; args: string[] }> = {
@@ -20,6 +20,8 @@ const ARITY: Record<Op, { target: boolean; args: string[] }> = {
   text: { target: true, args: ['selector'] },
   fill: { target: true, args: ['selector', 'value'] },
   screenshot: { target: true, args: ['file'] },
+  hide: { target: true, args: [] },
+  show: { target: true, args: [] },
 };
 const DEFAULT_TIMEOUT_MS = 30_000;
 /** Exit code when no hook answers (as opposed to 1, an operation that failed). */
@@ -35,6 +37,7 @@ export const hook = defineCommand({
     'hook click | text <plugin>[/<panel>] <css selector>',
     'hook fill <plugin>[/<panel>] <css selector> <value>',
     'hook screenshot <plugin>[/<panel>] <file.png>',
+    'hook hide | show <plugin>[/<panel>]',
   ],
   flags: {
     hook: { type: 'path', value: '<dir>', description: `The hook's directory (default: $${HOOK_ENV})` },
@@ -52,6 +55,12 @@ export const hook = defineCommand({
     'Panels are named by plugin id and panel name, as `hook panels` lists them; the panel may be left',
     'out when the plugin has one. eval runs a function body in the page (`return document.title`), awaits',
     'a promise, and prints the value as JSON. click, text and fill wait for the element first.',
+    'panels lists each panel with its state: paused (off screen, or paused by its plugin), and how',
+    'many times it has paused and resumed.',
+    "hide collapses the panel to its dock button and show brings it back, as a click on TAKX's dock",
+    'does (the panel must have been docked with ReactiveDocking). Each answers once the panel reports',
+    'paused or resumed and has settled, printing the panel with showing, paused and changed (false',
+    'when it already was).',
     `Exit 0 on success, 1 when the operation fails (its error code on stderr), ${EXIT_NO_HOOK} when no hook answers.`,
   ],
   async run({ flags, positionals, cwd, env, log }) {

@@ -18,10 +18,6 @@ interface ApiBridge {
   request(id: string, path: string): string;
   fetchImage(id: string, path: string): string;
 }
-interface DockBridge {
-  hidePanel(): string;
-  showPanel(): string;
-}
 interface EventChannel {
   emit(event: string, data: unknown): void;
   fixture?: true;
@@ -32,13 +28,11 @@ type HostWindow = {
   __atakBridge?: EventChannel;
   _authBridge?: AuthBridge;
   _apiBridge?: ApiBridge;
-  _fixtureDock?: DockBridge;
 };
 const w = (): HostWindow => window as unknown as HostWindow;
 
 export const authBridge = (): AuthBridge | undefined => w()._authBridge;
 export const apiBridge = (): ApiBridge | undefined => w()._apiBridge;
-export const dockBridge = (): DockBridge | undefined => w()._fixtureDock;
 
 /** The runtime's visibility event (ReactivePanel.VISIBLE_EVENT). */
 export const VISIBLE_EVENT = 'dropDownVisible';

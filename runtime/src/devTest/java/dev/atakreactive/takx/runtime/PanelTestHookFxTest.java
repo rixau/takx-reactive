@@ -336,6 +336,200 @@ class PanelTestHookFxTest
         assertEquals(1.0, ok(op("eval", "plugin", OWNER, "script", "return 1")), "works again once the thread is free");
     }
 
+    /**
+     * A dock like TAKX's (#205): {@code show} first attaches the panel to a transient window and moves it to the main
+     * one a moment later, as TAKX's {@code showComponent} does with a collapsed panel (#207); {@code hide} takes it off
+     * screen. {@code inert} makes both do nothing, for the timeout.
+     */
+    private static final class FakeDock implements PanelDocks.Dock
+    {
+        final javax.swing.JFrame main = frame("hook dock main");
+        final javax.swing.JFrame transientWindow = frame("hook dock transient");
+        volatile boolean inert;
+        int hides;
+        int shows;
+
+        private static javax.swing.JFrame frame(String title)
+        {
+            final javax.swing.JFrame f = new javax.swing.JFrame(title);
+            f.getContentPane().setLayout(new java.awt.BorderLayout());
+            f.setSize(400, 300);
+            f.setVisible(true);
+            return f;
+        }
+
+        @Override
+        public void hide(ReactivePanel p)
+        {
+            hides++;
+            if (inert) return;
+            if (p.getParent() != null) p.getParent().remove(p);
+        }
+
+        @Override
+        public void show(ReactivePanel p)
+        {
+            shows++;
+            if (inert) return;
+            transientWindow.getContentPane().add(p, java.awt.BorderLayout.CENTER);
+            transientWindow.validate();
+            // The main frame takes it later, after other EDT work, as TAKX's dock does.
+            final javax.swing.Timer t = new javax.swing.Timer(120, e -> {
+                main.getContentPane().add(p, java.awt.BorderLayout.CENTER); // reparents: off the transient window
+                main.validate();
+                transientWindow.validate();
+            });
+            t.setRepeats(false);
+            t.start();
+        }
+
+        void dispose()
+        {
+            main.dispose();
+            transientWindow.dispose();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> value(Map<String, Object> r)
+    {
+        return (Map<String, Object>) ok(r);
+    }
+
+    /** hide and show go through the panel's dock on the EDT and answer once it reports paused / resumed, settled. */
+    @Test
+    void hideAndShowUseThePanelsDockAndAnswerOncePausedOrResumed() throws Exception
+    {
+        final String owner = "hook-dock";
+        final ReactivePanel d = onEdt(() -> ReactivePanel.builder(owner, PanelTestHookFxTest.class).webRoot("hookweb")
+                .bridge(new TestBridge()).consoleSink((o, p_, m, s, l) -> { }).build());
+        final FakeDock dock = onEdt(FakeDock::new);
+        try
+        {
+            ok(op("wait", "plugin", owner, "timeoutMs", "60000"));
+            // Not docked through ReactiveDocking: the hook doesn't know how its host collapses it.
+            fails("not-docked", op("hide", "plugin", owner, "timeoutMs", "2000"));
+            fails("no-panel", op("show", "plugin", "nobody", "timeoutMs", "2000"));
+            PanelDocks.register(d, dock);
+
+            // Never shown yet: already hidden; nothing is asked of the dock.
+            Map<String, Object> v = value(op("hide", "plugin", owner, "timeoutMs", "5000"));
+            assertEquals(Boolean.FALSE, v.get("changed"), v.toString());
+            assertEquals(0, onEdt(() -> dock.hides));
+
+            // Shown: answered only after the second attach (transient window, then the main one), not the first.
+            v = value(op("show", "plugin", owner, "timeoutMs", "10000"));
+            assertEquals(Boolean.TRUE, v.get("changed"), v.toString());
+            assertEquals(Boolean.TRUE, v.get("showing"), v.toString());
+            assertEquals(Boolean.FALSE, v.get("paused"), v.toString());
+            assertEquals(2.0, v.get("resumes"), "transient attach, then the main frame: " + v);
+            assertEquals(1.0, v.get("pauses"), v.toString());
+            assertEquals(dock.main, onEdt(() -> SwingUtilities.getWindowAncestor(d)), "answered in the main window");
+            assertEquals(Boolean.TRUE, ok(op("wait", "plugin", owner, "until", "return window._takxPanel.isVisible()",
+                    "timeoutMs", "5000")), "the page was told it is visible");
+            // Already shown: nothing more.
+            v = value(op("show", "plugin", owner, "timeoutMs", "5000"));
+            assertEquals(Boolean.FALSE, v.get("changed"), v.toString());
+            assertEquals(1, onEdt(() -> dock.shows));
+
+            // Hidden: off screen and paused; the page was told; panels lists it paused.
+            v = value(op("hide", "plugin", owner, "timeoutMs", "5000"));
+            assertEquals(Boolean.TRUE, v.get("changed"), v.toString());
+            assertEquals(Boolean.FALSE, v.get("showing"), v.toString());
+            assertEquals(Boolean.TRUE, v.get("paused"), v.toString());
+            assertEquals(2.0, v.get("pauses"), v.toString());
+            assertTrue(d.isPaused());
+            assertEquals(Boolean.FALSE, ok(op("eval", "plugin", owner, "script", "return window._takxPanel.isVisible()")));
+            @SuppressWarnings("unchecked") final List<Map<String, Object>> list = (List<Map<String, Object>>) ok(op("panels"));
+            final Map<String, Object> listed = list.stream().filter(m -> owner.equals(m.get("plugin"))).findFirst().orElseThrow();
+            assertEquals(Boolean.TRUE, listed.get("paused"), listed.toString());
+            assertEquals(2.0, listed.get("pauses"), listed.toString());
+            assertEquals(2.0, listed.get("resumes"), listed.toString());
+
+            // A host that paused its panel: shown, and still paused, is what it reports; not a timeout.
+            onEdt(() -> {
+                d.pause();
+                return null;
+            });
+            v = value(op("show", "plugin", owner, "timeoutMs", "10000"));
+            assertEquals(Boolean.TRUE, v.get("showing"), v.toString());
+            assertEquals(Boolean.TRUE, v.get("paused"), v.toString());
+            onEdt(() -> {
+                d.resume();
+                return null;
+            });
+            assertFalse(d.isPaused());
+
+            // A dock that does nothing: a timeout at the request's deadline, naming the state, not a hang.
+            dock.inert = true;
+            final long t0 = System.nanoTime();
+            final Map<String, Object> r = op("hide", "plugin", owner, "timeoutMs", "600");
+            final long ms = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
+            fails("timeout", r);
+            assertTrue(String.valueOf(r.get("message")).contains("hidden and paused"), r.toString());
+            assertTrue(ms >= 500 && ms < 3_000, ms + " ms");
+        } finally
+        {
+            onEdt(() -> {
+                d.destroy();
+                dock.dispose();
+                return null;
+            });
+        }
+        fails("no-panel", op("hide", "plugin", owner, "timeoutMs", "2000"));
+    }
+
+    /** A blocked EDT is an edt-timeout at the deadline; the JavaFX thread is never involved, so pages still answer. */
+    @Test
+    void aBlockedEdtIsAnEdtTimeoutNotAHang() throws Exception
+    {
+        loaded();
+        final String owner = "hook-dock-blocked";
+        final ReactivePanel d = onEdt(() -> ReactivePanel.builder(owner, PanelTestHookFxTest.class).webRoot("hookweb")
+                .bridge(new TestBridge()).consoleSink((o, p_, m, s, l) -> { }).build());
+        PanelDocks.register(d, new PanelDocks.Dock()
+        {
+            @Override
+            public void hide(ReactivePanel p)
+            {
+            }
+
+            @Override
+            public void show(ReactivePanel p)
+            {
+            }
+        });
+        final CountDownLatch blocked = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+        SwingUtilities.invokeLater(() -> {
+            blocked.countDown();
+            try
+            {
+                release.await(20, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored)
+            {
+                // released
+            }
+        });
+        try
+        {
+            assertTrue(blocked.await(10, TimeUnit.SECONDS));
+            final long t0 = System.nanoTime();
+            final Map<String, Object> r = op("show", "plugin", owner, "timeoutMs", "700");
+            final long ms = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
+            fails("edt-timeout", r);
+            assertTrue(ms >= 600 && ms < 3_000, ms + " ms");
+            assertEquals(1.0, ok(op("eval", "plugin", OWNER, "script", "return 1")), "the JavaFX thread is free");
+        } finally
+        {
+            release.countDown();
+            onEdt(() -> {
+                d.destroy();
+                return null;
+            });
+        }
+    }
+
     @Test
     void timeoutsAreCapped() throws Exception
     {

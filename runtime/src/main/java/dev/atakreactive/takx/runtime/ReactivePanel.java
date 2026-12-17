@@ -537,6 +537,12 @@ public final class ReactivePanel extends JPanel
         return lifecycleState == PanelLifecycle.State.PAUSED;
     }
 
+    /** True while the host has asked for the panel to stay paused ({@link #pause()}), on screen or not. EDT. */
+    boolean hostWantsPaused()
+    {
+        return !lifecycle.hostResumed();
+    }
+
     /** True after {@link #destroy()}. Any thread. */
     public boolean isDestroyed()
     {
