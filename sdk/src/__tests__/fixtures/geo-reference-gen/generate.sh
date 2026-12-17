@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerates ../geo-reference.json, the reference values for src/geo (docs/decisions/28-coordinates-in-typescript.md).
+# Regenerates ../geo-reference.json, the reference values for src/geo (#28).
 #
 # Needs: a JDK; the ATAK CIV SDK's main.jar (ATAK_JAR; the fixture was made with 5.5.1.13) and an Android platform android.jar (ANDROID_JAR) to run
 # ATAK's own CoordinateFormatUtilities; a TAKX install (TAKX_HOME, default /opt/TAKX) for its native

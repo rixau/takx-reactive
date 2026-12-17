@@ -1,5 +1,5 @@
 // useMapItems, useMapItem, usePluginMarkers, useMapGroups (#26), ported from @atak-reactive/sdk@0.5.1.
-// Rule (docs/decisions/25-missing-bridge-methods.md): never throw a bridge error from render or an effect. The item
+// Rule (#25): never throw a bridge error from render or an effect. The item
 // hooks read through mapItemStore, which follows the rule; useMapGroups reads through callBridgeOr and re-reads whenever
 // the store re-seeds (takxready, dropDownVisible true).
 import { useEffect, useState, useRef, useMemo } from 'react';

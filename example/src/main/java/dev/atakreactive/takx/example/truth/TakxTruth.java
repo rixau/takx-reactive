@@ -66,30 +66,30 @@ import java.util.function.Consumer;
  * reflection and no unicode escapes.
  * <p>
  * Inside a headless session a check whose bridge method exists but whose key is missing fails ("Java sent no expected
- * ..."), so each Phase 3 ticket adds its part here, through TAKX's own APIs (docs/decisions/32-test-page-port.md):
+ * ..."), so each Phase 3 ticket adds its part here, through TAKX's own APIs (#32):
  * <ul>
- * <li>location and camera (#45, docs/decisions/45-location-camera-coords.md): {@link #prepare} sets a known self
+ * <li>location and camera (#45): {@link #prepare} sets a known self
  * position with {@code ILocationProviderManager.setFixedLocation} (a session's ProjectData has no fix, and a null fix
  * fails); {@code selfLocation} = {@code {"lat":..,"lng":..}} read back from TAKX's self marker (or, if TAKX blanks
  * the marker, the provider's fix); {@code mapCenter} = {@code {"lat":..,"lng":..}} from the primary globe's camera;
  * {@link #moveSelf} moves the self position for the {@code selfLocationChanged} check; {@link #metresPerPixel} is
  * TAKX's map scale for the {@code pan-to-zoom} check;</li>
- * <li>map groups (#47, docs/decisions/47-map-groups-spike.md): {@code mapGroups} = the names of the top-level groups
+ * <li>map groups (#47): {@code mapGroups} = the names of the top-level groups
  * of TAKX's default Explorer (its root's child groups), '|'-joined, sorted as the contract says (name ignoring case,
  * then name, then TAKX key), read through {@code IExplorerManagerDelegate};</li>
  * <li>coordinate format (#45): {@link #prepare} sets TAKX's coordinate display format to MGRS, not {@code dd} (the
  * SDK's fallback); {@code coordinateFormat} = TAKX's preference read back through its coordinate system monitor.</li>
  * <li>theme (#52): {@code theme} = {@code {"dark":..,"tokens":{"--takx-…":"…"}}}, read from Swing's {@code UIManager}
- * with this file's own copy of the token table and formats (docs/decisions/52-close-dropdown-and-theme.md), never
+ * with this file's own copy of the token table and formats (#52), never
  * from the runtime;</li>
  * <li>UI scale (#155): {@code uiScale} = how many Swing px TAKX draws per unscaled px, measured on a Swing
- * {@code JScrollBar} ({@link #uiScaleOnEdt}), for the {@code ui-scale} check (docs/decisions/155-hidpi-zoom.md);</li>
+ * {@code JScrollBar} ({@link #uiScaleOnEdt}), for the {@code ui-scale} check (#155);</li>
  * <li>shapes (#48): {@link #shape} describes the shape map object with a uid as TAKX holds it (kind, owner tag,
  * geometry, colours), for checks made after the page created it; {@link #addForeignShape} puts a circle on the map
  * the way TAKX's own shape service does, without the bridge, so the page can check that it is not the plugin's.</li>
  * </ul>
  * Every method runs on the EDT (TAKX's object model); the caller hops there. What {@link #prepare} changes lives in
- * the session's throw-away ProjectData (docs/decisions/4-takx-session-throwaway-projectdata.md), so nothing is restored.
+ * the session's throw-away ProjectData (#4), so nothing is restored.
  */
 public final class TakxTruth
 {
@@ -407,7 +407,7 @@ public final class TakxTruth
     /**
      * Key {@code key} of plugin {@code owner}'s preference store as TAKX holds it, or null when unset. The store is
      * the node {@code takx-reactive/<owner>/preferences} of TAKX's user preferences
-     * (docs/decisions/50-plugin-preference-store.md), named here on purpose rather than through the bridge's class. A
+     * (#50), named here on purpose rather than through the bridge's class. A
      * key is read only if the node lists it, since TAKX reads an absent key containing '/' as a node path. EDT.
      */
     public String pluginPreference(String owner, String key)

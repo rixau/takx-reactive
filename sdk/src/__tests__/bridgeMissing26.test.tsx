@@ -8,7 +8,7 @@ import { createCoreBridge, createMockBridge } from './setup';
 import { emitFromNative, makeMapItem } from './helpers';
 
 /**
- * #26's exports against a bridge that can't answer (docs/decisions/25-missing-bridge-methods.md): plain functions
+ * #26's exports against a bridge that can't answer (#25): plain functions
  * throw BridgeMethodMissingError / BridgeNotReadyError naming the method; hooks and the store return their empty
  * value and keep the React root mounted; the store and hooks catch up on takxready.
  */

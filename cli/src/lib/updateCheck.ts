@@ -5,7 +5,7 @@ import { PACKAGE_NAME } from './version';
 /**
  * The stale-`npx` warning (rixau/atak-reactive PR #1): `npx` reuses a cached copy of the
  * CLI, so without this an author can scaffold with an old template and never know.
- * Best-effort and bounded: see docs/decisions/70-cli-conventions.md.
+ * Best-effort and bounded: see #70.
  */
 
 export const NO_UPDATE_CHECK_ENV = 'TAKX_REACTIVE_NO_UPDATE_CHECK';

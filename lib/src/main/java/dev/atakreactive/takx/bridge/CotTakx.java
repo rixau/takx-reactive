@@ -28,7 +28,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
 /**
- * {@link CotHost} on TAKX 5.8 (docs/decisions/49-cot-send-receive.md; facts from {@code javap}/{@code cfr} on TAKX's
+ * {@link CotHost} on TAKX 5.8 (#49; facts from {@code javap}/{@code cfr} on TAKX's
  * {@code platform}/{@code client} jars):
  * <ul>
  * <li><b>Network:</b> {@code ICotEventSender.broadcastEvent} (TAKX's {@code CotEventSender}: {@code

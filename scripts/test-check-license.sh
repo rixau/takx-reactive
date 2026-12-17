@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for the licence wiring (#100, per component since #109: docs/decisions/109-licenses.md): scripts/check-license.sh,
+# Tests for the licence wiring (#100, per component since #109: #109): scripts/check-license.sh,
 # the Gradle publish guard, the POM licence, the npm hooks (scripts/license-pack.mjs) and scripts/set-license.sh.
 #   Part one: this checkout as it is (java=GPL-3.0-only, sdk=MIT, cli=MIT).
 #   Part two: a temporary copy switched to PENDING, to show every publishing path still refuses then.

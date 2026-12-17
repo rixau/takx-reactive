@@ -42,7 +42,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 
 /**
- * {@link MapItemsHost} on TAKX 5.8's object model (#46; decisions in docs/decisions/46-markers-and-map-items.md):
+ * {@link MapItemsHost} on TAKX 5.8's object model (#46):
  * <ul>
  * <li><b>Items</b> are every {@link IMapObject} {@link IMapObjectManager#getMapObjects()} holds, plus the self marker
  * if it isn't among them. A uid is {@link MapItem#getUid()}; the manager's own key ({@code family/type/unitId}) is

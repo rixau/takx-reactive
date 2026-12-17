@@ -16,7 +16,7 @@ methods:
     returns_schema: "MapItemData[]"
     errors: "never throws; failure -> '[]'"
     threading: "EdtCall.read (TAKX's object model is read on the EDT, unlike atak-reactive's binder-thread walk)"
-    takx_api: "gov.takx.api.mapobject.IMapObjectManager.getMapObjects(); every IMapObject the manager holds plus the self marker (#46, docs/decisions/46-markers-and-map-items.md)"
+    takx_api: "gov.takx.api.mapobject.IMapObjectManager.getMapObjects(); every IMapObject the manager holds plus the self marker (#46)"
     sdk: [getMapItemsSnapshot, mapItemStore, useMapItems]
     behaviors: [BHV-MI-11, BHV-MI-12, BHV-MI-13, BHV-MI-14, BHV-MI-19, BHV-TX-02]
     fixture: methods/getMapItemsSnapshot.json
@@ -65,7 +65,7 @@ methods:
     sdk: [startMapItemStream, mapItemStore]
     behaviors: [BHV-MI-18, BHV-MI-19, BHV-MI-20, BHV-TX-06]
     fixture: methods/startMapItemStream.json
-    atak: "JM-startMapItemStream; the count resets in pageLoading (docs/decisions/26-core-mapitems-port.md)"
+    atak: "JM-startMapItemStream; the count resets in pageLoading (#26)"
 
   - id: JM-stopMapItemStream
     signature: "stopMapItemStream(): void"
@@ -176,7 +176,7 @@ events:
     trigger: "a click on the globe surface, not on an item, converted to WGS84"
     gating: "subscription 'mapClick'"
     delivery: "one per click; dropped when the click has no geographic point, and while paused"
-    takx_api: "gov.takx.api.globe.IGlobeDelegate.addSelectListener(IMapObjectSelectListener) on the primary globe: MapObjectSelectEvent.isLeftClick() && !hasMapObjects() -> mapClick at IGlobeDelegate.getGlobeLocationFromPoint(event.getMouseEvent().getPoint()); TAKX passes every WorldWind select event, bare-globe clicks included (#46, docs/decisions/46-markers-and-map-items.md)."
+    takx_api: "gov.takx.api.globe.IGlobeDelegate.addSelectListener(IMapObjectSelectListener) on the primary globe: MapObjectSelectEvent.isLeftClick() && !hasMapObjects() -> mapClick at IGlobeDelegate.getGlobeLocationFromPoint(event.getMouseEvent().getPoint()); TAKX passes every WorldWind select event, bare-globe clicks included (#46)."
     sdk: [useMapEvent, useAtakEvent, on]
     behaviors: [BHV-HO-42]
     fixture: events/mapClick.json

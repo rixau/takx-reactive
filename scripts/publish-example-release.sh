@@ -2,12 +2,12 @@
 set -euo pipefail
 
 # Creates the GitHub release for publish-example.yml from a checked folder of jars (#105,
-# docs/decisions/105-example-previews-on-github-releases.md). It runs no build.
+# #105). It runs no build.
 #
 #   MODE=preview|rc   pre-release TAG for a PR, replaced: the old one (and its tag) is deleted first.
 #   MODE=release      release TAG (example-v<version>). A release that exists at SHA gets its jars re-uploaded.
 #
-# Never publishes while license.txt's java= (the example and runtime jars' licence, docs/decisions/109-licenses.md) is
+# Never publishes while license.txt's java= (the example and runtime jars' licence, #109) is
 # PENDING or missing (the workflow's license-gate job runs scripts/check-license.sh in strict mode before this). Never attaches to a tag on another commit: gh ignores --target for an existing tag, so
 # that would publish SHA's jars under someone else's commit. Fails instead.
 #

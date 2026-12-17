@@ -2,11 +2,11 @@ import { spawnSync } from 'node:child_process';
 import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 
-/** Minimum JDK for Gradle and `--release 17` (docs/decisions/5-*). */
+/** Minimum JDK for Gradle and `--release 17` (#5). */
 export const MIN_JAVA = 17;
 /** The newest Java the scaffold's Gradle (8.14.x) runs on. */
 export const MAX_GRADLE_JAVA = 24;
-/** Minimum Node (`.nvmrc`, docs/decisions/5-node-toolchain.md). */
+/** Minimum Node (`.nvmrc`, #5). */
 export const MIN_NODE = 22;
 
 function isExecutable(p: string): boolean {

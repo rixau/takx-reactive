@@ -2,7 +2,7 @@ package dev.atakreactive.takx.runtime;
 
 /**
  * One event on the host event bus, as a Java listener ({@link HostEventListener}) gets it: the same fields a page's
- * {@code HostEvent} has (docs/decisions/30-host-event-bus.md).
+ * {@code HostEvent} has (#30).
  *
  * @param topic       {@code <namespace>/<name>}
  * @param payloadJson the payload as canonical JSON text ({@code null} when none was given is the text {@code "null"});

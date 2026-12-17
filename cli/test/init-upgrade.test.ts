@@ -6,12 +6,12 @@ import { contentHash, MANIFEST_PATH, parseManifest } from '../src/init/manifest'
 import { migrateMarker, NEW_SUFFIX, planUpgrade, RETIRED_FILES } from '../src/init/upgrade';
 import { cleanupAll, CLI_DIR, REPO_VERSION, runCli, tempDir, writeTree } from './testkit';
 
-// Re-running init in an existing project (#73, docs/decisions/73-init-upgrade.md). Runs the built CLI.
+// Re-running init in an existing project (#73). Runs the built CLI.
 afterAll(cleanupAll);
 
 const ACME = ['--name', 'Acme Map', '--package', 'com.acme.map', '--yes'];
 const TEMPLATE_GRADLE = readFileSync(join(CLI_DIR, 'src/templates/plugin/takx-reactive.gradle'));
-// The TAKX jar list #88 shipped in every scaffold, retired by #140 (docs/decisions/112-takx-jar-list-private.md).
+// The TAKX jar list #88 shipped in every scaffold, retired by #140 (#112).
 // The tests stand in a synthetic list for it: the real one is private.
 const TAKX_JARS = 'gradle/takx-reactive/takx-jars-5.8.0.txt';
 const FAKE_LIST = 'takx-version 5.8.0\njar fake-takx-core-1.0.jar\n fake/takx/core/\njar fake-takx-data-1.0.jar\n fake/takx/data/\n';

@@ -13,7 +13,7 @@
 #   5. buildWeb=true and a web build that produces no bundle: fails with the "produced no bundle" message.
 #   6. index.html with a root-absolute asset URL: fails; a dev jar (-PtakxReactiveDevJar=true) skips the check.
 #   7. The runtime as an `implementation` dependency: the jar task fails (it would bundle the runtime).
-#   8. TAKX's own jars (docs/decisions/88-takx-jar-manifest.md, 112-takx-jar-list-private.md), with each of the jar
+#   8. TAKX's own jars (#88, #112), with each of the jar
 #      guard's sources:
 #      - [install] the TAKX install alone (only where one is present);
 #      - [list] the private TAKX jar list alone (TAKX_JAR_LIST, or the repo's takx/ folder where

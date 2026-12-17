@@ -10,7 +10,7 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * Marker icon URIs (BHV-MI-09; docs/decisions/46-markers-and-map-items.md). TAKX loads icons from {@code shell:},
+ * Marker icon URIs (BHV-MI-09; #46). TAKX loads icons from {@code shell:},
  * {@code vfs:}, {@code file:} and {@code jar:} URIs ({@code IIconMapObject.PROTOCOL_SCHEME_*}). The SDK's ATAK-style
  * {@code asset://<path>} names a file the plugin ships: it maps onto the plugin jar's resource {@code <path>}, as the
  * {@code jar:} URI TAKX then reports from {@code getIconImageURI()} (ATAK's assets are the APK's; TAKX's are the

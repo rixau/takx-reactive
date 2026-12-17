@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # publish-plan.sh: what a publish.yml run is, decided once in `plan` and re-checked by every later job (#104,
-# docs/decisions/104-publish-workflow.md, review round 1 of PR #131).
+# #104, review round 1 of PR #131).
 #
 #   scripts/publish-plan.sh plan    writes dry-run, mode, commit, version, release-key, central-release to
 #                                   $GITHUB_OUTPUT (and a line to $GITHUB_STEP_SUMMARY)

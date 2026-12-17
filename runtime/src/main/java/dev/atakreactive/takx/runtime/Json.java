@@ -10,7 +10,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * The strict JSON codec of the runtime and the bridge (docs/decisions/44-bridge-split.md), with no dependency.
+ * The strict JSON codec of the runtime and the bridge (#44), with no dependency.
  * <ul>
  * <li><b>Values</b> are plain Java: {@code null}, {@link Boolean}, {@link Double} (every number, as JavaScript sees
  * it), {@link String}, {@code List<Object>} and {@code Map<String, Object>} (insertion-ordered). JSON {@code null}

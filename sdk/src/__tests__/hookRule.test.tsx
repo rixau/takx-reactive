@@ -6,7 +6,7 @@ import { callBridgeOr, onBridgeReady } from '../bridge/native';
 import { createCoreBridge, createMockBridge } from './setup';
 
 /**
- * The rule for hooks and stores (docs/decisions/25-missing-bridge-methods.md): never throw a bridge error from
+ * The rule for hooks and stores (#25): never throw a bridge error from
  * render, an effect or a subscription; use callBridgeOr with the empty value and re-read on takxready. A throw
  * there unmounts the whole React root (React 19), blanking the panel.
  */

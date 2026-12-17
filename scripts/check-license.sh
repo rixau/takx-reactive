@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The license publish gate (#100, per component since #109: docs/decisions/109-licenses.md). Exits non-zero while any
+# The license publish gate (#100, per component since #109: #109). Exits non-zero while any
 # component in license.txt is PENDING, or while the POMs, sdk/ and cli/ package.json, the licence texts (LICENSE,
 # sdk/LICENSE, cli/LICENSE), the npm tarballs or the built jars disagree with it.
 #

@@ -183,7 +183,7 @@ final class HeadlessChecks
                 new LifecycleChecks(this, plugin).closeDropdownChecks();
             } else if ("popout".equals(set))
             {
-                // Pop-out diagnosis only (#8): docs/decisions/8-popout-snap-back.md.
+                // Pop-out diagnosis only (#8): #8.
                 waitForPanel();
                 new LifecycleChecks(this, plugin).popoutDiagnosis();
             } else if (PerfChecks.isPerfSet(set))
@@ -1151,7 +1151,7 @@ final class HeadlessChecks
 
     /**
      * Run 1 of a multi-run session: store the restart value and wait until WebKit has written it to disk. WebKit
-     * flushes localStorage on a ~1 s timer and nothing flushes it at exit (docs/decisions/6-asset-server-per-plugin.md),
+     * flushes localStorage on a ~1 s timer and nothing flushes it at exit (#6),
      * so without this wait the session could stop TAKX before the value is saved.
      */
     private void prepareTakxRestart()
@@ -1544,7 +1544,7 @@ final class HeadlessChecks
 
     /**
      * A TAKX service from CDI for {@link TakxTruth}, or null (logged) if TAKX has none: the truth's key is then
-     * missing and its checks fail with "Java sent no expected ...". Not through the bridge (32-test-page-port.md 3a).
+     * missing and its checks fail with "Java sent no expected ...". Not through the bridge (#32 3a).
      */
     static <T> T takxService(Class<T> type)
     {

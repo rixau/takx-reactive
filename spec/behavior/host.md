@@ -1,7 +1,7 @@
 # Host behaviour (BHV-HO)
 
 Clause ids and titles are atak-reactive's (`behavior/host.md` at 3fb707b). Each **Rule** is the TAKX rule. **TAKX**
-says how it differs from atak-reactive and why (a decision file, or "as atak-reactive"). Clauses that don't apply to
+says how it differs from atak-reactive and why (an issue, or "as atak-reactive"). Clauses that don't apply to
 0.1.0 are listed at the end with the reason, not copied.
 
 ## Transport
@@ -12,7 +12,7 @@ says how it differs from atak-reactive and why (a decision file, or "as atak-rea
   including across page loads. Every call is synchronous; arguments and results are strings, numbers and booleans,
   structure is JSON text.
 - **TAKX:** atak-reactive injected `_atak` before any page script. In TAKX the page can run first, so SDK calls
-  before `takxready` throw `BridgeNotReadyError` and hooks re-read on `takxready` (`25-missing-bridge-methods.md`).
+  before `takxready` throw `BridgeNotReadyError` and hooks re-read on `takxready` (#25).
 - **Verify:** `typeof window._takx` is `object` after `takxready`; the same object after a reload.
 - **Refs:** JM-getBridgeVersion
 
@@ -26,7 +26,7 @@ says how it differs from atak-reactive and why (a decision file, or "as atak-rea
 - **Rule:** See BHV-TX-04. Calls arrive on the JavaFX thread. Reads wait for the EDT with a timeout; writes return
   at once and apply later on the EDT. The EDT never waits on the JavaFX thread.
 - **TAKX:** atak-reactive read on the binder thread without marshalling; TAKX's object model is read on the EDT
-  (`0000-write-contract-sync.md`).
+  (BHV-TX-04).
 - **Verify:** `panTo` then `getMapCenter` in one task: no block, either centre is conformant.
 - **Refs:** JM-panTo, JM-closeDropdown
 
@@ -35,14 +35,14 @@ says how it differs from atak-reactive and why (a decision file, or "as atak-rea
   JavaFX thread, the name and the JSON passed as JS string literals. If the SDK hasn't installed `__atakBridge` yet,
   the event is dropped. Events emitted from one thread reach the page in order. Delivery is fire-and-forget. While the
   panel is paused, events are dropped (BHV-TX-07).
-- **TAKX:** atak-reactive spliced raw JSON into the script; TAKX parses (`9-event-global-name.md`).
+- **TAKX:** atak-reactive spliced raw JSON into the script; TAKX parses (#9).
 - **Verify:** Emit `a` then `b` from one thread: the listener sees `a` then `b`. Invalid JSON is logged and dropped.
 - **Refs:** EV-dropDownVisible
 
 ### BHV-HO-05 — Payloads are encoder-built and JS-safe
 - **Rule:** See BHV-TX-03 for every event, not only `preferenceChanged`.
 - **TAKX:** atak-reactive defect BHV-HI-14/BHV-HO-05 (only `preferenceChanged` escaped). Fixed in the transport by
-  `9-event-global-name.md`; the encoder rule (BHV-TX-03) is #44's.
+  #9; the encoder rule (BHV-TX-03) is #44's.
 - **Verify:** `spec/fixtures/encoding.json`; `preferenceChanged` with a hostile value arrives byte for byte.
 - **Refs:** EV-preferenceChanged
 
@@ -67,14 +67,14 @@ says how it differs from atak-reactive and why (a decision file, or "as atak-rea
 
 ### BHV-HO-08 — `window.__atakBridge` is created once per page
 - **Rule:** The SDK installs `window.__atakBridge = { emit }` when its events module loads, and keeps an existing one.
-- **TAKX:** as atak-reactive (same global, `9-event-global-name.md`).
+- **TAKX:** as atak-reactive (same global, #9).
 - **Verify:** `typeof window.__atakBridge.emit === 'function'` after the SDK loads.
 - **Refs:** EV-dropDownVisible
 
 ### BHV-HO-09 — Events while the panel is off screen
 - **Rule:** See BHV-TX-07: dropped, never queued, never replayed into a new page.
 - **TAKX:** atak-reactive held them in the view's queue and replayed them (BHV-HI-31). TAKX picks drop and re-sync
-  (`8-panel-lifecycle.md`).
+  (#8).
 - **Verify:** Pause the panel, emit from Java, resume: the page doesn't get the event.
 - **Refs:** EV-dropDownVisible
 
@@ -101,14 +101,14 @@ says how it differs from atak-reactive and why (a decision file, or "as atak-rea
 ### BHV-HO-12 — Version methods report real build versions
 - **Rule:** `getBridgeVersion()` returns the bridge jar's version from `version.txt`, `'unknown'` in a build from
   source. `getRuntimeVersion()` and `getTakxVersion()` return the runtime's and TAKX's versions or `'unknown'`.
-- **TAKX:** done in #9 (`9-bridge-host-versions.md`); CI checks the stamps.
+- **TAKX:** done in #9; CI checks the stamps.
 - **Verify:** On a release build, equals `version.txt`.
 - **Refs:** JM-getBridgeVersion, JM-getRuntimeVersion, JM-getTakxVersion
 
 ### BHV-HO-13 — getBridgeTakxVersion reports the TAKX the bridge was built against
 - **Rule:** `getBridgeTakxVersion()` returns the TAKX version the bridge was compiled against, or `'unknown'`. The
   SDK tolerates its absence.
-- **TAKX:** replaces `getBridgeAtakVersion` (`9-bridge-host-versions.md`).
+- **TAKX:** replaces `getBridgeAtakVersion` (#9).
 - **Verify:** Returns `5.8.0` for a 5.8 build.
 - **Refs:** JM-getBridgeTakxVersion
 
@@ -124,7 +124,7 @@ says how it differs from atak-reactive and why (a decision file, or "as atak-rea
 - **Rule:** Outside TAKX (no `TakxReactive/` or `JavaFX/` token in the user agent) the SDK answers from its mock.
   Inside TAKX it never does: before injection feature calls throw `BridgeNotReadyError`, hooks return their empty
   value. `isNative()` is `typeof window._takx !== 'undefined'`, never cached.
-- **TAKX:** atak-reactive fell back to the mock whenever `_atak` was missing (`25-missing-bridge-methods.md`).
+- **TAKX:** atak-reactive fell back to the mock whenever `_atak` was missing (#25).
 - **Verify:** `__tests__/bridgeCall.test.ts`.
 - **Refs:** JM-getBridgeVersion
 
@@ -135,7 +135,7 @@ says how it differs from atak-reactive and why (a decision file, or "as atak-rea
   when the panel leaves the screen or the host pauses it, `true` when it comes back. Not subscription-gated. The
   current value is `window._takxPanel.isVisible()`, recorded in the same JavaFX task that delivers each event.
   `useDropdownVisible()` seeds from it, re-reads after subscribing and on `takxready`, and is `true` without it.
-- **TAKX:** done in #8/#29 (`8-panel-lifecycle.md`, `29-panel-hooks.md`); atak-reactive's hook started at `true`.
+- **TAKX:** done in #8/#29 (#8, #29); atak-reactive's hook started at `true`.
 - **Verify:** Collapse the flap: `false`; show it: `true`; `isVisible()` agrees after each.
 - **Refs:** EV-dropDownVisible
 
@@ -145,9 +145,9 @@ says how it differs from atak-reactive and why (a decision file, or "as atak-rea
   and the panel sends `dropDownVisible false`. Twice in a row hides once; it never calls TAKX on a hidden or
   collapsed panel. Popped out, TAKX 5.8 leaves the externalized window as it is (#52 verified; neither hidden nor
   re-docked). Nothing is thrown into the page. The SDK's `closeDropdown()` is a warn-once no-op when the bridge lacks it.
-- **TAKX:** `29-panel-hooks.md` item 2; there is no `dropDownClose` event (only the host destroys a panel). #52 uses
+- **TAKX:** #29 item 2; there is no `dropDownClose` event (only the host destroys a panel). #52 uses
   `toggleComponent` on a showing panel (it also closes an open auto-hide flap, which `hideComponent` skips); a popped-out
-  panel stays, since TAKX 5.8 ignores both calls on it (`52-close-dropdown-and-theme.md`).
+  panel stays, since TAKX 5.8 ignores both calls on it (#52).
 - **Verify:** #52's lifecycle checks: twice → one pause; while collapsed → no churn; after `destroy()` → nothing.
 - **Refs:** JM-closeDropdown
 
@@ -162,7 +162,7 @@ says how it differs from atak-reactive and why (a decision file, or "as atak-rea
 - **Rule:** A plugin's Java code sends its own events with `ReactivePanel.emit(name, json)` (or `TakxBridge.emit`).
   The name must be non-empty and must not start with `__takx`; `json` must be valid JSON text. They are delivered
   ungated, through BHV-HO-04, and pages receive them with `on(name, fn)`. The handle is stable for the panel's life.
-- **TAKX:** `9-event-global-name.md` (JSON validated, name as a literal), `30-host-event-bus.md` (`__takx` reserved);
+- **TAKX:** #9 (JSON validated, name as a literal), #30 (`__takx` reserved);
   atak-reactive's emitter was replaced on renderer death (its open question).
 - **Verify:** `emit("custom", "{\"a\":1}")` reaches `on('custom')`; `emit("__takxHostEvent", …)` throws.
 - **Refs:** EV-__takxHostEvent
@@ -176,9 +176,9 @@ says how it differs from atak-reactive and why (a decision file, or "as atak-rea
   getter on a non-string value.
 - **TAKX:** as atak-reactive. TAKX stores every preference as text (`put(key, true)` → `"true"`, `put(key, 42)` →
   `"42"`, `put(key, 1.5f)` → `"1.5"`), which is already this encoding; its only string-set form is a child node of
-  values (`PreferencesNode.putAsValues`), read as the JSON array (#50, `50-plugin-preference-store.md`). The test
+  values (`PreferencesNode.putAsValues`), read as the JSON array (#50). The test
   page's typed checks write `test.reactive.typed.{bool,int,long,float,set}` through TAKX's API
-  (`32-test-page-port.md` item 5).
+  (#32 item 5).
 - **Verify:** `spec/fixtures/methods/getPreference.json` typed cases.
 - **Refs:** JM-getPreference, EV-preferenceChanged
 
@@ -210,7 +210,7 @@ says how it differs from atak-reactive and why (a decision file, or "as atak-rea
 - **Rule:** `usePreference(key)` returns `[value, set]`, seeded from `getPreference`, re-read when `key` changes, on
   `takxready` and on `dropDownVisible true`, and updated by `preferenceChanged` for the same key. `set(v)` is
   optimistic only when `isSupported('setPreference')`; it never throws.
-- **TAKX:** `26-core-mapitems-port.md` items 2 and 4.
+- **TAKX:** #26 items 2 and 4.
 - **Verify:** `__tests__/preferences.test.ts`.
 - **Refs:** JM-getPreference, JM-setPreference, EV-preferenceChanged
 
@@ -220,7 +220,7 @@ says how it differs from atak-reactive and why (a decision file, or "as atak-rea
 - **Rule:** While subscribed, a click on the globe surface (not on an item) is converted to WGS84 and sent as
   `mapClick` `{lat, lng}`; the desktop counterpart of a long press is sent as `mapLongPress`. A click with no
   geographic point is dropped. A click on an item is `itemSelected`.
-- **TAKX:** decided by #46 (`docs/decisions/46-markers-and-map-items.md` §6): the primary globe's select listener
+- **TAKX:** decided by #46 (§6): the primary globe's select listener
   (`IGlobeDelegate.addSelectListener`), attached while the page subscribes. TAKX's `WWSelectListener` passes on every
   WorldWind select event, bare-globe clicks included, so it is a passive source: a left click with no map object →
   `mapClick`, a right click with none → `mapLongPress` (the desktop's context gesture), at
@@ -251,7 +251,7 @@ says how it differs from atak-reactive and why (a decision file, or "as atak-rea
 - **TAKX:** `zoom` is a web map zoom level (TAKX shows Web Mercator's metres per pixel for that level at the target
   latitude, from its view's field of view and height), answering
   atak-reactive's open question; a non-finite `zoom` is refused too; the camera flies there and its heading and tilt
-  reset (`45-location-camera-coords.md`).
+  reset (#45).
 - **Verify:** `panTo(10,20)` keeps the zoom; `panTo(10,20,z)` changes it.
 - **Refs:** JM-panTo
 
@@ -271,7 +271,7 @@ says how it differs from atak-reactive and why (a decision file, or "as atak-rea
 - **Rule:** The SDK keeps the uids `addMarker` returned on this page. `removeMarker` calls the bridge first and
   forgets the uid once the bridge answered (`'true'` or `'false'`); if the call throws, the uid stays. A reload
   empties the set; the host's set (`getPluginMarkers`) survives.
-- **TAKX:** `26-core-mapitems-port.md` item 3 (atak-reactive forgot the uid before calling).
+- **TAKX:** #26 item 3 (atak-reactive forgot the uid before calling).
 - **Verify:** `__tests__/core.test.ts`.
 - **Refs:** JM-addMarker, JM-removeMarker
 
@@ -279,24 +279,24 @@ says how it differs from atak-reactive and why (a decision file, or "as atak-rea
 
 | Clause | Title | Status |
 |---|---|---|
-| BHV-HO-16 | Construction: build the web view later | Replaced by the runtime's `ReactivePanel` (`6-runtime-library-plugin.md`, `8-panel-lifecycle.md`) |
-| BHV-HO-17 | Every open reloads the app | Replaced: a TAKX page loads once and survives hide/show (`8-panel-lifecycle.md`) |
-| BHV-HO-18 | Close: emit dropDownClose first | Android-only: `dropDownClose` is dropped (`25-sdk-port-scope.md`) |
-| BHV-HO-20 | Panel size | Deferred: drop-down sizing (`25-sdk-port-scope.md`) |
-| BHV-HO-22 | Dispose: final teardown | Replaced by `ReactivePanel.destroy()` (`8-panel-lifecycle.md`); bridge part in BHV-TX-10 |
-| BHV-HO-24 | App served offline from the plugin package | Replaced by the loopback asset server (`6-asset-server-per-plugin.md`, `7-session-token-and-port.md`) |
+| BHV-HO-16 | Construction: build the web view later | Replaced by the runtime's `ReactivePanel` (#6, #8) |
+| BHV-HO-17 | Every open reloads the app | Replaced: a TAKX page loads once and survives hide/show (#8) |
+| BHV-HO-18 | Close: emit dropDownClose first | Android-only: `dropDownClose` is dropped (#25) |
+| BHV-HO-20 | Panel size | Deferred: drop-down sizing (#25) |
+| BHV-HO-22 | Dispose: final teardown | Replaced by `ReactivePanel.destroy()` (#8); bridge part in BHV-TX-10 |
+| BHV-HO-24 | App served offline from the plugin package | Replaced by the loopback asset server (#6, #7) |
 | BHV-HO-25 | History is cleared when the app URL commits | Android-only (WebView history for the back button) |
-| BHV-HO-26 | Web view settings | Replaced by runtime hardening (`7-navigation-lock.md`, `7-csp.md`) |
+| BHV-HO-26 | Web view settings | Replaced by runtime hardening (#7) |
 | BHV-HO-27 | Dev mode | Phase 4 (CLI `dev`) |
 | BHV-HO-28 | Renderer death | Not applicable: JavaFX WebKit runs in-process |
-| BHV-HO-29 | Page console forwarded to the host log | Replaced by the runtime's console routing (`10-custom-bridge-names.md`) |
-| BHV-HO-30 | Extra bridges: naming and timing | Replaced by explicit bridge names (`10-custom-bridge-names.md`) |
-| BHV-HO-31 | Embedded container lifecycle | Replaced: one `ReactivePanel` lifecycle (`8-panel-lifecycle.md`) |
+| BHV-HO-29 | Page console forwarded to the host log | Replaced by the runtime's console routing (#10) |
+| BHV-HO-30 | Extra bridges: naming and timing | Replaced by explicit bridge names (#10) |
+| BHV-HO-31 | Embedded container lifecycle | Replaced: one `ReactivePanel` lifecycle (#8) |
 | BHV-HO-32 | The embedded container emits no panel events | Not applicable (no separate embedded container) |
 | BHV-HO-33 | Back press decision order | Android-only (no back button) |
 | BHV-HO-34 | Back-handler flag | Android-only |
 | BHV-HO-35 | useBackHandler | Android-only |
 | BHV-HO-36 | Nav button visibility | Android-only |
-| BHV-HO-41 | radialMenuChanged | Deferred: radial menu (`25-sdk-port-scope.md`) |
+| BHV-HO-41 | radialMenuChanged | Deferred: radial menu (#25) |
 | BHV-HO-48 | What a plugin author must do: full panel | Replaced by `ReactivePanel.builder` (README) |
 | BHV-HO-49 | What a plugin author must do: embedded view | Not applicable (no separate embedded container) |

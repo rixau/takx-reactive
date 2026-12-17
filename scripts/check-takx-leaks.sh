@@ -2,7 +2,7 @@
 # check-takx-leaks.sh: fails if any tracked file names what the private TAKX jar list names (a jar, with or without
 # its version, or a package directory in slash or dotted form), other than what may stay public: the three compile
 # jars and the packages this repo's code imports from them, and the Maven dependencies build.gradle compiles against
-# (#140, docs/decisions/112-takx-jar-list-private.md). CI runs it with the downloaded list; fork PRs can't.
+# (#140, #112). CI runs it with the downloaded list; fork PRs can't.
 # Reports each file and a count, never what matched: the output is a public CI log.
 #
 # Usage: scripts/check-takx-leaks.sh [TAKX jar list]   (default: $TAKX_JAR_LIST, then takx/takx-jars-<v>.txt)

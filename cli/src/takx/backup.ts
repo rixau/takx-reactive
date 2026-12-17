@@ -7,7 +7,7 @@ import { CliError } from '../lib/errors';
  * Where jars the CLI replaces in `<TAKX>/plugins` go: moved, never deleted, to
  * `${XDG_STATE_HOME:-~/.local/state}/takx-reactive/replaced/<UTC time>/`, outside the
  * TAKX install. Each backup folder has a `backup.json` saying where its jars came from.
- * See docs/decisions/74-install-model.md.
+ * See #74.
  */
 
 export const BACKUP_MANIFEST = 'backup.json';

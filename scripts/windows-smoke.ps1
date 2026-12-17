@@ -13,7 +13,7 @@
   the same verdict rules read them. Instructions: docs/windows-smoke-test.md.
 
   Your ProjectData: TAKX runs on <out>\takx-data, as a Linux session does
-  (docs/decisions/4-takx-session-throwaway-projectdata.md). Your ProgramProperties.xml and LocalProgramProperties.xml
+  (#4). Your ProgramProperties.xml and LocalProgramProperties.xml
   are backed up and put back if anything changed them, and a list of every file in your ProjectData (size and time)
   is compared before and after: any change fails the run. If TAKX reports any ProjectData other than the throw-away
   one, or your ProjectData changes before TAKX has shown it uses the throw-away one, TAKX is killed at once (no save).
@@ -298,7 +298,7 @@ function Test-Sums([string]$sumsFile, [string[]]$jars) {
     }
 }
 
-# One runtime jar for Linux and Windows (docs/decisions/102-one-runtime-jar-for-linux-and-windows.md): a runtime
+# One runtime jar for Linux and Windows (#102): a runtime
 # without the Windows overlays can't run JavaFX on Windows.
 function Test-RuntimeJar([string]$jar) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem

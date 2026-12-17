@@ -1,6 +1,6 @@
 // Ported from @atak-reactive/sdk's dropdown.test.ts for what 0.1.0 keeps (closeDropdown, useDropdownVisible).
 // setDropdownSize/getDropdownSize/useDropdownSize are deferred and setNavVisible/getNavVisible/useNavVisible are
-// Android-only (docs/decisions/25-sdk-port-scope.md), so their tests aren't ported.
+// Android-only (#25), so their tests aren't ported.
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { createCoreBridge, createMockBridge } from './setup';

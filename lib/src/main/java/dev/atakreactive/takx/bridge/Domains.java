@@ -3,7 +3,7 @@ package dev.atakreactive.takx.bridge;
 import java.util.List;
 
 /**
- * One instance of each bridge domain, per {@link TakxBridge} (#44, docs/decisions/44-bridge-split.md). The JS methods
+ * One instance of each bridge domain, per {@link TakxBridge} (#44). The JS methods
  * are default methods of the public per-domain interfaces {@code TakxBridge} implements; each delegates through
  * {@link #of} to its domain here. Every domain already exists, so a Phase 3 ticket adds methods to its own interface
  * and domain class and touches no line here.

@@ -16,7 +16,7 @@ SUFFIX="${EXAMPLE_VERSION_SUFFIX:-}"
 V=$(tr -d '[:space:]' < "$ROOT/version.txt")
 EV=$(tr -d '[:space:]' < "$ROOT/example/version.txt")
 
-# checkBuildStamps checks both runtime jars' build stamps, lib/ set and notices (docs/decisions/102-*.md). No
+# checkBuildStamps checks both runtime jars' build stamps, lib/ set and notices (#102). No
 # tests: test.yml runs them on the same commit.
 (cd "$ROOT" && ./gradlew --no-daemon :runtime:checkBuildStamps :example:jar -PexampleVersionSuffix="$SUFFIX")
 

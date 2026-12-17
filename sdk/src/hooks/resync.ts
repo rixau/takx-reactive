@@ -5,7 +5,7 @@ import { on, off } from '../events';
 /**
  * Runs `fn` whenever a hook should re-read from the bridge: on `takxready` (the bridge was injected, or re-injected
  * after a reload), and when the panel comes back on screen (`dropDownVisible` true), because the runtime drops
- * events while the panel is off screen (docs/decisions/8-panel-lifecycle.md). Returns the unsubscribe function.
+ * events while the panel is off screen (#8). Returns the unsubscribe function.
  */
 export function onResync(fn: () => void): () => void {
   const onVisible = (visible: boolean) => {

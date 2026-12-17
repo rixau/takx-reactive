@@ -1,6 +1,6 @@
 // The shared TAKX plugin that owns OpenJFX. JavaFX can only load once per JVM,
 // so app plugins use this runtime (via @PluginDependency) instead of bundling it.
-// See docs/decisions/6-runtime-library-plugin.md.
+// See #6.
 version = rootProject.repoVersion
 
 configurations {
@@ -9,7 +9,7 @@ configurations {
     // so each module is listed with its classifier instead.
     openjfx { transitive = false }
     // The `win` jars are never bundled as they are: the Windows overlay below is made from them
-    // (docs/decisions/102-one-runtime-jar-for-linux-and-windows.md).
+    // (#102).
     openjfxWin { transitive = false }
     compileOnly.extendsFrom openjfx
     // The tests run real JavaFX (a WebView loading from the asset server), on exactly the lib/ set the jar ships:
@@ -30,7 +30,7 @@ dependencies {
     testRuntimeOnly 'org.slf4j:slf4j-simple:2.0.17'
 }
 
-// Release or dev build (docs/decisions/7-release-build.md). Release is the default; a dev build, which honours
+// Release or dev build (#7). Release is the default; a dev build, which honours
 // debug-only features such as the dev-server URL override, needs -PtakxReactiveDevBuild=true.
 def releaseBuild = !(findProperty('takxReactiveDevBuild')?.toString()?.toBoolean() ?: false)
 
@@ -66,9 +66,9 @@ final class RuntimeBuildInfo
 def generateBuildInfo = buildInfoTask('generateBuildInfo', 'generated/sources/buildinfo/java', releaseBuild)
 sourceSets.main.java.srcDir(generateBuildInfo)
 
-// The dev runtime (docs/decisions/71-local-publishing.md): the same sources compiled as a dev build, next to the
+// The dev runtime (#71): the same sources compiled as a dev build, next to the
 // release one in every build, so `publishToMavenLocal` installs both in one invocation. The CLI's `dev` needs it,
-// since a release runtime ignores the dev-server override (docs/decisions/7-release-build.md).
+// since a release runtime ignores the dev-server override (#7).
 def generateDevBuildInfo = buildInfoTask('generateDevBuildInfo', 'generated/sources/devbuildinfo/java', false)
 sourceSets {
     dev {
@@ -80,7 +80,7 @@ configurations {
     devCompileOnly.extendsFrom compileOnly
 }
 
-// The dev-server waiting page (#77, docs/decisions/77-dev-server-reconnect.md) is a dev-build resource only: the dev
+// The dev-server waiting page (#77) is a dev-build resource only: the dev
 // jar always has it, the main jar only when the whole build is a dev build (-PtakxReactiveDevBuild=true, which is how
 // the runtime's tests run as a dev build). A release jar never contains it; checkBuildStamps checks that.
 def devOnlyResources = 'src/devOnly/resources'
@@ -88,7 +88,7 @@ def devWaitEntry = 'dev/atakreactive/takx/runtime/devwait/'
 sourceSets.dev.resources.srcDir(devOnlyResources)
 if (!releaseBuild) sourceSets.main.resources.srcDir(devOnlyResources)
 
-// One runtime jar for Linux and Windows (docs/decisions/102-one-runtime-jar-for-linux-and-windows.md). lib/ keeps
+// One runtime jar for Linux and Windows (#102). lib/ keeps
 // the six `linux` jars unchanged and adds, per module, a "Windows overlay" jar holding exactly the entries of the `win`
 // jar that the `linux` jar doesn't have: the Windows glass/D3D classes, their shaders and the DLLs. Every other entry
 // of the `win` jars must be byte-identical to the `linux` one, apart from KNOWN_BUILD_ONLY_DIFFERENCES (build stamps
@@ -143,7 +143,7 @@ def openjfxWinOverlay = tasks.register('openjfxWinOverlay') {
                     if (unexpected) {
                         throw new GradleException("javafx-${m}-${v}: the linux and win jars differ in ${unexpected.size()} " +
                             "shared entries, so one lib/ can't serve both: ${unexpected.sort().take(10)}. See " +
-                            'docs/decisions/102-one-runtime-jar-for-linux-and-windows.md before changing the OpenJFX version.')
+                            '#102 before changing the OpenJFX version.')
                     }
                     if (winOnly.isEmpty()) return
                     def target = new File(dir, winOverlayName(m))
@@ -174,7 +174,7 @@ def openjfxWinOverlay = tasks.register('openjfxWinOverlay') {
         }
     }
 }
-// Third-party notices (docs/decisions/102-one-runtime-jar-for-linux-and-windows.md): src/legal/THIRD-PARTY-NOTICES
+// Third-party notices (#102): src/legal/THIRD-PARTY-NOTICES
 // names every bundled native library and its licence; src/legal/openjfx/ is OpenJFX 21.0.5's legal/ folder, unchanged.
 def legalDir = file('src/legal')
 def openjfxWinOverlayJars = files(openjfxWinOverlayDir.map { d -> project.fileTree(d).include('*.jar') }).builtBy(openjfxWinOverlay)
@@ -193,7 +193,7 @@ test {
     systemProperty 'takxReactive.repoRoot', rootProject.projectDir.absolutePath
     inputs.dir(rootProject.file('spec/fixtures')).withPropertyName('specFixtures')
     inputs.property('release', releaseBuild)
-    // JavaFX needs a display: CI runs this under xvfb-run (docs/decisions/6-ci-xvfb-runtime-tests.md).
+    // JavaFX needs a display: CI runs this under xvfb-run (#6).
     testLogging {
         events 'passed', 'skipped', 'failed'
         exceptionFormat 'full'
@@ -241,7 +241,7 @@ def devSourcesJar = tasks.register('devSourcesJar', Jar) {
 
 // Both jars carry the stamp they were built for: the release jar `release` (unless the whole build asked for a
 // dev build), the dev jar always `dev`. Part of `check`, so `./gradlew build` and CI fail on a wrong stamp.
-// Both also carry the same OpenJFX for Linux and Windows (docs/decisions/102-one-runtime-jar-for-linux-and-windows.md):
+// Both also carry the same OpenJFX for Linux and Windows (#102):
 // lib/ is exactly the six `linux` jars, unchanged from Maven Central, plus the three Windows overlays, and each
 // platform's natives and glass/prism classes are there.
 def openjfxNativeChecks = [

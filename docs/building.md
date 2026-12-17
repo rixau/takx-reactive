@@ -22,7 +22,7 @@ This also downloads the **TAKX jar list** (`takx/takx-jars-5.8.0.txt`): every ja
 of its entries. A scaffolded plugin's jar guard reads it where there is no TAKX install (`TAKX_JAR_LIST`, or
 `takxReactive.takxJarList`), and so do `cli/test/scaffold-build.sh`, `scripts/check-release.sh pack` and
 `scripts/check-example-preview.sh`. It describes TAKX's internals, so it is private
-([decisions/112-takx-jar-list-private.md](decisions/112-takx-jar-list-private.md)): never commit it, print it or
+(#112): never commit it, print it or
 upload it anywhere public. `--list-only` fetches just the list. After a TAKX upgrade, regenerate it from a real
 install with `scripts/generate-takx-jar-manifest.sh` (it writes to `takx/`), upload it to the private release, and
 update its sha256 in `scripts/download-takx-jar.sh`.
@@ -41,7 +41,7 @@ Then:
 
 Jars land in `lib/build/libs/`, `runtime/build/libs/` and `example/build/libs/`. The TAKX jars are compile-only and never bundled; the build fails if one ends up in a jar.
 
-**Licences** ([`decisions/109-licenses.md`](decisions/109-licenses.md)): `license.txt` has one line per component: `java=GPL-3.0-only` for every jar, and `sdk=MIT`, `cli=MIT` for the npm packages. Every jar the build makes (including sources, javadoc and the example plugin) carries the root `LICENSE` as `META-INF/LICENSE`; the runtime jars also carry `META-INF/THIRD-PARTY-NOTICES` for the bundled OpenJFX. The npm packages ship their own `sdk/LICENSE` and `cli/LICENSE`. After a build, `scripts/check-license.sh` checks all of it.
+**Licences** (#109): `license.txt` has one line per component: `java=GPL-3.0-only` for every jar, and `sdk=MIT`, `cli=MIT` for the npm packages. Every jar the build makes (including sources, javadoc and the example plugin) carries the root `LICENSE` as `META-INF/LICENSE`; the runtime jars also carry `META-INF/THIRD-PARTY-NOTICES` for the bundled OpenJFX. The npm packages ship their own `sdk/LICENSE` and `cli/LICENSE`. After a build, `scripts/check-license.sh` checks all of it.
 
 ### Testing in TAKX
 
@@ -58,7 +58,7 @@ scripts/takx-session.sh --jar runtime/build/libs/plugin.takx-reactive-runtime-0.
 
 ## Using the artifacts from a plugin outside this repo
 
-Nothing is on Maven Central or npm yet. Until then, install them from a checkout ([decisions/71-local-publishing.md](decisions/71-local-publishing.md)):
+Nothing is on Maven Central or npm yet. Until then, install them from a checkout (#71):
 
 | Artifact | Coordinates | Use in an app plugin |
 |---|---|---|
@@ -96,4 +96,4 @@ In TAKX, install either runtime jar from `~/.m2` as `plugins/plugin.takx-reactiv
 
 `.github/workflows/test.yml` runs on every pull request and on pushes to `main` and `release/0.1.0`. The SDK, CLI and example web jobs need nothing private. `runtime-compile` runs the runtime's JavaFX tests under `xvfb-run`. `lib-compile`, `runtime-compile` and `example-build` download the TAKX jars with the `CI_SDK_TOKEN` secret, so they skip on fork PRs; `jar-jobs-deferred` reports the skip there.
 
-`sdk-tests` also runs the **SDK API parity check** (`cd sdk && npm run build && npm run parity`). It compares the built `sdk/dist/index.d.ts` with the `dist/index.d.ts` of `@atak-reactive/sdk`, pinned to an exact version in `sdk/package.json` (its tarball's integrity is in `sdk/package-lock.json`): every export's name, kind and signature, and the members of interfaces, object types and stores. It fails on any difference that `sdk/parity-allowlist.json` doesn't explain, and on any allowlist entry that no longer matches a difference. Each entry names a category (`android-only`, `deferred`, `takx-only`, `signature`, `behaviour`), a reason and its decision file; `npm run parity -- --list` prints every difference. To bump the reference, `npm install --save-dev --save-exact @atak-reactive/sdk@<version>` in `sdk/`, run the check, then port or allowlist each new difference and remove the stale entries ([`decisions/31-sdk-parity-check.md`](decisions/31-sdk-parity-check.md)).
+`sdk-tests` also runs the **SDK API parity check** (`cd sdk && npm run build && npm run parity`). It compares the built `sdk/dist/index.d.ts` with the `dist/index.d.ts` of `@atak-reactive/sdk`, pinned to an exact version in `sdk/package.json` (its tarball's integrity is in `sdk/package-lock.json`): every export's name, kind and signature, and the members of interfaces, object types and stores. It fails on any difference that `sdk/parity-allowlist.json` doesn't explain, and on any allowlist entry that no longer matches a difference. Each entry names a category (`android-only`, `deferred`, `takx-only`, `signature`, `behaviour`), a reason and the issue that decided it (`"decision": "#<number>"`); `npm run parity -- --list` prints every difference. To bump the reference, `npm install --save-dev --save-exact @atak-reactive/sdk@<version>` in `sdk/`, run the check, then port or allowlist each new difference and remove the stale entries (#31).

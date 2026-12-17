@@ -11,7 +11,7 @@ import { stateDir } from '../takx/backup';
  *   a run that finds TAKX already running with the same dev runtime, plugin jar and dev URL
  *   doesn't restart it, and a run whose Java side didn't change doesn't rebuild.
  * - `consent/<project key>.json`: the author's answer to the auto-start question, per
- *   project (docs/decisions/76-autostart.md).
+ *   project (#76).
  *
  * Machine-local by design: never in the project (which is committed) or in TAKX's folders.
  */

@@ -23,12 +23,12 @@ import java.util.function.BooleanSupplier;
  *   {@code _takx}/{@code _takxPanel} and before {@code takxready}, each on its own so one failing can't stop the
  *   rest. They belong to this injector, so to this panel's WebView only (#10).</li>
  *   <li>{@link #emit} hops to the JavaFX thread with {@code Platform.runLater} and never waits (gotcha 8, and the
- *   threading rule in docs/decisions/0000-write-contract-sync.md).</li>
+ *   threading rule in BHV-TX-04).</li>
  * </ul>
  */
 final class BridgeInjector
 {
-    /** The global the bridge object is exposed as (docs/decisions/0000-sdk-lives-in-takx-reactive.md). */
+    /** The global the bridge object is exposed as (#1). */
     static final String BRIDGE_GLOBAL = "_takx";
     /** The global holding the runtime's own panel object ({@link PanelInfo}), injected next to the bridge. */
     static final String PANEL_GLOBAL = "_takxPanel";
@@ -37,7 +37,7 @@ final class BridgeInjector
     /**
      * The global whose {@code emit(event, data)} receives Java -> JS events. Kept as {@code __atakBridge}, the name
      * {@code @atak-reactive/sdk} listens on, so the SDK's events code ports unchanged
-     * (docs/decisions/9-event-global-name.md).
+     * (#9).
      */
     static final String EVENT_GLOBAL = "__atakBridge";
 
@@ -243,7 +243,7 @@ final class BridgeInjector
     }
 
     /**
-     * The host event bus's delivery (docs/decisions/30-host-event-bus.md, Phase 3 step 2): {@code envelope} on
+     * The host event bus's delivery (#30, Phase 3 step 2): {@code envelope} on
      * {@link HostEventRules#CHANNEL}, pause-gated like every event, queued with {@code runLater} (FIFO, never
      * re-entrant), and delivered only if {@code stillWanted} holds on the JavaFX thread. The only way to that name:
      * {@link #emit} refuses names starting with {@code __takx}.

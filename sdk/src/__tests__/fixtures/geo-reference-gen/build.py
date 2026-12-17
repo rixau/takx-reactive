@@ -59,6 +59,6 @@ about = ("Reference values for src/geo. points[].atak and parse[].atak: ATAK CIV
          "CoordinateFormatUtilities (formatToString / convert), run on a JVM. distances[].takx: TAKX 5.8's native "
          "gov.tak.api.engine.map.coords.GeoCalculations (takkernel 9.11.5). distances[].karney: GeographicLib 2.1 "
          "(Python). points[].geotransMgrs: NGA GeoTrans via the Python mgrs package. points[].exactUtm: PROJ 9 "
-         "(pyproj 3.8) utm. Generator: fixtures/geo-reference-gen/ (docs/decisions/28-coordinates-in-typescript.md).")
+         "(pyproj 3.8) utm. Generator: fixtures/geo-reference-gen/ (#28).")
 json.dump({'_about': about, 'points': P, 'parse': parse, 'distances': D},
           open(f"{work}/../geo-reference.json", "w"), separators=(',', ':'))

@@ -17,7 +17,7 @@ import gov.takx.api.mapobject.IMapObjectManager;
 import java.beans.PropertyChangeListener;
 
 /**
- * {@link LocationTakx} on TAKX 5.8's APIs (javap on platform-5.8.0.jar; docs/decisions/45-location-camera-coords.md):
+ * {@link LocationTakx} on TAKX 5.8's APIs (javap on platform-5.8.0.jar; #45):
  * <ul>
  * <li>self marker: {@code IMapObjectManager.getSelfMarker()}, a {@code PointMapItem} that TAKX's location tracker
  * moves with {@code setGeoPointMetaData} on every {@code LocationChanged}, firing property {@code "Location"}

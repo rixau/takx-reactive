@@ -25,7 +25,7 @@ import java.util.function.DoubleSupplier;
  * Jandex indexer refuses an anonymous class declared in a lambda).
  * <p>
  * It also plays atak-reactive's {@code PrefTestReceiver} for the Test page's typed-preference checks
- * ({@link #writeTypedPreferences}, docs/decisions/32-test-page-port.md item 5).
+ * ({@link #writeTypedPreferences}, #32 item 5).
  */
 public final class ExampleChecksBridge
 {

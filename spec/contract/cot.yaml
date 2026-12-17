@@ -1,7 +1,7 @@
 domain: cot
 interface: CotBridge
 summary: >-
-  Sending CoT and streaming received CoT, per docs/decisions/27-shapes-and-cot-port.md's host contract. One type,
+  Sending CoT and streaming received CoT, per #27's host contract. One type,
   CotEventData, describes both directions, with different meanings for some fields (BHV-CO-05, BHV-CO-07): on
   receive `time`/`stale` are epoch ms; on send `stale` is whole seconds from now and `time` is the host's clock.
 ticket: "#49"
@@ -15,11 +15,11 @@ methods:
     side_effects: [ "increments this page's CoT stream count; on 0 -> 1 TAKX's CoT listener is attached on the EDT and cotReceived starts" ]
     errors: "never throws"
     threading: "count on the JavaFX thread; attach queued to the EDT"
-    takx_api: "gov.tak.api.comms.commo.ICommonCommoManager.addCotEventListener(ICotEventListener): every valid event commo receives from the network. CoT dispatched internally (ICotEventReceiver) is not looped back to it (#49, docs/decisions/49-cot-send-receive.md)"
+    takx_api: "gov.tak.api.comms.commo.ICommonCommoManager.addCotEventListener(ICotEventListener): every valid event commo receives from the network. CoT dispatched internally (ICotEventReceiver) is not looped back to it (#49)"
     sdk: [cotStore, useCotStream, useCotEvent]
     behaviors: [BHV-CO-02, BHV-CO-12, BHV-CO-30, BHV-CO-31, BHV-TX-06]
     fixture: methods/startCotStream.json
-    atak: "JM-startCotStream; the count resets in pageLoading (defect BHV-CO-30, docs/decisions/27-shapes-and-cot-port.md)"
+    atak: "JM-startCotStream; the count resets in pageLoading (defect BHV-CO-30, #27)"
 
   - id: JM-stopCotStream
     signature: "stopCotStream(): void"
@@ -49,7 +49,7 @@ methods:
     sdk: [sendCot]
     behaviors: [BHV-CO-07, BHV-CO-08, BHV-CO-10, BHV-TX-11]
     fixture: methods/sendCot.json
-    atak: "JM-sendCot; stale above 1e9 is refused instead of truncated (defect BHV-CO-07, docs/decisions/27-shapes-and-cot-port.md)"
+    atak: "JM-sendCot; stale above 1e9 is refused instead of truncated (defect BHV-CO-07, #27)"
 
   - id: JM-sendCotToContacts
     signature: "sendCotToContacts(cotJson: string, contactUidsJson: string): string"
@@ -61,7 +61,7 @@ methods:
     errors: "never throws; checks in order: sendCot's event and stale checks, the contact uids, TAKX's parse of the event, TAKX's CoT sender. Accepted means handed to TAKX: TAKX skips (and logs) uids it has no contact for, and sends nothing if it knows none of them (#49)"
     threading: "as sendCot"
     takx_api: "gov.tak.api.comms.commo.ICotEventSender.sendEvent(CotEvent, Collection<String>)"
-    fallback: "if the addressed send can't be made to work, the method returns 'contact sending not available' and the export moves to the parity allowlist (docs/decisions/27-shapes-and-cot-port.md)"
+    fallback: "if the addressed send can't be made to work, the method returns 'contact sending not available' and the export moves to the parity allowlist (#27)"
     sdk: [sendCotToContacts]
     behaviors: [BHV-CO-07, BHV-CO-09, BHV-CO-10]
     fixture: methods/sendCotToContacts.json

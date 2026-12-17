@@ -13,7 +13,7 @@ import java.util.function.Supplier;
 
 /**
  * The page's event subscriptions and every Java → JS event the bridge sends (#9, #44). All events go out through the
- * panel's emit (the runtime's script-safe path, docs/decisions/9-event-global-name.md), and their JSON is always
+ * panel's emit (the runtime's script-safe path, #9), and their JSON is always
  * the codec's canonical text ({@link Json}), so U+2028/U+2029, {@code <} and {@code >} are escaped in every payload
  * (spec BHV-TX-03; atak-reactive defect BHV-HI-14, assigned to #44).
  * <p>

@@ -13,7 +13,7 @@ import java.util.function.Function;
 
 /**
  * TAKX's look and feel as CSS custom properties on the page's {@code :root} (#52,
- * docs/decisions/52-close-dropdown-and-theme.md). The names, the {@code UIManager} key each comes from and the value
+ * #52). The names, the {@code UIManager} key each comes from and the value
  * formats are the contract: the SDK's {@code THEME_TOKENS} lists the same names (a runtime test compares them), and
  * the example's {@code TakxTruth} formats {@code UIManager}'s values the same way for the Test page.
  * <ul>

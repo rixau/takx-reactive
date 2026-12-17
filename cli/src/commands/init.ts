@@ -173,7 +173,7 @@ function manifestFile(files: readonly PlannedFile[], options: ManifestOptions): 
 
 const NEW_PROJECT_ONLY = ['name', 'package', 'id', 'port', 'local', 'self-check'] as const;
 
-/** Re-run in an existing project: docs/decisions/73-init-upgrade.md. */
+/** Re-run in an existing project: #73. */
 function upgradeProject(
   dir: string,
   flags: Partial<Record<(typeof NEW_PROJECT_ONLY)[number], unknown>> & { 'dry-run': boolean; force: boolean; replace?: string },

@@ -14,7 +14,7 @@ import java.util.function.LongSupplier;
 
 /**
  * The host event bus: named JSON events between pages, app plugins' Java code and the runtime, in this TAKX JVM
- * (docs/decisions/30-host-event-bus.md, "Phase 3: the Java side"; spec/behavior/hostevents.md). One per JVM, like
+ * (#30, "Phase 3: the Java side"; spec/behavior/hostevents.md). One per JVM, like
  * {@link ConsoleRouter}; plain Java, no CDI.
  * <p>
  * <b>Registry threading.</b> {@code topic -> copy-on-write set of subscribers}. Pages subscribe and unsubscribe on

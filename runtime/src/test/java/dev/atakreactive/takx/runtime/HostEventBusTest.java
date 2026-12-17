@@ -15,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The host event bus's rules without JavaFX (#51; docs/decisions/30-host-event-bus.md Phase 3 step 5;
+ * The host event bus's rules without JavaFX (#51; #30 Phase 3 step 5;
  * spec/behavior/hostevents.md): every refusal reason and the check order, the stamped envelope, the flood limits,
  * the topic cap, the page-load drop, the refusal log, and the Java handle. A fresh bus per test with a fake clock;
  * deliveries and EDT/timer tasks are captured instead of run, which also shows publish never delivers before it

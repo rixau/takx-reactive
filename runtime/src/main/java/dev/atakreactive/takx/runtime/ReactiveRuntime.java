@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * {@code @PluginDependency("plugin.takx-reactive-runtime")} and never bundle JavaFX themselves.
  * <p>
  * The runtime is a library plugin: it has no {@code @AppPlugin} and nothing to start. It initialises itself once,
- * the first time an app plugin creates a {@link ReactivePanel} (see docs/decisions/6-runtime-library-plugin.md).
+ * the first time an app plugin creates a {@link ReactivePanel} (see #6).
  * <p>
  * {@code jdk.jsobject} ({@code netscape.javascript.JSObject}) isn't in the {@code jdk} boot module TAKX gives
  * plugins, so it is declared here; TAKX's dependency generator adds it to this plugin's module and to the private
@@ -54,7 +54,7 @@ public final class ReactiveRuntime
 
     /**
      * True for a release build of the runtime, the default. A release build ignores every debug-only feature, such
-     * as the dev-server override (docs/decisions/7-release-build.md). Stamped at build time; also in the jar manifest
+     * as the dev-server override (#7). Stamped at build time; also in the jar manifest
      * as {@code TAKX-Reactive-Build}.
      */
     public static boolean isReleaseBuild()
@@ -78,7 +78,7 @@ public final class ReactiveRuntime
             // JavaFX 18+ loads http through java.net.http.HttpClient, which sends an h2c Upgrade on plain http; a
             // server with an 'upgrade' listener (Vite's HMR) never answers it and the page hangs. The flag is a
             // static final read once per JVM, so only the runtime sets it, here, before any WebView exists. It
-            // affects every JavaFX WebView in TAKX (docs/decisions/6-http2-loader-flag.md).
+            // affects every JavaFX WebView in TAKX (#6).
             final String previous = System.setProperty(HTTP2_LOADER_PROPERTY, "false");
             if (previous != null && !"false".equals(previous))
             {
@@ -97,7 +97,7 @@ public final class ReactiveRuntime
     }
 
     /**
-     * Linux, #155 (docs/decisions/155-hidpi-zoom.md): a Java2D scale set only for Java (-Dsun.java2d.uiScale, or
+     * Linux, #155: a Java2D scale set only for Java (-Dsun.java2d.uiScale, or
      * J2D_UISCALE) doesn't reach JavaFX, which takes its scale from GTK (GDK_SCALE or the desktop's XSETTINGS). The
      * JFXPanel is then the right size but the page is rendered at 1x and stretched: blurry. Before the toolkit starts,
      * JavaFX is given Java2D's scale, unless -Dglass.gtk.uiScale or GDK_SCALE already says what it is.
@@ -137,7 +137,7 @@ public final class ReactiveRuntime
      * initialises them from {@code Node} on the JavaFX thread, while docking the first panel initialises them from
      * {@code NodeHelper} on the EDT ({@code JFXPanel.addNotify} uses {@code SwingNodeHelper}, a {@code NodeHelper}).
      * If both start together, each thread waits for the other's class initialisation lock and TAKX's EDT hangs for
-     * good (#41; docs/decisions/41-javafx-class-init-deadlock.md).
+     * good (#41).
      */
     static final String[] SCENE_GRAPH_CLASSES = {"javafx.scene.Node", "com.sun.javafx.scene.NodeHelper"};
 
@@ -226,7 +226,7 @@ public final class ReactiveRuntime
      * plugin ({@code from: pluginId}, {@code panel: null}) and subscribes listeners that run on the EDT. Close it in
      * the plugin's {@code stop()}. Use the same id as the plugin's {@code ReactivePanel.builder(owner, ...)}: it is
      * the plugin's topic namespace. Any thread; needs no panel and never touches JavaFX.
-     * (docs/decisions/30-host-event-bus.md; {@link HostEvents}.)
+     * (#30; {@link HostEvents}.)
      *
      * @throws IllegalArgumentException {@code pluginId} isn't {@code [a-z0-9._-]{1,64}} (nor {@code .}/{@code ..}),
      *                                  or is reserved ({@code takx}, {@code unknown})

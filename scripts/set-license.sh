@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sets one component's licence (docs/decisions/109-licenses.md): rewrites its line in license.txt and, for sdk and
+# Sets one component's licence (#109): rewrites its line in license.txt and, for sdk and
 # cli, mirrors it into the "license" field of that package's package.json and lockfile, which its tests compare with
 # license.txt. PENDING also sets "private": true in that package.json (npm and pnpm then refuse to publish it,
 # whatever the flags); a real id removes it.

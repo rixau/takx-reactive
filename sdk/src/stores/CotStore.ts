@@ -1,6 +1,6 @@
 // cotStore (#27), ported from @atak-reactive/sdk@0.5.1 (same public methods: subscribe, subscribeRaw, reset).
 // Rule: never throw a bridge error from a subscription; the native stream starts and stops through callBridgeOr and
-// restarts on takxready (docs/decisions/25-missing-bridge-methods.md). Phase 3 bridge methods: startCotStream,
+// restarts on takxready (#25). Phase 3 bridge methods: startCotStream,
 // stopCotStream and the `cotReceived` event (bridge/cot.ts).
 import type { CotEventData } from '../types';
 import { on, off } from '../events';

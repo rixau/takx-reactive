@@ -3,10 +3,10 @@ package dev.atakreactive.takx.bridge;
 /**
  * The page-facing methods of {@code bridge.ts}'s {@code CotBridge} (CoT send and receive; spec/contract/cot.yaml),
  * implemented by #49. Each method is a default method delegating to {@link CotDomain}
- * (docs/decisions/49-cot-send-receive.md).
+ * (#49).
  * <p>
  * Public only because WebKit calls methods declared in public types; only {@link TakxBridge} implements it
- * (docs/decisions/44-bridge-split.md).
+ * (#44).
  */
 public interface CotBridge
 {

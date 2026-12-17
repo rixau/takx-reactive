@@ -1,11 +1,11 @@
 // CoT send (#27), ported from @atak-reactive/sdk@0.5.1 with the same names and signatures. Plain functions: they
 // call the bridge with callBridge() and throw a BridgeUnavailableError when it can't answer
-// (docs/decisions/25-missing-bridge-methods.md). startCotStream/stopCotStream stay internal: only cotStore
+// (#25). startCotStream/stopCotStream stay internal: only cotStore
 // (stores/CotStore.ts) calls them, through callBridgeOr.
 //
 // Phase 3 "CoT send and receive" needs these NativeBridge methods (CotBridge in types/bridge.ts): sendCot,
 // sendCotToContacts, startCotStream, stopCotStream, and the `cotReceived` event (a JSON array of CotEventData).
-// Host contract notes for Phase 3: docs/decisions/27-shapes-and-cot-port.md.
+// Host contract notes for Phase 3: #27.
 import type { CotEventData, CotDispatchTarget } from '../types';
 import { callBridge } from './native';
 

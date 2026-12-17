@@ -8,7 +8,7 @@
 
 npm waits for Maven because neither registry lets a version be reused. If npm went first and the jars then failed, the published CLI would scaffold plugins against jars that don't exist (rixau/atak-reactive PR #42). Jars on Central without npm can be recovered (see "Recovering from a partial publish").
 
-Why it works this way is in `docs/decisions/104-publish-workflow.md`.
+Why it works this way is in #104.
 
 ## What can publish
 
@@ -31,7 +31,7 @@ Check that it still looks like that, then add these **environment secrets** to i
 | Secret | What |
 |---|---|
 | `SONATYPE_USERNAME`, `SONATYPE_PASSWORD` | A Central Portal **user token** (central.sonatype.com → Account → Generate User Token), not your login, for the verified `dev.atakreactive` namespace. |
-| `GPG_SIGNING_KEY` | The ASCII-armoured private key `7EC852574A5DA8D5` (`takx-reactive <ci@atakreactive.dev>`, fingerprint `E9D6293BFC85B91C5A79A4737EC852574A5DA8D5`; takx-reactive's own key, not atak-reactive's `300348D2F9D176C0`, see `docs/decisions/110-signing-key.md`): `gpg --armor --export-secret-keys 7EC852574A5DA8D5`. Its public key must be on keys.openpgp.org or keyserver.ubuntu.com: `gpg --keyserver keyserver.ubuntu.com --send-keys 7EC852574A5DA8D5`. |
+| `GPG_SIGNING_KEY` | The ASCII-armoured private key `7EC852574A5DA8D5` (`takx-reactive <ci@atakreactive.dev>`, fingerprint `E9D6293BFC85B91C5A79A4737EC852574A5DA8D5`; takx-reactive's own key, not atak-reactive's `300348D2F9D176C0`, see #110): `gpg --armor --export-secret-keys 7EC852574A5DA8D5`. Its public key must be on keys.openpgp.org or keyserver.ubuntu.com: `gpg --keyserver keyserver.ubuntu.com --send-keys 7EC852574A5DA8D5`. |
 | `GPG_PASSPHRASE` | Its passphrase. |
 | `NPM_TOKEN` | An npm **granular access token** with publish rights on `@takx-reactive/sdk` and `@takx-reactive/cli` (or the `@takx-reactive` scope). |
 
@@ -46,7 +46,7 @@ Then **delete the repository-level `NPM_TOKEN`**. A repository secret is availab
 
 ## Before a release
 
-1. Every component in `license.txt` must have a real licence. Today: `java=GPL-3.0-only` (the jars, text in `LICENSE`), `sdk=MIT` and `cli=MIT` (texts in `sdk/LICENSE`, `cli/LICENSE`); see `docs/decisions/109-licenses.md`. `scripts/check-license.sh` must pass (CI runs it strictly). To change one: `scripts/set-license.sh <component> <SPDX id>`, then put that licence's text in its file. If any component says `PENDING`, a real run fails at the `gates` job and nothing is built.
+1. Every component in `license.txt` must have a real licence. Today: `java=GPL-3.0-only` (the jars, text in `LICENSE`), `sdk=MIT` and `cli=MIT` (texts in `sdk/LICENSE`, `cli/LICENSE`); see #109. `scripts/check-license.sh` must pass (CI runs it strictly). To change one: `scripts/set-license.sh <component> <SPDX id>`, then put that licence's text in its file. If any component says `PENDING`, a real run fails at the `gates` job and nothing is built.
 2. `version.txt`, both `package.json` and both lockfiles must agree; `scripts/check-release.sh` checks this, and CI runs it.
 3. Merge to the branch you will publish from (normally `main`).
 
@@ -96,7 +96,7 @@ gh workflow run publish.yml --ref main -f dry-run=false -f central-release=manua
 |---|---|
 | A real run failed in `gates` or `build` | Nothing was published. Fix the problem and fire again. |
 | `maven-publish` failed before the upload, or Central reported `FAILED` | Nothing went public. Check the Portal (Publishing → Deployments) and drop any deployment left there. Fix the problem and fire again with the same version. |
-| Only some of the jars are on Central | The Portal publishes a bundle as a whole, so this shouldn't happen. If it does, it can't be resumed (`docs/decisions/101-release-check.md`): bump `version.txt` and publish fresh. |
+| Only some of the jars are on Central | The Portal publishes a bundle as a whole, so this shouldn't happen. If it does, it can't be resumed (#101): bump `version.txt` and publish fresh. |
 | The jars are on Central and `npm-publish` failed, in a run younger than 30 days | **Re-run failed jobs** on that run. That reuses the same commit and the same tarballs. A package that already went out from those tarballs (e.g. the SDK, before the CLI failed) is recognised by its integrity and skipped. A token you fixed in the environment is picked up. |
 | The jars are on Central, npm isn't, and re-running isn't an option (run too old, workflow needed a fix) | Fire `mode: resume-npm`: `gh workflow run publish.yml --ref main -f dry-run=false -f mode=resume-npm`. `plan` reads the commit the jars were built from out of their POMs on Central (`<scm><tag>`) and builds npm **from that commit**, never from the branch's newer HEAD. `gates` checks that every jar is on Central and npm is free (`check-release.sh … published-maven unpublished-npm`). If `version.txt` on the branch has moved on, add `-f version=<the version to finish>`. Only `npm-publish` asks for approval. |
 | Only one npm package is out, and re-running isn't possible | resume-npm refuses this, because `unpublished-npm` needs both packages free. Publish the missing package by hand from the same commit (`scripts/publish-npm.sh pack`, then `npm publish build/npm/<tarball> --access public`), then run `release` by hand (below). |

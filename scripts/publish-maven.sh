@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# publish-maven.sh: the Maven Central half of publish.yml (#104, docs/decisions/104-publish-workflow.md).
+# publish-maven.sh: the Maven Central half of publish.yml (#104).
 #
 # The jars are staged into a directory with Gradle's publishToMavenLocal, signed and checksummed here with gpg
 # (outside Gradle, so the signing key never meets the build), checked against Central's rules, then uploaded to the
@@ -192,7 +192,7 @@ cmd_verify() {
     case "$a" in takx-runtime) want=release ;; takx-runtime-dev) want=dev ;; esac
     if [ -n "$want" ] && [ -f "$d/$a-$V.jar" ]; then
       stamp=$(unzip -p "$d/$a-$V.jar" META-INF/MANIFEST.MF 2>/dev/null | tr -d '\r' | sed -n 's/^TAKX-Reactive-Build: //p')
-      [ "$stamp" = "$want" ] || problems+=("$a: the jar is stamped \"$stamp\", must be a $want build (docs/decisions/71-local-publishing.md)")
+      [ "$stamp" = "$want" ] || problems+=("$a: the jar is stamped \"$stamp\", must be a $want build (#71)")
     fi
   done
 

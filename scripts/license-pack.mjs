@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The licence rules and npm hooks (docs/decisions/109-licenses.md, which amends 100-license-source.md).
+// The licence rules and npm hooks (#109, which amends #100).
 //
 // license.txt holds one licence per component, as `component=ID` lines (`#` comments and blank lines are ignored):
 //   java  takx-bridge, takx-runtime, takx-runtime-dev and the example plugin; its text is the root LICENSE

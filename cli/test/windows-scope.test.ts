@@ -5,7 +5,7 @@ import { CliError } from '../src/lib/errors';
 import { refuseOnWindows } from '../src/lib/platform';
 import { cleanupAll, makeFakeTakx, makeProject, runCli } from './testkit';
 
-// What 0.1.0 supports on Windows (docs/decisions/107-windows-cli-scope.md): init, preflight and build without
+// What 0.1.0 supports on Windows (#107): init, preflight and build without
 // --install. dev and build --install refuse there before touching anything.
 afterAll(cleanupAll);
 

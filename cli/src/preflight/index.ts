@@ -60,7 +60,7 @@ export interface PreflightResult {
   checks: CheckResult[];
 }
 
-/** TAKX versions this release supports (docs/decisions/0000-takx-5.8-only.md). */
+/** TAKX versions this release supports (#1). */
 const SUPPORTED_TAKX = /^5\.8(?:\.|$)/;
 
 export async function runPreflight(opts: PreflightOptions = {}): Promise<PreflightResult> {
@@ -193,7 +193,7 @@ export async function runPreflight(opts: PreflightOptions = {}): Promise<Preflig
   }
 
   if (runtime) {
-    // Compatibility with the project's bridge (9-runtime-compatibility-rule.md).
+    // Compatibility with the project's bridge (#9).
     const title = 'Runtime compatible';
     const devFix = '`takx-reactive dev` installs a dev runtime matching the bridge.';
     if (!root) {
@@ -213,7 +213,7 @@ export async function runPreflight(opts: PreflightOptions = {}): Promise<Preflig
       }
     }
 
-    // Release or dev build (7-release-build.md, 71-local-publishing.md).
+    // Release or dev build (#7, #71).
     const t = 'Runtime build';
     if (runtime.build === 'release') {
       if (dev) add('runtime.build', t, 'warn', 'Release build installed; it ignores the dev-server override.', '`takx-reactive dev` replaces it with the dev runtime (and says how to restore it).');

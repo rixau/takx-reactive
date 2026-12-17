@@ -1,7 +1,7 @@
 // Coordinates and distance (#28). The conversions and distance are pure TypeScript (src/geo), so they work the
 // same in TAKX, in a browser and in tests, with no bridge round trip. Only getCoordinateFormat asks the bridge:
 // it reads TAKX's coordinate display preference (a Phase 3 bridge method).
-// docs/decisions/28-coordinates-in-typescript.md
+// #28
 import type { GeoPoint } from '../types';
 import type { CoordinateFormat } from '../types/coords';
 import {

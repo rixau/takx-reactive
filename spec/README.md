@@ -6,9 +6,9 @@ The contract between the takx-reactive Java bridge (`lib/`, `window._takx`) and 
 side against it; their JUnit reads the golden fixtures in `fixtures/`.
 
 It is derived from atak-reactive's port spec (`~/dev/atak-reactive/spec/`, local only, at atak-reactive 3fb707b),
-cut to 0.1.0 and adapted to TAKX: the write contract (`docs/decisions/0000-write-contract-sync.md`), pause-and-drop
-(`8-panel-lifecycle.md`) and the Phase 2 decisions (`25-*` to `32-*`). The 17 library defects atak-reactive's spec
-found are triaged in `docs/decisions/43-takx-spec.md`, so none is ported.
+cut to 0.1.0 and adapted to TAKX: the write contract (BHV-TX-04), pause-and-drop
+(#8) and the Phase 2 decisions (#25 to #32). The 17 library defects atak-reactive's spec
+found are triaged in #43, so none is ported.
 
 ## Layout
 
@@ -27,7 +27,7 @@ then the domain your ticket implements.
 | `location.yaml` | `LocationBridge` | 3 | `selfLocationChanged` | #45 |
 | `markers.yaml` | `MarkersBridge` | 4 | | #46 |
 | `mapitems.yaml` | `MapItemsBridge` | 9 | `mapItemsChanged`, `itemSelected`, `mapClick`, `mapLongPress` | #46 |
-| `mapgroups.yaml` | `MapGroupsBridge` | 4 | | #47 (partial mapping, `47-map-groups-spike.md`) |
+| `mapgroups.yaml` | `MapGroupsBridge` | 4 | | #47 (partial mapping, #47) |
 | `preferences.yaml` | `PreferencesBridge` | 3 | `preferenceChanged` | #50 |
 | `shapes.yaml` | `ShapesBridge` | 7 | | #48 |
 | `cot.yaml` | `CotBridge` | 4 | `cotReceived` | #49 |
@@ -42,7 +42,7 @@ rule, 17 new); 72 fixture files with 220 cases.
 ## Conventions
 
 **Normative words:** MUST, MUST NOT, SHOULD, MAY as in RFC 2119. A clause's **Rule** is the TAKX rule; **TAKX** says
-where and why it differs from atak-reactive (a decision file, or "as atak-reactive"). Clause ids are never
+where and why it differs from atak-reactive (an issue, or "as atak-reactive"). Clause ids are never
 renumbered.
 
 **Contract YAML layout.** The coverage check reads these files without a YAML library, so keep this layout: top-level
@@ -53,13 +53,13 @@ is the `bridge.ts` interface its methods belong to.
 
 **What "TAKX API" means:** the class and method from `javap` on `/opt/TAKX/load/platform-5.8.0.jar` the
 implementation is expected to use. Where none is known it says **OPEN** and names the ticket that decides
-(`mapClick`/`mapLongPress`), and where the decision files name a fallback it is in `fallback:` (`sendCotToContacts` → an error string).
+(`mapClick`/`mapLongPress`), and where an issue names a fallback it is in `fallback:` (`sendCotToContacts` → an error string).
 
 ## Golden fixtures
 
 **Hand-written, not captured.** atak-reactive never captured golden payloads from ATAK (its spec's "next steps"),
-and the TAKX bridge doesn't exist yet, so these fixtures are written by hand from the contract and the decision files.
-They are the expected output of the Java code, not a recording of it. `docs/decisions/43-takx-spec.md` records this
+and the TAKX bridge doesn't exist yet, so these fixtures are written by hand from the contract and the issues that decided it.
+They are the expected output of the Java code, not a recording of it. #43 records this
 scope change from #1's "golden fixtures".
 
 **Wire values.** A plain string, number or boolean is the exact wire value. `{"json": V, "schema": "T"}` is a string
@@ -113,11 +113,11 @@ against `bridge.ts`; together they are the three-way check atak-reactive's spec 
 
 Listed in each behaviour file's last table, with the reason; not copied.
 - **Deferred** (31 clauses): routes and navigation, geofences, contacts, chat, radial menu, drop-down sizing
-  (`25-sdk-port-scope.md`).
+  (#25).
 - **Android-only** (15): back button, nav buttons, WebView history, `dropDownClose`, intents (replaced by the host
   event bus).
 - **Replaced or moved** (17): container lifecycle, asset serving, WebView settings, console and bridge naming (all
-  Phase 1 runtime decisions); coordinate conversion and distance (pure TypeScript, `28-coordinates-in-typescript.md`).
+  Phase 1 runtime decisions); coordinate conversion and distance (pure TypeScript, #28).
 - **Not applicable** (5): renderer death and the separate embedded container.
 - **Phase 4** (11 clauses, and all 84 tooling clauses BHV-TO-01..84): the CLI and dev mode.
 
@@ -125,21 +125,20 @@ Listed in each behaviour file's last table, with the reason; not copied.
 
 atak-reactive's spec listed what a port must decide rather than copy. The decisions:
 - **Events while the panel is off screen:** dropped, never queued; the page re-syncs on `dropDownVisible true`
-  (BHV-TX-07, `8-panel-lifecycle.md`, `26-core-mapitems-port.md`).
+  (BHV-TX-07, #8, #26).
 - **Batch latency:** a debounce plus a deadline on every batched stream (BHV-TX-09).
 - **Page reload versus host state:** `pageLoading` resets subscriptions, host event topics, stream counts and pending
   batches; created items stay until `destroy()` (BHV-TX-06, BHV-TX-10).
 - **Ownership:** by plugin id, stamped on the item, so it survives page loads, panels and restarts (BHV-TX-11).
 - **Null encoding:** `'null'`/`'true'`/`'false'` strings, explicit `null` for `T | null` fields, omitted optional
-  fields, never a dropped key or NaN (BHV-TX-01, BHV-TX-02, `docs/decisions/43-takx-spec.md`).
-- **Synchronous calls:** reads wait for the EDT with a timeout; writes are validated, then queued (BHV-TX-04,
-  `0000-write-contract-sync.md`).
+  fields, never a dropped key or NaN (BHV-TX-01, BHV-TX-02, #43).
+- **Synchronous calls:** reads wait for the EDT with a timeout; writes are validated, then queued (BHV-TX-04).
 
 ## Left open for Phase 3 tickets
 
 Each is named in its clause: `panTo`'s zoom unit (#45); `mapClick`/`mapLongPress`'s TAKX source and gesture (try
 the globe's select listener first, BHV-HO-42), icons (`asset://` and `iconColor`, BHV-MI-09), the default marker group,
-which TAKX objects count as map items (#46); whether map groups map onto Explorer groups (#47: partially, `47-map-groups-spike.md`);
+which TAKX objects count as map items (#46); whether map groups map onto Explorer groups (#47: partially, #47);
 ellipse axes and angle, `archive` in TAKX, and whether item meta (the owner tag) persists with an archived shape (#48); the CoT source and the loopback question (#49); where plugin
 preferences live (#50); `closeDropdown` on a popped-out panel (#52); batch timings (#44). A ticket that answers one
 updates the clause in this spec.

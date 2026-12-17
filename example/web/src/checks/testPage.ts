@@ -1,5 +1,5 @@
 // The Test page's checks (#32), ported from atak-reactive's example/web/src/pages/IntegrationTest.tsx and
-// preferenceTypes.ts for every 0.1.0 feature (docs/decisions/32-test-page-port.md). Check set `test-page`: the Test
+// preferenceTypes.ts for every 0.1.0 feature (#32). Check set `test-page`: the Test
 // page runs it from a button, HeadlessChecks.java through run-checks (in `test-page` and `all`).
 //
 // How the port fixes atak-reactive's two problems:
@@ -7,10 +7,10 @@
 //   sequence (runner.ts); hooks live in a probe component (hookProbe.tsx) whose inputs are state, and checks wait on
 //   what it committed. A failed or skipped check never stops the next; a check that needs an earlier one's result
 //   (requires) skips, naming it and its reason.
-// - #13 (fixed waits; writes are "accepted", not "applied", docs/decisions/0000-write-contract-sync.md): no sleeps.
+// - #13 (fixed waits; writes are "accepted", not "applied", BHV-TX-04): no sleeps.
 //   Every effect is awaited with waitFor on the condition, with a deadline.
 //
-// Phase 2 rule (docs/decisions/25-missing-bridge-methods.md, rule 5): a check first establishes its bridge methods
+// Phase 2 rule (#25, rule 5): a check first establishes its bridge methods
 // with isSupported (need) and skips with `bridge has no <method> (Phase 3)`; a plain call that throws
 // BridgeMethodMissingError / BridgeNotReadyError skips the same way (check). Nothing is listed per phase: when a
 // Phase 3 ticket adds a method to the bridge, the checks that need it run with no edit here.
@@ -343,7 +343,7 @@ check('theme-used-by-page', (ctx) => {
 
 // --- UI scale (#155, TAKX-only): one CSS px of the page is as many Swing px as TAKX's UI scale
 
-/** Check set with the UI scale check alone, for quick 1x/2x sessions (docs/decisions/155-hidpi-zoom.md). */
+/** Check set with the UI scale check alone, for quick 1x/2x sessions (#155). */
 export const UI_SCALE_SET = 'ui-scale';
 
 const uiScale = (ctx: CheckContext): string => {
@@ -990,7 +990,7 @@ shapeLifecycle('circle', () => addCircle({ center: { lat: P, lng: L }, radius: 5
 shapeLifecycle('ellipse', () => addEllipse({ center: { lat: P, lng: L }, width: 400, length: 200, angle: 30, title: 'TEST_ELLIPSE' }), (s, t) => {
   expect(near(s.width ?? NaN, 400, 1) && near(s.length ?? NaN, 200, 1) && near(s.angle ?? NaN, 30, 1e-6),
     `width ${s.width}, length ${s.length}, angle ${s.angle}`);
-  // docs/decisions/48-shapes-on-takx.md: width = 2 x TAKX's semi-major axis, length = 2 x semi-minor, angle = orientation.
+  // #48: width = 2 x TAKX's semi-major axis, length = 2 x semi-minor, angle = orientation.
   expect(near((t.semiMajor ?? NaN) * 2, 400, 1e-6) && near((t.semiMinor ?? NaN) * 2, 200, 1e-6) && near(t.orientation ?? NaN, 30, 1e-6),
     `TAKX: ${JSON.stringify(t)}`);
   return `width ${s.width}, length ${s.length}, angle ${s.angle}; TAKX agrees`;
@@ -1076,7 +1076,7 @@ for (const [variant, op, owner] of [['', 'add', ''], ['-other-plugin', 'add-othe
   });
 }
 
-// --- CoT (#27, #49; docs/decisions/49-cot-send-receive.md)
+// --- CoT (#27, #49)
 //
 // - Internal sends stay on this machine: TAKX processes them locally, as if received. Nothing here sends 'external'
 //   or 'both' (a TAKX session may have network outputs).
@@ -1138,7 +1138,7 @@ check('cot-internal-not-on-stream', (ctx) => {
   // arrived, so the stream was live; the internal one must not have.
   requires(ctx, 'send-cot-internal', 'cot-stream-receives');
   const seen = hooks().cot.some((c) => c.uid === vals.cot);
-  expect(!seen, `${vals.cot} came back through the CoT stream: TAKX now loops internal CoT back (revisit docs/decisions/49-cot-send-receive.md)`);
+  expect(!seen, `${vals.cot} came back through the CoT stream: TAKX now loops internal CoT back (revisit #49)`);
   return `${vals.cot} (internal) not on the stream; ${vals.cotIn} (received) is`;
 });
 
