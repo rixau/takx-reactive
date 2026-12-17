@@ -6,6 +6,7 @@ import javafx.scene.image.WritableImage;
 import javafx.scene.web.WebView;
 
 import javax.imageio.ImageIO;
+import javax.swing.SwingUtilities;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -72,8 +73,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * {@code unauthorized}, logged, and the connection closed. Operations:
  * <ul>
  * <li>{@code ping}: the runtime version, the pid and the number of panels.</li>
- * <li>{@code panels}: every live panel: {@code {plugin, panel, loaded, location, origin, paused, injections, bridges,
- * compatible, zoom}} ({@code location} with the asset server's session token shortened).</li>
+ * <li>{@code panels}: every live panel: {@code {plugin, panel, loaded, location, origin, paused, pauses, resumes,
+ * injections, bridges, compatible, zoom}} ({@code location} with the asset server's session token shortened).</li>
  * <li>{@code wait} ({@code selector}? or {@code until}?): waits until the panel exists and its page has loaded with its
  * bridges injected ({@code takxready} sent), then, if given, until {@code document.querySelector(selector)} finds an
  * element or the script {@code until} returns a truthy value (the value is the answer).</li>
@@ -87,17 +88,27 @@ import java.util.concurrent.atomic.AtomicLong;
  * <li>{@code fill} ({@code selector}, {@code value}): sets an input's, textarea's or select's value the way typing
  * does (through the native setter, then {@code input} and {@code change}), so React's controlled inputs see it.</li>
  * <li>{@code screenshot}: the panel's WebView as a PNG, {@code {width, height, png: <base64>}}.</li>
+ * <li>{@code hide} / {@code show} (#205): collapse the panel to its dock button and show it again, as a person's
+ * click on TAKX's dock does ({@code IUISpaceManager.hideComponent} / {@code showComponent}, on the EDT, as recorded by
+ * {@link ReactiveDocking#dock}; a panel docked some other way is {@code not-docked}). The answer comes once the panel
+ * reports it: hidden and paused (or never shown yet), or shown and resumed (still paused if its host paused it), and
+ * has stayed so, with no further pause or resume, for {@link #settleMs}, since TAKX's {@code showComponent} attaches
+ * a collapsed panel twice (a transient window, then the main frame). The value is the panel as {@code panels} lists
+ * it, plus {@code showing} and {@code changed} (false when it was already so, and nothing was asked of the dock).
+ * Out of time: {@code timeout}.</li>
  * </ul>
  * {@code click}, {@code text} and {@code fill} wait for the element to exist ({@code no-element} at the deadline).
  * <b>Panels</b> are named as {@link ReactivePanel} knows them: {@code plugin} is its owner and {@code panel} its
  * {@link ReactivePanel#panelName()}; {@code panel} may be left out when the plugin has exactly one.
  * <p>
  * <b>Threads and timeouts.</b> The hook has its own threads (an acceptor and one per connection, at most
- * {@link #MAX_CONNECTIONS}); it never runs anything on the EDT. Page work runs on the JavaFX thread through
+ * {@link #MAX_CONNECTIONS}); the EDT gets only {@code hide}'s and {@code show}'s short tasks (the dock call, then
+ * reading the panel's state), queued with {@code invokeLater}, which never wait on anything. Page work runs on the JavaFX thread through
  * {@link Platform#runLater}, one short task at a time (a promise or a condition is polled, never waited for on the
  * JavaFX thread). Every request has a deadline, {@code timeoutMs} (default {@value #DEFAULT_TIMEOUT_MS}, at most
  * {@value #MAX_TIMEOUT_MS}): a JavaFX thread that doesn't run the task by then is answered {@code fx-thread-timeout},
- * a condition or promise that isn't met by then {@code timeout}, so a hung page fails a test instead of hanging it.
+ * an EDT that doesn't run a {@code hide} or {@code show} task {@code edt-timeout}, a condition or promise that
+ * isn't met by then {@code timeout}, so a hung page fails a test instead of hanging it.
  * A connection is closed, freeing its slot, if it doesn't send an authenticated request within
  * {@link #authTimeoutMs} (10 s), sits idle longer than {@link #idleTimeoutMs} (60 s) between requests, or doesn't read
  * an answer within {@link #writeTimeoutMs} (30 s). A request line over {@link #MAX_LINE} is answered {@code too-large}.
@@ -117,6 +128,13 @@ final class PanelTestHook implements AutoCloseable
     /** Longest request line accepted (a long script fits). */
     static final int MAX_LINE = 4 * 1024 * 1024;
     private static final long POLL_MS = 25;
+    /**
+     * How long a panel must stay hidden or shown, with no further pause or resume, before {@code hide} or {@code show}
+     * answers. TAKX's {@code showComponent} attaches a collapsed panel twice, a transient window and then the main
+     * frame (#207), and the first resume alone would answer between the two. In TAKX the transient attach lasted 12 ms
+     * on a {@code show} and 400 ms at a loaded TAKX's startup, hence the margin. Not final: tests change it.
+     */
+    static volatile long settleMs = 750;
     /**
      * How long a connection may take to send its first (authenticated) request, how long it may then sit idle between
      * requests, and how long writing one answer may take (a client that stops reading). Past it the connection is
@@ -757,8 +775,10 @@ final class PanelTestHook implements AutoCloseable
             case "text" -> element(req, "text", null, timeout, deadline);
             case "fill" -> element(req, "fill", string(req, "value"), timeout, deadline);
             case "screenshot" -> screenshot(ready(req), timeout, deadline);
+            case "hide" -> dock(req, false, timeout, deadline);
+            case "show" -> dock(req, true, timeout, deadline);
             default -> throw new HookError("bad-request", "unknown op '" + op + "' (ping, panels, wait, eval, click, "
-                    + "text, fill, screenshot)");
+                    + "text, fill, screenshot, hide, show)");
         };
     }
 
@@ -780,7 +800,8 @@ final class PanelTestHook implements AutoCloseable
         final String loc = p.bridgeLocation();
         return Json.obj().string("plugin", p.owner()).string("panel", p.panelName()).bool("loaded", loc != null)
                 .nullableString("location", SessionToken.redact(loc)).string("origin", p.origin())
-                .bool("paused", p.isPaused()).number("injections", p.injections(), 0)
+                .bool("paused", p.isPaused()).number("pauses", p.pauseCount(), 0)
+                .number("resumes", p.resumeCount(), 0).number("injections", p.injections(), 0)
                 .value("bridges", new ArrayList<Object>(p.bridgeNames()))
                 .bool("compatible", p.compatibility().compatible())
                 .number("zoom", p.uiZoom(), 1).fields(); // #155: screenshot px = CSS px x zoom
@@ -812,8 +833,8 @@ final class PanelTestHook implements AutoCloseable
         return req.get("plugin") + (req.get("panel") instanceof String n ? "/" + n : "");
     }
 
-    /** The named panel, which must exist and have a WebView. */
-    private static ReactivePanel ready(Map<String, Object> req) throws HookError
+    /** The named panel, which must exist. */
+    private static ReactivePanel existing(Map<String, Object> req) throws HookError
     {
         final ReactivePanel p = find(req);
         if (p == null)
@@ -822,6 +843,13 @@ final class PanelTestHook implements AutoCloseable
             for (ReactivePanel q : PanelRegistry.snapshot()) known.add(q.owner() + "/" + q.panelName());
             throw new HookError("no-panel", "no live panel " + label(req) + "; panels: " + known);
         }
+        return p;
+    }
+
+    /** The named panel, which must exist and have a WebView. */
+    private static ReactivePanel ready(Map<String, Object> req) throws HookError
+    {
+        final ReactivePanel p = existing(req);
         if (p.webView() == null) throw new HookError("not-loaded", label(req) + " has no WebView yet; use wait first");
         return p;
     }
@@ -1073,6 +1101,138 @@ final class PanelTestHook implements AutoCloseable
         out.put("height", img.getHeight());
         out.put("png", Base64.getEncoder().encodeToString(png.toByteArray()));
         return out;
+    }
+
+    // --- hide and show (#205)
+
+    /** A panel's dock state, read on the EDT. */
+    record DockState(boolean showing, boolean paused, boolean hostPaused, int pauses, int resumes)
+    {
+        /** EDT. Throws if the panel was destroyed. */
+        static DockState of(ReactivePanel p) throws HookError
+        {
+            if (p.isDestroyed()) throw new HookError("no-panel", p.owner() + "/" + p.panelName() + " was destroyed");
+            return new DockState(p.isShowing(), p.isPaused(), p.hostWantsPaused(), p.pauseCount(), p.resumeCount());
+        }
+
+        /**
+         * Shown: on screen and resumed, or still paused because its host wants it so. Hidden: off screen and paused, or
+         * never shown yet (a panel that has never been shown is neither paused nor resumed).
+         */
+        boolean is(boolean shown)
+        {
+            return shown ? showing && paused == hostPaused : !showing && (paused || resumes == 0);
+        }
+
+        boolean sameCounts(DockState o)
+        {
+            return o != null && pauses == o.pauses && resumes == o.resumes;
+        }
+    }
+
+    /**
+     * {@code hide} / {@code show}: asks the panel's dock on the EDT, then reads its state on the EDT every
+     * {@value #POLL_MS} ms until it {@link DockState#is is} so and has stayed so for {@link #settleMs}. The hook's
+     * thread waits; the EDT never does.
+     */
+    private Object dock(Map<String, Object> req, boolean show, long timeout, long deadline) throws HookError
+    {
+        final ReactivePanel p = existing(req);
+        final PanelDocks.Dock d = PanelDocks.of(p);
+        if (d == null)
+        {
+            throw new HookError("not-docked", label(req) + " was not docked with ReactiveDocking.dock, so the hook "
+                    + "doesn't know how its host collapses and shows it");
+        }
+        final DockState before = onEdt(() -> {
+            final DockState s = DockState.of(p);
+            if (!s.is(show))
+            {
+                if (show) d.show(p);
+                else d.hide(p);
+            }
+            return s;
+        }, timeout, deadline);
+        final boolean changed = !before.is(show);
+        DockState last = null;
+        long since = 0;
+        while (true)
+        {
+            final DockState s;
+            try
+            {
+                s = onEdt(() -> DockState.of(p), timeout, deadline);
+            } catch (HookError e)
+            {
+                if ("edt-timeout".equals(e.code) && last != null && last.is(show)) return docked(p, last, changed);
+                throw e;
+            }
+            final long now = System.nanoTime();
+            if (!s.is(show) || !s.sameCounts(last)) since = now;
+            final boolean settled = s.is(show) && TimeUnit.NANOSECONDS.toMillis(now - since) >= settleMs;
+            // At the deadline a panel that is already so is answered as so; it just hadn't settled for settleMs yet.
+            if (settled || (s.is(show) && remainingMs(deadline) <= POLL_MS)) return docked(p, s, changed);
+            if (remainingMs(deadline) <= 0)
+            {
+                throw new HookError("timeout", label(req) + " did not report " + (show ? "shown and resumed"
+                        : "hidden and paused") + " within " + timeout + " ms (showing " + s.showing + ", paused "
+                        + s.paused + ", pauses " + s.pauses + ", resumes " + s.resumes + ")");
+            }
+            last = s;
+            sleep(POLL_MS);
+        }
+    }
+
+    private static Map<String, Object> docked(ReactivePanel p, DockState s, boolean changed)
+    {
+        final Map<String, Object> out = new LinkedHashMap<>(describe(p));
+        out.put("paused", s.paused);
+        out.put("pauses", (double) s.pauses);
+        out.put("resumes", (double) s.resumes);
+        out.put("showing", s.showing);
+        out.put("changed", changed);
+        return out;
+    }
+
+    /**
+     * Runs {@code task} on the EDT and waits for it until {@code deadline}: {@code edt-timeout} if it hasn't run by
+     * then (and it is skipped if it runs later). Never called on the EDT or the JavaFX thread.
+     */
+    static <T> T onEdt(FxTask<T> task, long timeout, long deadline) throws HookError
+    {
+        if (SwingUtilities.isEventDispatchThread() || Platform.isFxApplicationThread())
+        {
+            throw new IllegalStateException("the hook never waits on the EDT from the EDT or the JavaFX thread");
+        }
+        final CompletableFuture<T> f = new CompletableFuture<>();
+        final AtomicBoolean abandoned = new AtomicBoolean();
+        SwingUtilities.invokeLater(() -> {
+            if (abandoned.get()) return;
+            try
+            {
+                f.complete(task.call());
+            } catch (Throwable t)
+            {
+                f.completeExceptionally(t);
+            }
+        });
+        try
+        {
+            return f.get(Math.max(1, remainingMs(deadline)), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e)
+        {
+            abandoned.set(true);
+            throw new HookError("edt-timeout", "the EDT did not run the request within " + timeout
+                    + " ms (blocked or busy)");
+        } catch (ExecutionException e)
+        {
+            if (e.getCause() instanceof HookError h) throw h;
+            throw new HookError("internal", String.valueOf(e.getCause()));
+        } catch (InterruptedException e)
+        {
+            Thread.currentThread().interrupt();
+            throw new HookError("internal", "interrupted");
+        }
     }
 
     // --- the JavaFX thread

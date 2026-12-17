@@ -1,5 +1,4 @@
 {
   "_authBridge": ["getAuthState", "signIn", "signOut"],
-  "_apiBridge": ["get", "request", "fetchImage"],
-  "_fixtureDock": ["hidePanel", "showPanel"]
+  "_apiBridge": ["get", "request", "fetchImage"]
 }

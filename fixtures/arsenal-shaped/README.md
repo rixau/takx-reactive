@@ -19,9 +19,8 @@ What makes it different from the example:
   worker thread that answers through `ReactivePanel.emit`, a sign-in whose result arrives as an event, and an image that
   needs the session.
 - **No test code in the jar.** `e2e/` drives the page from outside, only through the dev runtime's panel test hook
-  (`takx-reactive hook wait/eval/click/text`). One helper bridge is the exception, `window._fixtureDock`
-  (`hidePanel()`/`showPanel()`): it stands in for a person collapsing the panel in TAKX's dock, which the hook can't do
-  yet (#205 replaces it).
+  (`takx-reactive hook wait/eval/click/text/hide/show`), with no helper in the plugin: `hook hide`/`show` (#205) collapse
+  the panel to its dock button and bring it back, as a person's click on TAKX's dock does.
 
 ## Layout
 
@@ -30,7 +29,7 @@ What makes it different from the example:
 | `build.sh` | Builds the web app (npm), then the plugin and its unit test (Gradle), then checks the jar |
 | `check-fresh.sh` | Fails when a built jar is older than its sources (a build from an older checkout) |
 | `check-no-sdk.sh` | No SDK dependency and no SDK code in the bundle (`web/dist`, or a jar's `web/`) |
-| `plugin/` | The plugin: `ArsenalShapedPlugin` (the panel, `FakeApi` on loopback, a worker pool), `AuthBridge`, `ApiBridge`, `DockBridge`; `BridgeContractTest` |
+| `plugin/` | The plugin: `ArsenalShapedPlugin` (the panel, `FakeApi` on loopback, a worker pool), `AuthBridge`, `ApiBridge`; `BridgeContractTest` |
 | `web/` | The page: React and Vite, no SDK. `src/host.ts` holds the workarounds; `src/bridge-contract.json` is the bridges' contract, which the page and `BridgeContractTest` both read |
 | `e2e/run.sh` | The headless e2e: an isolated TAKX session with the dev runtime and the fixture, `e2e/fixture-e2e.mjs` as its `--cmd` |
 
@@ -90,4 +89,3 @@ Each is marked `WORKAROUND(#finding, removed by #ticket)` in the source.
 | A full `TakxBridge` is registered (map, CoT, preference API) because `bridge(...)` is required | `ArsenalShapedPlugin.showPanel` | #151 | #188 |
 | Long work runs on worker threads and answers through `ReactivePanel.emit` | `AuthBridge.signIn`, `ApiBridge.request`/`fetchImage` | #147 | #189 |
 | An image that needs the plugin's session is fetched in Java and handed over as a base64 `data:` URI | `ApiBridge.fetchImage` | #149 | Phase 3 |
-| `window._fixtureDock` hides and shows the panel, since the hook can't | `DockBridge` | #150 | #205 |

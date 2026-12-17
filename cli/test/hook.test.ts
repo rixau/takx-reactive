@@ -38,7 +38,10 @@ function fakeHook(opts: { writeState?: boolean; socketDir?: string; answer?: (r:
         case 'ping':
           return { ok: true, value: { runtime: '0.2.0' } };
         case 'panels':
-          return { ok: true, value: [{ plugin: 'my-plugin', panel: 'web', loaded: true }] };
+          return { ok: true, value: [{ plugin: 'my-plugin', panel: 'web', loaded: true, paused: true, pauses: 1, resumes: 1 }] };
+        case 'hide':
+        case 'show':
+          return { ok: true, value: { plugin: r.plugin, panel: 'web', paused: r.op === 'hide', showing: r.op === 'show', changed: true } };
         case 'text':
           return { ok: true, value: 'Settings' };
         case 'screenshot':
@@ -99,7 +102,7 @@ describe('takx-reactive hook', () => {
 
   it('panels, text --raw, wait --selector, click and fill', async () => {
     const f = fakeHook();
-    expect((await hook(f.dir, 'panels')).stdout).toBe('[{"plugin":"my-plugin","panel":"web","loaded":true}]\n');
+    expect((await hook(f.dir, 'panels')).stdout).toBe('[{"plugin":"my-plugin","panel":"web","loaded":true,"paused":true,"pauses":1,"resumes":1}]\n');
     expect((await hook(f.dir, 'text', 'my-plugin', '#nav-settings', '--raw')).stdout).toBe('Settings\n');
     expect((await hook(f.dir, 'text', 'my-plugin', '#nav-settings')).stdout).toBe('"Settings"\n');
     const w = await hook(f.dir, 'wait', 'my-plugin', '--selector', '#x');
@@ -115,6 +118,28 @@ describe('takx-reactive hook', () => {
       ['click', 'my-plugin', undefined, '#nav-settings', undefined],
       ['fill', 'my-plugin', 'web', '#name', 'HOOK-1'],
     ]);
+  });
+
+  it('#205: hide and show send the panel and print its state', async () => {
+    const f = fakeHook();
+    const h = await hook(f.dir, 'hide', 'my-plugin/web', '--timeout', '5000');
+    expect(h.status, h.stderr).toBe(0);
+    expect(JSON.parse(h.stdout)).toEqual({ plugin: 'my-plugin', panel: 'web', paused: true, showing: false, changed: true });
+    const s = await hook(f.dir, 'show', 'my-plugin');
+    expect(s.status, s.stderr).toBe(0);
+    expect(JSON.parse(s.stdout)).toMatchObject({ paused: false, showing: true });
+    expect(f.requests).toEqual([
+      { op: 'hide', plugin: 'my-plugin', panel: 'web', token: TOKEN, timeoutMs: expect.any(Number) },
+      { op: 'show', plugin: 'my-plugin', token: TOKEN, timeoutMs: expect.any(Number) },
+    ]);
+    expect(f.requests[0]!.timeoutMs as number).toBeLessThanOrEqual(5000);
+  });
+
+  it('#205: a hide the runtime refuses (not docked, timeout) exits 1 with its code', async () => {
+    const f = fakeHook({ answer: (r) => (r.op === 'hide' ? { ok: false, error: 'not-docked', message: 'my-plugin was not docked with ReactiveDocking.dock' } : { ok: true }) });
+    const r = await hook(f.dir, 'hide', 'my-plugin');
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('hook hide: not-docked: my-plugin was not docked');
   });
 
   it('an operation that fails exits 1 with its error code; --json prints the whole answer', async () => {
@@ -227,7 +252,7 @@ describe('takx-reactive hook', () => {
   it('usage errors', async () => {
     const f = fakeHook();
     for (const args of [['hook'], ['hook', 'nope'], ['hook', 'eval', 'my-plugin'], ['hook', 'click', 'BAD/x', '#a'],
-      ['hook', 'panels', '--selector', '#a'], ['hook', 'wait', 'p', '--selector', 'a', '--until', 'b'], ['hook', 'panels', '--timeout', 'x']]) {
+      ['hook', 'panels', '--selector', '#a'], ['hook', 'hide'], ['hook', 'show', 'p', 'extra'], ['hook', 'hide', 'p', '--until', 'x'], ['hook', 'wait', 'p', '--selector', 'a', '--until', 'b'], ['hook', 'panels', '--timeout', 'x']]) {
       const r = await runCliAsync([...args, '--hook', f.dir]);
       expect(r.status, args.join(' ')).toBe(1);
     }

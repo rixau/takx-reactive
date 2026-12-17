@@ -192,8 +192,9 @@ async function drive() {
     ok(hook(['click', PANEL, '#btn-signout']), 'click Sign out');
     waitUntil(textIs('#auth-status', 'signed out'), 'signed out');
     const rereads0 = Number(text('#diag-rereads'));
-    // Stands in for a person collapsing the panel in TAKX's dock (#205: the hook can't yet).
-    expect(evalJs(`return window._fixtureDock.hidePanel()`) === 'ok', 'hidePanel');
+    // A person collapsing the panel in TAKX's dock: the hook's hide answers once the panel reports paused (#205).
+    const hidden = ok(hook(['hide', PANEL], 20_000), 'hook hide');
+    expect(hidden.paused === true && hidden.showing === false, `hook hide: ${JSON.stringify(hidden)}`);
     waitUntil(textIs('#diag-visible', 'false'), 'the page to hear dropDownVisible: false', 10_000);
     ok(hook(['click', PANEL, '#btn-signin']), 'click Sign in while hidden');
     // Java's side finishes while the panel is hidden; its fixture-auth event is emitted then.
@@ -203,7 +204,8 @@ async function drive() {
     // this: queued while hidden, delivered on show.
     const whileHidden = text('#auth-status');
     expect(whileHidden === 'signed out', `while hidden the page showed ${JSON.stringify(whileHidden)}: the fixture-auth event reached the hidden page`);
-    expect(evalJs(`return window._fixtureDock.showPanel()`) === 'ok', 'showPanel');
+    const shown = ok(hook(['show', PANEL], 20_000), 'hook show');
+    expect(shown.paused === false && shown.showing === true, `hook show: ${JSON.stringify(shown)}`);
     waitUntil(textIs('#auth-status', SIGNED_IN), 'the page to show the sign-in after it is shown again', 15_000);
     const src = evalJs(`return document.getElementById('auth-status').dataset.source`);
     const rereads = Number(text('#diag-rereads'));

@@ -32,8 +32,7 @@ class BridgeContractTest
     /** The JS name each bridge is registered under, and its class. */
     private static final Map<String, Class<?>> BRIDGES = Map.of(
             ArsenalShapedPlugin.AUTH_BRIDGE, AuthBridge.class,
-            ArsenalShapedPlugin.API_BRIDGE, ApiBridge.class,
-            ArsenalShapedPlugin.DOCK_BRIDGE, DockBridge.class);
+            ArsenalShapedPlugin.API_BRIDGE, ApiBridge.class);
 
     private static final Set<String> OBJECT_METHODS = Arrays.stream(Object.class.getMethods()).map(Method::getName)
             .collect(Collectors.toSet());

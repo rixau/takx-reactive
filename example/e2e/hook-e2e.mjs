@@ -158,6 +158,24 @@ async function driveThroughTheHook() {
     expect(a.ok === false && a.error === 'unauthorized', JSON.stringify(a));
     return 'unauthorized';
   });
+  await check('hook-hide-show', () => {
+    // #205: collapse the panel to its dock button and bring it back, as a click on TAKX's dock does. Same page after.
+    const visible = "return window._takxPanel.isVisible()";
+    const h = ok(hook(['hide', PANEL], 20_000), 'hide');
+    expect(h.changed === true && h.showing === false && h.paused === true, `hide: ${JSON.stringify(h)}`);
+    const listed = ok(hook(['panels']), 'panels').find((x) => x.plugin === 'takx-reactive-example' && x.panel === 'web');
+    expect(listed?.paused === true, `panels while hidden: ${JSON.stringify(listed)}`);
+    expect(ok(hook(['eval', PANEL, visible]), 'visibility while hidden') === false, 'the page was not told it is hidden');
+    const again = ok(hook(['hide', PANEL], 20_000), 'hide again');
+    expect(again.changed === false && again.pauses === h.pauses, `hide again: ${JSON.stringify(again)}`);
+    const s = ok(hook(['show', PANEL], 20_000), 'show');
+    expect(s.changed === true && s.showing === true && s.paused === false, `show: ${JSON.stringify(s)}`);
+    expect(s.resumes > h.resumes, `resumes ${h.resumes} -> ${s.resumes}`);
+    expect(ok(hook(['eval', PANEL, visible]), 'visibility after show') === true, 'the page was not told it is visible');
+    const kept = ok(hook(['eval', PANEL, "return document.getElementById('settings-callsign').value"]), 'state kept');
+    expect(kept === 'HOOK-E2E', `the page lost its state (reloaded?): ${JSON.stringify(kept)}`);
+    return `hidden (pauses ${h.pauses}), shown (resumes ${h.resumes} -> ${s.resumes}); page kept its state`;
+  });
   await check('hook-back-home', () => {
     ok(hook(['click', PANEL, '#nav-home']), 'click Home');
     ok(hook(['wait', PANEL, '--selector', '#home-status'], 15_000), 'Home shown');
