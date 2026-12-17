@@ -103,8 +103,9 @@ import java.util.concurrent.atomic.AtomicLong;
  * <b>Panels</b> are named as {@link ReactivePanel} knows them: {@code plugin} is its owner and {@code panel} its
  * {@link ReactivePanel#panelName()}; {@code panel} may be left out when the plugin has exactly one.
  * <p>
- * <b>Threads and timeouts.</b> The hook has its own threads (an acceptor and one per connection, at most
- * {@link #MAX_CONNECTIONS}); the EDT gets only {@code hide}'s and {@code show}'s short tasks (the dock call, then
+ * <b>Threads and timeouts.</b> The hook has its own threads (an acceptor, one per connection, at most
+ * {@link #MAX_CONNECTIONS}, a reaper, and a short-lived one per connection answered {@code busy}, at most as many
+ * again); the EDT gets only {@code hide}'s and {@code show}'s short tasks (the dock call, then
  * reading the panel's state), queued with {@code invokeLater}, which never wait on anything. Page work runs on the JavaFX thread through
  * {@link Platform#runLater}, one short task at a time (a promise or a condition is polled, never waited for on the
  * JavaFX thread). Every request has a deadline, {@code timeoutMs} (default {@value #DEFAULT_TIMEOUT_MS}, at most
@@ -146,6 +147,12 @@ final class PanelTestHook implements AutoCloseable
     static volatile long authTimeoutMs = 10_000;
     static volatile long idleTimeoutMs = 60_000;
     static volatile long writeTimeoutMs = 30_000;
+    /**
+     * How long a connection answered {@code busy} has to send its request before it is closed (#220): its request is
+     * read and dropped, so a client that writes before it reads gets the answer, not a broken pipe. Not final: tests
+     * shorten it.
+     */
+    static volatile long busyDrainMs = 2_000;
     /** How much of a request over {@link #MAX_LINE} is read and dropped so its answer can be delivered. */
     static final long MAX_DISCARD = 64L * 1024 * 1024;
     private static final Set<PosixFilePermission> DIR_MODE = PosixFilePermissions.fromString("rwx------");
@@ -162,6 +169,8 @@ final class PanelTestHook implements AutoCloseable
     private final byte[] tokenBytes;
     private final ServerSocketChannel server;
     private final Semaphore slots = new Semaphore(MAX_CONNECTIONS);
+    /** Connections being answered {@code busy} while their request is read and dropped (#220); past it: closed at once. */
+    private final Semaphore busyAnswers = new Semaphore(MAX_CONNECTIONS);
     /** Open connections, for the reaper. */
     private final Set<Conn> conns = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final AtomicBoolean closed = new AtomicBoolean();
@@ -464,8 +473,8 @@ final class PanelTestHook implements AutoCloseable
     }
 
     /**
-     * Stops accepting and removes the socket, its short directory if it has one (#172), and {@code hook.json} (if
-     * they are still this hook's). Idempotent.
+     * Stops accepting, closes the connections still open, and removes the socket, its short directory if it has one
+     * (#172), and {@code hook.json} (if they are still this hook's). Idempotent.
      */
     @Override
     public void close()
@@ -477,6 +486,17 @@ final class PanelTestHook implements AutoCloseable
         } catch (IOException ignored)
         {
             // closing
+        }
+        // The reaper stops with the hook: close what is still open, so no connection thread waits on a silent client.
+        for (Conn c : conns)
+        {
+            try
+            {
+                c.ch.close();
+            } catch (IOException ignored)
+            {
+                // closed anyway
+            }
         }
         try
         {
@@ -508,14 +528,7 @@ final class PanelTestHook implements AutoCloseable
             }
             if (!slots.tryAcquire())
             {
-                try (ch; OutputStream out = Channels.newOutputStream(ch))
-                {
-                    out.write((error(null, "busy", "more than " + MAX_CONNECTIONS + " connections").text() + "\n")
-                            .getBytes(StandardCharsets.UTF_8));
-                } catch (IOException ignored)
-                {
-                    // the client went away
-                }
+                answerBusy(ch);
                 continue;
             }
             final Thread t = new Thread(() -> {
@@ -530,6 +543,51 @@ final class PanelTestHook implements AutoCloseable
             t.setDaemon(true);
             t.start();
         }
+    }
+
+    /**
+     * Answers {@code busy} when every slot is taken. The answer is written at once; then the client's request line is
+     * read and dropped before the connection is closed (#220). Closing straight after the answer made a client that
+     * writes its request before reading it (the CLI, a test) fail its write with a broken pipe instead of reading
+     * {@code busy}. The drain has its own short thread, bounded by {@link #busyDrainMs} through the reaper; at most
+     * {@link #MAX_CONNECTIONS} run at once, and past that the answer is written and the connection closed at once.
+     */
+    private void answerBusy(SocketChannel ch)
+    {
+        final byte[] answer = (error(null, "busy", "more than " + MAX_CONNECTIONS + " connections").text() + "\n")
+                .getBytes(StandardCharsets.UTF_8);
+        if (!busyAnswers.tryAcquire())
+        {
+            try (ch; OutputStream out = Channels.newOutputStream(ch))
+            {
+                out.write(answer);
+            } catch (IOException ignored)
+            {
+                // the client went away
+            }
+            return;
+        }
+        final Conn conn = new Conn(ch);
+        conn.expect("to send its request after a busy answer", busyDrainMs);
+        conns.add(conn);
+        final Thread t = new Thread(() -> {
+            try (ch; InputStream in = new java.io.BufferedInputStream(Channels.newInputStream(ch), 64 * 1024);
+                 OutputStream out = Channels.newOutputStream(ch))
+            {
+                out.write(answer);
+                out.flush();
+                discardLine(in);
+            } catch (IOException ignored)
+            {
+                // the client went away, or the reaper closed it at its deadline
+            } finally
+            {
+                conns.remove(conn);
+                busyAnswers.release();
+            }
+        }, "takx-reactive-test-hook-busy");
+        t.setDaemon(true);
+        t.start();
     }
 
     /** One connection and the time by which its current read or write must finish ({@code Long.MAX_VALUE}: none). */
