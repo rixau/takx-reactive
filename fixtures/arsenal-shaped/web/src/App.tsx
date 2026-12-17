@@ -14,6 +14,7 @@ import {
   type AuthState,
   type HostReady,
 } from './host';
+import { Store } from './Store';
 
 type Source = 'startup' | 'event' | 'action';
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -132,6 +133,7 @@ export function App({ hostReady }: { hostReady: Promise<HostReady> }) {
         </button>{' '}
         <span id="icon-status">{icon.status}</span> {icon.src && <img id="icon" alt="icon" src={icon.src} width={16} height={16} />}
       </section>
+      <Store ready={ready === 'takxready' || ready === 'already-injected'} />
       <footer style={{ marginTop: 16, fontSize: 12, color: '#666' }}>
         <div>host: <span id="diag-ready">{ready}</span></div>
         <div>in TAKX at startup (user agent): <span id="diag-in-takx">{String(inTakxAtStartup)}</span></div>

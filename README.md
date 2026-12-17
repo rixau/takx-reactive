@@ -779,6 +779,117 @@ The runtime locks the panel down (#7):
   styles are allowed). One known gap is recorded in #7.
 - `ReactivePanel.pageUrl()` contains the token: log `origin()` instead.
 
+## Installing plugins from a plugin
+
+A plugin that installs or updates plugins (a store) does it with `dev.atakreactive.takx.runtime.TakxPlugins`
+([#229](https://github.com/rixau/takx-reactive/issues/229), [#153](https://github.com/rixau/takx-reactive/issues/153)),
+which ships in the runtime: no reflection into TAKX in your plugin. It has three methods:
+
+| Method | What |
+|---|---|
+| `TakxPlugins.ownJar(MyPlugin.class)` | `Optional<Path>`: the jar your plugin runs from (for updating yourself) |
+| `TakxPlugins.deployedJars()` | `List<Path>`: every jar TAKX has deployed, the runtime's and yours included |
+| `TakxPlugins.load(jar, timeout)` | hot-loads jars you put in TAKX's `plugins/` folder, through TAKX's own load call; a `LoadResult` |
+
+A store's install, as an async bridge method ([Async methods](#async-methods-network-io-and-anything-else-that-can-block)):
+
+```java
+@BridgeMethod(async = true, timeoutMillis = 90_000)
+public String install(String catalogId) throws Exception
+{
+    final Entry e = catalog.get(catalogId);                        // the page names an entry, never a path or URL
+    final Path plugins = Path.of(System.getProperty("user.dir"), "plugins");
+    final Path jar = plugins.resolve(e.fileName());
+    downloadVerified(e.url(), e.sha256(), plugins.resolve("." + e.fileName() + ".part"), jar);  // check, then move
+    final TakxPlugins.LoadResult r = TakxPlugins.load(jar, Duration.ofSeconds(60));          // below 90 s
+    if (r.status() == TakxPlugins.Status.PENDING)
+    {
+        // later() completes on the EDT: hand the follow-up to a thread of your own
+        r.later().thenAcceptAsync(fin -> panel.emit("store-install", toJson(e, fin)), storeExecutor);
+    }
+    return toJson(e, r);
+}
+```
+
+**Where plugins live.** TAKX loads plugins from `plugins/` under its working directory (`System.getProperty("user.dir")`).
+`load` takes only regular `.jar` files directly in that folder (no symbolic links), compared by real path. Write a
+download next to it under a name that doesn't end in `.jar`, check it, and move it into place.
+
+**Threads.** Every method throws `IllegalStateException` on the EDT and on the JavaFX thread. Never call them from a
+synchronous bridge method, which runs on the JavaFX thread. An async bridge method is the place, or a thread of
+your own. `deployedJars` and `load` wait for TAKX's lookups on the EDT, at most 5 s each
+(`TakxPlugins.EdtTimeoutException` after that). While `load` waits, don't hold a lock that the EDT or your Swing code
+needs, and don't wait on the EDT for its result.
+
+**TAKX's dialog.** For a new app plugin that has no auto-start preference, TAKX 5.8.0 shows a modal dialog (title
+`Input`) with the text `New App Plugin(s) added - Do you want to start these plugin(s):` and the new apps' names below
+it, and the buttons Yes, No and Close. TAKX's load call returns only once someone answers it. What that means for
+you:
+
+- `load` blocks the calling thread until the dialog is answered or your `timeout` passes. From an async bridge
+  method that is one of your plugin's 4 bridge threads, so pick a `timeout` well below the method's `timeoutMillis`.
+  Otherwise the page's promise times out before `load` returns.
+- When your `timeout` passes first, you get `PENDING` and the dialog stays open: nothing cancels it. The final result
+  arrives through `result.later()`, which completes on the EDT, so hand any further work (including another
+  `TakxPlugins` call) to your own thread.
+- One load runs at a time. A second one waits for the first for at most its own timeout, then is `REFUSED`.
+- `TakxPlugins` never answers, skips or suppresses the dialog and never writes TAKX's auto-start preferences. The
+  person decides. A "no" (or Close) leaves the plugin deployed but not running; they can start it later from TAKX's
+  Plugins panel.
+- TAKX doesn't remember a plugin started from this dialog across a restart; only its auto-start preferences do
+  ([#76](https://github.com/rixau/takx-reactive/issues/76)). After a restart the person starts it again.
+
+**The result.** `r.status()`, with `r.reason()`, `r.jars()` (each jar's path, its sha256 and whether TAKX deployed it)
+and `r.apps()` (the app plugins it added, and whether each runs):
+
+| Status | Means |
+|---|---|
+| `LOADED_STARTED` | Deployed, and every app plugin it added runs (the person said yes) |
+| `LOADED_NOT_STARTED` | Deployed, but an app plugin it added doesn't run (the person said no, or it failed to start) |
+| `LOADED` | Deployed, and it added no app plugin (a library), or TAKX's app list couldn't be read |
+| `PENDING` | Your timeout passed first; the dialog may still be open. See `later()` |
+| `REFUSED` | Refused before TAKX was called; see the reason |
+| `RESTART_REQUIRED` | A version of the module is already loaded: the jar takes effect after TAKX restarts. TAKX wasn't called |
+| `FAILED` | TAKX was called (or its internals were missing) and didn't deploy every jar; see the reason and TAKX's log |
+
+**What `load` refuses** (`REFUSED`, without calling TAKX): a path that isn't a regular `.jar` directly in
+`plugins/`; a takx-reactive runtime jar, by name or content (the runtime is changed with
+[`install-runtime`](#installing-the-runtime) and a restart); more than 32 jars or more than **256 MiB** in one load
+(`MAX_JARS`, `MAX_LOAD_BYTES`: each jar is hashed again on the EDT right before TAKX reads it, and TAKX's window
+doesn't respond meanwhile; split it, or leave the jars in `plugins/` for TAKX's next start); a jar whose bytes changed
+after the check; and a jar whose module name is prefix-ambiguous with a deployed module's or another jar's in the
+same call (next paragraph). Every load is logged with the calling class, each jar's name and sha256, and the outcome.
+
+**Replacing, not adding.** TAKX names a jar's module after its file name up to the first `-<digit>`
+(`plugin.acme-maps-2.1.0.jar` is `plugin.acme-maps`), and `@PluginDependency` matches module names by prefix. Two
+versions side by side in `plugins/` are ambiguous ([#148](https://github.com/rixau/takx-reactive/issues/148)): replace
+the file, never add a second one beside it. And TAKX can't unload a module, so a new version of a loaded module can't
+be hot-loaded. `load` answers `RESTART_REQUIRED` and leaves TAKX alone: move the old jar out of `plugins/` and ask the
+person to restart TAKX, or it finds both at its next start.
+
+**Updating yourself.** The same, with `ownJar`: write the new jar to `plugins/` under its new name, move or delete
+the jar `ownJar` names (Linux keeps a running jar's open file), and ask for a restart. `load` of your own new version is
+`RESTART_REQUIRED`.
+
+**Keep your own record.** A plugin's `family` is free text its vendor writes, so a jar that declares the family you
+are installing doesn't prove it is the older version of yours: TAKX's own plugins and hand-installed ones can share
+it. Record what you installed (file name and sha256) and only ever remove a jar you have a record of.
+
+**Security.** The store, not the runtime, is responsible for what it downloads: check a checksum or signature you
+trust before you write a jar to `plugins/`, and before `load`. Never let the page choose a jar path, a URL to download
+from, or whether to load: `TakxPlugins` has no bridge methods on purpose, and your bridge should take a catalog entry
+and decide the rest itself. Java plugins share one JVM, so none of this is a sandbox against a hostile plugin.
+
+**When TAKX changes.** TAKX's plugin module manager isn't public API. If what `TakxPlugins` uses is missing,
+`deployedJars` and `load` fail closed (`TakxPlugins.InternalsMissingException`, or `FAILED`, naming what's missing);
+`ownJar` still answers from the class's code source. A newer runtime can then fix it for every plugin at once.
+
+**Tested end to end.** The [Arsenal-shaped fixture](fixtures/arsenal-shaped/README.md) is a store: it installs small
+app plugins it carries through `TakxPlugins` from an async bridge method. Its e2e checks answer TAKX's dialog through
+the [panel test hook](#end-to-end-tests-the-panel-test-hook) (Yes, No, too late for the caller's timeout) and update a
+loaded plugin. They run in an isolated session's copy of TAKX ([#231](https://github.com/rixau/takx-reactive/issues/231)).
+Moving from your own reflection: [docs/migrating-0.1-to-0.2.md](docs/migrating-0.1-to-0.2.md#installing-and-updating-plugins-from-a-plugin-153).
+
 ## Differences from atak-reactive
 
 The SDK keeps `@atak-reactive/sdk`'s export names and signatures wherever TAKX supports the feature. CI's parity check

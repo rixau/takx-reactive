@@ -4,7 +4,9 @@
 # (--checks none). After the session, the session's copies of TAKX's logs are checked for ERROR lines from the runtime
 # or the fixture (TAKX's exit included). The example plugin is installed alongside, so a check can show that the
 # fixture's slow async call leaves another plugin's panel responsive (#189). Prints one line per check; exit 0 only if
-# every check passed.
+# every check passed: EXPECTED_CHECKS lines, all PASS. The store checks (#231) install plugins into the session's copy
+# of TAKX only; owner-side-unchanged checks, before and after the session, that the install's plugins/ listing, the
+# owner's TAKX (pid and start time) and /tmp/jcommoncommo are as they were.
 #
 # Usage: fixtures/arsenal-shaped/e2e/run.sh [--no-build] [takx-session.sh options, e.g. --out DIR]
 #   --no-build  use the dev runtime jar, the example jar, the fixture jar and the CLI already built (CI builds them in
@@ -55,6 +57,22 @@ if [ -z "$OUT" ]; then OUT=$(mktemp -d "${TMPDIR:-/tmp}/arsenal-e2e-session.XXXX
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
 
+# fixture-e2e.mjs's checks plus this script's two (takx-log-no-error-at-exit, owner-side-unchanged).
+EXPECTED_CHECKS=23
+SRC_HOME=${TAKX_HOME:-/opt/TAKX}
+# owner_side DIR: the install's plugins/ listing, the owner's TAKX JVMs (the install's own java; an isolated copy runs
+# its own copy of it) with their start times, and /tmp/jcommoncommo's hashes.
+owner_side() {
+  mkdir -p "$1"
+  ls -l --time-style=full-iso "$SRC_HOME/plugins" >"$1/plugins" 2>&1 || true
+  local p
+  for p in $(pgrep -x java || true); do
+    [ "$(readlink "/proc/$p/exe" 2>/dev/null)" = "$SRC_HOME/jre/bin/java" ] && echo "$p $(ps -o lstart= -p "$p")"
+  done >"$1/takx"
+  { find /tmp/jcommoncommo -type f -exec sha256sum {} + 2>/dev/null || true; } | LC_ALL=C sort >"$1/jcommoncommo"
+}
+owner_side "$STAGE/owner-side/before"
+
 rc=0
 timeout --kill-after=30 900 "$ROOT/scripts/takx-session.sh" --isolated --cap 600 \
   --jar "$STAGE/plugin.takx-reactive-runtime-$V.jar" --jar "$JAR" --jar "$EX" \
@@ -65,6 +83,31 @@ timeout --kill-after=30 900 "$ROOT/scripts/takx-session.sh" --isolated --cap 600
 
 # The session's console shows the session's lines; the checks' own lines are in cmd.out.
 grep -E '^(PASS|FAIL) ' "$OUT/cmd.out" 2>/dev/null || echo "arsenal-shaped e2e: no check lines in $OUT/cmd.out"
+N=$(grep -c -E '^(PASS|FAIL) ' "$OUT/cmd.out" 2>/dev/null || true)
+
+# The owner's side, after the session (#231): the store's jars went only into the session's copy.
+owner_side "$STAGE/owner-side/after"
+changed=()
+cp -r "$STAGE/owner-side" "$OUT/" 2>/dev/null || true
+for f in plugins takx jcommoncommo; do cmp -s "$STAGE/owner-side/before/$f" "$STAGE/owner-side/after/$f" || changed+=("$f"); done
+leaked=$(ls "$SRC_HOME/plugins" 2>/dev/null | grep -E '^plugin\.arsenal-store-' || true)
+iso=$(jq -c '.isolated // {}' "$OUT/summary.json" 2>/dev/null || echo '{}')
+classic=$(jq -r 'if (.classicActivity.lockHeld or .classicActivity.takxStarted) then "yes" else "no" end' <<<"$iso" 2>/dev/null || echo no)
+violations=$(jq -r '(.violations // []) | length' <<<"$iso" 2>/dev/null || echo "?")
+N=$((N + 1))
+if [ -n "$leaked" ]; then
+  echo "FAIL owner-side-unchanged: store jars in $SRC_HOME/plugins: $(paste -sd' ' <<<"$leaked")"; rc=1
+elif [ "$violations" != 0 ]; then
+  echo "FAIL owner-side-unchanged: the session reports $violations isolation violation(s) (summary.json isolated.violations)"; rc=1
+elif [ ${#changed[@]} -gt 0 ] && [ "$classic" != yes ]; then
+  echo "FAIL owner-side-unchanged: ${changed[*]} changed during the session, and no classic session ran ($OUT/owner-side)"
+  for f in "${changed[@]}"; do diff "$STAGE/owner-side/before/$f" "$STAGE/owner-side/after/$f" | head -n 6 | sed 's/^/  /'; done
+  rc=1
+elif [ ${#changed[@]} -gt 0 ]; then
+  echo "PASS owner-side-unchanged: no store jar in $SRC_HOME/plugins; ${changed[*]} changed while a classic session ran (its doing, summary.json isolated.classicActivity)"
+else
+  echo "PASS owner-side-unchanged: $SRC_HOME/plugins listing ($(grep -c . "$STAGE/owner-side/after/plugins") lines), the owner's TAKX ($(awk '{print $1}' "$STAGE/owner-side/after/takx" | paste -sd, | sed 's/^$/none running/')) and /tmp/jcommoncommo ($(grep -c . "$STAGE/owner-side/after/jcommoncommo") files) identical before and after"
+fi
 
 # TAKX's logs from the whole session, its exit included: no ERROR from the runtime or the fixture.
 logs=()
@@ -78,6 +121,10 @@ else
     2) echo "FAIL takx-log-no-error-at-exit: $bad (the check would see nothing)"; rc=1 ;;
     *) echo "FAIL takx-log-no-error-at-exit: $(grep -c . <<<"$bad") line(s):"; head -n 5 <<<"$bad" | sed 's/^/  /'; rc=1 ;;
   esac
+fi
+N=$((N + 1))
+if [ "$N" != "$EXPECTED_CHECKS" ]; then
+  echo "FAIL check-count: $N checks ran, $EXPECTED_CHECKS expected (fixtures/arsenal-shaped/README.md, \"Checks\")"; rc=1
 fi
 echo "arsenal-shaped e2e: session output in $OUT"
 [ "$rc" = 0 ] && echo "arsenal-shaped e2e: PASS" || echo "arsenal-shaped e2e: FAIL (exit $rc)"
