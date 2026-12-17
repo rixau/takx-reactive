@@ -728,9 +728,10 @@ display_wm() {
 }
 display_procs() {
   local p out=""
+  [ -n "${DISPLAY:-}" ] || { echo; return; } # no display, no shell on it (#253)
   for p in $(pgrep -u "$(id -u)" -x 'gnome-shell|Xwayland|mutter|kwin_x11|kwin_wayland' 2>/dev/null); do
-    if tr '\0' '\n' <"/proc/$p/environ" 2>/dev/null | grep -qxF -- "DISPLAY=$DISPLAY" ||
-      tr '\0' '\n' <"/proc/$p/cmdline" 2>/dev/null | grep -qxF -- "$DISPLAY"; then
+    if tr '\0' '\n' <"/proc/$p/environ" 2>/dev/null | grep -qxF -- "DISPLAY=${DISPLAY:-}" ||
+      tr '\0' '\n' <"/proc/$p/cmdline" 2>/dev/null | grep -qxF -- "${DISPLAY:-}"; then
       out="$out,$(cat "/proc/$p/comm" 2>/dev/null)/$p"
     fi
   done
@@ -1031,6 +1032,22 @@ owner_display_env() {
 private_display_start() {
   local want
   want=$(display_backend_choice)
+  if [ "$want" = real ] && [ -z "$OWNER_DISPLAY" ]; then
+    # No private display and no DISPLAY (#253): nothing for TAKX to run on, and Xephyr can't nest without a host
+    # display. The owner's desktop is not looked for (e.g. :0 from gnome-shell's environment): DISPLAY unset is how
+    # a caller keeps the session off the desktop, so the session refuses before TAKX or anything of the owner's is
+    # touched, instead of crashing on the unset DISPLAY later.
+    local why
+    case $SESSION_DISPLAY_MODE in
+      real) why="TAKX_SESSION_DISPLAY=real" ;;
+      xephyr) why="TAKX_SESSION_DISPLAY=xephyr, and Xephyr needs a host display" ;;
+      xvfb) why="Xvfb is not on PATH" ;;
+      *) why="Xvfb is not on PATH"
+         command -v Xephyr >/dev/null 2>&1 && why="$why, and Xephyr is installed but needs a host display" ;;
+    esac
+    log "NO DISPLAY: no private display and DISPLAY is not set ($why). Install Xvfb (sudo apt install xvfb), or set DISPLAY to the owner's display so Xephyr can run in a never-mapped window. TAKX is not started (exit $EXIT_DISPLAY)"
+    return "$EXIT_DISPLAY"
+  fi
   if [ "$want" = real ]; then
     DISPLAY_BACKEND=real
     if [ "$SESSION_DISPLAY_MODE" = real ]; then
@@ -3077,7 +3094,7 @@ run_attempt() {
     RUN_START_TS=$(now)
     DISPLAY_GONE=0; DISPLAY_PROBE_WARNED=0
     DISPLAY_FP=$(display_fingerprint)
-    log "display $DISPLAY: $DISPLAY_FP"
+    log "display ${DISPLAY:-<unset>}: $DISPLAY_FP"
     if [ "$(fp_field "$DISPLAY_FP" x)" = no ]; then
       log "the X display $DISPLAY does not accept connections${RUN_TAG}"
       lost_or "display gone before TAKX started" "$EXIT_START"; return
