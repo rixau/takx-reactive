@@ -35,6 +35,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * panel = ReactivePanel.builder("my-plugin", MyPlugin.class)
  *         .bridge(myBridge)                     // window._takx
  *         .addBridge("myPlugin", myPluginApi)   // window.myPlugin (optional, any number)
+ *                                               // the page calls only @BridgeMethod methods of each (#187)
  *         .build();
  * ReactiveDocking.dock(uiSpaceManager, panel, "My Plugin", iconUrl);
  * // in stop(), on the EDT
@@ -358,6 +359,12 @@ public final class ReactivePanel extends JPanel
     public List<String> bridgeNames()
     {
         return injector.customNames();
+    }
+
+    /** Every page call to this panel's bridges runs through {@code i} (#187; #189/#190 and tests). Any thread. */
+    void setBridgeInterceptor(BridgeDispatch.Interceptor i)
+    {
+        injector.setInterceptor(i);
     }
 
     /** The plugin's WebView user data directory ({@code <ProjectData>/takx-reactive/<owner>/webview}). */
@@ -884,13 +891,18 @@ public final class ReactivePanel extends JPanel
         }
 
         /**
-         * The object exposed to the page as {@code window._takx}. It must be a public class; WebKit calls its
-         * public methods on the JavaFX thread. The panel keeps a strong reference to it. A {@link PanelBridge} (the
-         * takx-reactive bridge) has its version checked against the runtime's before the page loads.
+         * The core bridge, exposed to the page as {@code window._takx}: a JS object with one function per
+         * {@link BridgeMethod} method of {@code bridge}, never the object itself (#187). The functions call it on the
+         * JavaFX thread. The panel keeps a strong reference to it. A {@link PanelBridge} (the takx-reactive bridge) has
+         * its version checked against the runtime's before the page loads.
+         *
+         * @throws IllegalArgumentException {@code bridge} marks a method that can't be exposed ({@link BridgeMethod})
          */
         public Builder bridge(Object bridge)
         {
-            this.bridge = Objects.requireNonNull(bridge, "bridge");
+            Objects.requireNonNull(bridge, "bridge");
+            BridgeSurface.of(bridge.getClass()); // a bad mark fails here, with the plugin's stack
+            this.bridge = bridge;
             return this;
         }
 
@@ -909,22 +921,28 @@ public final class ReactivePanel extends JPanel
          *   ever replaced.</li>
          *   <li>Bridges belong to this panel: another panel (of this or another plugin) using the same name has its
          *   own object, and neither page sees the other's.</li>
-         *   <li>{@code bridge} must be an instance of a named public class; WebKit calls its public methods on the
-         *   JavaFX thread. The panel keeps a strong reference to it until {@link ReactivePanel#destroy()} and sets
-         *   it on every page load, after {@code window._takx} and before {@code takxready}, only into a page on the
-         *   panel's own origin. If the page won't take it (a throwing or read-only {@code window.<name>}), that is
-         *   logged as an error and everything else is still injected.</li>
-         *   <li><b>The page can call every public method and read every public field of {@code bridge}</b>, its
-         *   superclasses' included, as with {@code window._takx}. Pass a narrow object made for the page, not an
-         *   existing service. (Reflection through {@code getClass()} is limited by the bundled JavaFX 21's WebKit
-         *   allowlist, not by takx-reactive.)</li>
+         *   <li>{@code bridge} must be an instance of a named public class. The panel keeps a strong reference to it
+         *   until {@link ReactivePanel#destroy()} and sets its page object on every page load, after
+         *   {@code window._takx} and before {@code takxready}, only into a page on the panel's own origin. If the page
+         *   won't take it (a throwing or read-only {@code window.<name>}), that is logged as an error and everything
+         *   else is still injected.</li>
+         *   <li><b>The page can call only the methods marked {@link BridgeMethod}</b> (#187). {@code window.<name>} is
+         *   a frozen JS object with one function per marked method, never {@code bridge} itself: unmarked public
+         *   methods, public fields and everything inherited from {@code Object} ({@code getClass()} included) are
+         *   unreachable, and a method's result reaches the page only as a string, number, boolean or null. A mark on
+         *   an interface method covers its implementations. A bridge with no marked method logs a warning naming it
+         *   when the panel is built; each panel logs every bridge's methods at its first injection.
+         *   {@link BridgeMethods#exposedBy} lists them for a unit test.</li>
+         *   <li>Marked methods run on the JavaFX thread, which every panel shares: keep them short.</li>
          * </ul>
          *
-         * @throws IllegalArgumentException the name is invalid, reserved or already used on this panel, or the
-         *                                  object isn't of a named public class
+         * @throws IllegalArgumentException the name is invalid, reserved or already used on this panel, the object
+         *                                  isn't of a named public class, or it marks a method that can't be exposed
+         *                                  ({@link BridgeMethod})
          */
         public Builder addBridge(String name, Object bridge)
         {
+            if (bridge != null) BridgeSurface.of(bridge.getClass()); // a bad mark fails here, with the plugin's stack
             custom.add(name, bridge);
             return this;
         }

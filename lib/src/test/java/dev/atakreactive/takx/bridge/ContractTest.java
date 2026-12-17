@@ -281,6 +281,26 @@ class ContractTest
         assertEquals(List.of(), problems);
     }
 
+    /**
+     * #187: the page sees exactly the contract. Every {@code JM-} method of {@code spec/contract/*.yaml} that isn't
+     * pending is a {@code @BridgeMethod} of {@link TakxBridge}, and every {@code @BridgeMethod} is such a method.
+     */
+    @Test
+    void theCoreBridgeMarksExactlyItsContract() throws IOException
+    {
+        final Set<String> pending = new TreeSet<>();
+        for (Domains.Entry e : Domains.ALL) pending.addAll(pendingMethods(e));
+        final Set<String> contract = new TreeSet<>();
+        for (Contract c : contracts().values()) contract.addAll(c.methods());
+        contract.removeAll(pending);
+        final Set<String> marked = new TreeSet<>(dev.atakreactive.takx.runtime.BridgeMethods.exposedBy(TakxBridge.class));
+        final List<String> problems = new ArrayList<>();
+        for (String m : contract) if (!marked.contains(m)) problems.add(m + " is in spec/contract but not @BridgeMethod");
+        for (String m : marked) if (!contract.contains(m)) problems.add(m + " is @BridgeMethod but not in spec/contract");
+        assertEquals(List.of(), problems);
+        for (String javaFacing : JAVA_FACING) assertTrue(!marked.contains(javaFacing), javaFacing + " is page API");
+    }
+
     @Test
     void everyEventIsEmittedOrPendingInItsDomain() throws IOException
     {

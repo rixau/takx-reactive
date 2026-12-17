@@ -99,3 +99,55 @@ was full, not every event emitted while paused. In 0.2 it stays at 0 unless the 
 **`emit(event, json, deliverIf)`:** for a queued event `deliverIf` is asked when the queue is delivered on resume, not
 when the event was emitted. A producer stopped while the panel was hidden therefore doesn't have its stale events
 delivered.
+
+## The page can call only methods marked `@BridgeMethod` (#187)
+
+**What changed.** In 0.1 the runtime handed WebKit the bridge object itself, so the page could call every public
+method of `window._takx` and of each `addBridge` object, inherited ones and `Object`'s included (`getClass()`), and
+read every public field: a public helper silently became page API (#151). In 0.2 the page never gets a Java object.
+`window._takx`, `window._takxPanel` and every custom bridge are frozen plain JS objects with one function per method
+marked `@dev.atakreactive.takx.runtime.BridgeMethod`, like Android's `@JavascriptInterface`.
+
+**What to do.** Mark every method your page calls on a custom bridge, and on a `TakxBridge` subclass that adds page
+methods:
+
+```java
+import dev.atakreactive.takx.runtime.BridgeMethod;
+
+public final class TrackSimBridge
+{
+    @BridgeMethod
+    public String getTracks() { ... }       // the page can call it
+
+    public void update(String uid) { ... }  // public for your Java, invisible to the page
+}
+```
+
+- `TakxBridge` already marks its page contract: a plugin that only registers `new TakxBridge(env)` has nothing to do.
+  An override of a `TakxBridge` method (a version, `subscribe`) stays callable without a new mark: a mark on an
+  interface or superclass method covers its overrides and implementations.
+- A method you don't mark is `undefined` in the page, so the page's call throws `TypeError: ... is not a function`
+  (the SDK: `BridgeMethodMissingError`). A bridge with no marked method at all logs a warning naming it when the panel
+  is built (`bridge window.<name> (<class>) has no @BridgeMethod methods`), and every panel logs, at its first page
+  load, each bridge and the methods its page can call (`the page can call window._takx [...]; window.<name> [...]`).
+  Check that line after upgrading.
+- A marked method must be public and not static, and have a page-compatible signature: `String`, primitives and their
+  boxes, `Number`, `Object`, `JSObject` in; those, `void` or `char` out. Two marked methods with one name are refused.
+  The builder (`bridge`, `addBridge`) throws `IllegalArgumentException` naming the method otherwise.
+- The 0.1 discipline of keeping everything else package-private, and a test reflecting over `getMethods()`, can go:
+  compare `BridgeMethods.exposedBy(MyBridge.class)` with your page's contract instead.
+
+**What else changed with it.**
+
+- Arguments and results convert as in 0.1 (strings, numbers, booleans, null, JS objects; a call with the wrong number
+  of arguments still returns `undefined` without calling Java).
+- **A Java exception thrown by a bridge method** reaches the page as a JS `Error` whose `message` is the exception's
+  `toString()` (`java.lang.IllegalStateException: boom`). 0.1 threw the Java exception object itself into the page, so
+  `e.message` was `undefined` and the page could call its Java methods (`e.getMessage()`, `e.getClass()`): use
+  `e.message`.
+- **A result that is a Java object** never reaches the page. A method declared to return a type other than a string,
+  number, boolean, `void`, `char` or `JSObject` is refused at registration; one declared `Object` or `Number` that
+  returns another Java object throws in the page. Return JSON text. A `char` result arrives as a one-character string
+  (0.1 gave the page a live `java.lang.Character`).
+- `window._takx` and the custom bridges are frozen: a page can't add or replace their functions (it could not on 0.1's
+  Java objects either). `window._takxPanel` has only `isVisible()`.

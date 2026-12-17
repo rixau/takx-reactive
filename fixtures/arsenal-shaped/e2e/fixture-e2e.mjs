@@ -113,6 +113,36 @@ async function drive() {
     return `bridges ${p.bridges.join(',')}; every contract method present; core _takx: ${core} (#151)`;
   });
 
+  await check('unmarked-method-unreachable', () => {
+    // #187: the page gets a JS object of the @BridgeMethod methods only, never the Java object. AuthBridge has a public
+    // Java-facing method on purpose (sessionToken); under 0.1 it was page API. Nothing of Object either.
+    const contract = JSON.parse(readFileSync(join(FIXTURE, 'web', 'src', 'bridge-contract.json'), 'utf-8'));
+    const r = evalJs(`
+      const seen = {};
+      for (const name of ['_authBridge', '_apiBridge', '_takx', '_takxPanel']) {
+        const b = window[name];
+        seen[name] = {
+          names: b ? Object.getOwnPropertyNames(b).sort() : null,
+          reachable: ['sessionToken', 'getClass', 'hashCode', 'wait', 'notify', 'equals', 'emit', 'isSubscribed',
+            'subscriptions', 'panelAttached', 'pageLoading', 'state', 'client', 'workers', 'panel']
+            .filter((k) => b && b[k] !== undefined),
+          toStringIsJs: !!b && b.toString === Object.prototype.toString,
+        };
+      }
+      return seen;`, 'what the page can reach');
+    for (const [name, methods] of Object.entries(contract)) {
+      expect(JSON.stringify(r[name].names) === JSON.stringify([...methods].sort()),
+        `${name} has ${JSON.stringify(r[name].names)}, the contract ${JSON.stringify(methods)}`);
+    }
+    for (const [name, v] of Object.entries(r)) {
+      expect(v.names !== null, `${name} is missing`);
+      expect(v.reachable.length === 0, `${name} lets the page reach ${v.reachable.join(', ')}`);
+      expect(v.toStringIsJs, `${name}.toString is not JS's own: a Java object?`);
+    }
+    expect(r._takxPanel.names.join() === 'isVisible', `_takxPanel has ${r._takxPanel.names}`);
+    return `typeof _authBridge.sessionToken is undefined; each bridge has only its @BridgeMethod methods, no getClass (#187)`;
+  });
+
   await check('no-sdk-in-bundle', () => {
     const jar = process.env.FIXTURE_JAR;
     expect(jar, 'FIXTURE_JAR is not set');

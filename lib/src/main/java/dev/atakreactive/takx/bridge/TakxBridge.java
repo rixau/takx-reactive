@@ -35,9 +35,11 @@ import java.util.function.Supplier;
  * and wait with a timeout ({@link EdtCall}); writes are validated, then queued to the EDT; nothing here makes the
  * EDT wait on the JavaFX thread. {@link #emit} can be called from any thread and returns at once.
  * <p>
- * Public methods are visible to the page, including the Java-facing ones; none of them can do more than the page
- * could do through {@code subscribe} anyway. Plugin-specific methods go in a custom bridge, a separate object with
- * an explicit JS name ({@code ReactivePanel.Builder.addBridge("myPlugin", obj)}, #10); subclassing still works.
+ * The page sees only the {@code @BridgeMethod} methods of the domain interfaces ({@link CoreBridge}, ...), exactly
+ * the contract in {@code spec/contract/} (#187, checked by ContractTest); the Java-facing methods ({@link #emit},
+ * {@link #isSubscribed}, ...) are not page API. Plugin-specific methods go in a custom bridge, a separate object with
+ * an explicit JS name ({@code ReactivePanel.Builder.addBridge("myPlugin", obj)}, #10); subclassing still works, and a
+ * subclass's own page methods need {@code @BridgeMethod} too.
  */
 public class TakxBridge implements PanelBridge, CoreBridge, LocationBridge, CoordsBridge, MarkersBridge, MapItemsBridge,
         MapGroupsBridge, PreferencesBridge, ShapesBridge, CotBridge, DropdownBridge, HostEventsBridge

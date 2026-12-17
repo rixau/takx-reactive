@@ -1,5 +1,6 @@
 package dev.atakreactive.takx.fixture.arsenal;
 
+import dev.atakreactive.takx.runtime.BridgeMethod;
 import dev.atakreactive.takx.runtime.ReactivePanel;
 
 import java.util.Base64;
@@ -10,8 +11,8 @@ import java.util.concurrent.RejectedExecutionException;
  * {@code window._apiBridge}: the registry, with the session attached. A short request runs synchronously; a long one,
  * and an image, run on a worker thread and answer as a {@code fixture-api} event.
  *
- * <p>WORKAROUND(#151, removed by #187): only the page's contract ({@code web/src/bridge-contract.json}) is public; see
- * {@code BridgeContractTest}.
+ * <p>The page can call only the {@code @BridgeMethod} methods, its contract ({@code web/src/bridge-contract.json}); see
+ * {@code BridgeContractTest} (#187).
  */
 public final class ApiBridge
 {
@@ -37,6 +38,7 @@ public final class ApiBridge
      * A short GET, answered synchronously: {@code {"status","body"}} or {@code {"error"}}. Runs on the JavaFX thread,
      * so it is bounded by {@link ApiClient#CONNECT_TIMEOUT_MS} and {@link #SYNC_READ_TIMEOUT_MS}.
      */
+    @BridgeMethod
     public String get(String path)
     {
         try
@@ -54,6 +56,7 @@ public final class ApiBridge
      * {@code fixture-api} {@code {"id","kind":"response","status","body","thread"}}.
      * WORKAROUND(#147, removed by #189): worker thread plus {@link ReactivePanel#emit}, since a bridge call has no async form.
      */
+    @BridgeMethod
     public String request(String id, String path)
     {
         return submit(id, () -> {
@@ -68,6 +71,7 @@ public final class ApiBridge
      * WORKAROUND(#149, Phase 3): base64 over the bridge, because a page can't load a sub-resource with the plugin's credential.
      * Removed when the runtime can serve such a request (Phase 3).
      */
+    @BridgeMethod
     public String fetchImage(String id, String path)
     {
         return submit(id, () -> {

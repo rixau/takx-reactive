@@ -15,6 +15,9 @@ import java.util.function.BooleanSupplier;
 /**
  * Puts the bridge object into a WebView's page after every load, and pushes events into it.
  * <ul>
+ *   <li>Never gives the page a Java object (#187): each bridge ({@code _takx}, {@code _takxPanel}, every custom bridge)
+ *   is set as a frozen plain JS object built in the page ({@link BridgeSurface#script()}) whose functions are the
+ *   bridge's {@link BridgeMethod} methods, each calling the bridge's {@link BridgeDispatch} held in a closure.</li>
  *   <li>Holds a strong Java reference to the bridge: WebKit only keeps a weak one to objects given to
  *   {@code setMember} (FINDINGS gotcha 5).</li>
  *   <li>Injects after the page's load event, which is after React's first render, so it then dispatches a
@@ -96,6 +99,12 @@ final class BridgeInjector
     private final String owner;
     private volatile Object bridge; // strong reference on purpose (gotcha 5); dropped by release()
     private volatile Map<String, Object> custom; // name -> custom bridge; strong references (gotcha 5); release() empties
+    // The dispatchers the page's objects call (#187); strong references, as the page holds them weakly (gotcha 5).
+    private volatile BridgeDispatch coreDispatch;
+    private volatile Map<String, BridgeDispatch> customDispatch;
+    private volatile BridgeDispatch panelDispatch;
+    /** The page's {@code window._takx} object of the last injection, for {@link #holdsBridge(WebEngine)}. FX thread. */
+    private volatile JSObject pageCore;
     private final AtomicInteger injections = new AtomicInteger();
     private final AtomicLong dropped = new AtomicLong(); // overflow drops of the paused queue only (#186)
     /** Set once an event was dropped because no page held the channel; that is logged once per panel (#185). */
@@ -132,6 +141,27 @@ final class BridgeInjector
             final String problem = BridgeNames.problem(name);
             if (problem != null) throw new IllegalArgumentException("invalid bridge name \"" + name + "\": " + problem);
         }
+        // What the page can call (#187), checked now so a bad mark fails the build of the panel, not a page load.
+        this.coreDispatch = new BridgeDispatch(owner, BRIDGE_GLOBAL, bridge);
+        warnIfEmpty(coreDispatch);
+        final Map<String, BridgeDispatch> d = new java.util.LinkedHashMap<>();
+        for (Map.Entry<String, Object> e : this.custom.entrySet())
+        {
+            final BridgeDispatch cd = new BridgeDispatch(owner, e.getKey(), e.getValue());
+            warnIfEmpty(cd);
+            d.put(e.getKey(), cd);
+        }
+        this.customDispatch = java.util.Collections.unmodifiableMap(d);
+    }
+
+    /** The likely 0.1 plugin mistake (#187): a bridge without one {@link BridgeMethod}; its page object is empty. */
+    private void warnIfEmpty(BridgeDispatch d)
+    {
+        if (!d.surface().isEmpty()) return;
+        ReactiveRuntime.log.warn("[takx-reactive] {}: bridge window.{} ({}) has no @BridgeMethod methods, so its page "
+                + "object is empty. Since 0.2 the page can call only methods marked @BridgeMethod "
+                + "(dev.atakreactive.takx.runtime.BridgeMethod); mark each method the page calls (#187)", owner,
+                d.name(), d.target().getClass().getName());
     }
 
     /**
@@ -151,8 +181,8 @@ final class BridgeInjector
             this.engine = null;
             return;
         }
-        // Whether the page still holds the bridge is asked of the page itself: is window._takx still this bridge
-        // object (WebKit hands a Java object given to setMember back as the same object)? Not load state, not location,
+        // Whether the page still holds the bridge is asked of the page itself: is window._takx still the object this
+        // injector set (JSObject.equals compares the JS object, #187)? Not load state, not location,
         // not DOM wrapper identity:
         // - after SUCCEEDED, a large module bundle that finishes late makes the worker go SCHEDULED -> RUNNING ->
         //   CANCELLED -> READY for the same page (seen in TAKX), and JavaFX may publish the document only then;
@@ -197,8 +227,8 @@ final class BridgeInjector
         try
         {
             // Not eng.getDocument() != null first: see the constructor (#181). Without a page, window._takx is undefined.
-            final Object b = bridge;
-            return b != null && eng.executeScript("window." + BRIDGE_GLOBAL) == b;
+            final JSObject p = pageCore;
+            return bridge != null && p != null && p.equals(eng.executeScript("window." + BRIDGE_GLOBAL));
         } catch (RuntimeException e)
         {
             return false;
@@ -241,18 +271,24 @@ final class BridgeInjector
             }
         }
         final JSObject window = (JSObject) eng.executeScript("window");
+        final BridgeDispatch core = coreDispatch;
+        if (core == null) return; // released meanwhile
         // The runtime's own globals first: nothing a custom bridge or the page does can keep them out.
-        window.setMember(BRIDGE_GLOBAL, b);
-        final Object info = panelInfo;
-        if (info != null) window.setMember(PANEL_GLOBAL, info);
+        final JSObject coreObject = pageObject(eng, core);
+        window.setMember(BRIDGE_GLOBAL, coreObject);
+        pageCore = coreObject;
+        final BridgeDispatch info = panelDispatch;
+        if (info != null) window.setMember(PANEL_GLOBAL, pageObject(eng, info));
         final Map<String, Object> extras = custom;
-        for (Map.Entry<String, Object> e : extras.entrySet())
+        final Map<String, BridgeDispatch> dispatchers = customDispatch;
+        for (String name : extras.keySet())
         {
-            injectCustom(window, e.getKey(), e.getValue());
+            injectCustom(eng, window, name, dispatchers.get(name));
         }
         queue.clear(); // events queued for the previous page never reach this one (#186)
         injectedLocation = location; // opens the event channel to this page (#185), before takxready
         applyThemeNow(eng); // before takxready, so the page's ready handler sees the tokens
+        if (injections.get() == 0) logExposed(core, dispatchers.values());
         final int n = injections.incrementAndGet();
         eng.executeScript("window.dispatchEvent(new Event('" + READY_EVENT + "'))");
         ReactiveRuntime.log.info("[takx-reactive] {}: bridge injected as window.{}{} and {} dispatched (load #{}, {})",
@@ -261,17 +297,37 @@ final class BridgeInjector
     }
 
     /**
+     * FX thread. The page's object for {@code d} (#187): runs {@link BridgeSurface#script()} in the page and hands it
+     * the dispatcher through {@code JSObject.call} on the holder's own {@code go}, so no page code sees the dispatcher.
+     */
+    private static JSObject pageObject(WebEngine eng, BridgeDispatch d)
+    {
+        final JSObject holder = (JSObject) eng.executeScript(d.surface().script());
+        return (JSObject) holder.call("go", d);
+    }
+
+    /** FX thread, once per panel at its first injection (#151, #187): every bridge and the methods its page can call. */
+    private void logExposed(BridgeDispatch core, java.util.Collection<BridgeDispatch> customs)
+    {
+        final StringBuilder b = new StringBuilder();
+        b.append("window.").append(core.name()).append(' ').append(core.surface().names());
+        for (BridgeDispatch d : customs) b.append("; window.").append(d.name()).append(' ').append(d.surface().names());
+        ReactiveRuntime.log.info("[takx-reactive] {}: the page can call {}", owner, b);
+    }
+
+    /**
      * FX thread. Sets one custom bridge, on its own: a failure (the page made {@code window.<name>} a throwing
      * setter, or a read-only property) is logged and skipped, and never stops the other bridges, {@code _takx} or
      * {@code takxready}.
      */
-    private void injectCustom(JSObject window, String name, Object obj)
+    private void injectCustom(WebEngine eng, JSObject window, String name, BridgeDispatch d)
     {
         try
         {
+            final JSObject obj = pageObject(eng, d);
             window.setMember(name, obj);
             // A read-only property of the page (one BridgeNames doesn't know) ignores the set: say so, loudly.
-            if (window.getMember(name) != obj)
+            if (!obj.equals(window.getMember(name)))
             {
                 ReactiveRuntime.log.error("[takx-reactive] {}: custom bridge window.{} could not be set: the page "
                         + "already has a read-only window.{}; rename the bridge", owner, name, name);
@@ -524,6 +580,20 @@ final class BridgeInjector
     void setPanelInfo(Object info)
     {
         this.panelInfo = info;
+        this.panelDispatch = info == null ? null : new BridgeDispatch(owner, PANEL_GLOBAL, info);
+    }
+
+    /**
+     * Every page call to this panel's bridges goes through {@code i} (#187's single entry point; #189, #190 and tests).
+     * Any thread.
+     */
+    void setInterceptor(BridgeDispatch.Interceptor i)
+    {
+        final BridgeDispatch core = coreDispatch;
+        if (core != null) core.setInterceptor(i);
+        final BridgeDispatch info = panelDispatch;
+        if (info != null) info.setInterceptor(i);
+        for (BridgeDispatch d : customDispatch.values()) d.setInterceptor(i);
     }
 
     /** True while this injector references a WebEngine (and so its WebView). Any thread. */
@@ -665,6 +735,10 @@ final class BridgeInjector
         detach();
         bridge = null;
         custom = Map.of();
+        coreDispatch = null;
+        customDispatch = Map.of();
+        panelDispatch = null;
+        pageCore = null;
         panelInfo = null;
         engine = null;
     }

@@ -1,5 +1,6 @@
 package dev.atakreactive.takx.fixture.arsenal;
 
+import dev.atakreactive.takx.runtime.BridgeMethod;
 import dev.atakreactive.takx.runtime.ReactivePanel;
 
 import java.util.concurrent.Executor;
@@ -9,9 +10,10 @@ import java.util.concurrent.RejectedExecutionException;
  * {@code window._authBridge}: the session. Signing in takes long (the store plugin waits for a browser redirect), so
  * {@link #signIn} returns at once and the result arrives as a {@code fixture-auth} event from a worker thread.
  *
- * <p>WORKAROUND(#151, removed by #187): every public method of this class is page API, so only the page's contract
- * ({@code web/src/bridge-contract.json}) is public; everything else is package-private, and
- * {@code BridgeContractTest} reflects over the public methods. Removed when bridges opt methods in.
+ * <p>The page can call only the {@code @BridgeMethod} methods, the page's contract ({@code web/src/bridge-contract.json},
+ * checked by {@code BridgeContractTest}); {@link #sessionToken} is public for the plugin's Java and the e2e check
+ * {@code unmarked-method-unreachable} shows the page can't reach it (#187, which replaced 0.1's package-private
+ * discipline, #151).
  */
 public final class AuthBridge
 {
@@ -33,6 +35,7 @@ public final class AuthBridge
     }
 
     /** {@code {"signedIn","user","error"}}. JavaFX thread, no I/O. */
+    @BridgeMethod
     public String getAuthState()
     {
         return state.json();
@@ -44,6 +47,7 @@ public final class AuthBridge
      * WORKAROUND(#147, removed by #189): long work never runs on the JavaFX thread that every panel shares; it runs on a worker and
      * answers through {@link ReactivePanel#emit}. Removed when the runtime gives bridges an async pattern.
      */
+    @BridgeMethod
     public String signIn(String delayMs)
     {
         final int ms = FakeApi.delay("ms=" + delayMs);
@@ -69,7 +73,17 @@ public final class AuthBridge
         return "{\"pending\":true}";
     }
 
+    /**
+     * Java-facing: the session's credential, for the plugin's other classes. Public but not {@code @BridgeMethod}, so
+     * never page API (#187); in 0.1 any public method was, and this would have handed the page the token.
+     */
+    public String sessionToken()
+    {
+        return state.token();
+    }
+
     /** Forgets the session. Returns the new state. */
+    @BridgeMethod
     public String signOut()
     {
         state.signedOut();

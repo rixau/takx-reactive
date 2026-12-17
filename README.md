@@ -488,21 +488,23 @@ custom bridges) needs four things. Moving a 0.1 page: [`docs/migrating-0.1-to-0.
 ## Custom bridges
 
 Your plugin's own Java logic reaches the page through custom bridges: any object of a named public class, registered
-under a name of your choice (#10). The page calls
-its public methods on the JavaFX thread, and Java pushes events back with `ReactivePanel.emit`.
+under a name of your choice (#10). The page calls the methods you mark `@BridgeMethod`
+(`dev.atakreactive.takx.runtime.BridgeMethod`), and only those, on the JavaFX thread (#187); Java pushes events back
+with `ReactivePanel.emit`.
 
 **Example: a track simulator.** Java side:
 
 ```java
 package com.acme.myplugin;
 
+import dev.atakreactive.takx.runtime.BridgeMethod;
 import dev.atakreactive.takx.runtime.ReactivePanel;
 
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
-/** The page sees it as window._trackSim. A named public class: WebKit calls only public classes. */
+/** The page sees it as window._trackSim, with only the @BridgeMethod methods. A named public class. */
 public final class TrackSimBridge
 {
     private final Map<String, String> tracks = new ConcurrentHashMap<>(); // uid -> track as JSON
@@ -514,12 +516,14 @@ public final class TrackSimBridge
     }
 
     /** Called by the page, on the JavaFX thread. */
+    @BridgeMethod
     public String getTracks()
     {
         return "[" + String.join(",", tracks.values()) + "]";
     }
 
     /** Called by the page, on the JavaFX thread. Returns the new track's uid. */
+    @BridgeMethod
     public String startTrack(int altitude)
     {
         final String uid = UUID.randomUUID().toString();
@@ -527,7 +531,10 @@ public final class TrackSimBridge
         return uid;
     }
 
-    /** Your simulation calls this from any thread: emit() queues to the JavaFX thread and returns at once. */
+    /**
+     * Your simulation calls this from any thread: emit() queues to the JavaFX thread and returns at once. Not marked,
+     * so the page can't call it, even if you make it public.
+     */
     void update(String uid, int altitude)
     {
         final String json = "{\"uid\":\"" + uid + "\",\"altitude\":" + altitude + "}";
@@ -604,10 +611,25 @@ Rules (#10):
 - The name is always the one you give; it is never derived from the class. It must be a JS identifier, not a browser
   global and not reserved: `_takx`, `_takxPanel`, `_atak`, `__atakBridge` and anything starting `_takx`, `__takx` or
   `__atak`. A bad or duplicate name throws from `addBridge`.
-- No anonymous classes or lambdas: WebKit can't call them, and TAKX's plugin indexer refuses some of them.
+- No anonymous classes or lambdas: TAKX's plugin indexer refuses some of them.
 - Custom bridges arrive with `window._takx`, after the page's load event and before `takxready`, never before the
   page's first script (JavaFX allows no earlier injection, #185). See "Pages without the SDK".
-- **The page can call every public method of the object**, so expose a small facade, not a manager.
+- **The page can call only methods marked `@BridgeMethod`** (#187, like Android's `@JavascriptInterface`). The page
+  never gets your object: `window.<name>` is a frozen JS object with one function per marked method. Unmarked public
+  methods, public fields and everything from `Object` (`getClass()` included) are out of its reach, and a Java
+  exception reaches it as a JS `Error` whose message is the exception's `toString()`.
+  - A marked method must be public and not static; it may be inherited, or a default method of an interface. A mark on
+    an interface or superclass method covers the methods that implement or override it. Two marked methods with one
+    name (overloads) are refused.
+  - Parameters: `String`, the primitives and their boxes, `Number`, `Object`, `JSObject`; results: those, `void` and
+    `char` (sent as a one-character string). Pass structure as JSON text. A method declared to return any other Java
+    type is refused when you register the bridge, and an `Object` result that is another Java object throws in the
+    page: the page never holds a live Java object. Arguments convert as they did in 0.1 (a call with the wrong
+    number of arguments returns `undefined` without calling Java).
+  - A bridge with no marked method logs a warning naming it when the panel is built, and every panel logs each
+    bridge with the methods its page can call at its first page load. `BridgeMethods.exposedBy(MyBridge.class)` lists
+    them, for a unit test against your page's contract.
+- Still expose a small facade, not a manager: every marked method is page API.
 - Touch TAKX's API from the EDT. **The EDT must never wait on the JavaFX thread**: that is the one way this design
   deadlocks.
 
