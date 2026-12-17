@@ -214,6 +214,38 @@ jobs:
         if: ${{ !cancelled() }}
         run: scripts/test/check-release.test.sh
 
+  # The takx-reactive Gradle plugin (#262): built and tested against the Gradle API only, with synthetic TAKX jars and a
+  # synthetic TAKX jar list (no TAKX jars, no secrets), so it runs for fork PRs too.
+  gradle-plugin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Build and test the Gradle plugin (TestKit)
+        run: ./gradlew :gradle-plugin:check
+      # What `init --local` and the Arsenal-shaped fixture resolve: the plugin and its marker from a local repository.
+      # Into a scratch repository; the Central staging leaves both out until #268.
+      - name: Publish the plugin and its marker to a local repository
+        run: |
+          M2=$RUNNER_TEMP/m2
+          ./gradlew :gradle-plugin:publishToMavenLocal -Dmaven.repo.local=$M2
+          V=$(tr -d '[:space:]' < version.txt)
+          D=$M2/dev/atakreactive
+          for f in takx-gradle-plugin/$V/takx-gradle-plugin-$V.pom takx-gradle-plugin/$V/takx-gradle-plugin-$V.jar \
+                   takx-reactive/dev.atakreactive.takx-reactive.gradle.plugin/$V/dev.atakreactive.takx-reactive.gradle.plugin-$V.pom; do
+            [ -f "$D/$f" ] || { echo "::error::$f was not installed"; exit 1; }
+          done
+          if grep -q '<dependency>' "$D/takx-gradle-plugin/$V/takx-gradle-plugin-$V.pom"; then
+            echo "::error::the Gradle plugin's POM declares dependencies"; exit 1
+          fi
+          unzip -p "$D/takx-gradle-plugin/$V/takx-gradle-plugin-$V.jar" META-INF/MANIFEST.MF | tr -d '\r' \
+            | grep -q '^TAKX-Reactive-Source-Hash: ' || { echo "::error::the plugin jar has no TAKX-Reactive-Source-Hash"; exit 1; }
+
   lib-compile:
     runs-on: ubuntu-latest
     if: >-
