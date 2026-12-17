@@ -12,7 +12,7 @@ import { CLI_VERSION, RUNTIME_SHA256_PIN } from '../lib/version';
 import { hasRuntimeClasses, incompatiblePlugins, listMavenRuntimeJars, listRuntimeJars, readRuntimeJar, UNKNOWN, versionLine } from '../preflight/runtime';
 import { restoreHint } from '../takx/backup';
 import { centralRepo, CENTRAL_URL_ENV, download, fetchSmallText, NotFoundError, parseSha256File, runtimeJarUrl } from '../takx/download';
-import { checkPluginsWritable, install, RUNTIME_ID } from '../takx/install';
+import { checkPluginsWritable, install, restartAfterInstall, RUNTIME_ID, type InstallFs } from '../takx/install';
 import { askYesNo, checkSessionLock, start, stop } from '../takx/process';
 
 /** A version as Maven Central and npm publish it: major.minor.patch with an optional pre-release. */
@@ -46,6 +46,8 @@ export interface InstallRuntimeOptions {
   /** The questions (bridge mismatch, stopping TAKX); default a terminal prompt, where no terminal means no. */
   confirm?: (question: string) => Promise<boolean>;
   platform?: NodeJS.Platform;
+  /** Tests only: file operations for `install()` that fail on purpose (#201). */
+  installFs?: InstallFs;
 }
 
 export interface InstallRuntimeResult {
@@ -235,7 +237,7 @@ export async function runInstallRuntime(opts: InstallRuntimeOptions): Promise<In
     let r: ReturnType<typeof install> | undefined;
     try {
       log.step(`Installing ${target} into ${pd}`);
-      r = install(dl.file, { takx, id: RUNTIME_ID, as: target, alsoMove: maven, env });
+      r = install(dl.file, { takx, id: RUNTIME_ID, as: target, alsoMove: maven, env, fs: opts.installFs });
       log.done(`Installed ${r.installed}`);
       if (r.moved.length) {
         log.info(`Moved ${r.moved.length} runtime jar${r.moved.length > 1 ? 's' : ''} out of plugins/ (kept, not deleted) to ${r.backupDir}:`);
@@ -249,18 +251,7 @@ export async function runInstallRuntime(opts: InstallRuntimeOptions): Promise<In
       failure = e;
     }
 
-    let started: number | null = null;
-    if (stopped.stopped.length || opts.start) {
-      try {
-        started = await start({ takx, log, env });
-      } catch (e) {
-        if (failure) log.error(`Couldn't restart TAKX either: ${(e as Error).message}`);
-        else throw new CliError(`The runtime was installed, but TAKX didn't start again: ${(e as Error).message}`, 1, (e as CliError).hint);
-      }
-    } else {
-      log.detail('TAKX was not running; start it to load the runtime (or pass --start).');
-    }
-    if (failure) throw failure;
+    const started = await restartAfterInstall({ failure, stopped: stopped.stopped.length > 0, start: !!opts.start, takx, id: RUNTIME_ID, what: 'runtime', log, env });
     const restore = r!.moved.length ? restoreHint({ dir: r!.backupDir!, pluginsDir: r!.pluginsDir, jars: r!.moved.map((m) => m.name) }) : [];
     return result({ installed: r!.installed, moved: r!.moved, backupDir: r!.backupDir, restore, incompatiblePlugins: mismatched, takx: { stopped: stopped.stopped, started } });
   } finally {
