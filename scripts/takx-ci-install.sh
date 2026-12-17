@@ -30,7 +30,7 @@ REPO="rixau/tak-ci-resources"
 TAG="takx-5.8.0"
 ASSET="takx-install-5.8.0-linux-x64.tar.zst"
 # The pinned archive's sha256. Empty: not uploaded yet, and the takx-e2e CI job is skipped (owner steps: scripts/README.md).
-SHA256=""
+SHA256="56c03bdc28b9ef83428e48130cc236494dd09de189829c3e4b92772d22e87a92"
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 BASELINE=${TAKX_BASELINE:-$ROOT/scripts/takx-baseline.txt}
