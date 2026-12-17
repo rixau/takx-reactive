@@ -633,7 +633,7 @@ public class AcmeMapPlugin extends AAppPlugin
     }
 }
 ",
-  "src/main/resources/icons/plugin.png": "<binary 116 bytes, sha256 7127c6ec076faf69>",
+  "src/main/resources/icons/plugin.png": "<binary 1931 bytes, sha256 db969c68c9e57d34>",
   "takx-reactive.gradle": "// takx-reactive.gradle: the takx-reactive build logic for this plugin.
 //
 // OWNED BY THE takx-reactive CLI. \`takx-reactive init\` wrote it and upgrades it in place, so don't edit it: your
