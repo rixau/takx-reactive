@@ -58,6 +58,14 @@ import java.util.concurrent.atomic.AtomicLong;
  * that is handed the socket path without {@code hook.json}. Linux and other POSIX systems only: on a file system
  * without POSIX permissions the hook is not opened.
  * <p>
+ * <b>A long directory (#172).</b> A Unix socket's path is limited to {@value #MAX_SOCKET_PATH} bytes. When
+ * {@code <dir>/hook.sock} is longer, the socket goes in a new directory {@code takx-hook-<random>} (mode {@code 0700},
+ * this process's uid by number, not a symlink, checked as {@code <dir>} is) under {@code $XDG_RUNTIME_DIR} or
+ * {@code /tmp} (a base must be a real directory that is this user's and closed to others' writes, or sticky), and
+ * {@code hook.json}, still in {@code <dir>}, names it; {@link #close} removes it. If no base gives a short enough path
+ * the hook is not opened and {@code hook.json} says why ({@code {version, pid, runtime, build, error, startedAt}}, no
+ * socket or token), so a client reports it at once instead of waiting for a hook that never comes.
+ * <p>
  * <b>Protocol.</b> One JSON object per line each way, any number of requests per connection, answered in order.
  * Request: {@code {"token", "op", "id"?, "plugin"?, "panel"?, "timeoutMs"?, ...}}. Answer: {@code {"id"?, "ok": true,
  * "value"?}} or {@code {"id"?, "ok": false, "error": <code>, "message"}}. A wrong or missing token is answered
@@ -99,6 +107,10 @@ final class PanelTestHook implements AutoCloseable
     static final int VERSION = 1;
     static final String SOCKET = "hook.sock";
     static final String STATE = "hook.json";
+    /** The longest Unix socket path: Linux's {@code sun_path} is 108 bytes with its terminating NUL. */
+    static final int MAX_SOCKET_PATH = 107;
+    /** The name prefix of a short directory made for the socket when {@code <dir>/hook.sock} is too long (#172). */
+    static final String SHORT_DIR_PREFIX = "takx-hook-";
     static final long DEFAULT_TIMEOUT_MS = 30_000;
     static final long MAX_TIMEOUT_MS = 120_000;
     static final int MAX_CONNECTIONS = 8;
@@ -123,6 +135,8 @@ final class PanelTestHook implements AutoCloseable
 
     private final Path dir;
     private final Path socket;
+    /** The short directory made for the socket (#172), removed on close; null when the socket is in {@link #dir}. */
+    private final Path socketDir;
     private final Path state;
     private final SessionToken token;
     private final byte[] tokenBytes;
@@ -135,10 +149,12 @@ final class PanelTestHook implements AutoCloseable
     /** Where a pending promise's outcome is kept in the page: a random, non-enumerable property of window. */
     private final String pendingKey;
 
-    private PanelTestHook(Path dir, Path socket, Path state, SessionToken token, ServerSocketChannel server)
+    private PanelTestHook(Path dir, Path socket, Path socketDir, Path state, SessionToken token,
+            ServerSocketChannel server)
     {
         this.dir = dir;
         this.socket = socket;
+        this.socketDir = socketDir;
         this.state = state;
         this.token = token;
         this.tokenBytes = token.value().getBytes(StandardCharsets.US_ASCII);
@@ -175,6 +191,12 @@ final class PanelTestHook implements AutoCloseable
      */
     static synchronized PanelTestHook open(Path dir, String from) throws IOException
     {
+        return open(dir, from, shortBases());
+    }
+
+    /** @param bases where a short directory for the socket may go if {@code <dir>/hook.sock} is too long (tests) */
+    static synchronized PanelTestHook open(Path dir, String from, List<Path> bases) throws IOException
+    {
         if (running != null) throw new IOException("the panel test hook is already open in " + running.dir);
         if (!FileSystems.getDefault().supportedFileAttributeViews().contains("posix"))
         {
@@ -186,14 +208,31 @@ final class PanelTestHook implements AutoCloseable
             Files.createDirectory(d, PosixFilePermissions.asFileAttribute(DIR_MODE));
             Files.setPosixFilePermissions(d, DIR_MODE); // the umask may have taken bits away; never adds any
         }
-        checkPrivateDir(d);
-        final Path sock = d.resolve(SOCKET);
-        if (Files.exists(sock, LinkOption.NOFOLLOW_LINKS))
+        final int me = processUid(d);
+        checkPrivateDir(d, me);
+        // From here on the directory is known to be private: a failure is recorded in hook.json for the client (#172).
+        final Path inDir = d.resolve(SOCKET);
+        Path sockDir = null;
+        final Path sock;
+        try
         {
-            // A TAKX that ran earlier in the same session (--runs 2) left it. Only ever a socket is removed.
-            final PosixFileAttributes a = Files.readAttributes(sock, PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            if (!a.isOther()) throw new IOException(sock + " exists and is not a socket");
-            Files.delete(sock);
+            if (Files.exists(inDir, LinkOption.NOFOLLOW_LINKS))
+            {
+                // A TAKX that ran earlier in the same session (--runs 2) left it. Only ever a socket is removed.
+                final PosixFileAttributes a = Files.readAttributes(inDir, PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (!a.isOther()) throw new IOException(inDir + " exists and is not a socket");
+                Files.delete(inDir);
+            }
+            if (fits(inDir)) sock = inDir;
+            else
+            {
+                sockDir = shortSocketDir(bases, me, inDir);
+                sock = sockDir.resolve(SOCKET);
+            }
+        } catch (IOException | RuntimeException e)
+        {
+            writeFailure(d, e.getMessage());
+            throw e;
         }
         final ServerSocketChannel server = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
         final PanelTestHook hook;
@@ -201,12 +240,14 @@ final class PanelTestHook implements AutoCloseable
         {
             server.bind(UnixDomainSocketAddress.of(sock));
             Files.setPosixFilePermissions(sock, FILE_MODE);
-            hook = new PanelTestHook(d, sock, d.resolve(STATE), SessionToken.random(), server);
+            hook = new PanelTestHook(d, sock, sockDir, d.resolve(STATE), SessionToken.random(), server);
             hook.writeState();
         } catch (IOException | RuntimeException e)
         {
             server.close();
             Files.deleteIfExists(sock);
+            if (sockDir != null) Files.deleteIfExists(sockDir);
+            writeFailure(d, e.getMessage());
             throw e;
         }
         running = hook;
@@ -251,6 +292,101 @@ final class PanelTestHook implements AutoCloseable
         }
     }
 
+    /** {@code sock} fits in a Unix socket address ({@value #MAX_SOCKET_PATH} bytes, as the kernel counts them). */
+    static boolean fits(Path sock)
+    {
+        return sock.toString().getBytes(StandardCharsets.UTF_8).length <= MAX_SOCKET_PATH;
+    }
+
+    /** Where a short directory for the socket may go: {@code $XDG_RUNTIME_DIR} (if set and absolute), then /tmp. */
+    static List<Path> shortBases()
+    {
+        final List<Path> bases = new ArrayList<>();
+        final String xdg = System.getenv("XDG_RUNTIME_DIR");
+        if (xdg != null && !xdg.isEmpty() && Path.of(xdg).isAbsolute()) bases.add(Path.of(xdg));
+        bases.add(Path.of("/tmp"));
+        return bases;
+    }
+
+    /**
+     * #172: a new private directory (mode 700, uid {@code me}, not a symlink, checked as the hook's directory is) for
+     * the socket, under the first of {@code bases} that is safe and gives a path that fits. A base is safe if it is a
+     * real directory that is {@code me}'s and no one else can write to, or a sticky one (/tmp), where no one else can
+     * rename or remove what this process makes. Throws, naming each base and why, if none will do.
+     */
+    static Path shortSocketDir(List<Path> bases, int me, Path tooLong) throws IOException
+    {
+        final List<String> why = new ArrayList<>();
+        for (Path b : bases)
+        {
+            try
+            {
+                final Path base = b.toAbsolutePath().normalize();
+                checkBase(base, me);
+                // createTempDirectory's name is the prefix and at most 20 digits.
+                if (!fits(base.resolve(SHORT_DIR_PREFIX + "0".repeat(20)).resolve(SOCKET)))
+                {
+                    throw new IOException("too long a path");
+                }
+                final Path sd = Files.createTempDirectory(base, SHORT_DIR_PREFIX, PosixFilePermissions.asFileAttribute(DIR_MODE));
+                try
+                {
+                    Files.setPosixFilePermissions(sd, DIR_MODE);
+                    checkPrivateDir(sd, me);
+                    if (!fits(sd.resolve(SOCKET))) throw new IOException("too long a path");
+                } catch (IOException | RuntimeException e)
+                {
+                    Files.deleteIfExists(sd);
+                    throw e;
+                }
+                return sd;
+            } catch (IOException | RuntimeException e)
+            {
+                why.add(b + ": " + e.getMessage());
+            }
+        }
+        throw new IOException(tooLong + " is " + tooLong.toString().getBytes(StandardCharsets.UTF_8).length
+                + " bytes, over a Unix socket's " + MAX_SOCKET_PATH + ", and no short directory could be made for it ("
+                + String.join("; ", why) + "); use a shorter hook directory (#172)");
+    }
+
+    /** A base for {@link #shortSocketDir}: a real directory, {@code me}'s and closed to others' writes, or sticky. */
+    static void checkBase(Path base, int me) throws IOException
+    {
+        final PosixFileAttributes a = Files.readAttributes(base, PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!a.isDirectory()) throw new IOException("not a directory (symlinks are refused)");
+        final int mode = (Integer) Files.getAttribute(base, "unix:mode", LinkOption.NOFOLLOW_LINKS);
+        final int owner = (Integer) Files.getAttribute(base, "unix:uid", LinkOption.NOFOLLOW_LINKS);
+        final boolean sticky = (mode & 01000) != 0;
+        final boolean othersWrite = (mode & 0022) != 0;
+        if (!sticky && (owner != me || othersWrite))
+        {
+            throw new IOException("others can write to it and it is not sticky (uid " + owner + ", mode "
+                    + Integer.toOctalString(mode & 07777) + ")");
+        }
+    }
+
+    /**
+     * Records in {@code hook.json} why the hook did not open (#172), so a client says so at once. Only called once
+     * {@code dir} is known to be private; best effort (the log has the reason too).
+     */
+    private static void writeFailure(Path dir, String error)
+    {
+        try
+        {
+            writeStateFile(dir, Json.obj().number("version", VERSION, 0)
+                    .number("pid", ProcessHandle.current().pid(), 0)
+                    .string("runtime", ReactiveRuntime.version())
+                    .string("build", ReactiveRuntime.isReleaseBuild() ? "release" : "dev")
+                    .string("error", String.valueOf(error))
+                    .string("startedAt", Instant.now().toString())
+                    .text() + "\n");
+        } catch (IOException | RuntimeException ignored)
+        {
+            // the log has it
+        }
+    }
+
     /**
      * This process's effective uid, as the file system sees it: the owner of a file it creates. Java has no API for the
      * uid; a probe file in {@code d} (deleted at once) gives it on any POSIX system. A directory the process can't
@@ -278,11 +414,17 @@ final class PanelTestHook implements AutoCloseable
                 .string("token", token.value())
                 .string("startedAt", Instant.now().toString())
                 .text() + "\n";
+        writeStateFile(dir, json);
+    }
+
+    /** {@code hook.json} in {@code dir}, 0600, written to a temporary file and renamed. */
+    private static void writeStateFile(Path dir, String json) throws IOException
+    {
         final Path tmp = dir.resolve(STATE + ".tmp");
         Files.deleteIfExists(tmp);
         Files.write(Files.createFile(tmp, PosixFilePermissions.asFileAttribute(FILE_MODE)),
                 json.getBytes(StandardCharsets.UTF_8), StandardOpenOption.WRITE);
-        Files.move(tmp, state, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        Files.move(tmp, dir.resolve(STATE), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
     }
 
     Path socket()
@@ -290,12 +432,21 @@ final class PanelTestHook implements AutoCloseable
         return socket;
     }
 
+    /** The short directory made for the socket (#172), or null when the socket is in the hook's directory. */
+    Path socketDir()
+    {
+        return socketDir;
+    }
+
     Path stateFile()
     {
         return state;
     }
 
-    /** Stops accepting and removes the socket and {@code hook.json} (if they are still this hook's). Idempotent. */
+    /**
+     * Stops accepting and removes the socket, its short directory if it has one (#172), and {@code hook.json} (if
+     * they are still this hook's). Idempotent.
+     */
     @Override
     public void close()
     {
@@ -310,6 +461,7 @@ final class PanelTestHook implements AutoCloseable
         try
         {
             Files.deleteIfExists(socket);
+            if (socketDir != null) Files.deleteIfExists(socketDir); // only ever empty: just the socket was in it
             if (Files.exists(state) && Files.readString(state).contains("\"" + token.value() + "\"")) Files.delete(state);
         } catch (IOException ignored)
         {

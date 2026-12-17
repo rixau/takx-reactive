@@ -739,7 +739,11 @@ in the plugin under test, through the **panel test hook** of the dev runtime (`t
   `-Dtakx.reactive.testHook=<dir>`). `scripts/takx-session.sh` does that for the TAKX it starts and passes the same
   variable to `--cmd` and `--hand-over` commands. The runtime creates `<dir>` (mode 700) if needed, or refuses one that
   isn't yours or is open to others, and puts a Unix socket (`hook.sock`, 0600) and `hook.json` (0600: socket path, a
-  random token for this TAKX start, pid) in it. No TCP port; every request carries the token. Linux only.
+  random token for this TAKX start, pid) in it. No TCP port; every request carries the token. Linux only. A Unix
+  socket's path is limited to 107 bytes: when `<dir>/hook.sock` is longer, the socket goes in a new private directory
+  (`takx-hook-<n>`, 700) under `$XDG_RUNTIME_DIR` or `/tmp`, which `hook.json` names and which is removed on exit. If
+  none can be made, `hook.json` holds the `error` instead and the CLI reports it at once
+  ([#172](https://github.com/rixau/takx-reactive/issues/172)).
 - **A release runtime refuses it**: it logs `TAKX_REACTIVE_TEST_HOOK is set but this runtime is a release build` and
   opens nothing. The hook's code isn't in the release jar at all (the build checks that).
 - **Using it.** `takx-reactive hook <op>` (the CLI) finds the hook through the variable (or `--hook <dir>`), waits for
