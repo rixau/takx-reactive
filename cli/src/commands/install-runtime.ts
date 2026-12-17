@@ -12,7 +12,7 @@ import { CLI_VERSION, RUNTIME_SHA256_PIN } from '../lib/version';
 import { hasRuntimeClasses, incompatiblePlugins, listMavenRuntimeJars, listRuntimeJars, readRuntimeJar, UNKNOWN, versionLine } from '../preflight/runtime';
 import { restoreHint } from '../takx/backup';
 import { centralRepo, CENTRAL_URL_ENV, download, fetchSmallText, NotFoundError, parseSha256File, runtimeJarUrl } from '../takx/download';
-import { checkPluginsWritable, install, restartAfterInstall, RUNTIME_ID, type InstallFs } from '../takx/install';
+import { checkPluginsWritable, countJarsOf, install, restartAfterInstall, RUNTIME_ID, type InstallFs } from '../takx/install';
 import { askYesNo, checkSessionLock, start, stop } from '../takx/process';
 
 /** A version as Maven Central and npm publish it: major.minor.patch with an optional pre-release. */
@@ -233,6 +233,7 @@ export async function runInstallRuntime(opts: InstallRuntimeOptions): Promise<In
     // As `build --install` does: stop a running TAKX (asking first), install, start it again.
     checkSessionLock(env, 'Nothing was installed.');
     const stopped = await stop({ takx, log, yes: opts.yes, force: opts.force, purpose: `to install ${target}`, env, confirm });
+    const before = countJarsOf(pd, RUNTIME_ID);
     let failure: unknown;
     let r: ReturnType<typeof install> | undefined;
     try {
@@ -251,7 +252,7 @@ export async function runInstallRuntime(opts: InstallRuntimeOptions): Promise<In
       failure = e;
     }
 
-    const started = await restartAfterInstall({ failure, stopped: stopped.stopped.length > 0, start: !!opts.start, takx, id: RUNTIME_ID, what: 'runtime', log, env });
+    const started = await restartAfterInstall({ failure, stopped: stopped.stopped.length > 0, start: !!opts.start, takx, id: RUNTIME_ID, before, what: 'runtime', log, env });
     const restore = r!.moved.length ? restoreHint({ dir: r!.backupDir!, pluginsDir: r!.pluginsDir, jars: r!.moved.map((m) => m.name) }) : [];
     return result({ installed: r!.installed, moved: r!.moved, backupDir: r!.backupDir, restore, incompatiblePlugins: mismatched, takx: { stopped: stopped.stopped, started } });
   } finally {

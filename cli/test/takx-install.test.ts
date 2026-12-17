@@ -7,8 +7,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { CliError } from '../src/lib/errors';
 import { createLogger, type Logger } from '../src/lib/log';
 import { resolveTakxHome, TEST_ROOT_ENV } from '../src/lib/takxHome';
-import { backupId, backupRoot, listBackups, moveFile, restoreHint, stateDir } from '../src/takx/backup';
-import { install, jarPattern, parseJarName, restartAfterInstall, restoreBackup, RUNTIME_ID } from '../src/takx/install';
+import { backupId, backupRoot, listBackups, moveFile, moveFile as moveFileReal, restoreHint, stateDir } from '../src/takx/backup';
+import { countJarsOf, install, jarPattern, parseJarName, restartAfterInstall, restoreBackup, RUNTIME_ID } from '../src/takx/install';
 import { checkSessionLock, findRunning, launcherArgs, start, stop } from '../src/takx/process';
 import { cleanupAll, makeFakeTakx, tempDir, waitFor } from './testkit';
 
@@ -367,23 +367,60 @@ describe('stop and start', () => {
     expect(fake.events()[0]).toMatch(/^launch /);
   });
 
-  it('after a failed install, TAKX is not started again when plugins/ has no jar of the id, and says so (#201)', async () => {
-    const { fake, env, takx } = setup({ 'plugin.cotinspector-0.3.0.jar': 'stock' });
+  /** A logger that keeps what it prints. */
+  function capture(): { log: Logger; text: () => string } {
     const lines: string[] = [];
-    const log: Logger = createLogger({ write: (s: string) => (lines.push(s), true) }, { write: (s: string) => (lines.push(s), true) }, { NO_COLOR: '1' });
-    const failure = new CliError('the install failed');
-    for (const [id, what] of [[RUNTIME_ID, 'runtime'], ['com.acme.map', 'plugin']] as const) {
-      await expect(restartAfterInstall({ failure, stopped: true, start: false, takx, id, what, log, env })).rejects.toBe(failure);
-      expect(lines.join('')).toContain(`TAKX was not started again: the install failed and ${fake.pluginsDir} has no ${what} jar`);
+    const sink = { write: (s: string) => (lines.push(s), true) };
+    return { log: createLogger(sink, sink, { NO_COLOR: '1' }), text: () => lines.join('') };
+  }
+
+  it('a failed first install (no jar of the id before): TAKX is started again, plugin and runtime alike (#201)', async () => {
+    for (const [id, what] of [['com.acme.map', 'plugin'], [RUNTIME_ID, 'runtime']] as const) {
+      const { fake, env, takx } = setup({ 'plugin.cotinspector-0.3.0.jar': 'stock' });
+      // The install itself fails on its copy, with nothing to move out.
+      const jar = newJar(id === RUNTIME_ID ? 'plugin.takx-reactive-runtime-0.2.0.jar' : 'plugin.com.acme.map-0.1.0.jar');
+      const before = countJarsOf(fake.pluginsDir, id);
+      let failure: unknown;
+      try {
+        install(jar, { takx, id, env, fs: { copyFile: () => { throw new Error('ENOSPC: no space left on device'); } } });
+      } catch (e) {
+        failure = e;
+      }
+      expect(failure).toBeInstanceOf(CliError);
+      const { log, text } = capture();
+      await expect(restartAfterInstall({ failure, stopped: true, start: false, takx, id, before, what, log, env })).rejects.toBe(failure);
+      expect(fake.jvmPids()).toHaveLength(1);
+      expect(text()).not.toContain('not started again');
+      expect(fake.plugins()).toEqual(['plugin.cotinspector-0.3.0.jar']);
     }
-    expect(fake.jvmPids()).toEqual([]);
-    expect(fake.events()).toEqual([]);
   });
 
-  it('after a failed install that left a jar of the id (moved back), TAKX is started again', async () => {
+  it('a failed install that removed the only runtime and could not put it back: TAKX is not started again, and says why (#201)', async () => {
+    const { fake, env, takx } = setup({ 'plugin.takx-reactive-runtime-0.1.0.jar': 'old', 'plugin.cotinspector-0.3.0.jar': 'stock' });
+    const before = countJarsOf(fake.pluginsDir, RUNTIME_ID);
+    const moveFile = (from: string, to: string) => {
+      if (to.startsWith(`${fake.pluginsDir}/`)) throw new Error('ENOSPC: no space left on device');
+      moveFileReal(from, to);
+    };
+    let failure: CliError | undefined;
+    try {
+      install(newJar('plugin.takx-reactive-runtime-0.2.0.jar'), { takx, id: RUNTIME_ID, env, fs: { moveFile, copyFile: () => { throw new Error('ENOSPC: no space left on device'); } } });
+    } catch (e) {
+      failure = e as CliError;
+    }
+    expect(fake.plugins()).toEqual(['plugin.cotinspector-0.3.0.jar']);
+    const { log, text } = capture();
+    await expect(restartAfterInstall({ failure, stopped: true, start: false, takx, id: RUNTIME_ID, before, what: 'runtime', log, env })).rejects.toBe(failure);
+    expect(fake.jvmPids()).toEqual([]);
+    expect(fake.events()).toEqual([]);
+    expect(text()).toContain(`TAKX was not started again: the failed install moved 1 runtime jar out of ${fake.pluginsDir} and couldn't put it back, so TAKX would run without the runtime.`);
+    expect(failure!.hint).toMatch(/To put it back, run:\n {2}mv .*plugin\.takx-reactive-runtime-0\.1\.0\.jar /);
+  });
+
+  it('a failed install whose jars were all moved back: TAKX is started again', async () => {
     const { fake, env, takx } = setup({ 'plugin.takx-reactive-runtime-0.1.0.jar': 'old' });
     const failure = new CliError('the install failed');
-    await expect(restartAfterInstall({ failure, stopped: true, start: false, takx, id: RUNTIME_ID, what: 'runtime', log: quiet, env })).rejects.toBe(failure);
+    await expect(restartAfterInstall({ failure, stopped: true, start: false, takx, id: RUNTIME_ID, before: 1, what: 'runtime', log: quiet, env })).rejects.toBe(failure);
     expect(fake.jvmPids()).toHaveLength(1);
   });
 

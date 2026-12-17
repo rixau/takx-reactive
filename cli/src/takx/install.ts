@@ -209,19 +209,20 @@ function undoMoves(backup: Backup, pd: string, move: MoveFile, why: string): Cli
   );
 }
 
-/** Whether `plugins/` holds a jar of `id` (for the runtime, any `plugin.takx-reactive-runtime-*.jar`). */
-export function hasJarOf(pluginsDir: string, id: string): boolean {
+/** How many jars of `id` `plugins/` holds (for the runtime, any `plugin.takx-reactive-runtime-*.jar`); 0 if it can't be read. */
+export function countJarsOf(pluginsDir: string, id: string): number {
   try {
-    return jarsOf(pluginsDir, id).length > 0;
+    return jarsOf(pluginsDir, id).length;
   } catch {
-    return false;
+    return 0;
   }
 }
 
 /**
  * After `install()` (`build --install` and `install-runtime` alike): start TAKX again if it was stopped for the
- * install or `--start` asked for it, then rethrow the install's failure, if any. A failed install that leaves no jar
- * of `id` in `plugins/` doesn't start TAKX (it would run without it) and says so (#201).
+ * install or `--start` asked for it, then rethrow the install's failure, if any. A failed install that left fewer jars
+ * of `id` in `plugins/` than were there before it (it moved some out and couldn't put them back) doesn't start TAKX,
+ * which would run without them, and says so (#201). A failed first install (none before) starts TAKX as before.
  * Returns the started TAKX's pid, or null.
  */
 export async function restartAfterInstall(opts: {
@@ -232,6 +233,8 @@ export async function restartAfterInstall(opts: {
   start: boolean;
   takx: ResolvedTakxHome;
   id: string;
+  /** Jars of `id` in `plugins/` before the install ({@link countJarsOf}). */
+  before: number;
   /** What `id` is, for the messages: "runtime", "plugin". */
   what: string;
   log: Logger;
@@ -241,8 +244,13 @@ export async function restartAfterInstall(opts: {
   let started: number | null = null;
   if (opts.stopped || opts.start) {
     const pd = inspectTakxInstall(takx, undefined, env).pluginsDir;
-    if (failure && !hasJarOf(pd, opts.id)) {
-      log.error(`TAKX was not started again: the install failed and ${pd} has no ${opts.what} jar, so it would run without one. Put one back first (the error below says how), then start TAKX.`);
+    const now = failure ? countJarsOf(pd, opts.id) : opts.before;
+    if (now < opts.before) {
+      const gone = opts.before - now;
+      log.error(
+        `TAKX was not started again: the failed install moved ${gone} ${opts.what} jar${gone > 1 ? 's' : ''} out of ${pd} and couldn't put ${gone > 1 ? 'them' : 'it'} back` +
+          `${now === 0 ? `, so TAKX would run without the ${opts.what}` : ''}. Put ${gone > 1 ? 'them' : 'it'} back first (the error below gives the commands), then start TAKX.`,
+      );
     } else {
       try {
         started = await startTakx({ takx, log, env });

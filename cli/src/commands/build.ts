@@ -12,7 +12,7 @@ import { refuseOnWindows } from '../lib/platform';
 import { requireProject, type Project } from '../lib/project';
 import { inspectTakxInstall, resolveTakxHome, type ResolvedTakxHome } from '../lib/takxHome';
 import { restoreHint } from '../takx/backup';
-import { install, restartAfterInstall } from '../takx/install';
+import { countJarsOf, install, restartAfterInstall } from '../takx/install';
 import { checkSessionLock, stop } from '../takx/process';
 import { runPreflight, type CheckResult, type PreflightResult } from '../preflight';
 import { checkCompatibility } from '../preflight/runtime';
@@ -260,6 +260,7 @@ async function installJar(
   checkSessionLock(env, 'Nothing was installed.');
   const name = jar.split(/[\\/]/).pop()!;
   const stopped = await stop({ takx, log, yes: opts.yes, force: opts.force, purpose: `to install ${name}`, env });
+  const before = countJarsOf(inst.pluginsDir, project.config.pluginId);
   let failure: unknown;
   try {
     log.step(`Installing ${name} into ${inst.pluginsDir}`);
@@ -277,5 +278,5 @@ async function installJar(
     failure = e;
   }
 
-  await restartAfterInstall({ failure, stopped: stopped.stopped.length > 0, start: opts.start, takx, id: project.config.pluginId, what: 'plugin', log, env });
+  await restartAfterInstall({ failure, stopped: stopped.stopped.length > 0, start: opts.start, takx, id: project.config.pluginId, before, what: 'plugin', log, env });
 }

@@ -310,13 +310,27 @@ describe('install-runtime: TAKX running, sessions, Windows', () => {
       expect(err).toBeInstanceOf(CliError);
       expect(t.plugins()).toEqual([]); // no runtime, and no partial file
       expect(t.jvmPids()).toEqual([]); // stopped, and not started again
-      expect(lines.join('')).toMatch(/Stopped TAKX[^]*TAKX was not started again: the install failed and .+ has no runtime jar/);
+      expect(lines.join('')).toMatch(/Stopped TAKX[^]*TAKX was not started again: the failed install moved 2 runtime jars out of .+ and couldn't put them back, so TAKX would run without the runtime\./);
       expect(lines.join('')).not.toMatch(/Starting TAKX/);
       expect(err!.message).toMatch(/Can't copy .*ENOSPC.*moving 2 jars back into .* failed too/);
       const mv = err!.hint!.split('\n').slice(1).map((l) => l.trim());
       expect(mv).toHaveLength(2);
       for (const l of mv) expect(l).toMatch(new RegExp(`^mv \\S+/replaced/[^/]+/plugin\\.takx-reactive-runtime-\\S+\\.jar '${t.pluginsDir}/'$`));
       expect(pid).toBeGreaterThan(0);
+    });
+
+    it('a failed first install on a TAKX with no runtime: TAKX is started again, as it was running before', async () => {
+      const t = makeFakeTakx();
+      const lines: string[] = [];
+      const sink = { write: (s: string) => (lines.push(s), true) };
+      const log = createLogger(sink, sink, { NO_COLOR: '1' });
+      const env = { ...process.env, ...central(fakeCentral({ [V]: { jar: GOOD } })), TAKX_HOME: t.home, XDG_STATE_HOME: tempDir('takx-state-'), TAKX_LOCK_FILE: join(t.home, '..', 'none.lock') };
+      const pid = await t.start();
+      await expect(runInstallRuntime({ env, log, pin: GOOD_SHA, yes: true, installFs: { copyFile: () => { throw enospc(); } } })).rejects.toThrow(/Can't copy .*ENOSPC/);
+      expect(t.plugins()).toEqual([]);
+      await waitFor(() => t.jvmPids().length === 1, 5000, 'TAKX');
+      expect(t.jvmPids()).not.toEqual([pid]);
+      expect(lines.join('')).not.toContain('not started again');
     });
 
     it('a move that fails on the 2nd runtime: the 1st is moved back and TAKX is started again with it', async () => {
