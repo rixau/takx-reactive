@@ -1495,6 +1495,10 @@ run_handover() {
     # it starts from the copy runs under the copy's JVM wrapper, which sets the isolation environment. Nothing of the
     # owner's is handed over, so nothing is snapshotted or put back.
     iso=("${ISO_UNSET[@]}" INSTALL4J_JAVA_HOME_OVERRIDE="$WORK/jvm" INSTALL4J_NO_DB=true TAKX_REACTIVE_ISOLATED="$SLOT")
+    STAGE="hand-over memory"
+    if ! iso_handover_reserve "$(time_left)"; then
+      log "not enough memory for the hand-over command's isolated TAKX before the cap; the command was not run"; ABORT_RC=$EXIT_LOCK; return
+    fi
   else
     STAGE="hand-over snapshot"
     handover_snapshot || exit "$EXIT_ENV"
@@ -1532,6 +1536,7 @@ run_handover() {
   wait "$CMD_PID" 2>/dev/null
   rc=$?
   CMD_PID=""
+  [ "$ISOLATED" = 1 ] && iso_handover_unreserve
   [ "$CAP_HIT" = 1 ] && rc=124
   CMD_RC=$rc
   log "hand-over command exited with $rc"
@@ -1622,8 +1627,14 @@ iso_violation() { ISO_VIOLATIONS+=("$1"); warn "ISOLATION VIOLATION: $1"; }
 
 # slot_acquire: the first free slot of SLOTS, waiting up to LOCK_WAIT. fd 9 holds its lock, as the global lock in a
 # classic session: every child gets it closed, except the slot's watchdog. Returns 1 on timeout, 2 if SLOTS_DIR is unsafe.
+# SLOTS_DIR is made canonical first (#167): the kernel reports a TAKX's exe, cwd and mapped files with resolved paths,
+# and the slot's paths are compared with them, so a trailing slash, a relative path or a symlinked parent would fail
+# every correct session. The folder itself must still not be a symlink.
 slot_acquire() {
-  local n t0 said=0
+  local n t0 said=0 raw=$SLOTS_DIR
+  while [[ $raw == ?*/ ]]; do raw=${raw%/}; done
+  if [ -L "$raw" ]; then echo "takx-session: $SLOTS_DIR is not a directory of this user's; refusing to use it" >&2; return 2; fi
+  SLOTS_DIR=$(realpath -m -- "$raw") || return 2
   if [ -L "$SLOTS_DIR" ] || { [ -e "$SLOTS_DIR" ] && { [ ! -d "$SLOTS_DIR" ] || [ "$(stat -c %u "$SLOTS_DIR")" != "$(id -u)" ]; }; }; then
     echo "takx-session: $SLOTS_DIR is not a directory of this user's; refusing to use it" >&2; return 2
   fi
@@ -1643,15 +1654,26 @@ slot_acquire() {
 slot_holders() { local n; for ((n = 1; n <= SLOTS; n++)); do printf '[%s] %s ' "$n" "$(cat "$SLOTS_DIR/$n/state/holder" 2>/dev/null || echo '?')"; done; }
 
 # iso_mem_state: "<usable MB> <psi>": MemAvailable less the growth still ahead of every isolated TAKX running now (any
-# slot or pool: ISO_PEAK less its RSS), and the memory pressure (PSI some avg10, 0 where there is none).
+# slot or pool: ISO_PEAK less its RSS), less ISO_PEAK for every hand-over's reservation in this pool whose slot has no
+# TAKX running now (iso_handover_reserve), and the memory pressure (PSI some avg10, 0 where there is none).
 iso_mem_state() {
-  local avail reserve=0 p rss psi
+  local avail reserve=0 p rss psi f n holder st markers=""
   avail=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo)
   for p in $(pgrep -u "$(id -u)" -f -- "$TAKX_MAIN_RE"); do
     [ "$(cat "/proc/$p/comm" 2>/dev/null)" = java ] || continue
     tr '\0' '\n' <"/proc/$p/cmdline" 2>/dev/null | grep -q -- "^$ISO_MARKER" || continue
+    markers+=$(tr '\0' '\n' <"/proc/$p/cmdline" 2>/dev/null | grep -- "^$ISO_MARKER")$'\n'
     rss=$(awk '/^VmRSS:/ {print int($2 / 1024)}' "/proc/$p/status" 2>/dev/null)
     [ -n "$rss" ] && [ "$rss" -lt "$ISO_PEAK" ] && reserve=$((reserve + ISO_PEAK - rss))
+  done
+  for f in "$SLOTS_DIR"/[0-9]*.reserved; do
+    [ -f "$f" ] || continue
+    n=${f##*/} n=${n%.reserved}
+    [[ $n =~ ^[0-9]+$ ]] || continue
+    read -r holder st <"$f" 2>/dev/null || continue
+    [[ $holder =~ ^[0-9]+$ ]] && [ -n "$st" ] && [ "$(proc_start "$holder")" = "$st" ] || continue # its session is gone
+    grep -qxF -- "$ISO_MARKER$SLOTS_DIR/$n" <<<"$markers" && continue # counted above, by its RSS
+    reserve=$((reserve + ISO_PEAK))
   done
   psi=$(awk '/^some/ {sub("avg10=", "", $2); print int($2)}' /proc/pressure/memory 2>/dev/null)
   echo "$((avail - reserve)) ${psi:-0} $avail $reserve"
@@ -1675,6 +1697,16 @@ iso_start_gate() {
   iso_wait_memory "$1" || { exec 8>&-; return 1; }
 }
 iso_start_done() { exec 8>&- 2>/dev/null; return 0; }
+# iso_handover_reserve SECONDS: before a hand-over command, which starts (and may restart) its TAKX itself, outside the
+# start gate (#167). Takes the gate, then reserves a TAKX's peak for this slot ($SLOTS_DIR/<slot>.reserved: this
+# script's pid and start time) until the command ends, so every other session's gate counts it: as ISO_PEAK while the
+# slot has no TAKX running, by its RSS once one runs. A reservation whose session is gone counts for nothing.
+iso_handover_reserve() {
+  iso_start_gate "$1" || return 1
+  printf '%s %s\n' "$$" "$(proc_start "$$")" >"$SLOTS_DIR/$SLOT.reserved" || { iso_start_done; return 1; }
+  iso_start_done
+}
+iso_handover_unreserve() { [ -n "$SLOT" ] && rm -f -- "$SLOTS_DIR/$SLOT.reserved"; return 0; }
 
 # The slot's watchdog ($1 "pid:start" of this script, $2 the slot's marker, $3 the slot's work dir). It holds the slot's
 # lock (fd 9), so no session gets the slot while it cleans up. Once this script is gone without its cleanup (SIGKILL),
@@ -1712,6 +1744,7 @@ iso_watchdog_stop() {
 # iso_leftover: what an earlier session in this slot left when it and its watchdog died: its TAKX (found by the slot's
 # marker) and its work dir. (Its private display is reaped by private_display_leftover, from the slot's record.)
 iso_leftover() {
+  rm -f -- "$SLOTS_DIR/$SLOT.reserved"
   if [ -n "$(takx_pids)" ]; then stop_takx || return 1; fi
   if [ -e "$WORK" ]; then log "removing the work dir an earlier session left in slot $SLOT: $WORK"; rm -rf -- "$WORK" || return 1; fi
 }
@@ -1891,6 +1924,9 @@ iso_shared_path() {
 iso_inspect() {
   local pid=$1 out maps fds socks t fl port
   [ "$ISOLATED" = 1 ] && [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 0
+  # The copy's JVM wrapper is a bash script named java: for a few ms before its exec it carries the marker and TAKX's
+  # main class, with bash as its executable and the hand-over command's environment. Not a TAKX yet: not sampled (#167).
+  iso_is_jvm "$pid" || return 0
   out=$OUT/isolated/takx-$pid.txt
   maps=$(awk '$6 ~ /^\// {print $6}' "/proc/$pid/maps" 2>/dev/null | sort -u)
   # "<target> <flags>" for every open fd, from one find and one grep (a fork per fd takes seconds with ~400 fds).
@@ -1914,6 +1950,12 @@ iso_inspect() {
     ISO_FIXED_PORTS+=("$port"); iso_violation "the session's TAKX (pid $pid) listens on port $port, one of TAKX's fixed network ports, which the owner's TAKX uses too"
   done
   log "isolated TAKX pid $pid: $(grep -c . <<<"$maps") mapped files, $(grep -c . <<<"$fds") open files, $(grep -c . <<<"$socks") listening sockets, none on a fixed port or shared with the owner unless a violation is logged ($out)"
+}
+# iso_is_jvm PID: its executable is a java binary (the copy's JRE), not the JVM wrapper's bash before it execs.
+iso_is_jvm() {
+  local exe
+  exe=$(readlink "/proc/$1/exe" 2>/dev/null) || return 1
+  [ "${exe##*/}" = java ]
 }
 # iso_settings PID: the session's TAKX really runs with its own settings, read from the process itself: the last
 # -Dprojectdata.dir, -Duser.home and -Djava.io.tmpdir on its command line (the JVM takes the last), the slot's marker,
@@ -2347,6 +2389,7 @@ cleanup() {
 # of the owner's is restored or restarted. The copy, home and tmpdir are removed, then the slot is freed.
 iso_cleanup() {
   local p
+  iso_handover_unreserve
   [ "$MODE" = handover ] && handover_watch
   for p in $(takx_pids); do iso_inspect "$p"; done
   if [ -n "$TAKX_PID" ] || [ -n "$(takx_pids)" ]; then stop_takx; fi
