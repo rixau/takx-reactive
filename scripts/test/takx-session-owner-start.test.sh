@@ -46,9 +46,11 @@ exec -a "$D/jre/bin/java" sleep 300
 EOF
 chmod +x "$WORK/takx/TAKX"
 
-# The stub systemd-run: records its arguments, fails if $WORK/bin/fail exists, else runs the command as a unit would:
-# detached, in the working directory, with only the -E variables.
-cat >"$WORK/bin/systemd-run" <<'EOF'
+# The stub systemd-run: records its arguments, then runs the command as a unit would: detached, in the working
+# directory, with only the -E variables. Modes (files in its dir): fail (no bus: exit 1 at once, nothing runs), hang
+# (the start reaches the manager, which runs it 3 s later, while this client hangs past any timeout), fail-late (exit 1
+# at once, but the unit runs 2 s later anyway).
+cat >"$WORK/bin/systemd-run" <<'STUB'
 #!/usr/bin/env bash
 D="$(cd "$(dirname "$0")" && pwd)"
 printf '%s\n' "$@" >"$D/argv"
@@ -63,14 +65,32 @@ while [ $# -gt 0 ]; do
     *) shift ;;
   esac
 done
-(cd "$wd" && exec setsid env -i "${envs[@]}" "$@") </dev/null >/dev/null 2>&1 &
+delay=0; [ -f "$D/hang" ] && delay=3; [ -f "$D/fail-late" ] && delay=2
+# Its own session, so a timeout that kills this client's process group doesn't reach the "unit".
+setsid bash -c 'sleep "$1"; cd "$2" && shift 2 && exec env -i "$@"' unit "$delay" "$wd" "${envs[@]}" "$@" </dev/null >/dev/null 2>&1 &
+[ -f "$D/hang" ] && sleep 30
+if [ -f "$D/fail-late" ]; then echo "Job failed: connection reset" >&2; exit 1; fi
 exit 0
-EOF
+STUB
 chmod +x "$WORK/bin/systemd-run"
+# The stub systemctl (first on PATH only where a case says so): prints $WORK/ctl/state (a LoadState), fails like a
+# missing user bus with $WORK/ctl/rc, or hangs with $WORK/ctl/hang. Records its calls.
+mkdir -p "$WORK/ctl"
+cat >"$WORK/ctl/systemctl" <<'STUB'
+#!/usr/bin/env bash
+D="$(cd "$(dirname "$0")" && pwd)"
+echo "$*" >>"$D/calls"
+[ -f "$D/hang" ] && sleep 30
+[ -f "$D/state" ] && cat "$D/state"
+[ -f "$D/rc" ] && { echo "Failed to connect to bus: No medium found" >&2; exit "$(cat "$D/rc")"; }
+exit 0
+STUB
+chmod +x "$WORK/ctl/systemctl"
 
 # --- the script's functions, loaded on their own (as in takx-session-isolated.test.sh)
 load() { local f; for f in "$@"; do eval "$(awk -v f="$f" '$0 ~ "^" f "\\(\\) \\{" {p = 1; if ($0 ~ /; }$/) {print; exit}} p {print} p && /^}/ {exit}' "$SESSION")"; done; }
-load now owner_display_env record_takx launch_takx owner_takx_spawn
+load now owner_display_env record_takx launch_takx owner_takx_spawn owner_unit_state
+SYSTEMD_RUN_TIMEOUT=20
 log() { echo "$*" >>"$WORK/log"; }
 warn() { log "WARNING: $*"; }
 # Everything launch_takx owner checks first passes here: a display that answers, no unfinished hand-over, plugins/ at
@@ -114,9 +134,9 @@ grep -q "TAKX started (pid $pid, owner, $unit.service)" "$WORK/log" && ! grep -q
 stop_fake
 
 # --- 2. systemd-run fails (no user bus): a warning, then the setsid fallback, as before
-: >"$WORK/log"; touch "$WORK/bin/fail"
+: >"$WORK/log"; touch "$WORK/bin/fail"; echo 1 >"$WORK/ctl/rc"
 TAKX_PID=""
-if launch_takx owner; then ok "fallback: launch_takx owner started TAKX"; else bad "fallback: launch_takx owner failed"; fi
+if PATH=$WORK/ctl:$PATH launch_takx owner; then ok "fallback: launch_takx owner started TAKX"; else bad "fallback: launch_takx owner failed"; fi
 for _ in $(seq 50); do [ -n "$(started_file)" ] && break; sleep 0.1; done
 [ -f "$WORK/bin/argv" ] && grep -qxF -- --user "$WORK/bin/argv" && ok "fallback: systemd-run was tried first" || bad "fallback: systemd-run not tried"
 grep -q "WARNING: systemd-run --user could not start the owner's TAKX in a unit of its own (exit 1: Failed to connect to bus: No medium found). Falling back to setsid" "$WORK/log" &&
@@ -126,7 +146,41 @@ grep -q "WARNING: systemd-run --user could not start the owner's TAKX in a unit 
   ok "fallback: the owner's display, the session's variables removed" || bad "fallback environment: $(cat "$(started_file)" 2>/dev/null)"
 [ "$(field sid)" = "$(ours | head -n1)" ] && ok "fallback: in a session of its own (setsid)" || bad "fallback: sid $(field sid)"
 [ "$(ours | wc -l)" = 1 ] && [ "$(cut -d' ' -f2 "$WORK/state/takx")" = owner ] && ok "fallback: one TAKX, recorded as the owner's" || bad "fallback: $(ours | wc -l) TAKX"
-stop_fake; rm -f "$WORK/bin/fail" "$WORK/bin/argv"
+grep -q 'show -p LoadState --value takx-owner-' "$WORK/ctl/calls" 2>/dev/null && ok "fallback: the unit was looked up first (no bus)" || bad "fallback: the unit was not looked up"
+stop_fake; rm -f "$WORK/bin/fail" "$WORK/bin/argv" "$WORK/ctl/rc" "$WORK/ctl/calls"
+
+# --- 2b. #233 review: systemd-run hangs past its timeout while the manager runs the unit late. Never a second TAKX.
+: >"$WORK/log"; touch "$WORK/bin/hang"; TAKX_PID=""
+SYSTEMD_RUN_TIMEOUT=1 launch_takx owner; rc=$?
+sleep 3 # past the late start: a fallback's second TAKX would be up by now
+[ "$rc" = 0 ] && [ "$(ours | wc -l)" = 1 ] && [ "$(ls "$WORK/takx"/started.* 2>/dev/null | wc -l)" = 1 ] &&
+  ok "systemd-run timed out, the unit started late: exactly one TAKX" || bad "timeout: rc $rc, $(ours | wc -l) TAKX"
+grep -q "WARNING: systemd-run did not answer within 1s (exit 124). The unit takx-owner-.* may still start, so no other start is tried" "$WORK/log" &&
+  ! grep -q "Falling back" "$WORK/log" && [[ $OWNER_START == takx-owner-*.service ]] && ok "timeout: warned, no fallback, OWNER_START is the unit" || bad "timeout: OWNER_START=$OWNER_START"
+[ "$(field TAKX_SESSION_DIR)" = "<unset>" ] && [ "$(cut -d' ' -f1 "$WORK/state/takx")" = "$(ours | head -n1)" ] && ok "timeout: the unit's TAKX is the one recorded" || bad "timeout: recorded $(cat "$WORK/state/takx")"
+stop_fake; rm -f "$WORK/bin/hang" "$WORK/bin/argv"
+
+# --- 2c. systemd-run fails at once, but the unit exists (loaded) and runs late: no fallback, one TAKX
+: >"$WORK/log"; touch "$WORK/bin/fail-late"; echo loaded >"$WORK/ctl/state"; TAKX_PID=""
+PATH=$WORK/ctl:$PATH launch_takx owner; rc=$?
+sleep 2
+[ "$rc" = 0 ] && [ "$(ours | wc -l)" = 1 ] && grep -q "but the unit takx-owner-.* is loaded; no other start is tried" "$WORK/log" && ! grep -q "Falling back" "$WORK/log" &&
+  ok "failed, but the unit is loaded: no fallback, exactly one TAKX" || bad "loaded unit: rc $rc, $(ours | wc -l) TAKX"
+stop_fake; rm -f "$WORK/ctl/state" "$WORK/ctl/calls"
+
+# --- 2d. systemd-run fails at once and systemctl doesn't answer either: ambiguous, so no fallback
+: >"$WORK/log"; touch "$WORK/ctl/hang"; TAKX_PID=""
+PATH=$WORK/ctl:$PATH launch_takx owner; rc=$?
+sleep 2
+[ "$rc" = 0 ] && [ "$(ours | wc -l)" = 1 ] && grep -q "could not be looked up (systemctl timed out); no other start is tried" "$WORK/log" && ! grep -q "Falling back" "$WORK/log" &&
+  ok "failed and systemctl timed out: no fallback, exactly one TAKX" || bad "systemctl timeout: rc $rc, $(ours | wc -l) TAKX"
+stop_fake; rm -f "$WORK/bin/fail-late" "$WORK/ctl/hang" "$WORK/ctl/calls" "$WORK/bin/argv"
+
+# --- 2e. systemd-run fails at once and the manager has no such unit (not-found): the fallback
+: >"$WORK/log"; touch "$WORK/bin/fail"; echo not-found >"$WORK/ctl/state"; TAKX_PID=""
+PATH=$WORK/ctl:$PATH launch_takx owner && [ "$OWNER_START" = setsid ] && [ "$(ours | wc -l)" = 1 ] && grep -q "Falling back to setsid" "$WORK/log" &&
+  ok "failed and the unit is not-found: warned, setsid, one TAKX" || bad "not-found: OWNER_START=$OWNER_START"
+stop_fake; rm -f "$WORK/bin/fail" "$WORK/ctl/state" "$WORK/ctl/calls" "$WORK/bin/argv"
 
 # --- 3. no systemd-run at all, or TAKX_SYSTEMD_RUN=off: warned, the fallback
 : >"$WORK/log"; TAKX_PID=""

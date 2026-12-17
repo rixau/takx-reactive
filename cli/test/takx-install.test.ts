@@ -557,6 +557,8 @@ describe('stop and start', () => {
 // user unit of its own, outside the caller's process tree and cgroup, with a warned fallback. A stub systemd-run
 // stands in for the real one: it records its arguments and then runs the command as a unit would, detached, with
 // only the variables named by -E (a unit starts from the user manager's environment, not the caller's).
+// Modes (files in its dir): fail (no bus: exit 1 at once, nothing runs), hang (the start reaches the manager, which runs
+// it 3 s later, while this client hangs past the timeout), fail-late (exit 1 at once, but the unit runs 2 s later).
 const SYSTEMD_RUN_STUB = `#!/usr/bin/env bash
 D="$(cd "$(dirname "$0")" && pwd)"
 printf '%s\\n' "$@" >"$D/argv"
@@ -571,18 +573,36 @@ while [ $# -gt 0 ]; do
     *) shift ;;
   esac
 done
-(cd "$wd" && exec setsid env -i "\${envs[@]}" "$@") </dev/null >/dev/null 2>&1 &
+delay=0; [ -f "$D/hang" ] && delay=3; [ -f "$D/fail-late" ] && delay=2
+setsid bash -c 'sleep "$1"; cd "$2" && shift 2 && exec env -i "$@"' unit "$delay" "$wd" "\${envs[@]}" "$@" </dev/null >/dev/null 2>&1 &
+[ -f "$D/hang" ] && exec sleep 30
+if [ -f "$D/fail-late" ]; then echo "Job failed: connection reset" >&2; exit 1; fi
+exit 0
+`;
+// The stub systemctl, next to it (its dir goes first on the env's PATH): prints <dir>/state (a LoadState), or fails like
+// a missing user bus with <dir>/ctl-rc. Records its calls.
+const SYSTEMCTL_STUB = `#!/usr/bin/env bash
+D="$(cd "$(dirname "$0")" && pwd)"
+echo "$*" >>"$D/ctl-calls"
+[ -f "$D/state" ] && cat "$D/state"
+[ -f "$D/ctl-rc" ] && { echo "Failed to connect to bus: No medium found" >&2; exit "$(cat "$D/ctl-rc")"; }
 exit 0
 `;
 
 describe('TAKX starts in a systemd user unit of its own (#233)', () => {
-  function stub(fail = false): { path: string; argv: () => string[] } {
+  function stub(...modes: string[]): { path: string; dir: string; argv: () => string[]; ctlCalls: () => string } {
     const dir = tempDir('takx-cli-systemd-run-');
     const path = join(dir, 'systemd-run');
     writeFileSync(path, SYSTEMD_RUN_STUB);
     chmodSync(path, 0o755);
-    if (fail) writeFileSync(join(dir, 'fail'), '');
-    return { path, argv: () => (existsSync(join(dir, 'argv')) ? readFileSync(join(dir, 'argv'), 'utf-8').split('\n').slice(0, -1) : []) };
+    writeFileSync(join(dir, 'systemctl'), SYSTEMCTL_STUB);
+    chmodSync(join(dir, 'systemctl'), 0o755);
+    for (const m of modes) {
+      const [f, v = ''] = m.split('=');
+      writeFileSync(join(dir, f!), v);
+    }
+    const read = (f: string) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), 'utf-8') : '');
+    return { path, dir, argv: () => read('argv').split('\n').slice(0, -1), ctlCalls: () => read('ctl-calls') };
   }
   function capture(): { log: Logger; text: () => string } {
     const lines: string[] = [];
@@ -622,9 +642,9 @@ describe('TAKX starts in a systemd user unit of its own (#233)', () => {
 
   it.runIf(process.platform === 'linux')('systemd-run failing (no user bus): a warning, then TAKX is started from the command, as before', async () => {
     const { fake, env, takx } = setup({ 'plugin.takx-reactive-runtime-0.1.0.jar': 'old' });
-    const sr = stub(true);
+    const sr = stub('fail', 'ctl-rc=1');
     const { log, text } = capture();
-    const e = { ...env, [SYSTEMD_RUN_ENV]: sr.path, NOT_FOR_TAKX: 'kept' };
+    const e = { ...env, [SYSTEMD_RUN_ENV]: sr.path, PATH: `${sr.dir}:${process.env.PATH}`, NOT_FOR_TAKX: 'kept' };
     const pid = await restartAfterInstall({ failure: undefined, stopped: true, start: false, takx, id: RUNTIME_ID, before: 1, what: 'runtime', log, env: e });
     expect(sr.argv()).toContain('--user');
     expect(fake.jvmPids()).toEqual([pid]);
@@ -632,6 +652,35 @@ describe('TAKX starts in a systemd user unit of its own (#233)', () => {
     // The fallback is the old detached child, with the caller's whole environment.
     expect(environOf(pid!)).toContain('NOT_FOR_TAKX=kept');
     expect(fake.events().filter((l) => l.startsWith('start pid='))).toHaveLength(1);
+    // The manager was asked about the unit first (no bus: nothing to wait for).
+    expect(sr.ctlCalls()).toMatch(/^--user show -p LoadState --value takx-\d{8}T\d{6}Z-\d+\.service$/m);
+  });
+
+  it.runIf(process.platform === 'linux')('systemd-run hangs past its timeout while the unit starts late: exactly one TAKX, no fallback (#233 review)', async () => {
+    const { fake, env, takx } = setup({ 'plugin.takx-reactive-runtime-0.1.0.jar': 'old' });
+    const sr = stub('hang');
+    const { log, text } = capture();
+    const e = { ...env, [SYSTEMD_RUN_ENV]: sr.path, PATH: `${sr.dir}:${process.env.PATH}`, TAKX_REACTIVE_SYSTEMD_RUN_TIMEOUT: '1' };
+    const pid = await restartAfterInstall({ failure: undefined, stopped: true, start: false, takx, id: RUNTIME_ID, before: 1, what: 'runtime', log, env: e });
+    await new Promise((r) => setTimeout(r, 1500)); // a fallback's second TAKX would be up by now
+    expect(fake.jvmPids()).toEqual([pid]);
+    expect(fake.events().filter((l) => l.startsWith('start pid='))).toHaveLength(1);
+    expect(text()).toMatch(/did not answer within 1 s\. The unit takx-\S+\.service may still start, so TAKX isn't started another way/);
+    expect(text()).not.toContain("Couldn't start TAKX in a systemd user unit");
+    // Started by the "unit": only the named variables.
+    expect(environOf(pid!).some((v) => v.startsWith('TAKX_HOME='))).toBe(true);
+  });
+
+  it.runIf(process.platform === 'linux')('systemd-run fails at once, but the manager has the unit and runs it: no fallback, one TAKX', async () => {
+    const { fake, env, takx } = setup();
+    const sr = stub('fail-late', 'state=loaded');
+    const { log, text } = capture();
+    const pid = await start({ takx, log, env: { ...env, [SYSTEMD_RUN_ENV]: sr.path, PATH: `${sr.dir}:${process.env.PATH}` } });
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(fake.jvmPids()).toEqual([pid]);
+    expect(fake.events().filter((l) => l.startsWith('start pid='))).toHaveLength(1);
+    expect(text()).toMatch(/failed \(exit 1: Job failed: connection reset\), but the unit takx-\S+\.service is loaded; TAKX isn't started another way/);
+    expect(text()).not.toContain("Couldn't start TAKX in a systemd user unit");
   });
 
   it.runIf(process.platform === 'linux')('a missing systemd-run: a warning and the fallback', async () => {
@@ -649,8 +698,8 @@ describe('TAKX starts in a systemd user unit of its own (#233)', () => {
     expect(systemdRun({ [SYSTEMD_RUN_ENV]: '0' }, 'linux')).toBeNull();
     // test/setup.ts sets the guard for every test: no test ever starts a real unit.
     expect(systemdRun({}, 'linux')).toBeNull();
-    expect(unitEnvNames({ GDK_SCALE: '2', GDK_BACKEND: 'x11', DISPLAY: ':0', XAUTHORITY: 'a', WAYLAND_DISPLAY: 'w', TAKX_SESSION_DIR: 's', INSTALL4J_NO_DB: 'true', HOME: '/h', PATH: '/p', TAKXY: 'n', GH_TOKEN: 't', TAKX_X: undefined })).toEqual([
-      'DISPLAY', 'GDK_SCALE', 'INSTALL4J_NO_DB', 'TAKX_SESSION_DIR', 'WAYLAND_DISPLAY', 'XAUTHORITY',
+    expect(unitEnvNames({ JAVA_TOOL_OPTIONS: '-agentlib:jdwp', _JAVA_OPTIONS: 'x', JDK_JAVA_OPTIONS: 'y', LD_LIBRARY_PATH: '/l', LANG: 'de_DE.UTF-8', LANGUAGE: 'de', LC_ALL: 'C', LC_TIME: 'C', TZ: 'UTC', LCX: 'n', GDK_SCALE: '2', GDK_BACKEND: 'x11', DISPLAY: ':0', XAUTHORITY: 'a', WAYLAND_DISPLAY: 'w', TAKX_SESSION_DIR: 's', INSTALL4J_NO_DB: 'true', HOME: '/h', PATH: '/p', TAKXY: 'n', GH_TOKEN: 't', TAKX_X: undefined })).toEqual([
+      'DISPLAY', 'GDK_SCALE', 'INSTALL4J_NO_DB', 'JAVA_TOOL_OPTIONS', 'JDK_JAVA_OPTIONS', 'LANG', 'LANGUAGE', 'LC_ALL', 'LC_TIME', 'LD_LIBRARY_PATH', 'TAKX_SESSION_DIR', 'TZ', 'WAYLAND_DISPLAY', 'XAUTHORITY', '_JAVA_OPTIONS',
     ]);
   });
 });

@@ -455,9 +455,16 @@ launch_takx() {
 # can't be used (not installed, no user bus, TAKX_SYSTEMD_RUN=off), it falls back to setsid, as before, with a warning.
 # OWNER_START says which was used (summary.json ownerStart).
 SYSTEMD_RUN=${TAKX_SYSTEMD_RUN:-systemd-run}
+SYSTEMD_RUN_TIMEOUT=${TAKX_SYSTEMD_RUN_TIMEOUT:-20}
+{ is_int "$SYSTEMD_RUN_TIMEOUT" && [ "$SYSTEMD_RUN_TIMEOUT" -gt 0 ]; } || usage_error "TAKX_SYSTEMD_RUN_TIMEOUT must be a number of seconds"
 OWNER_START=""
+# owner_unit_state UNIT: the unit's LoadState (not-found: systemd never created it, or collected it), bounded. Exit
+# status: systemctl's, 124 if it didn't answer within 5 s.
+owner_unit_state() {
+  timeout 5 systemctl --user show -p LoadState --value "$1.service" 2>/dev/null </dev/null 8>&- 9>&-
+}
 owner_takx_spawn() {
-  local unit out rc envs=()
+  local unit out rc st src envs=()
   unit=takx-owner-$(date -u +%Y%m%dT%H%M%SZ)-$$
   OWNER_START=""
   if [ "$SYSTEMD_RUN" != off ] && command -v "$SYSTEMD_RUN" >/dev/null 2>&1; then
@@ -467,21 +474,28 @@ owner_takx_spawn() {
     [ -n "${GDK_SCALE:-}" ] && envs+=(-E "GDK_SCALE=$GDK_SCALE")
     [ -n "${GDK_DPI_SCALE:-}" ] && envs+=(-E "GDK_DPI_SCALE=$GDK_DPI_SCALE")
     # Without --wait, systemd-run returns once the unit has started. Bounded: a user bus that doesn't answer.
-    out=$(timeout 20 "$SYSTEMD_RUN" --user --collect --quiet --unit="$unit" --description="TAKX (the owner's, started by takx-session.sh)" \
+    out=$(timeout "$SYSTEMD_RUN_TIMEOUT" "$SYSTEMD_RUN" --user --collect --quiet --unit="$unit" --description="TAKX (the owner's, started by takx-session.sh)" \
       --working-directory="$TAKX_HOME" -p StandardInput=null -p StandardOutput=null -p StandardError=null "${envs[@]+"${envs[@]}"}" \
       -- "$TAKX_HOME/TAKX" </dev/null 2>&1 8>&- 9>&-)
     rc=$?
+    OWNER_START=$unit.service
     if [ "$rc" = 0 ]; then
-      OWNER_START=$unit.service
       log "the owner's TAKX starts in its own systemd user unit $OWNER_START (outside this session's cgroup)"
       return 0
     fi
-    # A unit that did start although systemd-run failed (it timed out on the bus reply): never a second TAKX.
-    if [ -n "$(takx_pids)" ]; then
-      OWNER_START=$unit.service
-      warn "systemd-run exited with $rc, but a TAKX is running; taking it as the one started in $OWNER_START"
+    # Only a quick, clear failure falls back. A systemd-run that timed out (124) or was killed has usually reached the
+    # user manager already, and the job runs anyway, maybe late: starting TAKX again would run two on the owner's
+    # ProjectData. Such a start is left to launch_takx's wait (no JVM in time: the restart fails, owner-pending stays).
+    if [ "$rc" = 124 ] || [ "$rc" -gt 128 ]; then
+      warn "systemd-run did not answer within ${SYSTEMD_RUN_TIMEOUT}s (exit $rc). The unit $OWNER_START may still start, so no other start is tried; waiting for its TAKX"
       return 0
     fi
+    st=$(owner_unit_state "$unit"); src=$?
+    if [ -n "$(takx_pids)" ] || [ "$src" = 124 ] || { [ "$src" = 0 ] && [ "$st" != not-found ]; }; then
+      warn "systemd-run exited with $rc ($(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)), but the unit $OWNER_START $( [ "$src" = 124 ] && echo "could not be looked up (systemctl timed out)" || echo "is ${st:-running a TAKX}"); no other start is tried, waiting for its TAKX"
+      return 0
+    fi
+    OWNER_START=""
     warn "systemd-run --user could not start the owner's TAKX in a unit of its own (exit $rc: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-300)). Falling back to setsid: the owner's TAKX then stays in this session's cgroup, so an OOM kill or a stop of the caller's scope (a terminal, tmux) takes it down too (#233)"
   else
     warn "systemd-run is not available ($( [ "$SYSTEMD_RUN" = off ] && echo "TAKX_SYSTEMD_RUN=off" || echo "no $SYSTEMD_RUN")). Falling back to setsid: the owner's TAKX then stays in this session's cgroup, so an OOM kill or a stop of the caller's scope (a terminal, tmux) takes it down too (#233)"
