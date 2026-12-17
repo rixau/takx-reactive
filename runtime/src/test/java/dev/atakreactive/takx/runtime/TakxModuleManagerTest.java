@@ -99,31 +99,108 @@ class TakxModuleManagerTest
         }
     }
 
+    /** Stands in for the class TAKX's module loaders are (in TAKX it is final and only TAKX's module system makes one). */
+    static class TakxModuleClassLoader extends ClassLoader
+    {
+        private final String says;
+
+        TakxModuleClassLoader(String says)
+        {
+            super(null);
+            this.says = says;
+        }
+
+        @Override
+        public String toString()
+        {
+            return says;
+        }
+    }
+
+    private static final String TAKX_CLIENT = "ThreadSafeClassLoader for " + TakxModuleManager.TAKX_CLIENT_LOADER;
+
     @Test
     void onlyTakxsClientWindowsCountAsTakxsLoaders() throws Exception
     {
         try (java.net.URLClassLoader env = isolated(); java.net.URLClassLoader plugin = isolated())
         {
-            final ClassLoader takxFrame = new ClassLoader(null)
-            {
-                @Override
-                public String toString()
-                {
-                    return "ThreadSafeClassLoader for " + TakxModuleManager.TAKX_CLIENT_LOADER;
-                }
-            };
-            final ClassLoader pluginFrame = new ClassLoader(null)
-            {
-                @Override
-                public String toString()
-                {
-                    return "ThreadSafeClassLoader for Module \"plugin.store-1.0\" from PluginModuleLoader";
-                }
-            };
+            final ClassLoader takxFrame = new TakxModuleClassLoader(TAKX_CLIENT);
+            final ClassLoader pluginFrame = new TakxModuleClassLoader("ThreadSafeClassLoader for Module "
+                    + "\"plugin.store-1.0\" from PluginModuleLoader");
+            final Class<?> takx = TakxModuleClassLoader.class;
             assertEquals(List.of(env, takxFrame), TakxModuleManager.takxLoaders(env, Arrays.asList(plugin, null,
-                    pluginFrame, takxFrame, takxFrame)));
-            assertEquals(List.of(takxFrame), TakxModuleManager.takxLoaders(null, List.of(pluginFrame, takxFrame)));
-            assertTrue(TakxModuleManager.takxLoaders(null, List.of(plugin, pluginFrame)).isEmpty());
+                    pluginFrame, takxFrame, takxFrame), takx));
+            assertEquals(List.of(takxFrame), TakxModuleManager.takxLoaders(null, List.of(pluginFrame, takxFrame), takx));
+            assertTrue(TakxModuleManager.takxLoaders(null, List.of(plugin, pluginFrame), takx).isEmpty());
+            // without TAKX's loader class to compare with, no window counts; the environment's loader still does
+            assertEquals(List.of(env), TakxModuleManager.takxLoaders(env, List.of(takxFrame), null));
+        }
+    }
+
+    @Test
+    void aLoaderThatOnlyClaimsTakxsNameIsNotTakxs() throws Exception
+    {
+        // #248: a plugin can make a loader whose toString() is TAKX's client module's, as a plain ClassLoader or as a
+        // subclass of TAKX's loader class; neither is of exactly TAKX's loader class
+        final ClassLoader plain = new ClassLoader(null)
+        {
+            @Override
+            public String toString()
+            {
+                return TAKX_CLIENT;
+            }
+        };
+        final ClassLoader subclass = new TakxModuleClassLoader("a plugin's") // an anonymous subclass
+        {
+            @Override
+            public String toString()
+            {
+                return TAKX_CLIENT;
+            }
+        };
+        assertFalse(TakxModuleManager.isTakxClientLoader(plain, TakxModuleClassLoader.class));
+        assertFalse(TakxModuleManager.isTakxClientLoader(subclass, TakxModuleClassLoader.class));
+        assertTrue(TakxModuleManager.isTakxClientLoader(new TakxModuleClassLoader(TAKX_CLIENT),
+                TakxModuleClassLoader.class));
+        assertTrue(TakxModuleManager.takxLoaders(null, List.of(plain, subclass), TakxModuleClassLoader.class).isEmpty());
+
+        // end to end: the spoofing loader holds a look-alike and is a window's loader; with TAKX's environment loader
+        // blind to the interface, the look-alike is neither searched nor accepted
+        final java.net.URL classes = IPluginModuleManager.class.getProtectionDomain().getCodeSource().getLocation();
+        try (java.net.URLClassLoader spoof = new java.net.URLClassLoader(new java.net.URL[]{classes}, null)
+        {
+            @Override
+            public String toString()
+            {
+                return TAKX_CLIENT;
+            }
+        }; java.net.URLClassLoader blind = new java.net.URLClassLoader(new java.net.URL[0], null))
+        {
+            final Class<?> lookAlike = Class.forName(FAKE_OTHER + ".IPluginModuleManager", false, spoof);
+            assertTrue(TakxModuleManager.isModuleManagerType(lookAlike));
+            final List<ClassLoader> takx = TakxModuleManager.takxLoaders(blind, List.of(spoof),
+                    TakxModuleClassLoader.class);
+            assertEquals(List.of(blind), takx);
+            assertThrows(TakxPlugins.InternalsMissingException.class,
+                    () -> TakxModuleManager.findType(takx, List.of(spoof)));
+        }
+    }
+
+    @Test
+    void anInterfaceNotDefinedByTakxsLoaderIsNotAccepted() throws Exception
+    {
+        // #248: the only candidate is a plugin's copy of the interface, under TAKX's package name; TAKX's own loader
+        // can't see it. Only the "defined by one of TAKX's loaders" rule refuses it.
+        try (java.net.URLClassLoader plugin = isolated();
+             java.net.URLClassLoader blind = new java.net.URLClassLoader(new java.net.URL[0], null))
+        {
+            final Class<?> copy = Class.forName(IPluginModuleManager.class.getName(), false, plugin);
+            assertTrue(TakxModuleManager.isModuleManagerType(copy));
+            final TakxPlugins.InternalsMissingException e = assertThrows(TakxPlugins.InternalsMissingException.class,
+                    () -> TakxModuleManager.findType(packages(FAKE), List.of(blind), List.of(plugin)));
+            assertTrue(e.missing().contains("no package"), e.missing());
+            // the same copy, defined by a loader that is TAKX's, is accepted
+            assertSame(copy, TakxModuleManager.findType(packages(FAKE), List.of(blind, plugin), List.of()));
         }
     }
 
@@ -146,7 +223,7 @@ class TakxModuleManagerTest
             try (java.net.URLClassLoader blind = new java.net.URLClassLoader(new java.net.URL[0], null))
             {
                 assertThrows(TakxPlugins.InternalsMissingException.class,
-                        () -> TakxModuleManager.findType(packages(FAKE, FAKE_OTHER), List.of(blind), List.of(plugin)));
+                        () -> TakxModuleManager.findType(packages(FAKE), List.of(blind), List.of(plugin)));
             }
         }
     }

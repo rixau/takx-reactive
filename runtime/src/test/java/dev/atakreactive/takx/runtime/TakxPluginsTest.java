@@ -639,6 +639,63 @@ class TakxPluginsTest
         assertRefusedWithoutTakx(api.loadJars(List.of(notAJar), LONG), Status.REFUSED, "isn't a readable jar");
     }
 
+    /**
+     * A valid jar of {@code bytes} bytes, nearly all of them a sparse hole in front of a tiny zip (zip readers find the
+     * zip from its end), so it costs no disk.
+     */
+    private Path bigJar(String name, long bytes) throws IOException
+    {
+        final Path small = zip(tmp.resolve(name + ".small"), "x/" + name + ".txt");
+        final byte[] z = Files.readAllBytes(small);
+        final Path at = plugins.resolve(name);
+        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(at.toFile(), "rw"))
+        {
+            raf.seek(bytes - z.length);
+            raf.write(z);
+        }
+        assertEquals(bytes, Files.size(at));
+        assertNull(PluginJars.contentRefusal(at), "the test's big jar isn't a readable jar");
+        return at;
+    }
+
+    @Test
+    void aLoadOverTheByteCapIsRefusedBeforeAnythingIsHashed() throws Exception
+    {
+        // #248: two jars of 130 MiB, each under the 1 GiB per-jar limit, are more than one load takes together
+        final Path a = bigJar("plugin.biga-1.0.jar"), b = bigJar("plugin.bigb-1.0.jar");
+        final LoadResult r = api.loadJars(List.of(a, b), LONG);
+        assertRefusedWithoutTakx(r, Status.REFUSED, "more than one load takes (256 MiB");
+        assertTrue(r.jars().stream().allMatch(j -> j.sha256() == null), "hashed before refusing: " + r.jars());
+        assertTrue(hostCreations.isEmpty(), "TAKX was looked up for a load over the cap");
+        assertEquals(256L << 20, TakxPlugins.MAX_LOAD_BYTES);
+    }
+
+    private Path bigJar(String name) throws IOException
+    {
+        return bigJar(name, 130L << 20);
+    }
+
+    @Test
+    void aLoadAtTheByteCapIsLoaded() throws Exception
+    {
+        final long half = TakxPlugins.MAX_LOAD_BYTES / 2;
+        final LoadResult r = api.loadJars(List.of(bigJar("plugin.biga-1.0.jar", half),
+                bigJar("plugin.bigb-1.0.jar", half)), LONG);
+        assertEquals(Status.LOADED, r.status(), r.toString());
+        assertEquals(1, host.loads.size());
+    }
+
+    @Test
+    void theEdtHashReadsNoMoreThanTheCheckedSize() throws Exception
+    {
+        final Path f = Files.write(tmp.resolve("f.bin"), new byte[]{1, 2, 3, 4});
+        assertEquals(TakxPlugins.sha256(f), TakxPlugins.sha256(f, 4));
+        assertNull(TakxPlugins.sha256(f, 3), "a file longer than promised");
+        assertNull(TakxPlugins.sha256(f, 5), "a file shorter than promised");
+        assertEquals(TakxPlugins.sha256(Files.write(tmp.resolve("e.bin"), new byte[0])), TakxPlugins.sha256(
+                tmp.resolve("e.bin"), 0));
+    }
+
     @Test
     void theRealSeamsRefuseTheRealEdt() throws Exception
     {
