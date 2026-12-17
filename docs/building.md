@@ -10,7 +10,7 @@ Needs JDK 17 or newer (bytecode targets Java 17), Node 22 (`.nvmrc`), and three 
 The Java builds look for each jar in this order:
 1. its env var: `TAKX_PLATFORM_JAR`, `TAKX_KERNEL_ENGINE_JAR`, `TAKX_KERNEL_SHARED_JAR`
 2. `takx/<name>` in the repo (gitignored)
-3. a local TAKX install: `/opt/TAKX/load/platform-5.8.0.jar`, `/opt/TAKX/modules/gov/tak/kernel/main/takkernel-*.jar`
+3. a local TAKX install: `/opt/TAKX/load/platform-5.8.0.jar`, `/opt/TAKX/modules/gov/tak/kernel/main/takkernel-engine-9.11.5.jar` and `/opt/TAKX/modules/gov/tak/kernel/main/takkernel-shared-9.11.5.jar`
 
 Without a TAKX install, download them (needs read access to the private `rixau/tak-ci-resources`; each file's sha256 is checked):
 
@@ -26,6 +26,39 @@ of its entries. A scaffolded plugin's jar guard reads it where there is no TAKX 
 upload it anywhere public. `--list-only` fetches just the list. After a TAKX upgrade, regenerate it from a real
 install with `scripts/generate-takx-jar-manifest.sh` (it writes to `takx/`), upload it to the private release, and
 update its sha256 in `scripts/download-takx-jar.sh`.
+
+### From another organization's copy of the release
+
+A CI token from another organization cannot read `rixau/tak-ci-resources`. Copy the release into a private repo of
+your own instead and point the script at it (#263); no fork of the script is needed:
+
+```sh
+ACME_TAKX_TOKEN=... ./scripts/download-takx-jar.sh --repo acme/takx-resources --tag takx-5.8.0 --token-env ACME_TAKX_TOKEN
+# or: TAKX_RESOURCES_REPO=acme/takx-resources TAKX_RESOURCES_TAG=takx-5.8.0 TAKX_RESOURCES_TOKEN_ENV=ACME_TAKX_TOKEN ./scripts/download-takx-jar.sh
+```
+
+- `--repo OWNER/NAME` (`TAKX_RESOURCES_REPO`, default `rixau/tak-ci-resources`) and `--tag TAG`
+  (`TAKX_RESOURCES_TAG`, default `takx-5.8.0`): the release to download from. Options win over the variables.
+- `--token-env VAR` (`TAKX_RESOURCES_TOKEN_ENV`): the environment variable that holds a token able to read that repo.
+  It is handed to `gh` as `GH_TOKEN` in its environment only, and never printed. Without it, the script uses
+  `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth login`, as before.
+- `--list-only` combines with all of them; `--help` lists them.
+
+The repo, tag and variable name are validated before anything reaches `gh`, and errors name them (never the token).
+The sha256s stay pinned in the script whatever the repo, so the copy's release must hold these four assets,
+byte-identical to TAKX 5.8.0's, under these names:
+
+| Asset | sha256 |
+|---|---|
+| `platform-5.8.0.jar` | `24454baa99018ef08cc63b1129f0365025bf47231185a205acacb8b71ea0b242` |
+| `takkernel-engine-9.11.5.jar` | `694a3eced63c837db3ee8da70f55932cc0710f9efb30bfd300b10bda80c781f4` |
+| `takkernel-shared-9.11.5.jar` | `6d26bdeefcb2109f7d3b7e8178d446b637a9d3c7343db4038ff4deb10d0e2387` |
+| `takx-jars-5.8.0.txt` | `c1185a217fb4892d57e94fa81cb1cdfb0ada7678977c0c82fdce463533cd68cd` |
+
+The three jars come from a TAKX 5.8.0 install (`load/` and `modules/gov/tak/kernel/main/`, as above). The list is
+generated from one with `scripts/generate-takx-jar-manifest.sh`; it is private like the original (#112), so keep the
+copy's repo private and never upload the list anywhere public. A job that builds no Java needs only the list
+(`--list-only`).
 
 Then:
 

@@ -118,6 +118,10 @@ jobs:
       - name: Test check-fresh.sh (no TAKX needed)
         if: ${{ !cancelled() }}
         run: scripts/test/check-fresh.test.sh
+      # The TAKX compile-jar download (#263): --repo/--tag/--token-env, validation before gh, pinned sha256s, on a stub gh.
+      - name: Test download-takx-jar.sh (no network or TAKX needed)
+        if: ${{ !cancelled() }}
+        run: scripts/test/download-takx-jar.test.sh
 
   # The decision log is private (#161): nothing in the tree is, or links into, a decision log.
   decision-log-private:
