@@ -337,11 +337,28 @@ live_waiters() {
   echo "$n"
 }
 
-# stop_takx: SIGTERM every TAKX JVM, wait up to STOP_TIMEOUT, then SIGKILL.
+# stop_takx [first]: SIGTERM every TAKX JVM, wait up to STOP_TIMEOUT, then SIGKILL.
+# With "first" (the stop at the start of --hold and of a classic session): if one of them is a TAKX this session didn't
+# start (the owner's) and it is to be started again (--hold, or --restore auto|always), the owner's display is checked
+# right before any signal (#256, review round 1 on PR #258): a TAKX the owner started after the session's first check
+# is not stopped either. Refused: returns EXIT_DISPLAY with nothing signalled. Not in later stops: cleanup must stop
+# whatever runs on the jars under test.
 stop_takx() {
   local pids pid kind t0 t_start
   pids=$(takx_pids)
   [ -n "$pids" ] || return 0
+  if [ "${1:-}" = first ] && [ "$ISOLATED" = 0 ] && { [ "$MODE" = hold ] || [ "$RESTORE" != never ]; }; then
+    local rec=""
+    [ -f "$STATE_DIR/takx" ] && rec=$(cat "$STATE_DIR/takx" 2>/dev/null)
+    for pid in $pids; do
+      [ "$pid" = "$TAKX_PID" ] || [ "$rec" = "$pid session" ] && continue
+      STAGE="owner display"
+      owner_display_refuse "$( [ "$MODE" = hold ] && printf '%s' --hold || echo "this session")" \
+        "$( [ "$MODE" = hold ] || echo ", or use --isolated (which never stops the owner's TAKX)")" || return "$EXIT_DISPLAY"
+      STAGE=stop
+      break
+    done
+  fi
   for pid in $pids; do
     kind=""
     if [ -f "$STATE_DIR/takx" ] && [ "$(cut -d' ' -f1 "$STATE_DIR/takx")" = "$pid" ]; then
@@ -3001,7 +3018,7 @@ if [ "$MODE" = hold ]; then
   DISPLAY_BACKEND=real # the owner uses TAKX on the real display (#126)
   # Checked again now that the lock is held (the display may have gone while waiting), before anything is stopped (#256).
   STAGE="owner display"; owner_display_refuse "--hold" "" || exit "$EXIT_DISPLAY"
-  STAGE=stop; stop_takx || exit "$EXIT_ENV"
+  STAGE=stop; stop_takx first || { rc=$?; [ "$rc" = "$EXIT_DISPLAY" ] || rc=$EXIT_ENV; exit "$rc"; }
   handover_recover || exit "$EXIT_ENV"
   # The owner's own plugins (#244): what a killed session set aside is put back; nothing of the owner's is moved.
   STAGE=plugins; owner_plugins_ready || exit "$EXIT_ENV"
@@ -3074,7 +3091,8 @@ if [ "$ISOLATED" = 1 ]; then
 else
 STAGE=stop
 TOUCHED=1
-stop_takx || exit "$EXIT_ENV"
+# A refusal (#256: the owner's TAKX appeared after the check above) has stopped nothing: cleanup touches nothing either.
+stop_takx first || { rc=$?; [ "$rc" = "$EXIT_DISPLAY" ] && TOUCHED=0 || rc=$EXIT_ENV; exit "$rc"; }
 # An earlier hand-over whose session died is undone before this session changes anything (#78).
 handover_recover || exit "$EXIT_ENV"
 # The owner's plugins (#244): what a killed session set aside is put back first, then plugins/ is recorded, then the

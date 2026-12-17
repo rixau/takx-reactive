@@ -105,9 +105,22 @@ STUB
 printf '#!/bin/sh\n[ -e "%s/display-dead" ] && exit 1\nexit 0\n' "$WORK" >"$WORK/bin/xdpyinfo"
 chmod +x "$WORK/bin/systemd-run" "$WORK/bin/xdpyinfo"
 # A stub Xvfb (only on PATH where a case says so, #256): writes its display number to the -displayfd fd and runs, as in
-# takx-session-display.test.sh; records each start. xauth succeeds without an X server.
+# takx-session-display.test.sh; records each start. With xvfb-bin/start-owner it first starts the fake owner's TAKX, as
+# an owner starting TAKX by hand between a session's first check and its stop would (review round 1 on PR #258).
+# xauth succeeds without an X server.
 mkdir -p "$WORK/xvfb-bin"
-printf '#!/usr/bin/env bash\necho "$$" >>"%s/xvfb-bin/started"\nd=""; for a in "$@"; do case $a in :*) d=${a#:} ;; esac; done\necho "$d" >&3; exec sleep 600\n' "$WORK" >"$WORK/xvfb-bin/Xvfb"
+cat >"$WORK/xvfb-bin/Xvfb.in" <<'EOF'
+#!/usr/bin/env bash
+W=@WORK@
+echo "$$" >>"$W/xvfb-bin/started"
+if [ -e "$W/xvfb-bin/start-owner" ]; then
+  (cd "$W/takx" && setsid ./TAKX </dev/null >/dev/null 2>&1 3>&- &)
+  for _ in $(seq 50); do pgrep -f -- "^$W/takx/jre/bin/java " >/dev/null && break; sleep 0.1; done
+fi
+d=""; for a in "$@"; do case $a in :*) d=${a#:} ;; esac; done
+echo "$d" >&3; exec sleep 600
+EOF
+W=$WORK awk '{ gsub("@WORK@", ENVIRON["W"]); print }' "$WORK/xvfb-bin/Xvfb.in" >"$WORK/xvfb-bin/Xvfb" && rm -f "$WORK/xvfb-bin/Xvfb.in"
 printf '#!/bin/sh\nexit 0\n' >"$WORK/xvfb-bin/xauth"
 chmod +x "$WORK/xvfb-bin/Xvfb" "$WORK/xvfb-bin/xauth"
 
@@ -437,8 +450,42 @@ touch "$WORK/release13"; wait "$hp" 2>/dev/null; wait "$w"; expect_rc waiter-no-
 grep -q "NO OWNER DISPLAY: DISPLAY is not set, so the owner's TAKX could not be started again by this waiter" "$LAST" &&
   grep -q "restart is left for the next session" "$LAST" && ok "waiter-no-display: refused with a clear message" || bad "waiter-no-display: no refusal"
 [ -e "$WORK/state/owner-pending" ] && [ -z "$(ours)" ] && [ "$(calls)" = "$C13" ] && ok "waiter-no-display: no start tried, owner-pending stays" || bad "waiter-no-display: started or marker gone"
+rm -f "$WORK/state/owner-pending"
+
+# 13e. the owner starts TAKX after the session's first check (none running then, --restore auto: no restart due) and
+# before its stop (here: from the stub Xvfb, while the private display starts). stop_takx checks again right before
+# signalling it and refuses: exit 6, the owner's TAKX not stopped, the private display stopped.
+[ -z "$(ours)" ] || bad "race: a fake TAKX already runs"
+rm -f "$WORK/xvfb-bin/started"; touch "$WORK/xvfb-bin/start-owner"; reset_seen; C13=$(calls)
+LAST=$WORK/sessions/race/session.log
+env -u DISPLAY TAKX_SESSION_DISPLAY=xvfb PATH="$WORK/xvfb-bin:$PATH" timeout -k 5 60 "$S" "${ARGS[@]}" --out "$WORK/sessions/race" >"$WORK/race.out" 2>&1
+expect_rc race-owner-started $? 6
+rm -f "$WORK/xvfb-bin/start-owner"
+o=$(owner_pid)
+grep -q 'display backend: xvfb' "$LAST" && ok "race: the first check passed and the private display started (the owner's TAKX appeared after it)" || bad "race: never got past the first check"
+grep -q "NO OWNER DISPLAY: DISPLAY is not set, so the owner's TAKX could not be started again by this session" "$LAST" && ok "race: refused in stop_takx with a clear message" || bad "race: no refusal"
+[ -n "$o" ] && [ "$(ours | wc -l)" = 1 ] && ! grep -q 'stopping a TAKX this session did not start' "$LAST" && ok "race: the owner's fake TAKX still runs (pid $o), not signalled" || bad "race: owner's TAKX '$o', $(ours | wc -l) running"
+[ -z "$(ls "$T"/seen.session.* 2>/dev/null)" ] && [ "$(calls)" = "$C13" ] && [ "$(listing)" = "$BEFORE" ] && [ ! -e "$WORK/state/owner-pending" ] && [ ! -e "$WORK/ownerstate/owner-plugins" ] &&
+  ok "race: no TAKX started, plugins/ untouched, no owner-pending, no record" || bad "race: something was started or changed"
+xp=$(head -n1 "$WORK/xvfb-bin/started" 2>/dev/null)
+[ -n "$xp" ] && [ ! -d "/proc/$xp" ] && ok "race: the private display was stopped" || bad "race: stub Xvfb ${xp:-never started} still running"
+
+# 13f. --hold whose owner's display stops answering while it waits for the lock: the second check (with the lock held)
+# refuses, before anything is stopped.
+O13=$(owner_pid); C13=$(calls); reset_seen; rm -f "$WORK/held13" "$WORK/release13"
+( flock 7; touch "$WORK/held13"; until [ -e "$WORK/release13" ]; do sleep 0.1; done ) 7>>"$WORK/lock" & BG+=($!); hp=$!
+for _ in $(seq 50); do [ -e "$WORK/held13" ] && break; sleep 0.1; done
+LAST=$WORK/hold-lost-waiting.out
+TAKX_LOCK_WAIT=30 timeout -k 5 60 "$S" --hold </dev/null >"$LAST" 2>&1 & h=$!; BG+=("$h")
+wait_log "$LAST" 'waiting up to' 20 && ok "hold-lost-waiting: passed the first check, waiting for the lock" || bad "hold-lost-waiting: not waiting"
+touch "$WORK/display-dead"; touch "$WORK/release13"; wait "$hp" 2>/dev/null
+wait "$h"; expect_rc hold-lost-waiting $? 6
+rm -f "$WORK/display-dead"
+grep -q 'lock acquired' "$LAST" && grep -q 'hold refused; nothing was stopped or started, lock released' "$LAST" && ok "hold-lost-waiting: refused after taking the lock (hold refused logged)" || bad "hold-lost-waiting: no 'hold refused'"
+no_owner_display hold-lost-waiting "$LAST" "the owner's display :199 does not accept connections"
+
 # Put back as it was: the owner's fake TAKX running, nothing pending.
-rm -f "$WORK/state/owner-pending"; start_owner
+wait_owner || start_owner
 
 # --- every fake TAKX stopped on SIGTERM: no session had to SIGKILL one (a stop that hangs would hide behind the cap)
 slow=$(grep -ho 'TAKX stopped [0-9]*s after SIGTERM' "$WORK"/sessions/*/session.log | awk '$3 + 0 > 5' | sort | uniq -c)
