@@ -5,9 +5,14 @@ TAKX's map through a typed bridge, with Vite hot reload during development and t
 release. It is the TAKX counterpart of [atak-reactive](https://github.com/rixau/atak-reactive), with the same SDK API
 wherever TAKX supports the feature, so React code moves between ATAK and TAKX plugins by changing the import.
 
-> **Status: 0.1.0, not released yet.**
-> - Nothing is published: `@takx-reactive/*` isn't on npm and `dev.atakreactive:takx-*` isn't on Maven Central. Today
->   you build from a checkout of `release/0.1.0` (see [Quick start](#quick-start)).
+> **Status: 0.2.0 in development; 0.1.1 is released.**
+> - **Released:** 0.1.0 and 0.1.1 are on npm (`@takx-reactive/sdk`, `@takx-reactive/cli`) and Maven Central
+>   (`dev.atakreactive:takx-bridge`, `takx-runtime`, `takx-runtime-dev`), each with a
+>   [GitHub release](https://github.com/rixau/takx-reactive/releases) and its `SHA256SUMS`. `npx @takx-reactive/cli`
+>   runs the latest release ([Quick start](#quick-start)).
+> - **0.2.0** is being built on the `release/0.2.0` branch (roadmap [#159](https://github.com/rixau/takx-reactive/issues/159))
+>   and isn't published. This README describes 0.2.0 as built so far; the install steps mark what needs it
+>   **(0.2.0)**, such as `takx-reactive install-runtime` ([Installing the runtime](#installing-the-runtime)).
 > - Licensed like atak-reactive: the Java side **GPLv3**, the SDK and CLI **MIT** (see [License](#license)).
 > - **Linux** is tested in TAKX 5.8.0. **Windows** is untested in a real TAKX until the owner's smoke test ([#113](https://github.com/rixau/takx-reactive/issues/113)).
 > - TAKX **5.8.x** only.
@@ -34,7 +39,7 @@ Four parts, all versioned together from `version.txt`:
 - **SDK** (`sdk/`, `@takx-reactive/sdk`). Hooks, functions and stores over `window._takx`, ported from
   `@atak-reactive/sdk` 0.5.1.
 - **CLI** (`cli/`, `@takx-reactive/cli`). `init` scaffolds a plugin, `dev` runs it in TAKX with hot reload, `build`
-  makes the release jar, `preflight` checks the machine.
+  makes the release jar, `install-runtime` (0.2.0) installs the runtime into TAKX, `preflight` checks the machine.
 
 Calls from the page are synchronous, as in atak-reactive. Reads run on TAKX's UI thread (the Swing EDT) while the
 JavaFX thread waits, with a timeout. Writes are queued to the EDT and return at once, so **a write's return value
@@ -48,44 +53,28 @@ During `dev`, Vite serves the page and hot reload runs over HTTP long-polling, b
 - **Node.js 22+**, with `npm` and `npx`.
 - **Linux** for `dev` and `build --install`. `init`, `build` and `preflight` also run on Windows
   ([Compatibility](#compatibility)).
-- Until 0.1.0 is published: a checkout of this repo's `release/0.1.0` branch, and the three TAKX jars it compiles
+- Only to build takx-reactive itself (contributors): a checkout of this repo and the three TAKX jars it compiles
   against. A TAKX install provides them; see [docs/building.md](docs/building.md).
 
 ## Quick start
 
-### Today: from a checkout
-
-Nothing is on npm or Maven Central yet, so build the jars into `~/.m2` and run the CLI from the checkout. `init --local`
-makes a plugin that builds against those jars and a packed copy of the SDK
-(#71). With a TAKX install at `/opt/TAKX`:
-
-```sh
-git clone -b release/0.1.0 https://github.com/rixau/takx-reactive.git
-cd takx-reactive
-./gradlew publishToMavenLocal                 # takx-bridge, takx-runtime, takx-runtime-dev into ~/.m2
-(cd sdk && npm ci)                            # init --local packs the SDK from here
-(cd cli && npm ci && npm run build)
-export TAKX_REACTIVE_LOCAL=$PWD               # init's --local, for every command below
-alias takx-reactive="node $PWD/cli/dist/index.cjs"
-cd ..
-```
+The CLI runs through `npx`; the plugin it scaffolds resolves `dev.atakreactive:takx-*` from Maven Central and
+`@takx-reactive/sdk` from npm. No checkout of this repo is needed. With a TAKX install at `/opt/TAKX`:
 
 **1. Scaffold a plugin**
 
 ```sh
-takx-reactive init my-plugin --package com.acme.myplugin --yes
+npx @takx-reactive/cli init my-plugin --package com.acme.myplugin --yes
 ```
 
 ```
 takx-reactive v0.2.0
-▸ Packing the SDK from <checkout>/sdk
 ▸ Scaffolding My Plugin in my-plugin
-✓ Wrote 26 files
+✓ Wrote 24 files
   App (family/type): com.acme.myplugin/My Plugin
   Plugin id:         com.acme.myplugin
   Plugin class:      com.acme.myplugin.MyPlugin
   Dev port:          5545
-Local mode: dev.atakreactive:*:0.2.0 from ~/.m2, the SDK from web/vendor/takx-reactive-sdk-0.2.0.tgz.
 ```
 
 This writes a standalone Gradle project: a plugin class that docks a `ReactivePanel`, a React 19 + Vite app in `web/`
@@ -94,11 +83,14 @@ using `@takx-reactive/sdk`, the Gradle wrapper, and `takx-reactive.gradle`, whic
 own `--package`; without it `init` uses a placeholder and warns. Re-running `init` in the project upgrades the
 CLI-owned files in place and never rewrites yours. `--dry-run` shows what it would do.
 
+Every command prints the CLI's version first. `npx` can reuse an older cached copy; `npx @takx-reactive/cli@latest
+<command>` runs the newest.
+
 **2. Build the release jar**
 
 ```sh
 cd my-plugin
-takx-reactive build
+npx @takx-reactive/cli build
 ```
 
 ```
@@ -119,42 +111,46 @@ warning saying what wasn't checked and how to enable it.
 **3. Check the machine**
 
 ```sh
-takx-reactive preflight
+npx @takx-reactive/cli preflight
 ```
 
-It checks the TAKX install and version, JDK 17+, Node 22+, the runtime plugin and its compatibility with the project's
-bridge, other plugins that bundle JavaFX, and the project: its marker file, Vite `base: './'`, `web/dist` and the dev
-port. It changes nothing. On a TAKX without the runtime, it fails, and says how to fix it:
+It checks the TAKX install and version, JDK 17+, Node 22+, the runtime plugin (exactly one, under the name TAKX
+resolves) and its compatibility with the project's bridge, installed plugins whose bridge the runtime would refuse,
+other plugins that bundle JavaFX, and the project: its marker file, Vite `base: './'`, `web/dist` and the dev port. It
+changes nothing. On a TAKX without the runtime, it fails, and says how to fix it:
 
 ```
 ✗ Runtime plugin: No plugin.takx-reactive-runtime-*.jar in /opt/TAKX/plugins; plugins that need it fail to deploy.
-  Fix: Install plugin.takx-reactive-runtime-0.2.0.jar (dev.atakreactive:takx-runtime) into /opt/TAKX/plugins.
+  Fix: Install plugin.takx-reactive-runtime-0.2.0.jar (dev.atakreactive:takx-runtime) into /opt/TAKX/plugins: `takx-reactive install-runtime` downloads, checks and installs it.
 ✗ Preflight failed (1 failed, 0 warnings).
 ```
 
-**4. Install into TAKX**
-
-With TAKX closed, copy the release runtime (once per TAKX) and your plugin into its `plugins/` folder:
+**4. Install into TAKX (Linux)**
 
 ```sh
-cp ../takx-reactive/runtime/build/libs/plugin.takx-reactive-runtime-0.2.0.jar /opt/TAKX/plugins/
-cp build/libs/plugin.com.acme.myplugin-0.1.0.jar /opt/TAKX/plugins/
+npx @takx-reactive/cli install-runtime        # (0.2.0) the runtime, once per TAKX and runtime version
+npx @takx-reactive/cli build --install        # your plugin
 ```
 
-Then start TAKX, and start "My Plugin" in TAKX's Plugins panel: TAKX doesn't auto-start app plugins. `preflight` now
-passes. On Linux, once the runtime is in place, `takx-reactive build --install` does the plugin's copy for you: it
-moves older versions of the plugin aside (never deleting them) and stops and restarts a running TAKX after asking.
+`install-runtime` downloads the runtime from Maven Central, checks its sha256 and installs it as the only runtime,
+under the name TAKX needs ([Installing the runtime](#installing-the-runtime)). It is new in 0.2.0: with the 0.1.x
+CLI, or on Windows, install the runtime by hand as that section says. `build --install` copies the plugin's jar and
+moves older versions of the plugin aside (never deleting them). Both stop and restart a running TAKX after asking.
+
+Then start "My Plugin" in TAKX's Plugins panel: TAKX doesn't auto-start app plugins. `preflight` now passes. On
+Windows, close TAKX and copy `build/libs/plugin.com.acme.myplugin-0.1.0.jar` into its `plugins/` folder.
 
 **5. Develop with hot reload (Linux)**
 
 ```sh
-takx-reactive dev
+npx @takx-reactive/cli dev
 ```
 
 `dev` makes TAKX load the page from Vite, so edits in `web/src` show up in the panel at once:
 
-- It installs the **dev build** of the runtime (`dev.atakreactive:takx-runtime-dev`, from `~/.m2` in local mode),
-  because the release runtime ignores dev servers. The runtime it replaces is moved, never deleted.
+- It installs the **dev build** of the runtime (`dev.atakreactive:takx-runtime-dev`, from Maven Central, or from
+  `~/.m2` in local mode), because the release runtime ignores dev servers. The runtime it replaces is moved, never
+  deleted.
 - It rebuilds the plugin jar only when the Java side changed (`src/main/**`, the Gradle files or
   `gradle.properties`), and restarts TAKX, after asking, only for a new jar, a new runtime, or a TAKX that wasn't
   started with this plugin's dev URL. A change under `web/` never restarts TAKX.
@@ -167,28 +163,92 @@ takx-reactive dev
 Ctrl-C stops Vite and leaves TAKX running, **with the dev runtime still installed**. Put the release runtime back with:
 
 ```sh
-takx-reactive dev --restore-runtime
+npx @takx-reactive/cli dev --restore-runtime
 ```
 
 `dev install` builds and installs only, `dev serve` runs Vite only. **A dev runtime must never be left in a fielded
 TAKX**: it honours the dev-server override, which lets a local server replace a plugin's bundled page. `preflight` warns while one is installed.
 
-### After 0.1.0 is published
+### From a checkout (contributors)
 
-Then no checkout is needed. Run the same commands through `npx`, without `--local` and the alias:
+To work on takx-reactive itself, or to try an unreleased branch, build the jars into `~/.m2` and run the CLI from the
+checkout. `init --local` makes a plugin that builds against those jars and a packed copy of the SDK (#71):
 
 ```sh
-npx @takx-reactive/cli init my-plugin --package com.acme.myplugin
-cd my-plugin
-npx @takx-reactive/cli build
-npx @takx-reactive/cli preflight
-npx @takx-reactive/cli dev
+git clone -b release/0.2.0 https://github.com/rixau/takx-reactive.git
+cd takx-reactive
+./gradlew publishToMavenLocal                 # takx-bridge, takx-runtime, takx-runtime-dev into ~/.m2
+(cd sdk && npm ci)                            # init --local packs the SDK from here
+(cd cli && npm ci && npm run build)
+export TAKX_REACTIVE_LOCAL=$PWD               # init's --local, for every command below
+alias takx-reactive="node $PWD/cli/dist/index.cjs"
+cd ..
+takx-reactive init my-plugin --package com.acme.myplugin --yes
 ```
 
-The plugin then resolves `dev.atakreactive:takx-*` from Maven Central and `@takx-reactive/sdk` from npm. **This doesn't
-work yet**: a scaffold made without `--local` fails to resolve them until they are published. A plugin scaffolded with
-`--local` switches over by removing `takxReactive.mavenLocal` from `gradle.properties` and pointing `web/package.json`
-at the published SDK.
+`init` then says `Local mode: dev.atakreactive:*:0.2.0 from ~/.m2, the SDK from web/vendor/takx-reactive-sdk-0.2.0.tgz.`
+The other steps are the same, with `takx-reactive` in place of `npx @takx-reactive/cli`, except the runtime: a
+version that isn't on Maven Central can't be downloaded, so install the one you built, by hand
+([Installing the runtime](#installing-the-runtime)), from
+`takx-reactive/runtime/build/libs/plugin.takx-reactive-runtime-0.2.0.jar`. A plugin scaffolded with `--local` switches
+to the published packages by removing `takxReactive.mavenLocal` from `gradle.properties` and pointing
+`web/package.json` at the published SDK.
+
+## Installing the runtime
+
+Every takx-reactive plugin needs the runtime, `plugin.takx-reactive-runtime-<v>.jar`, in TAKX's `plugins/` folder:
+one runtime per TAKX, shared by all of them. Its major.minor must match the bridge inside each plugin (`0.2.x` with
+`0.2.x`, [Compatibility](#compatibility)).
+
+**With the CLI (0.2.0, Linux).**
+
+```sh
+npx @takx-reactive/cli install-runtime                                    # this CLI's runtime version
+npx @takx-reactive/cli install-runtime --version <v> --sha256 <hex>       # another version
+```
+
+- It downloads `takx-runtime-<v>.jar` from Maven Central and checks its sha256 before anything in `plugins/` changes.
+  For the CLI's own version, the sha256 is pinned in the released CLI. For another `--version`, it uses `--sha256`,
+  or else Maven Central's `takx-runtime-<v>.jar.sha256` (published from 0.2.0 on), and says which. A CLI built from a
+  checkout pins nothing and needs `--sha256`.
+- It installs the jar as `plugin.takx-reactive-runtime-<v>.jar` and leaves exactly one runtime. Other runtimes, and
+  runtimes under their Maven name, are moved (never deleted) to
+  `${XDG_STATE_HOME:-~/.local/state}/takx-reactive/replaced/<UTC time>/`; the output names the folder and the commands
+  that put them back.
+- Before changing anything, it lists installed plugins whose bridge major.minor differs from the new runtime's (they
+  show a version error page until rebuilt) and asks. A running TAKX is stopped and restarted after asking, as
+  `build --install` does. `--yes` answers both, for scripts; without a terminal the answer is no. `--json` prints what
+  was downloaded, verified, installed and moved.
+- On Windows it refuses and prints the steps below.
+
+**By hand.** Close TAKX, then take the runtime from one of these and check its sha256:
+
+| Source | File | sha256 |
+|---|---|---|
+| The [GitHub release](https://github.com/rixau/takx-reactive/releases) (0.2.0 on) | `plugin.takx-reactive-runtime-<v>.jar`, already under the TAKX name | the release's `SHA256SUMS` |
+| Maven Central, `dev/atakreactive/takx-runtime/<v>/` | `takx-runtime-<v>.jar` | `takx-runtime-<v>.jar.sha256` beside it (0.2.0 on); for 0.1.x, the release's `SHA256SUMS`, which lists `takx-runtime-<v>.jar` (0.1.1) or, for 0.1.0, #148 |
+
+**From Maven Central, rename `takx-runtime-<v>.jar` to `plugin.takx-reactive-runtime-<v>.jar`; under any other name
+TAKX cannot resolve app plugins' `@PluginDependency`.** TAKX matches `@PluginDependency("plugin.takx-reactive-runtime")`
+against the start of each jar's file name. A `takx-runtime-<v>.jar` doesn't match: TAKX loads it as a module nothing
+uses (unpacking about 86 MB on every start), and, with no other runtime, every plugin that needs one fails (#148). The 0.1.1 GitHub release also carries the jar under its Maven name; the 0.1.0 release has no runtime jar (get it from Maven Central).
+
+**Replace a runtime, never add one beside it: two runtime jars make every dependent plugin fail.** With two files
+that match (`-0.1.0` beside `-0.1.1`), TAKX can't tell which one a plugin means and deploys none of the plugins that
+depend on it. Move the old runtime out of `plugins/` before putting the new one in. `preflight` reports both mistakes
+(`runtime.present`, `runtime.mavenName`).
+
+**Dropping jars on TAKX's map** (observed on TAKX 5.8.0, #148):
+
+| Drop | Result |
+|---|---|
+| The runtime and the plugin in one drag, either order | Both load without a restart; TAKX offers to start the plugin. |
+| The runtime first, then the plugin | Each loads without a restart. |
+| The plugin alone, with no runtime | TAKX says the jar is installed, but the plugin doesn't start, and dropping the runtime afterwards doesn't retry it: restart TAKX. |
+
+If TAKX says the runtime is already installed, drop only the plugin: a drag that includes a duplicate jar copies
+nothing. Dropping a second runtime version makes TAKX warn "Possible Duplicates"; accepting it leaves two runtimes,
+so replace the file in `plugins/` instead.
 
 ## Package names
 
@@ -207,7 +267,8 @@ new namespace was needed:
 **`takx-runtime-dev` must never be installed in a fielded TAKX.** It honours the dev-server override, which the
 release build ignores (#7), and it can open the panel test hook
 (see [Testing](#end-to-end-tests-the-panel-test-hook)), which the release build doesn't contain. Both builds install under the same
-name, so one replaces the other: two runtimes in one `plugins/` folder would load JavaFX twice. A dev runtime's
+name, so one replaces the other: two runtimes in one `plugins/` folder make every dependent plugin fail
+([Installing the runtime](#installing-the-runtime)). A dev runtime's
 manifest says `TAKX-Reactive-Build: dev`, and TAKX logs it as a dev build at start.
 
 ## React hooks
@@ -658,8 +719,8 @@ The harness is in `example/` ([example/PERF.md](example/PERF.md)).
 `example/` is a TAKX plugin built on takx-reactive, to try the SDK by hand and to copy from: its pages are short, use
 only `@takx-reactive/sdk` exports and colour everything with the `--takx-*` theme tokens
 (`example/web/src/pages/`). Build it with `./gradlew :example:jar` and install
-`example/build/libs/plugin.takx-reactive-example-0.2.0.jar` with the release runtime as in step 4 above (each pull
-request's example preview has both jars). Then start "takx-reactive Example" in TAKX's Plugins panel.
+`example/build/libs/plugin.takx-reactive-example-0.2.0.jar` beside the release runtime
+([Installing the runtime](#installing-the-runtime); each pull request's example preview has both jars). Then start "takx-reactive Example" in TAKX's Plugins panel.
 
 **From Arsenal C2.** `publish-example.yml` publishes the example jar to [Arsenal C2](https://arsenalc2.com) (AC2) as
 the TAKX plugin `dev.atakreactive.takx.example`, in the `user_rixau` namespace: each same-repo pull request to `alpha`,
@@ -673,14 +734,10 @@ won't replace a jar it didn't install.
 name of its own, while TAKX finds the runtime by its file name (`plugin.takx-reactive-runtime-<v>.jar`); that is
 [JAMMS-US/arsenal-c2#402](https://github.com/JAMMS-US/arsenal-c2/issues/402). Until it lands:
 - **If you use AC2's TAKX client, you already have the runtime:** the client runs on it.
-- Otherwise, download `plugin.takx-reactive-runtime-0.1.0.jar` from AC2's public
-  [`/api/client/runtime`](https://arsenalc2.com/api/client/runtime) (Maven Central's bytes, sha256
-  `b63bb1fe4bb7666ecca38e17d178091e7d22015fa366b102a70bf23aad5ff01b`, served under the right name), or take Maven
-  Central's [`takx-runtime-0.1.0.jar`](https://repo1.maven.org/maven2/dev/atakreactive/takx-runtime/0.1.0/takx-runtime-0.1.0.jar)
-  and **rename it to `plugin.takx-reactive-runtime-0.1.0.jar`**: under any other name the example doesn't load (#148).
-- Keep exactly one runtime jar in `plugins/`. Two (`-0.1.0` and `-0.1.1`) make the dependency ambiguous, and every
-  plugin on the runtime fails to load. Any `0.1.x` runtime runs a `0.1.x` example
-  (#9).
+- Otherwise, install a runtime whose major.minor matches the example's (any `0.1.x` runtime runs a `0.1.x` example,
+  #9) as [Installing the runtime](#installing-the-runtime) says: under its TAKX name, and as the only runtime.
+  AC2's public [`/api/client/runtime`](https://arsenalc2.com/api/client/runtime) also serves Maven Central's 0.1.0
+  bytes under that name (sha256 `b63bb1fe4bb7666ecca38e17d178091e7d22015fa366b102a70bf23aad5ff01b`).
 
 ![The example's Map page docked in TAKX, after the demo checks dropped a marker and drew a circle](docs/images/example-map-page.png)
 
@@ -802,7 +859,7 @@ Windows (`scripts/windows-smoke.ps1`).
   The same workflow publishes the example jar to Arsenal C2 (`alpha`, `rc`, `release`, as atak-reactive does) once the
   `ARSENAL_TOKEN` secret exists (#156).
 - **Decisions:** each significant choice is explained in the issue or pull request that made it (the `#N` references throughout).
-- Work for 0.1.0 targets the `release/0.1.0` branch; the roadmap is [#1](https://github.com/rixau/takx-reactive/issues/1).
+- Work for 0.2.0 targets the `release/0.2.0` branch; the roadmap is [#159](https://github.com/rixau/takx-reactive/issues/159).
 
 ## License
 

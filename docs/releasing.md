@@ -48,7 +48,12 @@ Then **delete the repository-level `NPM_TOKEN`**. A repository secret is availab
 
 1. Every component in `license.txt` must have a real licence. Today: `java=GPL-3.0-only` (the jars, text in `LICENSE`), `sdk=MIT` and `cli=MIT` (texts in `sdk/LICENSE`, `cli/LICENSE`); see #109. `scripts/check-license.sh` must pass (CI runs it strictly). To change one: `scripts/set-license.sh <component> <SPDX id>`, then put that licence's text in its file. If any component says `PENDING`, a real run fails at the `gates` job and nothing is built.
 2. `version.txt`, both `package.json` and both lockfiles must agree; `scripts/check-release.sh` checks this, and CI runs it.
-3. Merge to the branch you will publish from (normally `main`).
+3. **README.md's status line** says the version is released: `> **Status: <version>, released.**` in place of
+   `> **Status: <version> in development; <previous> is released.**`, with its bullets saying what is now on npm, Maven
+   Central and the GitHub release (#183). `scripts/check-release.sh` checks the line names `version.txt` on every run
+   (`readme-status`), and a publish run's registry checks fail while it still says "in development" (`readme-released`,
+   so `gates` stops a real run and warns on a dry run).
+4. Merge to the branch you will publish from (normally `main`).
 
 ## Dry run
 
