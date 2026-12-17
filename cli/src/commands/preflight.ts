@@ -15,6 +15,12 @@ export const preflight = defineCommand({
     'Checks the TAKX install (5.8.x), JDK 17+, Node 22+, the runtime plugin and its',
     "compatibility with the project's bridge, other plugins bundling JavaFX, and, in a",
     "project, its marker, Vite base './', web/dist and dev port. Read-only.",
+    'Runtime install mistakes: exactly one plugin.takx-reactive-runtime-*.jar (two make',
+    'every dependent plugin fail: replace a runtime, never add one beside it); a runtime',
+    'under its Maven Central name, takx-runtime-<v>.jar, which TAKX cannot resolve',
+    '(runtime.mavenName: rename it to plugin.takx-reactive-runtime-<v>.jar); and installed',
+    "plugins whose bundled bridge's major.minor differs from the runtime's",
+    '(plugins.bridgeVersion), whose panels the runtime refuses.',
     'Exit 0 when nothing fails (warnings allowed), 1 otherwise.',
   ],
   async run({ flags, cwd, env, log }) {

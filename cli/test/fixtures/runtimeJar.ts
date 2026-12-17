@@ -5,7 +5,7 @@
  */
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { deflateRawSync } from 'node:zlib';
+import { constants as zc, deflateRawSync } from 'node:zlib';
 
 const CRC_TABLE = (() => {
   const t = new Uint32Array(256);
@@ -23,17 +23,25 @@ function crc32(b: Buffer): number {
   return (c ^ 0xffffffff) >>> 0;
 }
 
+/** An entry already deflated, with the sizes the zip should declare (which a zip bomb lies about). */
+export interface PreDeflated {
+  deflated: Buffer;
+  /** Declared uncompressed size. */
+  size: number;
+}
+
 /** A zip with `entries` (name → content), deflated unless `store` is set. */
-export function zipBytes(entries: Record<string, string | Buffer>, opts: { store?: boolean } = {}): Buffer {
+export function zipBytes(entries: Record<string, string | Buffer | PreDeflated>, opts: { store?: boolean } = {}): Buffer {
   const locals: Buffer[] = [];
   const cens: Buffer[] = [];
   let offset = 0;
   for (const [name, content] of Object.entries(entries)) {
-    const data = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf-8');
-    const method = opts.store || name.endsWith('/') ? 0 : 8;
-    const comp = method === 8 ? deflateRawSync(data) : data;
+    const pre = typeof content === 'object' && !Buffer.isBuffer(content) ? content : null;
+    const data = pre ? Buffer.alloc(0) : Buffer.isBuffer(content) ? content : Buffer.from(content as string, 'utf-8');
+    const method = pre ? 8 : opts.store || name.endsWith('/') ? 0 : 8;
+    const comp = pre ? pre.deflated : method === 8 ? deflateRawSync(data) : data;
     const nameBuf = Buffer.from(name, 'utf-8');
-    const crc = crc32(data);
+    const crc = pre ? 0 : crc32(data);
     const loc = Buffer.alloc(30);
     loc.writeUInt32LE(0x04034b50, 0);
     loc.writeUInt16LE(20, 4);
@@ -41,7 +49,7 @@ export function zipBytes(entries: Record<string, string | Buffer>, opts: { store
     loc.writeUInt16LE(method, 8);
     loc.writeUInt32LE(crc, 14);
     loc.writeUInt32LE(comp.length, 18);
-    loc.writeUInt32LE(data.length, 22);
+    loc.writeUInt32LE(pre ? pre.size : data.length, 22);
     loc.writeUInt16LE(nameBuf.length, 26);
     const cen = Buffer.alloc(46);
     cen.writeUInt32LE(0x02014b50, 0);
@@ -51,7 +59,7 @@ export function zipBytes(entries: Record<string, string | Buffer>, opts: { store
     cen.writeUInt16LE(method, 10);
     cen.writeUInt32LE(crc, 16);
     cen.writeUInt32LE(comp.length, 20);
-    cen.writeUInt32LE(data.length, 24);
+    cen.writeUInt32LE(pre ? pre.size : data.length, 24);
     cen.writeUInt16LE(nameBuf.length, 28);
     cen.writeUInt32LE(offset, 42);
     locals.push(loc, nameBuf, comp);
@@ -144,4 +152,117 @@ export function writePluginJar(dir: string, name: string, entries: string[] = ['
   const p = join(dir, name);
   writeFileSync(p, zipBytes(Object.fromEntries([['META-INF/MANIFEST.MF', 'Manifest-Version: 1.0\r\n\r\n'], ...entries.map((e) => [e, 'x'])])));
   return p;
+}
+
+/**
+ * `BridgeBuildInfo.class` as javac 21 (`--release 17`) compiles lib/build.gradle's generated source with
+ * `VERSION = "0.2.0"` and `TAKX_VERSION = "5.8.0"`: real compiler output, to check the reader against.
+ */
+export const JAVAC_BRIDGE_BUILD_INFO_0_2_0 = Buffer.from(
+  'yv66vgAAAD0AFQoAAgADBwAEDAAFAAYBABBqYXZhL2xhbmcvT2JqZWN0AQAGPGluaXQ+AQADKClWBwAIAQAsZGV2L2F0YWtyZWFjdGl2ZS90YWt4L2JyaWRnZS9CcmlkZ2VCdWlsZEluZm8BAAdWRVJTSU9OAQASTGphdmEvbGFuZy9TdHJpbmc7AQANQ29uc3RhbnRWYWx1ZQgADQEABTAuMi4wAQAMVEFLWF9WRVJTSU9OCAAQAQAFNS44LjABAARDb2RlAQAPTGluZU51bWJlclRhYmxlAQAKU291cmNlRmlsZQEAFEJyaWRnZUJ1aWxkSW5mby5qYXZhADAABwACAAAAAgAYAAkACgABAAsAAAACAAwAGAAOAAoAAQALAAAAAgAPAAEAAgAFAAYAAQARAAAAIQABAAEAAAAFKrcAAbEAAAABABIAAAAKAAIAAAAKAAQACwABABMAAAACABQ=',
+  'base64',
+);
+
+/**
+ * A class file with `static final String` fields (name → value) carrying `ConstantValue` attributes, like the
+ * generated `BridgeBuildInfo`. The constant pool lists the values in `poolOrder` (default: the fields' order),
+ * so a test can put `TAKX_VERSION`'s value first and prove the reader goes by field, not by pool position.
+ */
+export function classWithConstants(fields: Record<string, string>, opts: { poolOrder?: string[] } = {}): Buffer {
+  const pool: Buffer[] = [];
+  let next = 1;
+  const utf8 = (s: string) => {
+    const b = Buffer.from(s, 'utf-8');
+    const e = Buffer.alloc(3);
+    e[0] = 1;
+    e.writeUInt16BE(b.length, 1);
+    pool.push(e, b);
+    return next++;
+  };
+  const ref = (tag: number, idx: number) => {
+    const e = Buffer.alloc(3);
+    e[0] = tag;
+    e.writeUInt16BE(idx, 1);
+    pool.push(e);
+    return next++;
+  };
+  // A Long first: two slots, which the reader must count.
+  const long = Buffer.alloc(9);
+  long[0] = 5;
+  pool.push(long);
+  next += 2;
+  const thisClass = ref(7, utf8('dev/atakreactive/takx/bridge/BridgeBuildInfo'));
+  const superClass = ref(7, utf8('java/lang/Object'));
+  const desc = utf8('Ljava/lang/String;');
+  const cv = utf8('ConstantValue');
+  const valueRef: Record<string, number> = {};
+  for (const name of opts.poolOrder ?? Object.keys(fields)) valueRef[name] = ref(8, utf8(fields[name]!));
+  const nameIdx: Record<string, number> = {};
+  for (const name of Object.keys(fields)) nameIdx[name] = utf8(name);
+  const head = Buffer.alloc(10);
+  head.writeUInt32BE(0xcafebabe, 0);
+  head.writeUInt16BE(61, 6);
+  head.writeUInt16BE(next, 8);
+  const mid = Buffer.alloc(10);
+  mid.writeUInt16BE(0x0030, 0); // final super
+  mid.writeUInt16BE(thisClass, 2);
+  mid.writeUInt16BE(superClass, 4);
+  mid.writeUInt16BE(0, 6); // interfaces
+  mid.writeUInt16BE(Object.keys(fields).length, 8);
+  const fieldBufs = Object.keys(fields).map((name) => {
+    const f = Buffer.alloc(16);
+    f.writeUInt16BE(0x0018, 0); // static final
+    f.writeUInt16BE(nameIdx[name]!, 2);
+    f.writeUInt16BE(desc, 4);
+    f.writeUInt16BE(1, 6);
+    f.writeUInt16BE(cv, 8);
+    f.writeUInt32BE(2, 10);
+    f.writeUInt16BE(valueRef[name]!, 14);
+    return f;
+  });
+  return Buffer.concat([head, ...pool, mid, ...fieldBufs, Buffer.alloc(4)]); // no methods, no attributes
+}
+
+export interface BridgePluginJarOptions {
+  /** `TAKX-Reactive-Version` in the manifest, as the scaffold's takx-reactive.gradle stamps it. */
+  manifestVersion?: string;
+  /** `BridgeBuildInfo.class`: a version string (built with {@link classWithConstants}), or the class bytes. */
+  buildInfo?: string | Buffer;
+  /** Merge the bridge's classes (default true). */
+  bridgeClasses?: boolean;
+}
+
+/**
+ * An app plugin jar that bundles the bridge: scaffold-style (`manifestVersion`, bridge classes merged) or built
+ * outside the scaffold (no manifest stamp, `BridgeBuildInfo.class` merged with the bridge).
+ */
+export function writeBridgePluginJar(dir: string, name: string, opts: BridgePluginJarOptions = {}): string {
+  const mf = ['Manifest-Version: 1.0', `Implementation-Title: ${name}`];
+  if (opts.manifestVersion !== undefined) mf.push(`TAKX-Reactive-Version: ${opts.manifestVersion}`);
+  const entries: Record<string, string | Buffer> = {
+    'META-INF/MANIFEST.MF': `${mf.join('\r\n')}\r\n\r\n`,
+    'com/acme/Plugin.class': 'x',
+  };
+  if (opts.bridgeClasses !== false) {
+    entries['dev/atakreactive/takx/bridge/TakxBridge.class'] = 'x';
+    entries['dev/atakreactive/takx/bridge/BridgeInfo.class'] = 'x';
+  }
+  if (opts.buildInfo !== undefined) {
+    entries['dev/atakreactive/takx/bridge/BridgeBuildInfo.class'] = Buffer.isBuffer(opts.buildInfo)
+      ? opts.buildInfo
+      : classWithConstants({ VERSION: opts.buildInfo, TAKX_VERSION: '5.8.0' }, { poolOrder: ['TAKX_VERSION', 'VERSION'] });
+  }
+  const p = join(dir, name);
+  writeFileSync(p, zipBytes(entries));
+  return p;
+}
+
+/**
+ * A raw deflate stream that inflates to `mib` MiB of spaces, built without ever holding that much: one MiB
+ * sync-flushed (a non-final block, so copies concatenate into one valid stream) repeated, then an empty final
+ * block. 512 MiB is about half a megabyte compressed.
+ */
+export function deflateBomb(mib: number): Buffer {
+  const chunk = deflateRawSync(Buffer.alloc(1024 * 1024, 0x20), { finishFlush: zc.Z_SYNC_FLUSH });
+  return Buffer.concat([...Array.from({ length: mib }, () => chunk), deflateRawSync(Buffer.alloc(0))]);
 }

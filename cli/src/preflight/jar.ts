@@ -73,21 +73,51 @@ function entriesOf(fd: number): JarEntry[] {
   return out;
 }
 
-function entryBytes(fd: number, e: JarEntry): Buffer {
+/**
+ * The most a {@link Jar.read} with `maxBytes` lets one entry inflate to. Manifests and the generated build-info
+ * classes are a few hundred bytes; a third-party jar in `plugins/` (read by `readPluginBridge`) gets no more.
+ */
+export const SMALL_ENTRY_MAX = 1024 * 1024;
+
+/** An entry over a read's `maxBytes` (declared, or found while inflating). */
+export class EntryTooLargeError extends Error {}
+
+function entryBytes(fd: number, fileSize: number, e: JarEntry, maxBytes: number | undefined): Buffer {
+  if (e.method !== 0 && e.method !== 8) throw new Error(`unsupported compression method ${e.method} for ${e.name}`);
+  // Declared sizes are checked before anything is allocated: compressed data can't extend past the file.
+  if (e.localHeaderOffset + 30 > fileSize) throw new Error(`corrupt zip (local header for ${e.name} out of range)`);
   const loc = readAt(fd, e.localHeaderOffset, 30);
   if (loc.readUInt32LE(0) !== LOC_SIG) throw new Error(`corrupt zip (bad local header for ${e.name})`);
   const dataStart = e.localHeaderOffset + 30 + loc.readUInt16LE(26) + loc.readUInt16LE(28);
+  if (dataStart + e.compressedSize > fileSize) throw new Error(`corrupt zip (${e.name}'s data runs past the end of the file)`);
+  if (maxBytes !== undefined) {
+    const tooLarge = () => new EntryTooLargeError(`${e.name} is larger than ${maxBytes} bytes`);
+    if (e.size > maxBytes) throw tooLarge();
+    // Stored data is the entry; deflate never shrinks below ~1/1032, but it doesn't grow by more than a few
+    // bytes per 16 KiB block either, so compressed data much larger than the cap can't inflate to within it.
+    if (e.compressedSize > maxBytes + (maxBytes >>> 7) + 1024) throw tooLarge();
+    const raw = readAt(fd, dataStart, e.compressedSize);
+    if (e.method === 0) return raw;
+    try {
+      // Stops inflating at the cap whatever the (attacker-controlled) declared size says.
+      return inflateRawSync(raw, { maxOutputLength: maxBytes });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE' || err instanceof RangeError) throw tooLarge();
+      throw err;
+    }
+  }
   const raw = readAt(fd, dataStart, e.compressedSize);
-  if (e.method === 0) return raw;
-  if (e.method === 8) return inflateRawSync(raw);
-  throw new Error(`unsupported compression method ${e.method} for ${e.name}`);
+  return e.method === 0 ? raw : inflateRawSync(raw);
 }
 
 /** An open jar. Call `close()` when done (or use {@link withJar}). */
 export interface Jar {
   entries: JarEntry[];
-  /** An entry's bytes, or null if there's no such entry. */
-  read(name: string): Buffer | null;
+  /**
+   * An entry's bytes, or null if there's no such entry. With `maxBytes`, an entry that is (or inflates to) more
+   * than that throws {@link EntryTooLargeError} without inflating past it: use it for jars that aren't ours.
+   */
+  read(name: string, opts?: { maxBytes?: number }): Buffer | null;
   close(): void;
 }
 
@@ -95,12 +125,13 @@ export function openJar(path: string): Jar {
   const fd = openSync(path, 'r');
   try {
     const entries = entriesOf(fd);
+    const fileSize = fstatSync(fd).size;
     const byName = new Map(entries.map((e) => [e.name, e]));
     return {
       entries,
-      read(name) {
+      read(name, opts) {
         const e = byName.get(name);
-        return e ? entryBytes(fd, e) : null;
+        return e ? entryBytes(fd, fileSize, e, opts?.maxBytes) : null;
       },
       close: () => closeSync(fd),
     };
@@ -137,8 +168,8 @@ export function parseManifest(text: string): Record<string, string> {
   return out;
 }
 
-export function readManifest(jar: Jar): Record<string, string> | null {
-  const b = jar.read('META-INF/MANIFEST.MF');
+export function readManifest(jar: Jar, opts?: { maxBytes?: number }): Record<string, string> | null {
+  const b = jar.read('META-INF/MANIFEST.MF', opts);
   return b ? parseManifest(b.toString('utf-8')) : null;
 }
 
@@ -167,6 +198,60 @@ export function classFileStrings(b: Buffer): string[] {
       case 3: case 4: case 9: case 10: case 11: case 12: case 17: case 18: p += 4; break;
       case 5: case 6: p += 8; i++; break; // long, double take two slots
       default: throw new Error(`bad constant pool tag ${tag}`);
+    }
+  }
+  return out;
+}
+
+/**
+ * A class file's `static final String` constants, by field name: each field whose
+ * `ConstantValue` attribute points at a string. Reads the fields, not the order of the
+ * constant pool, so `BridgeBuildInfo`'s `VERSION` and `TAKX_VERSION` (both version-shaped)
+ * can't be mixed up.
+ */
+export function classStringConstants(b: Buffer): Record<string, string> {
+  if (b.length < 10 || b.readUInt32BE(0) !== 0xcafebabe) throw new Error('not a class file');
+  const count = b.readUInt16BE(8);
+  const utf8: (string | undefined)[] = [];
+  const stringRef: (number | undefined)[] = [];
+  let p = 10;
+  for (let i = 1; i < count; i++) {
+    const tag = b[p]!;
+    p += 1;
+    switch (tag) {
+      case 1: {
+        const len = b.readUInt16BE(p);
+        utf8[i] = b.toString('utf-8', p + 2, p + 2 + len);
+        p += 2 + len;
+        break;
+      }
+      case 8: stringRef[i] = b.readUInt16BE(p); p += 2; break;
+      case 7: case 16: case 19: case 20: p += 2; break;
+      case 15: p += 3; break;
+      case 3: case 4: case 9: case 10: case 11: case 12: case 17: case 18: p += 4; break;
+      case 5: case 6: p += 8; i++; break;
+      default: throw new Error(`bad constant pool tag ${tag}`);
+    }
+  }
+  p += 6; // access flags, this class, super class
+  const interfaces = b.readUInt16BE(p);
+  p += 2 + 2 * interfaces;
+  const fields = b.readUInt16BE(p);
+  p += 2;
+  const out: Record<string, string> = {};
+  for (let f = 0; f < fields; f++) {
+    const name = utf8[b.readUInt16BE(p + 2)];
+    const attrs = b.readUInt16BE(p + 6);
+    p += 8;
+    for (let a = 0; a < attrs; a++) {
+      const attrName = utf8[b.readUInt16BE(p)];
+      const len = b.readUInt32BE(p + 2);
+      if (attrName === 'ConstantValue' && len === 2 && name !== undefined) {
+        const ref = stringRef[b.readUInt16BE(p + 6)];
+        const s = ref !== undefined ? utf8[ref] : undefined;
+        if (s !== undefined) out[name] = s;
+      }
+      p += 6 + len;
     }
   }
   return out;
