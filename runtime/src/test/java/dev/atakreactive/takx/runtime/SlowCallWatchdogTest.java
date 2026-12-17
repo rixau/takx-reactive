@@ -175,6 +175,39 @@ class SlowCallWatchdogTest
                 && x.contains("(it was reported as still running at 300 ms)")), String.valueOf(lines));
     }
 
+    /**
+     * Review round 1: an outer call that is reported as hung, then re-enters the page, which makes an inner call that
+     * hangs too. That is one freeze of the thread, so one hang report. Both calls still log how they ended.
+     */
+    @Test
+    void staggeredNestedHangsAreOneFreezeAndOneReport() throws Exception
+    {
+        final SlowCallWatchdog w = watchdog(50, 300, 60_000);
+        final BridgeDispatch d = dispatch("p", "_api");
+        final SlowCallWatchdog.Frame outer = w.enter(d, "outer");
+        try
+        {
+            Thread.sleep(500);
+            final SlowCallWatchdog.Frame inner = w.enter(d, "inner");
+            try
+            {
+                Thread.sleep(600);
+            } finally
+            {
+                w.exit(inner);
+            }
+        } finally
+        {
+            w.exit(outer);
+        }
+        Thread.sleep(200); // a watchdog pass after both returned: nothing more
+        final List<String> hangs = lines.stream().filter(x -> x.contains("is still running")).toList();
+        assertEquals(1, hangs.size(), String.valueOf(lines));
+        assertTrue(hangs.get(0).contains("_api.outer is still running"), hangs.get(0));
+        assertTrue(lines.stream().anyMatch(x -> x.contains("_api.inner took ")), String.valueOf(lines));
+        assertTrue(lines.stream().anyMatch(x -> x.contains("_api.outer returned after ")), String.valueOf(lines));
+    }
+
     @Test
     void thresholdsComeFromSystemPropertiesWithDefaults()
     {

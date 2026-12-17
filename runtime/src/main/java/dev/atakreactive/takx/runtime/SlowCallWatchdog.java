@@ -256,20 +256,22 @@ final class SlowCallWatchdog
     }
 
     /**
-     * One pass: reports the innermost running call past the hang threshold, unless it or a call inside it was already
-     * reported (one hang, one report). Watchdog thread.
+     * One pass: one report per freeze of the tracked thread. If any call on the running chain was already reported,
+     * nothing (a hung call that re-entered the page and then hangs in an inner call is still the same freeze); else the
+     * innermost call past the hang threshold is reported. Watchdog thread.
      */
     void check(long now)
     {
+        Frame hung = null;
         Frame f = current;
         for (int depth = 0; f != null && depth < MAX_DEPTH; depth++, f = f.parent)
         {
-            if (f.reported) return; // the calls around a reported one are the same hang
-            if (now - f.start < hangNanos) continue;
-            f.reported = true;
-            report(f, TimeUnit.NANOSECONDS.toMillis(now - f.start));
-            return;
+            if (f.reported) return;
+            if (hung == null && now - f.start >= hangNanos) hung = f;
         }
+        if (hung == null) return;
+        hung.reported = true;
+        report(hung, TimeUnit.NANOSECONDS.toMillis(now - hung.start));
     }
 
     private void report(Frame f, long ms)
