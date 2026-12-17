@@ -410,6 +410,12 @@
       "decision": "#25"
     },
     {
+      "export": "NoCoreBridgeError",
+      "category": "takx-only",
+      "reason": "Thrown for a call inside TAKX in a panel without a core bridge (no window._takx: the plugin registered only custom bridges).",
+      "decision": "#188"
+    },
+    {
       "export": "BridgeMethodMissingError",
       "category": "takx-only",
       "reason": "Thrown when the injected bridge lacks the method (every feature method before Phase 3, or an old bridge).",

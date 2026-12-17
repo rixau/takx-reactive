@@ -361,11 +361,11 @@ export function Markers() {
 | `getTheme()` | TAKX's look and feel, one-shot. TAKX-only. |
 | `getVersionInfo()` | SDK, bridge, runtime and TAKX versions, and any mismatch. TAKX-only. |
 | `isSupported(method)` | Whether a bridge method is reachable, without calling it. TAKX-only. |
-| `isNative()` | `true` inside TAKX, `false` in a plain browser (where a mock answers). |
+| `isNative()` | `true` inside TAKX once `window._takx` is there, `false` in a plain browser (where a mock answers) and in a panel without a core bridge. |
 | `on(event, fn)` / `off(event, fn)` | Low-level event subscription, also for your own Java events. |
 
-Inside TAKX, a plain function called before the bridge arrives throws `BridgeNotReadyError`; the mock answers only in
-a plain browser. Where a function behaves differently on TAKX, its `behaviour` entry in
+Inside TAKX, a plain function called before the bridge arrives throws `BridgeNotReadyError`, and one called in a panel
+without a core bridge (custom bridges only, #188) throws `NoCoreBridgeError`; the mock answers only in a plain browser. Where a function behaves differently on TAKX, its `behaviour` entry in
 [`sdk/parity-allowlist.json`](sdk/parity-allowlist.json) says how.
 
 ### The host event bus
@@ -436,7 +436,8 @@ emitted before that (before the first load finishes, or between two page loads) 
 first such drop of each panel, naming the event.
 
 The runtime also dispatches `takxready` on `window` after it injects the bridge, on every page load. A large bundle
-can start after it, so check for `window._takx` at startup too (the SDK does).
+can start after it, so check for `window._takx` at startup too (the SDK does). A panel without a core bridge (#188)
+has no `window._takx`: check for `window._takxPanel` or your own bridge instead.
 
 **While the panel is hidden** (collapsed, popped out and moving, or paused by the plugin), events are **queued, not
 dropped** (#186). When it comes back, the page gets `dropDownVisible` `true`, then the queued events in the order they
@@ -469,8 +470,8 @@ custom bridges) needs four things. Moving a 0.1 page: [`docs/migrating-0.1-to-0.
 - **Events:** listen on the channel. `ReactivePanel.emit("sign-in", json)` in Java is
   `window.addEventListener('takx:sign-in', (e) => use(e.detail))` in the page. No global to define first. If the page
   also defines `window.__atakBridge.emit` (0.1 pages had to), it still gets each event there too, once.
-- **Bridges:** `window._takx`, `window._takxPanel` and your custom bridges are injected after the page's load event,
-  then `takxready` is dispatched. Wait for it before the first bridge call, and check whether the bridge is already
+- **Bridges:** `window._takx` (if the panel has a core bridge, #188), `window._takxPanel` and your custom bridges are
+  injected after the page's load event, then `takxready` is dispatched. Wait for it before the first bridge call, and check whether the bridge is already
   there at startup, because a bundle can start after `takxready`:
   ```js
   function whenBridges(fn) {
@@ -559,6 +560,22 @@ panel = ReactivePanel.builder(PLUGIN_ID, MyPlugin.class)
 trackSim.attach(panel);
 ```
 
+**Custom bridges only.** The core bridge is optional (#188). A page that reaches your plugin only through its own
+bridges, and doesn't use the SDK's map, marker, CoT or preference functions, should leave it out, so a page
+compromised through content it renders can't drop markers or send CoT either:
+
+```java
+panel = ReactivePanel.builder(PLUGIN_ID, MyPlugin.class)
+        .addBridge("_trackSim", trackSim)               // window._trackSim; there is no window._takx
+        .build();
+```
+
+The page then has no `window._takx` at all. It still gets `window._takxPanel`, its custom bridges before `takxready`,
+and every `ReactivePanel.emit` event on the channel. What it loses: the SDK's host functions and hooks (they throw
+`NoCoreBridgeError` or return their empty values), the host event bus, and the SDK/bridge version comparison in the
+page (`getVersionInfo`). The runtime's own version check still runs, against the `takx-bridge` jar in your plugin
+(see "The Java side").
+
 React side:
 
 ```tsx
@@ -615,8 +632,9 @@ Rules (#10):
   global and not reserved: `_takx`, `_takxPanel`, `_atak`, `__atakBridge` and anything starting `_takx`, `__takx` or
   `__atak`. A bad or duplicate name throws from `addBridge`.
 - No anonymous classes or lambdas: TAKX's plugin indexer refuses some of them.
-- Custom bridges arrive with `window._takx`, after the page's load event and before `takxready`, never before the
-  page's first script (JavaFX allows no earlier injection, #185). See "Pages without the SDK".
+- Custom bridges arrive with `window._takx` and `window._takxPanel` (without a core bridge, with `_takxPanel` alone),
+  after the page's load event and before `takxready`, never before the page's first script (JavaFX allows no earlier
+  injection, #185). See "Pages without the SDK".
 - **The page can call only methods marked `@BridgeMethod`** (#187, like Android's `@JavascriptInterface`). The page
   never gets your object: `window.<name>` is a frozen JS object with one function per marked method. Unmarked public
   methods, public fields and everything from `Object` (`getClass()` included) are out of its reach, and a Java
@@ -661,6 +679,24 @@ uiSpaceManager.removeComponent(panel);
 panel.destroy();
 ```
 
+- **The core bridge is optional** (#188). `.bridge(new TakxBridge(programEnvironment))` is `window._takx`, what
+  `@takx-reactive/sdk` calls: the map, markers, CoT, preferences and the host event bus. A page that needs only your
+  own bridges leaves it out and gets none of that API:
+
+  ```java
+  panel = ReactivePanel.builder(PLUGIN_ID, MyPlugin.class)
+          .addBridge("_auth", authBridge)       // window._auth
+          .addBridge("_api", apiBridge)         // window._api
+          .build();                             // no window._takx
+  ```
+
+  Without it the page still gets `window._takxPanel`, its custom bridges, `takxready` and every event; it has no
+  `window._takx` at all (not an empty object). The SDK's host functions throw `NoCoreBridgeError` there and its hooks
+  return their empty values, so use the SDK only for its events (`on`/`off`) and pure helpers in such a page, or none
+  of it. A panel with no bridge at all is allowed too. **The version check still runs:** without a `TakxBridge`, the
+  runtime reads the version of the `takx-bridge` jar your plugin carries (keep the scaffold's `implementation`
+  dependency on it) and shows the version error page on a different major.minor. A plugin without that jar isn't
+  checked, and the runtime logs a warning saying so.
 - **The plugin id** passed to `builder` keys the page's origin and its WebView storage
   (`<ProjectData>/takx-reactive/<id>/`). `localStorage` survives plugin stop/start and TAKX restarts, and plugins never
   share it. Changing the id starts with empty storage.
@@ -902,6 +938,8 @@ in the plugin under test, through the **panel test hook** of the dev runtime (`t
   takx-reactive hook screenshot my-plugin shot.png
   takx-reactive hook hide my-plugin                                 # collapse to its dock button: paused
   takx-reactive hook show my-plugin                                 # bring it back: resumed
+  takx-reactive hook dialogs                                        # open modal dialogs: [{id, title, text, buttons}]
+  takx-reactive hook answer Yes --text 'start these plugin(s)'      # waits for the dialog, presses Yes
   ```
 
   Panels are named by plugin id and panel name, as `ReactivePanel` knows them (`builder(owner, ...)`, `panelName(...)`,
@@ -910,8 +948,11 @@ in the plugin under test, through the **panel test hook** of the dev runtime (`t
   (`IUISpaceManager.hideComponent`/`showComponent` on the EDT, for a panel docked with `ReactiveDocking`) and answer once
   the panel reports paused or resumed and has settled; an answer that reached the deadline before settling says
   `settled: false` and exits 1 unless `--allow-unsettled`
-  ([#213](https://github.com/rixau/takx-reactive/issues/213)); `panels` shows each panel's `paused` state. Page work runs on the JavaFX thread,
-  never the EDT (which gets only `hide`'s and `show`'s dock calls, never waiting on anything), and every request has a timeout (default 30 s, at most 120 s), so a hung page is a test failure
+  ([#213](https://github.com/rixau/takx-reactive/issues/213)); `panels` shows each panel's `paused` state. `dialogs`
+  and `answer` ([#228](https://github.com/rixau/takx-reactive/issues/228)) list TAKX's (or a plugin's) open modal Swing
+  dialogs, such as the "start these plugins?" dialog TAKX shows when a plugin installs another, and press a button of
+  one, so a test can install a plugin end to end; the hook never answers a dialog by itself. Page work runs on the JavaFX thread,
+  never the EDT (which gets only `hide`'s and `show`'s dock calls and the dialog operations' reads and presses, never waiting on anything), and every request has a timeout (default 30 s, at most 120 s), so a hung page is a test failure
   (`fx-thread-timeout`, `timeout`), not a hung test. Exit codes: 0, 1 (the operation failed; its error code on stderr),
   2 (no hook answered). The wire protocol (one JSON line each way) is in
   [scripts/README.md](scripts/README.md#the-panel-test-hook-150).

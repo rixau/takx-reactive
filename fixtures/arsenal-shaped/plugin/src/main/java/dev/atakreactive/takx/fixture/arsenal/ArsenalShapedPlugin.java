@@ -1,9 +1,7 @@
 package dev.atakreactive.takx.fixture.arsenal;
 
-import dev.atakreactive.takx.bridge.TakxBridge;
 import dev.atakreactive.takx.runtime.ReactiveDocking;
 import dev.atakreactive.takx.runtime.ReactivePanel;
-import gov.takx.api.configuration.IProgramEnvironment;
 import gov.takx.api.plugin.annotations.AppPlugin;
 import gov.takx.api.plugin.annotations.PluginDependency;
 import gov.takx.api.plugin.annotations.PluginDescriptor;
@@ -32,6 +30,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  *   <li>{@code window._apiBridge}: {@link ApiBridge}, a short synchronous request, a long one on a worker thread, and
  *   an image as a {@code data:} URI.</li>
  * </ul>
+ * No core bridge (#188): the panel registers only these two, so its page has no {@code window._takx} and no map,
+ * marker, CoT or preference API. The plugin still carries the takx-reactive bridge jar, which is what the runtime checks
+ * its version against.
+ * <p>
  * It carries the 0.1 workarounds a real plugin needs, each marked {@code WORKAROUND(#N)} with the ticket that is
  * expected to remove it (fixtures/arsenal-shaped/README.md lists them). No test code: fixtures/arsenal-shaped/e2e
  * drives the page from outside through the panel test hook.
@@ -67,7 +69,6 @@ public class ArsenalShapedPlugin extends AAppPlugin
     static final Logger log = LoggerFactory.getLogger(PLUGIN_ID);
 
     private final IUISpaceManager uiSpaceManager;
-    private final IProgramEnvironment programEnvironment;
 
     private FakeApi api;
     private ExecutorService workers;
@@ -75,10 +76,9 @@ public class ArsenalShapedPlugin extends AAppPlugin
     private volatile ReactivePanel panel; // created and destroyed on the EDT
 
     @Inject
-    public ArsenalShapedPlugin(IUISpaceManager uiSpaceManager, IProgramEnvironment programEnvironment)
+    public ArsenalShapedPlugin(IUISpaceManager uiSpaceManager)
     {
         this.uiSpaceManager = uiSpaceManager;
-        this.programEnvironment = programEnvironment;
     }
 
     @Override
@@ -108,10 +108,7 @@ public class ArsenalShapedPlugin extends AAppPlugin
         final ReactivePanel p = ReactivePanel.builder(PLUGIN_ID, ArsenalShapedPlugin.class)
                 // The session state is state-like: while the panel is hidden only its latest value is kept (#186).
                 .latestOnlyWhilePaused(AUTH_EVENT)
-                // WORKAROUND(#151, removed by #188): the builder requires a core bridge, so the page gets TakxBridge's whole API
-                // (map, markers, CoT, preferences) although it uses none of it. Removed when a panel can be built
-                // with custom bridges only.
-                .bridge(new TakxBridge(programEnvironment))
+                // Custom bridges only (#188): no .bridge(new TakxBridge(...)), so the page has no window._takx.
                 .addBridge(AUTH_BRIDGE, authBridge)
                 .addBridge(API_BRIDGE, apiBridge)
                 .build();
