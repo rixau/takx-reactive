@@ -101,7 +101,8 @@ final class BridgeSurface
         refuseHiddenMarks(type);
         for (Method m : type.getMethods())
         {
-            if (Modifier.isStatic(m.getModifiers()) || !marked(type, m)) continue;
+            // Not javac's bridge methods (a covariant or generic override): the real method is listed too.
+            if (Modifier.isStatic(m.getModifiers()) || m.isBridge() || m.isSynthetic() || !marked(type, m)) continue;
             final String name = m.getName();
             if (found.containsKey(name))
             {

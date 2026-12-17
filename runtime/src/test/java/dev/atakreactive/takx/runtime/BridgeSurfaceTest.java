@@ -26,6 +26,8 @@ class BridgeSurfaceTest
         assertEquals(List.of("isVisible"), BridgeMethods.exposedBy(PanelInfo.class));
         assertEquals(List.of(), BridgeMethods.exposedBy(Object.class));
         assertEquals(List.of(), BridgeMethods.exposedBy(Unmarked.class));
+        assertEquals(List.of("value"), BridgeMethods.exposedBy(Covariant.class));
+        assertEquals(String.class, BridgeSurface.of(Covariant.class).method("value").method().getReturnType());
     }
 
     public static class Unmarked
@@ -36,6 +38,22 @@ class BridgeSurfaceTest
         }
 
         public String field = "f";
+    }
+
+    public interface ObjectValue
+    {
+        @BridgeMethod
+        Object value();
+    }
+
+    /** A covariant override: javac adds a synthetic bridge method {@code Object value()}, which is not an overload. */
+    public static class Covariant implements ObjectValue
+    {
+        @Override
+        public String value()
+        {
+            return "v";
+        }
     }
 
     public static class StaticMark
