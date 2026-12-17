@@ -103,8 +103,10 @@ cmd_stage() {
   say "staging $GROUP:{$(echo "$ARTIFACTS" | paste -sd, -)}:$V from $COMMIT into ${DIR#"$ROOT"/}"
   # publishToMavenLocal, not a Gradle file repository: #100's guard refuses every PublishToMavenRepository while the
   # license is PENDING, and a dry run must work then too. Strict verify (before any upload) does that job here.
+  # -PtakxReactiveCentralBundle=true keeps the Gradle plugin and its marker out of the bundle until #268
+  # (gradle-plugin/build.gradle).
   (cd "$ROOT" && ./gradlew --no-configuration-cache publishToMavenLocal \
-    "-Dmaven.repo.local=$DIR" "-PtakxReactiveCommit=$COMMIT")
+    "-Dmaven.repo.local=$DIR" "-PtakxReactiveCommit=$COMMIT" -PtakxReactiveCentralBundle=true)
   # Gradle's local-repository bookkeeping isn't part of a Central bundle.
   find "$DIR" -name 'maven-metadata-local*.xml' -delete
   say "staged $(artifact_files | wc -l) files"
