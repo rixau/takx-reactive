@@ -114,10 +114,14 @@ Every domain relies on them. Terms:
 ### BHV-TX-07 — A paused panel queues events, bounded; they are delivered on resume
 - **Rule:** While the panel is paused (off screen or paused by the host, #8), every gated Java → JS event
   (`ReactivePanel.emit`, the bridge's `emit`, host events) that reaches the JavaFX thread is queued for that page
-  (#186). The queue holds at most `pausedQueueCapacity` events (default 256, `0` = drop as in 0.1); on overflow the
-  oldest is dropped and counted in `eventsDroppedWhilePaused()`, which counts nothing else. An event name given to
-  `latestOnlyWhilePaused` keeps only its last value, at the position of its last emit, takes no capacity and is never
-  evicted. When the panel resumes, the page gets `dropDownVisible true`, then the queue in order, each event once,
+  (#186). It has two budgets, each a count and a byte cap (#226): the plugin's own events (`pausedQueueCapacity`,
+  default 256, `0` = drop as in 0.1; `pausedQueueMaxBytes`, default 8 MiB, 1 KiB–64 MiB) and host events
+  (`pausedHostEventBudget`, default 128 events and 2 MiB). An event's size is the UTF-8 size of its delivery script
+  (name, JSON, about 300 bytes). A new event that doesn't fit its budget drops that budget's oldest entries until it
+  fits, never the other budget's, so host traffic can't evict the plugin's events nor the reverse; an event larger than
+  its byte cap on its own is dropped. Each drop is counted in `eventsDroppedWhilePaused()`, which counts nothing else. An event name given to
+  `latestOnlyWhilePaused` keeps only its last value, at the position of its last emit, counts toward no budget
+  (count or bytes) and is never evicted. When the panel resumes, the page gets `dropDownVisible true`, then the queue in order, each event once,
   before anything sent after the resume; `deliverIf` / a host event's subscription check is asked then. The queue
   belongs to the page that held the bridge: a new injection (any page load) or `destroy()` discards it, so nothing
   reaches the next page. TAKX's double attach on show (resume, pause, resume) delivers it on the first resume, once.
@@ -128,8 +132,9 @@ Every domain relies on them. Terms:
 - **Why:** atak-reactive queued events without limit while a panel was closed and replayed them in a burst, or lost
   them into a reloading page (BHV-HO-09, BHV-HI-31, issue rixau/atak-reactive#88). TAKX 0.1 dropped them, and a page
   that didn't re-read on `dropDownVisible true` showed stale state (#146). The bound and the page keying answer both.
-- **Verify:** `ReactivePanelLifecycleFxTest` (order after visibility, overflow, latest-only, double attach, page
-  reload, destroy); in TAKX, the Arsenal-shaped fixture's `hidden-event-delivered-on-show` and the example's
+- **Verify:** `ReactivePanelLifecycleFxTest` (order after visibility, overflow, byte cap, a host-event flood that
+  leaves the plugin's events intact, latest-only, double attach, page reload, destroy); `BridgeInjectorTest` (the two
+  budgets); in TAKX, the Arsenal-shaped fixture's `hidden-event-delivered-on-show` and the example's
   `lifecycle-collapse-and-show`. Collapse the panel, change a marker, show the panel: the change is visible after the
   re-seed, and no queued batch arrives.
 - **Refs:** EV-dropDownVisible, EV-mapItemsChanged, EV-cotReceived, EV-preferenceChanged, EV-selfLocationChanged.
