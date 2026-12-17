@@ -47,6 +47,21 @@ public final class ReactiveDocking
     public static void dock(IUISpaceManager ui, ComponentDescriptor descriptor, ReactivePanel panel)
     {
         ui.addComponent(descriptor, panel);
+        // How TAKX's dock collapses and shows it, for the dev runtime's panel test hook (#205).
+        PanelDocks.register(panel, new PanelDocks.Dock()
+        {
+            @Override
+            public void hide(ReactivePanel p)
+            {
+                ui.hideComponent(p);
+            }
+
+            @Override
+            public void show(ReactivePanel p)
+            {
+                ui.showComponent(p);
+            }
+        });
         // addComponent only registers the dockable (and its toolbar button); without this an app plugin started
         // at TAKX startup stays undocked until the user clicks the button.
         ui.showComponent(panel);
