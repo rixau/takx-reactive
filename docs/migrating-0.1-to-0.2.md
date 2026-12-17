@@ -41,9 +41,15 @@ to simulate an event keeps working.
 - **A page or library that wraps the SDK's `__atakBridge`** (`const prev = window.__atakBridge; window.__atakBridge =
   { emit(n, d) { prev.emit(n, d); /* own handling */ } }`, the shape of #146's workaround when it ran after the SDK)
   works: its own handling gets each event once, and the SDK's listeners get it once. The runtime sets
-  `window.__takxDelivering` while it calls the wrapper, and the SDK's shim ignores the forwarded call then, since the
-  runtime has already dispatched the event on the channel. A shim of your own that re-dispatches on the channel should
-  do the same (or carry `_takxShim: true`). The wrapper can simply be deleted once the page listens on `takx:` events.
+  `window.__takxDelivering` to the event's name while it calls the wrapper, and the SDK's shim ignores a call for that
+  same event then, since the runtime has already dispatched it on the channel. A call for another event goes through,
+  so a wrapper that maps `a` to `b` (`if (n === 'a') prev.emit('b', d)`) still delivers `b` once. A shim of your own
+  that re-dispatches on the channel should do the same (or carry `_takxShim: true`). The wrapper can simply be deleted
+  once the page listens on `takx:` events.
+- **Delayed forwarding is not covered.** A wrapper that forwards later (`setTimeout(() => prev.emit(n, d))`, or after
+  an `await`) calls the shim after the runtime's call has returned and the guard is cleared, so the SDK's listeners get
+  that event twice: once from the runtime, once from the wrapper. Forward synchronously, or drop the forwarding (the
+  SDK already gets every event on the channel) and keep only the wrapper's own handling.
 
 **Telling that the page runs inside TAKX.** Synchronously, from the page's first script:
 `navigator.userAgent.includes('TakxReactive/')`. Use it instead of a build-time flag per host. The bridges themselves

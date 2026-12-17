@@ -203,4 +203,47 @@ describe('event system', () => {
     expect(handler).toHaveBeenCalledTimes(2);
     expect(handler).toHaveBeenLastCalledWith(2);
   });
+
+  it('delivers the other event once when a wrapper maps a to b through the shim (#221)', async () => {
+    // A 0.1 adapter loaded after the SDK: forwards every event, and also emits b when a arrives.
+    window._takx = createMockBridge();
+    const { on } = await load();
+    const prev = window.__atakBridge!;
+    window.__atakBridge = {
+      emit(n: string, d: unknown) {
+        prev.emit(n, d);
+        if (n === 'map-a') prev.emit('map-b', d);
+      },
+    };
+    const a = vi.fn();
+    const b = vi.fn();
+    on('map-a', a);
+    on('map-b', b);
+    emitFromNative('map-a', 1);
+    expect(a).toHaveBeenCalledTimes(1); // the forwarded a is still ignored
+    expect(b).toHaveBeenCalledTimes(1); // b isn't the event being delivered: dispatched
+    expect(b).toHaveBeenCalledWith(1);
+    expect(window.__takxDelivering).toBeUndefined();
+  });
+
+  it('ignores only the delivered event, and only during the delivery (#221)', async () => {
+    window._takx = createMockBridge();
+    const { on } = await load();
+    const prev = window.__atakBridge!;
+    const seen: unknown[] = [];
+    window.__atakBridge = {
+      emit(n: string, d: unknown) {
+        seen.push(window.__takxDelivering);
+        prev.emit(n, d);
+      },
+    };
+    const handler = vi.fn();
+    on('fwd', handler);
+    emitFromNative('fwd', 1);
+    expect(seen).toEqual(['fwd']); // the guard carries the event's name
+    expect(handler).toHaveBeenCalledTimes(1);
+    // A later, direct shim call for the same event is a real emit, not the runtime's delivery.
+    prev.emit('fwd', 2);
+    expect(handler).toHaveBeenCalledTimes(2);
+  });
 });

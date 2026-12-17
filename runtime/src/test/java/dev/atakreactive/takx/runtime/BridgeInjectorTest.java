@@ -12,7 +12,7 @@ class BridgeInjectorTest
     private static String script(String nameLiteral, String data)
     {
         return "(function(n,d){var w=window;w.dispatchEvent(new CustomEvent(\"takx:\"+n,{detail:d}));"
-                + "var b=w.__atakBridge;if(b&&typeof b.emit==='function'&&b._takxShim!==true){w.__takxDelivering=true;"
+                + "var b=w.__atakBridge;if(b&&typeof b.emit==='function'&&b._takxShim!==true){w.__takxDelivering=n;"
                 + "try{b.emit(n,d);}finally{delete w.__takxDelivering;}}})("
                 + nameLiteral + "," + data + ")";
     }
