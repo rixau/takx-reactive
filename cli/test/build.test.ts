@@ -261,6 +261,7 @@ describe('build --install', () => {
 
   it('TAKX running, --yes: SIGTERM, wait, install, start it again', async () => {
     const t = takxWithRuntime();
+    t.setForkedChild(true); // a JVM's child between fork and exec is not a second TAKX (#215)
     const pid = await t.start(['-J-Downer=1']);
     const p = makeBuildableProject();
     const r = runCli(['build', '--install', '--yes'], { cwd: p.root, takx: t });
@@ -275,6 +276,8 @@ describe('build --install', () => {
     expect(t.jvmPids()).toHaveLength(1);
     expect(t.jvmPids()[0]).not.toBe(pid);
     expect(r.stderr).toMatch(/Stopping TAKX[^]*Stopped TAKX[^]*Installed [^]*Starting TAKX[^]*TAKX is running/);
+    expect(r.stderr).toContain(`Stopped TAKX (pid ${pid})`);
+    expect(r.stderr).toMatch(/TAKX is running \(pid \d+\)/);
   });
 
   it('a TAKX that ignores SIGTERM: fails without --force (no SIGKILL, nothing installed); --force kills it', async () => {

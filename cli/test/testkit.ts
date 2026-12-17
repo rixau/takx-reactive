@@ -171,6 +171,11 @@ export interface FakeTakx {
   events(): string[];
   /** Make the fake JVM ignore SIGTERM (like a hung TAKX); SIGKILL still works. Applies to JVMs started afterwards. */
   setIgnoreSigterm(on: boolean): void;
+  /**
+   * Make the fake JVM keep a forked copy of itself (same command line, the JVM as parent) for
+   * as long as it runs, logged as `forked-child pid=<n> parent=<jvm>`. Applies to JVMs started afterwards.
+   */
+  setForkedChild(on: boolean): void;
   /** Exit code the launcher uses when it fails to start (simulates a broken install); null to start normally. */
   setLaunchFailure(code: number | null): void;
   /** Start TAKX the way a user would (the launcher, detached). Resolves once the JVM has logged `start`. */
@@ -225,14 +230,23 @@ exec -a "$D/jre/bin/$(cat "$D/.fake/argv0")" bash "$D/.fake/jvm.sh" ${FAKE_TAKX_
 
 const JVM = `# Fake TAKX JVM (cli/test/testkit.ts). argv[0] is <home>/jre/bin/java, so its command
 # line matches TAKX's process pattern. Logs start and SIGTERM; exits 0 on SIGTERM (a
-# clean TAKX shutdown) unless .fake/ignore-sigterm exists.
+# clean TAKX shutdown) unless .fake/ignore-sigterm exists. With .fake/forked-child it keeps a
+# forked copy of itself (a subshell that never execs, so its command line is the JVM's, like
+# a JVM's posix_spawn child before exec) until the JVM is gone (#215).
 D="$(cd "$(dirname "$0")/.." && pwd)"
 LOG="$D/.fake/events.log"
 echo "start pid=$$ $*" >> "$LOG"
+FC=
+if [ -f "$D/.fake/forked-child" ]; then
+  # Gone with the JVM: reaped on SIGTERM below, or ends itself within 0.1 s of a SIGKILL.
+  ( while kill -0 $$ 2>/dev/null; do sleep 0.1; done ) &
+  FC=$!
+  echo "forked-child pid=$FC parent=$$" >> "$LOG"
+fi
 if [ -f "$D/.fake/ignore-sigterm" ]; then
   trap 'echo "sigterm-ignored pid=$$" >> "$LOG"' TERM
 else
-  trap 'echo "sigterm pid=$$" >> "$LOG"; echo "stop pid=$$" >> "$LOG"; exit 0' TERM
+  trap 'echo "sigterm pid=$$" >> "$LOG"; if [ -n "$FC" ]; then kill "$FC" 2>/dev/null; wait "$FC"; fi; echo "stop pid=$$" >> "$LOG"; exit 0' TERM
 fi
 while :; do sleep 0.1 & wait $!; done
 `;
@@ -363,6 +377,11 @@ export function makeFakeTakx(opts: FakeTakxOptions = {}): FakeTakx {
     events,
     setIgnoreSigterm(on) {
       const f = join(fakeDir, 'ignore-sigterm');
+      if (on) writeFileSync(f, '');
+      else rmSync(f, { force: true });
+    },
+    setForkedChild(on) {
+      const f = join(fakeDir, 'forked-child');
       if (on) writeFileSync(f, '');
       else rmSync(f, { force: true });
     },
