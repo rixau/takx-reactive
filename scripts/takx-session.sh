@@ -270,6 +270,22 @@ runs_from_install() {
 takx_pids() {
   if [ "$ISOLATED" = 1 ]; then iso_takx_pids; else classic_takx_pids; fi
 }
+# drop_forked_children: of the pids on stdin (one per line, all matching TAKX), those whose parent isn't one of them
+# (#218, the rule of #217's findTakxJvms). A process a TAKX JVM forks or spawns shows the JVM's command line and comm
+# until it execs, so for a moment it matches as well and could be taken for TAKX (stored as the session's TAKX, counted
+# in an owner snapshot, signalled). A TAKX JVM's parent is never a TAKX JVM, so the topmost match is always kept. A pid
+# whose /proc entry is gone by now has exited and is no longer a TAKX.
+drop_forked_children() {
+  local all p pp
+  all=" $(tr '\n' ' ') "
+  for p in $all; do
+    pp=$(awk '/^PPid:/ {print $2; exit}' "/proc/$p/status" 2>/dev/null)
+    [ -n "$pp" ] || continue
+    [[ $all == *" $pp "* ]] && continue
+    echo "$p"
+  done
+  return 0
+}
 # classic_takx_pids: the TAKX JVMs a classic session acts on: the owner's, a classic session's, or a TAKX started by
 # hand. Never an isolated session's (#150): its JVM's argv[0] is renamed so TAKX_PATTERN doesn't match it, and it
 # carries ISO_MARKER, which is skipped here too unless the JVM runs from the real install.
@@ -279,8 +295,7 @@ classic_takx_pids() {
     args=$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null)
     if grep -q -E -- "(^| )($FAKE_MARKER|$ISO_MARKER)" <<<"$args" && ! runs_from_install "$pid"; then continue; fi
     echo "$pid"
-  done
-  return 0
+  done | drop_forked_children
 }
 # iso_takx_pids: an isolated session's TAKX JVMs: any JVM of this user running TAKX's main class, whatever its argv[0],
 # whose command line carries this slot's marker. Only the session holding the slot's lock starts one, so one found
@@ -291,8 +306,7 @@ iso_takx_pids() {
     [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = java ] || continue
     [ "$(awk '{print $3}' "/proc/$pid/stat" 2>/dev/null)" = Z ] && continue
     tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | grep -qxF -- "$ISO_MARKER$SLOT_DIR" && echo "$pid"
-  done
-  return 0
+  done | drop_forked_children
 }
 
 record_takx() { printf '%s %s\n' "$1" "$2" >"$STATE_DIR/takx"; }
@@ -1319,10 +1333,14 @@ handover_watch() {
   # Isolated (#150): a TAKX the command started anywhere but from its copy (the real install, say) is the command's,
   # since it inherited this session's TAKX_SESSION_DIR; it is SIGKILLed. The owner's TAKX never carries it.
   if [ "$ISOLATED" = 1 ]; then
-    for pid in $(pgrep -u "$(id -u)" -f -- "$TAKX_MAIN_RE"); do
+    local found
+    found=$(for pid in $(pgrep -u "$(id -u)" -f -- "$TAKX_MAIN_RE"); do
       [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = java ] || continue
       tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | grep -qxF -- "TAKX_SESSION_DIR=$OUT" || continue
       tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | grep -qxF -- "$ISO_MARKER$SLOT_DIR" && continue
+      echo "$pid"
+    done | drop_forked_children)
+    for pid in $found; do
       local exe; exe=$(readlink "/proc/$pid/exe" 2>/dev/null || echo exited)
       kill -KILL "$pid" 2>/dev/null
       handover_violation "the command started a TAKX (pid $pid, $exe) outside its isolated copy $TAKX_HOME; SIGKILLed at once"
@@ -1678,9 +1696,11 @@ slot_holders() { local n; for ((n = 1; n <= SLOTS; n++)); do printf '[%s] %s ' "
 iso_mem_state() {
   local avail reserve=0 p rss psi f n holder st markers=""
   avail=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo)
-  for p in $(pgrep -u "$(id -u)" -f -- "$TAKX_MAIN_RE"); do
+  # Each isolated TAKX once: not also a child it has just forked (#218), which would reserve a second peak.
+  for p in $(for p in $(pgrep -u "$(id -u)" -f -- "$TAKX_MAIN_RE"); do
     [ "$(cat "/proc/$p/comm" 2>/dev/null)" = java ] || continue
-    tr '\0' '\n' <"/proc/$p/cmdline" 2>/dev/null | grep -q -- "^$ISO_MARKER" || continue
+    tr '\0' '\n' <"/proc/$p/cmdline" 2>/dev/null | grep -q -- "^$ISO_MARKER" && echo "$p"
+  done | drop_forked_children); do
     markers+=$(tr '\0' '\n' <"/proc/$p/cmdline" 2>/dev/null | grep -- "^$ISO_MARKER")$'\n'
     rss=$(awk '/^VmRSS:/ {print int($2 / 1024)}' "/proc/$p/status" 2>/dev/null)
     [ -n "$rss" ] && [ "$rss" -lt "$ISO_PEAK" ] && reserve=$((reserve + ISO_PEAK - rss))
@@ -1736,8 +1756,10 @@ iso_handover_unreserve() { [ -n "$SLOT" ] && rm -f -- "$SLOTS_DIR/$SLOT.reserved
 readonly ISO_WATCHDOG_SH='
 trap "" INT HUP
 st() { sed "s/^.*) //" "/proc/$1/stat" 2>/dev/null | cut -d" " -f20; }
-takx() { for p in $(pgrep -u "$(id -u)" -f -- "install4j\\.org\\.jboss\\.modules\\.Main_TAKX"); do
-  [ "$(cat "/proc/$p/comm" 2>/dev/null)" = java ] && tr "\0" "\n" <"/proc/$p/cmdline" 2>/dev/null | grep -qxF -- "$1" && echo "$p"; done; }
+takx() { local all="" p pp; for p in $(pgrep -u "$(id -u)" -f -- "install4j\\.org\\.jboss\\.modules\\.Main_TAKX"); do
+  [ "$(cat "/proc/$p/comm" 2>/dev/null)" = java ] && tr "\0" "\n" <"/proc/$p/cmdline" 2>/dev/null | grep -qxF -- "$1" && all="$all $p"; done
+  for p in $all; do pp=$(awk "/^PPid:/ {print \$2; exit}" "/proc/$p/status" 2>/dev/null); [ -n "$pp" ] || continue
+  case " $all " in *" $pp "*) continue ;; esac; echo "$p"; done; }
 while [ "$(st "${1%%:*}")" = "${1#*:}" ]; do sleep 2; done
 p=$(takx "$2"); [ -n "$p" ] && kill -TERM $p
 i=0; while [ -n "$(takx "$2")" ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i + 1)); done

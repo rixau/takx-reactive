@@ -107,24 +107,45 @@ printf '<preferences><node name="rx"><map><entry key="enabled" value="true"/></m
 
 # classic_takx_pids / iso_takx_pids: fake TAKX processes: bash run through a symlink named java (so its comm is java,
 # like a JVM's) under the argv[0] TAKX's would have, waiting on a fifo; pgrep sees the command line TAKX's would have.
-fake() { # fake ARGV0 ARGS...
-  local a0=$1; shift
+# With FORKED=1 the fake keeps a forked copy of itself (a subshell that never execs) while it runs: what a real JVM's
+# posix_spawn child is for a moment before it execs (#218, as #217's FakeTakx.setForkedChild). It has the fake's command
+# line, comm and marker, and the fake as its parent; it ends within 0.1 s of the fake (or once the fake is a zombie).
+fake() { # [FORKED=1] fake ARGV0 ARGS...
+  local a0=$1 body='read -r -t 60 _ <>"$1"'; shift
+  [ "${FORKED:-0}" = 1 ] && body='(while kill -0 $$ 2>/dev/null && ! grep -qs "^State:.*Z" /proc/$$/status; do sleep 0.1; done) & '$body
   mkdir -p "$WORK/bin"; [ -e "$WORK/bin/java" ] || ln -s "$(command -v bash)" "$WORK/bin/java"
   [ -p "$WORK/fifo" ] || mkfifo "$WORK/fifo"
-  (exec -a "$a0" "$WORK/bin/java" -c 'read -r -t 60 _ <>"$1"' "$a0" "$WORK/fifo" "$@") & FAKES+=($!)
+  (exec -a "$a0" "$WORK/bin/java" -c "$body" "$a0" "$WORK/fifo" "$@") & FAKES+=($!)
+}
+# forked_child PID: PID's child that still has PID's command line, read from /proc without the code under test.
+forked_child() {
+  local c; for c in $(pgrep -P "$1"); do
+    [ "$(tr '\0' ' ' <"/proc/$c/cmdline" 2>/dev/null)" = "$(tr '\0' ' ' <"/proc/$1/cmdline")" ] && echo "$c"
+  done | head -n1
 }
 proc_start() { sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20; }
-load runs_from_install takx_pids classic_takx_pids iso_takx_pids
+load runs_from_install takx_pids drop_forked_children classic_takx_pids iso_takx_pids classic_takx_ids
 TAKX_PATTERN='^[^ ]*/java .*install4j\.org\.jboss\.modules\.Main_TAKX'
 TAKX_MAIN_RE='install4j\.org\.jboss\.modules\.Main_TAKX'
 FAKE_MARKER='-Dtakx.reactive.fake=' ISO_MARKER='-Dtakx.reactive.isolated=' SRC_HOME=$WORK/takx
-fake "$WORK/takx/jre/bin/java" -Dprojectdata.dir=/x install4j.org.jboss.modules.Main_TAKX; owner=${FAKES[-1]}
-fake "$WORK/slot1/work/takx/jre/bin/java-takx-isolated" "-Dtakx.reactive.isolated=$WORK/slot1" install4j.org.jboss.modules.Main_TAKX; iso1=${FAKES[-1]}
-fake "$WORK/slot2/work/takx/jre/bin/java" "-Dtakx.reactive.isolated=$WORK/slot2" install4j.org.jboss.modules.Main_TAKX; iso2=${FAKES[-1]}
+# Each keeps a forked copy of itself (#218): every check below also proves the copy is never counted.
+FORKED=1 fake "$WORK/takx/jre/bin/java" -Dprojectdata.dir=/x install4j.org.jboss.modules.Main_TAKX; owner=${FAKES[-1]}
+FORKED=1 fake "$WORK/slot1/work/takx/jre/bin/java-takx-isolated" "-Dtakx.reactive.isolated=$WORK/slot1" install4j.org.jboss.modules.Main_TAKX; iso1=${FAKES[-1]}
+FORKED=1 fake "$WORK/slot2/work/takx/jre/bin/java" "-Dtakx.reactive.isolated=$WORK/slot2" install4j.org.jboss.modules.Main_TAKX; iso2=${FAKES[-1]}
 sleep 0.5
+owner_c=$(forked_child "$owner") iso1_c=$(forked_child "$iso1") iso2_c=$(forked_child "$iso2")
+[ -n "$owner_c" ] && [ -n "$iso1_c" ] && [ -n "$iso2_c" ] && [ "$(cat "/proc/$iso1_c/comm")" = java ] &&
+  pgrep -f -- install4j.org.jboss.modules.Main_TAKX | grep -qx "$owner_c" && pgrep -f -- install4j.org.jboss.modules.Main_TAKX | grep -qx "$iso1_c" &&
+  ok "precondition: each fake TAKX has a forked copy with its command line and comm, which pgrep matches (#218)" ||
+  bad "no forked copies: owner $owner->'$owner_c', iso1 $iso1->'$iso1_c', iso2 $iso2->'$iso2_c'"
 ISOLATED=0
 classic=" $(takx_pids | tr '\n' ' ') "
 [[ $classic == *" $owner "* ]] && ok "a classic session counts the install's TAKX" || bad "classic pids:$classic (owner $owner)"
+# Only this test's fakes are compared: a real TAKX running on the machine matches the classic pattern too.
+ours() { local p; while read -r p; do grep -qaF -- "$WORK/" "/proc/$p/cmdline" 2>/dev/null && echo "$p"; done; }
+[ "$(takx_pids | ours | tr '\n' ' ')" = "$owner " ] && ok "a classic session counts the install's TAKX once, not also its forked child (#218)" || bad "classic pids:$classic (owner $owner, child $owner_c)"
+ids=" $(classic_takx_ids) "
+[[ $ids == *" $owner:$(proc_start "$owner") "* && $ids != *" $owner_c:"* ]] && ok "the owner-TAKX snapshot holds only the JVM, not its forked child (#218)" || bad "classic_takx_ids:$ids (owner $owner, child $owner_c)"
 [[ $classic != *" $iso1 "* ]] && ok "a classic session doesn't count an isolated TAKX (renamed argv[0])" || bad "classic counts $iso1"
 [[ $classic != *" $iso2 "* ]] && ok "a classic session doesn't count an isolated TAKX (marker, argv[0] not renamed)" || bad "classic counts $iso2"
 # The classic pattern of older versions of the script matches neither the renamed one.
@@ -133,6 +154,16 @@ ISOLATED=1 SLOT_DIR=$WORK/slot1
 [ "$(takx_pids | tr '\n' ' ')" = "$iso1 " ] && ok "an isolated session counts only its slot's TAKX" || bad "slot1 pids: $(takx_pids | tr '\n' ' ')"
 SLOT_DIR=$WORK/slot
 [ -z "$(takx_pids)" ] && ok "a slot dir that is a prefix of another matches nothing" || bad "prefix matched: $(takx_pids)"
+SLOT_DIR=$WORK/slot2
+[ "$(takx_pids | tr '\n' ' ')" = "$iso2 " ] && ok "an isolated session counts its slot's TAKX once, not also its forked child (#218)" || bad "slot2 pids: $(takx_pids | tr '\n' ' ') (child $iso2_c)"
+# The slot watchdog's own lookup (it stops a slot's TAKX once its session is gone): the JVM, not its forked child.
+eval "$(awk '/^readonly ISO_WATCHDOG_SH=/ {p = 1; next} p && /^'"'"'$/ {exit} p' "$SESSION" | sed -n '/^takx() {/,/; }$/p')"
+[ "$(takx "$ISO_MARKER$WORK/slot1" | tr '\n' ' ')" = "$iso1 " ] && ok "the slot watchdog finds the slot's TAKX once, not also its forked child (#218)" ||
+  bad "watchdog takx: $(takx "$ISO_MARKER$WORK/slot1" | tr '\n' ' ') (iso1 $iso1, child $iso1_c)"
+# drop_forked_children itself: a pid whose parent is listed is dropped, a pid that is gone is dropped, the rest kept.
+true & gone=$!; wait $gone
+[ "$(printf '%s\n' "$iso1_c" "$owner" "$gone" "$iso1" | drop_forked_children | tr '\n' ' ')" = "$owner $iso1 " ] &&
+  ok "drop_forked_children keeps the topmost matches and drops a forked child and a gone pid" || bad "drop_forked_children: $(printf '%s\n' "$iso1_c" "$owner" "$gone" "$iso1" | drop_forked_children | tr '\n' ' ')"
 
 # iso_mem_state: every running isolated TAKX (any slot: the two fakes with a marker, not the install's) reserves what it
 # may still grow by, ISO_PEAK less its RSS, out of MemAvailable.
