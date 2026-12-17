@@ -484,6 +484,44 @@ class AssetServerRoutesTest
         }
     }
 
+    /**
+     * The routes going claim every in-flight call before any handler is interrupted (#277): a handler that answers as
+     * soon as it is interrupted never wins, and its thread is never interrupted while it writes. Before, it could
+     * answer 500, or be cut off mid-write so the client's retried GET got the bundle's 404.
+     */
+    @Test
+    void aHandlerAnsweringOnInterruptStillGets503WhenTheRoutesGo() throws Exception
+    {
+        final ExecutorService clients = Executors.newFixedThreadPool(1);
+        try
+        {
+            for (int round = 0; round < 50; round++)
+            {
+                final CountDownLatch started = new CountDownLatch(1);
+                final AssetServers.Lease a = AssetServers.acquire("rt-gone-race", LOADER, "testweb", null,
+                        List.of(new Routes.Route("/x/", req -> {
+                            started.countDown();
+                            try
+                            {
+                                Thread.sleep(60_000);
+                            } catch (InterruptedException e)
+                            {
+                                return RouteResponse.ok("text/plain", null); // answers the moment it is interrupted
+                            }
+                            throw new IllegalStateException("never interrupted");
+                        }, 60_000)));
+                final String url = a.server().indexUrl() + "x/a";
+                final Future<Integer> f = clients.submit(() -> get(url, 30_000).getResponseCode());
+                assertTrue(started.await(10, TimeUnit.SECONDS), "round " + round);
+                a.close();
+                assertEquals(503, f.get(10, TimeUnit.SECONDS), "round " + round);
+            }
+        } finally
+        {
+            clients.shutdownNow();
+        }
+    }
+
     private static void await(java.util.function.BooleanSupplier c, String what) throws InterruptedException
     {
         final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
