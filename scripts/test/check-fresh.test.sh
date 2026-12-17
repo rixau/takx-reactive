@@ -28,6 +28,8 @@ checkout() {
   cp "$REPO/fixtures/arsenal-shaped/"{check-fresh.sh,source-hash.sh,build.sh} "$f/"
   cp "$REPO/fixtures/arsenal-shaped/e2e/run.sh" "$f/e2e/"
   echo $V >"$c/version.txt"
+  # run.sh installs the example alongside (#189): it only needs its jar to exist.
+  mkdir -p "$c/example/build/libs"; echo $V >"$c/example/version.txt"; echo 'jar' >"$c/example/build/libs/plugin.takx-reactive-example-$V.jar"
   echo 'root build' >"$c/build.gradle"
   echo 'lib build' >"$c/lib/build.gradle"
   echo 'runtime build' >"$c/runtime/build.gradle"
