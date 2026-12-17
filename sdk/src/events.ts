@@ -51,13 +51,14 @@ function listenOnChannel(event: string, listen: boolean): void {
 // re-dispatches on the channel, and its `_takxShim` mark tells the runtime not to call it as well, so nothing is
 // delivered twice. A __atakBridge the page defined itself is left alone; the runtime calls it as well as the channel.
 // A page or library that wraps the shim and forwards to it gets called by the runtime as well (it isn't marked): the
-// runtime sets window.__takxDelivering for that call, and the shim then does nothing, since the runtime has already
-// dispatched the event on the channel.
+// runtime sets window.__takxDelivering to the event's name for that call, and the shim then ignores a call for that
+// same event, since the runtime has already dispatched it on the channel. A call for any other event (a wrapper that
+// maps `a` to `b`) is dispatched as usual (#221).
 if (!window.__atakBridge) {
   window.__atakBridge = {
     _takxShim: true,
     emit(event: string, data: unknown) {
-      if (window.__takxDelivering === true) return;
+      if (window.__takxDelivering === event) return;
       dispatchChannelEvent(event, data);
     },
   };

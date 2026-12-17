@@ -113,7 +113,7 @@ export function emitFromNative(event: string, data: unknown) {
   window.dispatchEvent(new CustomEvent('takx:' + event, { detail: data }));
   const b = window.__atakBridge;
   if (b && typeof b.emit === 'function' && b._takxShim !== true) {
-    window.__takxDelivering = true;
+    window.__takxDelivering = event;
     try {
       b.emit(event, data);
     } finally {

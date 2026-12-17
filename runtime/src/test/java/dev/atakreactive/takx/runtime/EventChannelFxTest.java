@@ -147,9 +147,9 @@ class EventChannelFxTest
         panel.emit("marker", "9");
         final int f3 = from;
         await("the marker", () -> bridge.eventsSince(f3).contains("own-marker 9"));
-        assertEquals(List.of("channel-flag false", "own-flag true", "own-flag-check null", "own-marker 9"),
+        assertEquals(List.of("channel-flag undefined", "own-flag flag-check", "own-flag-check null", "own-marker 9"),
                 bridge.eventsSince(from));
-        assertEquals("false", fxScript("String(window.__takxDelivering === true) + ''"));
+        assertEquals("undefined", fxScript("typeof window.__takxDelivering"));
 
         settle("own-bridge", "{\"shim\":true}", "own-bridge-set true");
         from = bridge.events.size();
@@ -158,6 +158,33 @@ class EventChannelFxTest
         final int f2 = from;
         await("the fence", () -> bridge.eventsSince(f2).contains("no-bridge-set true"));
         assertEquals(List.of("channel-twice 9", "no-bridge-set true"), bridge.eventsSince(from));
+    }
+
+    /**
+     * A page's own __atakBridge that wraps a channel shim (#221): the delivering flag carries the event's name, so the
+     * shim ignores only the forwarded event. A wrapper that maps map-a to map-b delivers map-b once, and the forwarded
+     * event still arrives once.
+     */
+    @Test
+    @Order(4)
+    void wrapperOverTheShimMapsToAnotherEventAndForwardsOnce() throws Exception
+    {
+        settle("wrap-shim", null, "wrap-shim-set true");
+        int from = bridge.events.size();
+        panel.emit("map-a", "5");
+        panel.emit("early", "\"fence-a\"");
+        final int f1 = from;
+        await("the fence", () -> bridge.eventsSince(f1).contains("early \"fence-a\""));
+        assertEquals(List.of("channel-map-a 5", "channel-map-b 5", "early \"fence-a\""), bridge.eventsSince(from));
+
+        from = bridge.events.size();
+        panel.emit("fwd", "6");
+        panel.emit("early", "\"fence-f\"");
+        final int f2 = from;
+        await("the fence", () -> bridge.eventsSince(f2).contains("early \"fence-f\""));
+        assertEquals(List.of("channel-fwd 6", "early \"fence-f\""), bridge.eventsSince(from));
+        assertEquals("undefined", fxScript("typeof window.__takxDelivering"));
+        settle("no-bridge", null, "no-bridge-set true");
     }
 
     /** Emits {@code event}, waits for {@code expect}, then for a fence event, so nothing of it arrives later. */
