@@ -62,6 +62,12 @@ public final class ReactiveRuntime
         return DevMode.releaseBuild();
     }
 
+    /** True once {@link #ensureInitialized} has run (JavaFX may be up). Any thread. */
+    static boolean initialized()
+    {
+        return initialized;
+    }
+
     /**
      * Sets the process-wide JavaFX state, once. Must run before the first JFXPanel exists and before any WebView
      * loads; {@link ReactivePanel} calls it first thing. Any thread; never waits on the JavaFX thread.
