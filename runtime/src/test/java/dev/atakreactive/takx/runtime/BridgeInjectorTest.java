@@ -5,29 +5,38 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-/** The Java -> JS event encoding. ReactivePanelFxTest runs these scripts in a real WebView. */
+/** The Java -> JS event encoding. ReactivePanelFxTest and EventChannelFxTest run these scripts in a real WebView. */
 class BridgeInjectorTest
 {
+    /** The channel script (#185) around the name and data expressions. */
+    private static String script(String nameLiteral, String data)
+    {
+        return "(function(n,d){var w=window;w.dispatchEvent(new CustomEvent(\"takx:\"+n,{detail:d}));"
+                + "var b=w.__atakBridge;if(b&&typeof b.emit==='function'&&b._takxShim!==true){w.__takxDelivering=true;"
+                + "try{b.emit(n,d);}finally{delete w.__takxDelivering;}}})("
+                + nameLiteral + "," + data + ")";
+    }
+
     @Test
     void jsonIsPassedAsAStringAndParsedByThePage()
     {
-        assertEquals("window.__atakBridge && window.__atakBridge.emit(\"mapClick\",JSON.parse(\"{\\\"lat\\\":1.5}\"))",
+        assertEquals(script("\"mapClick\"", "JSON.parse(\"{\\\"lat\\\":1.5}\")"),
                 BridgeInjector.emitScript("mapClick", "{\"lat\":1.5}"));
     }
 
     @Test
     void nullDataSendsNull()
     {
-        assertEquals("window.__atakBridge && window.__atakBridge.emit(\"e\",null)", BridgeInjector.emitScript("e", null));
+        assertEquals(script("\"e\"", "null"), BridgeInjector.emitScript("e", null));
     }
 
     @Test
     void neitherTheNameNorTheDataCanBreakOutOfTheirLiterals()
     {
         final String s = BridgeInjector.emitScript("a\")+alert(1)//", "1);alert(1)//");
-        assertEquals("window.__atakBridge && window.__atakBridge.emit(\"a\\\")+alert(1)//\",JSON.parse(\"1);alert(1)//\"))", s);
+        assertEquals(script("\"a\\\")+alert(1)//\"", "JSON.parse(\"1);alert(1)//\")"), s);
         // Line terminators that end a JS string literal, and </script>.
-        assertEquals("window.__atakBridge && window.__atakBridge.emit(\"e\",JSON.parse(\"\\\"\\u2028\\u003c/script\\u003e\\\"\"))",
+        assertEquals(script("\"e\"", "JSON.parse(\"\\\"\\u2028\\u003c/script\\u003e\\\"\")"),
                 BridgeInjector.emitScript("e", "\" </script>\""));
     }
 

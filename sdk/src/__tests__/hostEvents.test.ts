@@ -1,10 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { createCoreBridge, createMockBridge } from './setup';
+import { emitFromNative, dropChannelListeners } from './helpers';
 
 /** A fresh SDK (and mock), as on a new page. */
 async function load() {
   vi.resetModules();
+  dropChannelListeners();
   delete window.__atakBridge;
   return import('../index');
 }
@@ -20,7 +22,7 @@ function takxready() {
 
 /** What the runtime would push for an event published by `from`'s Java code. */
 function deliver(topic: string, payload: unknown, from = 'other-plugin', panel: string | null = null, self = false) {
-  window.__atakBridge!.emit('__takxHostEvent', { topic, payload, from, panel, self });
+  emitFromNative('__takxHostEvent', { topic, payload, from, panel, self });
 }
 
 let error: { mock: { calls: unknown[][] } };
@@ -151,8 +153,8 @@ describe('topic filtering', () => {
     const { subscribeHostEvent } = await load();
     const fn = vi.fn();
     subscribeHostEvent('p/a', fn);
-    window.__atakBridge!.emit('__takxHostEvent', { topic: 'p/a', payload: 1 }); // no from/panel/self
-    window.__atakBridge!.emit('__takxHostEvent', 'p/a');
+    emitFromNative('__takxHostEvent', { topic: 'p/a', payload: 1 }); // no from/panel/self
+    emitFromNative('__takxHostEvent', 'p/a');
     expect(fn).not.toHaveBeenCalled();
     expect(error).toHaveBeenCalledTimes(2);
   });

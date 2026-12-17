@@ -248,8 +248,10 @@ public final class ReactivePanel extends JPanel
     }
 
     /**
-     * The token the runtime appends to the WebView's user agent: {@code TakxReactive/<runtime version>}. The SDK reads
-     * it to know it runs inside TAKX (sdk/src/bridge/native.ts, #25).
+     * The token the runtime appends to the WebView's user agent: {@code TakxReactive/<runtime version>}. Set before the
+     * first load, so a page's very first script can tell synchronously that it runs inside TAKX
+     * ({@code navigator.userAgent.includes('TakxReactive/')}), before any bridge is injected (#185). The SDK reads it
+     * the same way (sdk/src/bridge/native.ts, #25).
      */
     public static final String USER_AGENT_TOKEN = "TakxReactive";
 
@@ -391,9 +393,11 @@ public final class ReactivePanel extends JPanel
     }
 
     /**
-     * Pushes an event to the page ({@code window.__atakBridge.emit(event, JSON.parse(json))}). Any thread; queues to
-     * the JavaFX thread and returns at once. Dropped while no page holds the bridge. JSON that doesn't parse is
-     * logged and dropped; it is never run as script.
+     * Pushes an event to the page on the runtime's event channel (#185): a DOM {@code CustomEvent} named
+     * {@code takx:<event>} on {@code window}, its {@code detail} the parsed JSON, which any page can listen for (the
+     * SDK's {@code on} does); a page that defines {@code window.__atakBridge.emit} itself also gets it there. Any
+     * thread; queues to the JavaFX thread and returns at once. Dropped while no page holds the bridge (the first such
+     * drop is logged, once per panel). JSON that doesn't parse is logged and dropped; it is never run as script.
      *
      * @param json the event data as a JSON text; null sends {@code null}
      * @throws IllegalArgumentException {@code event} starts with {@code __takx}: the runtime's own channels, such as

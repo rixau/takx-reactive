@@ -10,7 +10,7 @@ import java.util.regex.Pattern;
  */
 final class HostEventRules
 {
-    /** The event name the bus delivers on: {@code window.__atakBridge.emit('__takxHostEvent', envelope)}. */
+    /** The event name the bus delivers on: the runtime's event channel, as {@code takx:__takxHostEvent} (#185). */
     static final String CHANNEL = "__takxHostEvent";
     /** Event names starting with this are the runtime's own: the public emit refuses them (10-custom-bridge-names). */
     static final String RESERVED_EVENT_PREFIX = "__takx";

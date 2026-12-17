@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { dropChannelListeners } from './helpers';
 import { createMockBridge } from './setup';
 
 const sdkDir = join(__dirname, '..', '..');
@@ -12,6 +13,7 @@ const componentLicense = () =>
 /** `versionChecked` latches on first use, so each case needs a fresh module registry. */
 async function load() {
   vi.resetModules();
+  dropChannelListeners();
   delete window.__atakBridge;
   return import('../index');
 }

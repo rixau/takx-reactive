@@ -7,12 +7,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { NativeBridge } from '../types';
 import { createMockBridge } from './setup';
+import { emitFromNative, dropChannelListeners } from './helpers';
 import { encodeJson, eventFixtures, isJsonWire, methodFixtures, toWire, type SdkStep, type Wire } from './specFiles';
 
 type Sdk = Record<string, unknown>;
 
 async function freshSdk(): Promise<Sdk> {
   vi.resetModules();
+  dropChannelListeners();
   delete window.__atakBridge;
   return (await import('../index')) as unknown as Sdk;
 }
@@ -130,7 +132,7 @@ describe.each(eventFixtures().map((f) => [f.event, f] as const))('event fixture 
     // What the runtime does: the bridge's JSON text, parsed in the page (#9).
     const text = encodeJson(c.payload);
     expect(text).not.toMatch(/[\u2028\u2029<>]/);
-    window.__atakBridge!.emit(event, JSON.parse(text));
+    emitFromNative(event, JSON.parse(text));
     if (listen === 'mapItemStore' || listen === 'cotStore') {
       expect(byUid(got.at(-1) as unknown[])).toEqual(byUid(c.sdk.expect!));
     } else {

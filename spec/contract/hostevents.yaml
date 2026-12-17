@@ -59,7 +59,7 @@ events:
     schema: "HostEvent"
     trigger: "an event published on a topic this page subscribed to, by any page (this one included) or plugin Java code"
     gating: "subscribeHostEvent topics of this page"
-    delivery: "window.__atakBridge.emit('__takxHostEvent', envelope), through the pause-gated internal path only; FIFO per publisher and recipient; dropped while paused; no replay. ReactivePanel.emit refuses names starting with __takx, so plugin Java can't forge it."
+    delivery: "the runtime's event channel, takx:__takxHostEvent with the envelope as detail (BHV-HO-04), through the pause-gated internal path only; FIFO per publisher and recipient; dropped while paused; no replay. ReactivePanel.emit refuses names starting with __takx, so plugin Java can't forge it."
     takx_api: "none (runtime: ReactivePanel.deliverHostEvent -> BridgeInjector.emit)"
     sdk: [subscribeHostEvent, useHostEvent, useHostEventCallback]
     behaviors: [BHV-HE-03, BHV-HE-04, BHV-HE-05, BHV-TX-07]

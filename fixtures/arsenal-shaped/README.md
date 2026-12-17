@@ -70,7 +70,8 @@ Each check has a stable id, so a later ticket can add one or flip one when it re
 | `page-loaded` | The panel loaded and the page found its bridges |
 | `custom-bridges-present` | `hook panels` lists `_authBridge` and `_apiBridge`; the page found every method of `bridge-contract.json`; reports whether the core `_takx` is there (#151) |
 | `no-sdk-in-bundle` | `check-no-sdk.sh` on the jar under test |
-| `own-event-channel` | `window.__atakBridge` is the page's own (#146 workaround in place) |
+| `runtime-event-channel` | The page defines no `window.__atakBridge` and nothing else did: its events come on the runtime's `takx:<name>` channel (#185) |
+| `in-takx-from-first-script` | The page's first script knew it runs in TAKX from `navigator.userAgent` (`TakxReactive/`), before any injection (#185) |
 | `waited-for-takxready` | The page's first bridge call came after `takxready` or after the bridges were already there |
 | `sync-call-returns` | Click "Ping the API": the synchronous `_apiBridge.get('/ping')` answer is shown |
 | `long-call-via-emit` | Click "Slow request" (1.5 s on a worker): the page answers at once meanwhile (the JavaFX thread isn't blocked), then shows the `fixture-api` event's answer and the worker's name |
@@ -88,8 +89,6 @@ Each is marked `WORKAROUND(#finding, removed by #ticket)` in the source.
 
 | Workaround | Where | Finding | Replaced by |
 |---|---|---|---|
-| The page defines `window.__atakBridge` itself, or every `emit` is dropped | `web/src/host.ts` `installEventChannel` | #146 | #185 |
-| The page waits for `takxready` before its first bridge call | `web/src/host.ts` `whenHostReady` | #146 | #185 |
 | The page re-reads its state on `dropDownVisible: true`, since events emitted while hidden are dropped | `web/src/App.tsx` | #146 | #186 |
 | Only the page's contract is public on a bridge; everything else is package-private, and `BridgeContractTest` reflects over each bridge's public methods | `plugin/` bridges, `BridgeContractTest` | #151 | #187 |
 | A full `TakxBridge` is registered (map, CoT, preference API) because `bridge(...)` is required | `ArsenalShapedPlugin.showPanel` | #151 | #188 |
