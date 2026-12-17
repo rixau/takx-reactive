@@ -1268,6 +1268,38 @@ private_display_leftover() {
 
 # owner_display_state / owner_display_fp: the owner's display, whatever DISPLAY is now.
 owner_display_state() { (owner_display_env; display_state); }
+
+# owner_display_problem: why the owner's TAKX could not be started on the owner's display now, or nothing (#256). The
+# same two things launch_takx owner (and owner_takx_spawn) need: DISPLAY set, and a display that accepts connections
+# (one that is only slow still counts, as there).
+owner_display_problem() {
+  if [ -z "$OWNER_DISPLAY" ]; then echo "DISPLAY is not set"; return 0; fi
+  [ "$(owner_display_state)" = no ] && echo "the owner's display $OWNER_DISPLAY does not accept connections"
+  return 0
+}
+# owner_display_refuse WHAT HINT [EXIT-NOTE]: every path that stops the owner's TAKX meaning to start it again (--hold, a classic
+# session that will restart it) checks first that it can (#256). Without the owner's display the restart would be
+# refused after the stop and leave the owner without TAKX, so this refuses (return 1) before anything is stopped or
+# changed, and says so.
+owner_display_refuse() {
+  local why
+  why=$(owner_display_problem)
+  [ -n "$why" ] || return 0
+  log "NO OWNER DISPLAY: $why, so the owner's TAKX could not be started again by $1. Nothing was stopped or changed; the owner's TAKX is left as it is${3- (exit $EXIT_DISPLAY)}. Set DISPLAY (and XAUTHORITY) to the owner's desktop, for example DISPLAY=:0$2"
+  return 1
+}
+# owner_restart_due: will this classic session restart the owner's TAKX in cleanup? --restore always, or auto with the
+# owner's TAKX pending from an earlier session or running now (any TAKX but a leftover the state file records as a
+# session's, as stop_takx counts it).
+owner_restart_due() {
+  local pid rec=""
+  [ "$RESTORE" = always ] && return 0
+  [ "$RESTORE" = auto ] || return 1
+  [ "$OWNER_WAS_RUNNING" = 1 ] && return 0
+  [ -f "$STATE_DIR/takx" ] && rec=$(cat "$STATE_DIR/takx" 2>/dev/null)
+  for pid in $(takx_pids); do [ "$rec" = "$pid session" ] || return 0; done
+  return 1
+}
 owner_display_fp() {
   [ -n "$OWNER_DISPLAY" ] || { echo "-"; return; }
   (owner_display_env; echo "sock=$(display_sock) wm=$(display_wm) procs=$(display_procs)")
@@ -2780,7 +2812,8 @@ cleanup() {
   trap '' INT TERM HUP # cleanup is bounded (stop <= 30s + 10s); don't let a second Ctrl-C skip it
   [ "$INTERRUPTED" = 1 ] || FINAL_RC=$rc
   if [ "$MODE" = hold ]; then
-    log "hold ended; TAKX left running for the owner, lock released"
+    if [ "$STAGE" = "owner display" ]; then log "hold refused; nothing was stopped or started, lock released"
+    else log "hold ended; TAKX left running for the owner, lock released"; fi
     BASELINE_OK=1
     rm -f "$STATE_DIR/holder"
     summary
@@ -2894,11 +2927,17 @@ waiter_give_up() {
   rm -f "$STATE_DIR/waiting.$$"
   [ -f "$STATE_DIR/owner-pending" ] || return 0
   flock -n 9 || return 0
+  # Nothing to stop here, but no start is tried without the owner's display (#256): owner-pending stays.
+  if ! owner_display_refuse "this waiter" "" ""; then log "the owner's TAKX restart is left for the next session"; return 0; fi
   log "restarting the owner's TAKX, left pending by an earlier session"
   # launch_takx puts plugins/ back first (a crashed holder can leave jars under test and the owner's set aside) and
   # refuses otherwise.
   if launch_takx owner; then rm -f "$STATE_DIR/owner-pending"; else log "left for the next session"; fi
 }
+
+# --hold always stops and restarts the owner's TAKX: without the owner's display it refuses at once, not after waiting
+# for the lock (#256). Checked again once the lock is held.
+if [ "$HOLD" = 1 ]; then owner_display_refuse "--hold" "" || exit "$EXIT_DISPLAY"; fi
 
 if [ "$ISOLATED" = 1 ]; then
   # Isolated (#150): a slot instead of the global lock. A classic session (holding the global lock) may run at the same
@@ -2960,6 +2999,8 @@ trap 'on_signal HUP' HUP
 
 if [ "$MODE" = hold ]; then
   DISPLAY_BACKEND=real # the owner uses TAKX on the real display (#126)
+  # Checked again now that the lock is held (the display may have gone while waiting), before anything is stopped (#256).
+  STAGE="owner display"; owner_display_refuse "--hold" "" || exit "$EXIT_DISPLAY"
   STAGE=stop; stop_takx || exit "$EXIT_ENV"
   handover_recover || exit "$EXIT_ENV"
   # The owner's own plugins (#244): what a killed session set aside is put back; nothing of the owner's is moved.
@@ -3010,6 +3051,12 @@ if [ "$(display_backend_choice)" != xvfb ] && [ -n "${DISPLAY:-}" ] && [ "$(disp
   DISPLAY_LOST=1
   log "the X display $DISPLAY does not accept connections; TAKX is not touched until it does"
   wait_for_display || exit "$EXIT_DISPLAY"
+fi
+# A classic session that will stop the owner's TAKX and restart it in cleanup must be able to (#256): checked before the
+# private display starts and before anything of the owner's is stopped.
+if [ "$ISOLATED" = 0 ] && owner_restart_due; then
+  STAGE="owner display"
+  owner_display_refuse "this session" ", or use --isolated (which never stops the owner's TAKX)" || exit "$EXIT_DISPLAY"
 fi
 # The session's own X server (#126): DISPLAY and XAUTHORITY point at it from here on, for TAKX, --cmd and the
 # hand-over command. Stopped in cleanup, on every exit path.

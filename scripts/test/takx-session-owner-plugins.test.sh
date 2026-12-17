@@ -8,6 +8,8 @@
 # heartbeat (#249): what its --cmd dropped into plugins/ is quarantined, what the owner added after the kill stays. After each, plugins/ must equal its listing from before
 # (names, sizes, mtimes, sha256s, read here with find/sha256sum, not with the script's own code), and the owner's TAKX
 # must have been restarted with the owner's plugins.
+# Without the owner's display (#256), --hold, a classic session due to restart the owner's TAKX, and a waiter giving up
+# refuse before anything is stopped: the owner's fake TAKX stays the same process.
 #
 # The script runs as a copy whose classic TAKX pattern matches only this test's fake TAKX (its argv[0] in the temp
 # dir), so the machine's real TAKX is never counted, stopped or restarted, whatever runs here.
@@ -98,9 +100,16 @@ done
 setsid bash -c 'cd "$1" && shift && exec env --default-signal=INT,TERM,HUP -i "$@"' unit "$wd" "${envs[@]}" "$@" </dev/null >/dev/null 2>&1 &
 exit 0
 STUB
-# A display that "answers": the fake TAKX opens no window, and the real display is never probed.
-printf '#!/bin/sh\nexit 0\n' >"$WORK/bin/xdpyinfo"
+# A display that "answers" (unless $WORK/display-dead exists, #256): the fake TAKX opens no window, and the real display is
+# never probed.
+printf '#!/bin/sh\n[ -e "%s/display-dead" ] && exit 1\nexit 0\n' "$WORK" >"$WORK/bin/xdpyinfo"
 chmod +x "$WORK/bin/systemd-run" "$WORK/bin/xdpyinfo"
+# A stub Xvfb (only on PATH where a case says so, #256): writes its display number to the -displayfd fd and runs, as in
+# takx-session-display.test.sh; records each start. xauth succeeds without an X server.
+mkdir -p "$WORK/xvfb-bin"
+printf '#!/usr/bin/env bash\necho "$$" >>"%s/xvfb-bin/started"\nd=""; for a in "$@"; do case $a in :*) d=${a#:} ;; esac; done\necho "$d" >&3; exec sleep 600\n' "$WORK" >"$WORK/xvfb-bin/Xvfb"
+printf '#!/bin/sh\nexit 0\n' >"$WORK/xvfb-bin/xauth"
+chmod +x "$WORK/xvfb-bin/Xvfb" "$WORK/xvfb-bin/xauth"
 
 # The script under test, with only its classic TAKX pattern narrowed to this test's fake.
 mkdir -p "$WORK/script"
@@ -367,6 +376,69 @@ echo pass >"$T/mode"; reset_seen; LAST=$WORK/sessions/nohb-b/session.log
 grep -q 'has no heartbeat: every unknown or changed jar is taken as the killed session' "$LAST" && ls "$WORK"/quarantine/*/plugin.owner-e.jar >/dev/null 2>&1 &&
   ok "no heartbeat: said so and quarantined the unknown jar" || bad "no heartbeat: log or quarantine"
 restored no-heartbeat ""
+
+# --- 13. no owner's display (#256): every path that stops the owner's TAKX meaning to start it again checks first that
+# it can (DISPLAY set and answering, as launch_takx owner needs) and refuses with exit 6 before stopping anything.
+calls() { wc -l <"$WORK/bin/systemd-run.calls" 2>/dev/null || echo 0; }
+no_owner_display() { # NAME OUT WHY: exit 6, the refusal logged, the owner's fake TAKX the same process, nothing started or changed
+  local o; o=$(owner_pid)
+  grep -q "NO OWNER DISPLAY: $3, so the owner's TAKX could not be started again by" "$2" && grep -q 'Nothing was stopped or changed' "$2" &&
+    ok "$1: refused with a clear message" || bad "$1: no NO OWNER DISPLAY refusal"
+  [ -n "$o" ] && [ "$o" = "$O13" ] && [ "$(ours | wc -l)" = 1 ] && ok "$1: the owner's fake TAKX still runs, the same process (pid $o)" || bad "$1: owner's TAKX pid '$O13' -> '$o', $(ours | wc -l) running"
+  ! grep -q 'stopping a TAKX this session did not start' "$2" && [ "$(calls)" = "$C13" ] && [ -z "$(ls "$T"/seen.* 2>/dev/null)" ] &&
+    ok "$1: nothing stopped, no TAKX started" || bad "$1: a stop or start happened"
+  [ "$(listing)" = "$BEFORE" ] && [ ! -e "$WORK/state/owner-pending" ] && [ ! -e "$WORK/ownerstate/owner-plugins" ] &&
+    ok "$1: plugins/ untouched, no owner-pending, no record" || bad "$1: plugins/ or state changed"
+}
+wait_owner || start_owner
+O13=$(owner_pid); C13=$(calls); reset_seen
+
+# 13a. --hold with DISPLAY unset, while another session holds the lock: refused at once, not after the lock wait.
+( flock 7; touch "$WORK/held13"; until [ -e "$WORK/release13" ]; do sleep 0.1; done ) 7>>"$WORK/lock" & BG+=($!)
+for _ in $(seq 50); do [ -e "$WORK/held13" ] && break; sleep 0.1; done
+LAST=$WORK/hold-nodisplay.out; t0=$SECONDS
+env -u DISPLAY timeout -k 5 60 "$S" --hold </dev/null >"$LAST" 2>&1; expect_rc hold-no-display $? 6
+[ $((SECONDS - t0)) -lt 10 ] && ok "hold-no-display: refused before waiting for the lock ($((SECONDS - t0))s)" || bad "hold-no-display: took $((SECONDS - t0))s"
+no_owner_display hold-no-display "$LAST" "DISPLAY is not set"
+touch "$WORK/release13"; wait "${BG[-1]}" 2>/dev/null
+# ... and with the lock free (the issue's case: the owner's TAKX was stopped, then the restart refused).
+LAST=$WORK/hold-nodisplay-free.out
+env -u DISPLAY timeout -k 5 60 "$S" --hold </dev/null >"$LAST" 2>&1; expect_rc hold-no-display-free $? 6
+no_owner_display hold-no-display-free "$LAST" "DISPLAY is not set"
+
+# 13b. --hold with DISPLAY set to a display that refuses connections.
+touch "$WORK/display-dead"; LAST=$WORK/hold-deaddisplay.out
+timeout -k 5 60 "$S" --hold </dev/null >"$LAST" 2>&1; expect_rc hold-dead-display $? 6
+rm -f "$WORK/display-dead"
+no_owner_display hold-dead-display "$LAST" "the owner's display :199 does not accept connections"
+
+# 13c. a classic session with DISPLAY unset on a (stub) Xvfb, the owner's TAKX running: it would be stopped and could
+# not be restarted, so the session refuses before the private display or anything of the owner's is touched.
+LAST=$WORK/sessions/nodisplay/session.log
+env -u DISPLAY TAKX_SESSION_DISPLAY=xvfb PATH="$WORK/xvfb-bin:$PATH" timeout -k 5 60 "$S" "${ARGS[@]}" --out "$WORK/sessions/nodisplay" >"$WORK/nodisplay.out" 2>&1
+expect_rc session-no-display $? 6
+no_owner_display session-no-display "$LAST" "DISPLAY is not set"
+[ ! -e "$WORK/xvfb-bin/started" ] && ok "session-no-display: no private display started" || bad "session-no-display: Xvfb started"
+grep -q 'or use --isolated' "$LAST" && grep -q '^takx-session: DISPLAY-LOST (exit 6)' "$WORK/nodisplay.out" && ok "session-no-display: suggests --isolated; summary line exit 6" || bad "session-no-display: message or summary line"
+
+# 13d. a waiter that gives up with the owner's TAKX pending and no owner's display: no start tried, owner-pending stays.
+for p in $(ours); do kill -TERM "$p"; done; for _ in $(seq 50); do [ -z "$(ours)" ] && break; sleep 0.1; done
+touch "$WORK/state/owner-pending"; rm -f "$WORK/held13" "$WORK/release13"; C13=$(calls)
+( flock 7; touch "$WORK/held13"; until [ -e "$WORK/release13" ]; do sleep 0.1; done ) 7>>"$WORK/lock" & BG+=($!); hp=$!
+for _ in $(seq 50); do [ -e "$WORK/held13" ] && break; sleep 0.1; done
+LAST=$WORK/waiter-nodisplay.out
+env -u DISPLAY TAKX_LOCK_WAIT=30 timeout -k 5 60 "$S" "${ARGS[@]}" --out "$WORK/sessions/waiter" >"$LAST" 2>&1 & w=$!; BG+=("$w")
+# The waiter's own pid, from its waiting.<pid> registration (only a process running this test's script copy for this case).
+waiter_pid() { local f; for f in "$WORK"/state/waiting.*; do [ -e "$f" ] && grep -qaF -- "$WORK/sessions/waiter" "/proc/${f##*.}/cmdline" 2>/dev/null && echo "${f##*.}"; done; }
+for _ in $(seq 100); do [ -n "$(waiter_pid)" ] && break; sleep 0.1; done
+# The waiter is told to give up, then the lock is freed: its flock returns with the lock, then its trap runs waiter_give_up.
+wp=$(waiter_pid); [ -n "$wp" ] && kill -TERM "$wp"
+touch "$WORK/release13"; wait "$hp" 2>/dev/null; wait "$w"; expect_rc waiter-no-display $? 130
+grep -q "NO OWNER DISPLAY: DISPLAY is not set, so the owner's TAKX could not be started again by this waiter" "$LAST" &&
+  grep -q "restart is left for the next session" "$LAST" && ok "waiter-no-display: refused with a clear message" || bad "waiter-no-display: no refusal"
+[ -e "$WORK/state/owner-pending" ] && [ -z "$(ours)" ] && [ "$(calls)" = "$C13" ] && ok "waiter-no-display: no start tried, owner-pending stays" || bad "waiter-no-display: started or marker gone"
+# Put back as it was: the owner's fake TAKX running, nothing pending.
+rm -f "$WORK/state/owner-pending"; start_owner
 
 # --- every fake TAKX stopped on SIGTERM: no session had to SIGKILL one (a stop that hangs would hide behind the cap)
 slow=$(grep -ho 'TAKX stopped [0-9]*s after SIGTERM' "$WORK"/sessions/*/session.log | awk '$3 + 0 > 5' | sort | uniq -c)
