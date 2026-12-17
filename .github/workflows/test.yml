@@ -595,7 +595,7 @@ jobs:
           npm ci
           npm run typecheck
           npm run build
-          npx vitest run test/windows-scope.test.ts test/args.test.ts test/cli.test.ts test/project.test.ts test/init.test.ts test/init-upgrade.test.ts test/preflight.test.ts test/takx-jars.test.ts test/updateCheck.test.ts
+          npx vitest run test/windows-scope.test.ts test/args.test.ts test/cli.test.ts test/project.test.ts test/init.test.ts test/init-upgrade.test.ts test/preflight.test.ts test/takx-jars.test.ts test/updateCheck.test.ts && npx vitest run test/zz-diag-175.test.ts --reporter verbose
 
   # Builds the example TAKX plugin jar, web bundle included, so a break in the
   # example shows up on the PR that caused it. atak-reactive went months with
