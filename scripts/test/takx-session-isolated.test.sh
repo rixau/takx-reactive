@@ -28,7 +28,7 @@ touch "$WORK/a.jar"
 # Every path the script could touch is a throw-away one, so even a broken usage rule never reaches the machine's real
 # slot pool, lock, state, sessions, quarantine or hand-over snapshot.
 export TAKX_HOME=$WORK/takx TAKX_STATE_DIR=$WORK/state TAKX_LOCK_FILE=$WORK/lock TAKX_SESSION_ROOT=$WORK/sessions \
-  TAKX_SLOTS_DIR=$WORK/slots-usage TAKX_QUARANTINE_DIR=$WORK/quarantine TAKX_HANDOVER_DIR=$WORK/handover \
+  TAKX_SLOTS_DIR=$WORK/slots-usage TAKX_QUARANTINE_DIR=$WORK/quarantine TAKX_OWNER_STATE_DIR=$WORK/owner-state TAKX_HANDOVER_DIR=$WORK/handover \
   TAKX_SPIKE_HOME=$WORK/spike TAKX_SESSION_DISPLAY=real TAKX_LOCK_WAIT=2 TAKX_SESSION_CAP=20
 ARGS=(--jar "$WORK/a.jar" --app 'a.b/C' --expect c)
 

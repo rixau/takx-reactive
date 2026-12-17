@@ -33,6 +33,10 @@ STATE_DIR=${TAKX_STATE_DIR:-/tmp/takx-reactive.state}
 CLASSIC_STATE_DIR=$STATE_DIR
 SESSION_ROOT=${TAKX_SESSION_ROOT:-/tmp/takx-reactive-sessions}
 QUARANTINE_DIR=${TAKX_QUARANTINE_DIR:-$HOME/.local/state/takx-reactive/quarantine}
+# What must survive a reboot (/tmp is emptied at boot and aged after 30 days, #244 review): the record of the owner's
+# plugins/ and the list of jars under test a classic session installed. On disk, next to the quarantine.
+OWNER_STATE_DIR=${TAKX_OWNER_STATE_DIR:-$HOME/.local/state/takx-reactive}
+INSTALLED=$OWNER_STATE_DIR/installed
 SPIKE_HOME=${TAKX_SPIKE_HOME:-$HOME/dev/takx-spike-atak-reactive}
 readonly SPIKE_JAR=plugin.reactspike-0.1.0.jar
 # A JVM whose command line runs TAKX's main class (TAKX's launcher execs java, so this is the TAKX process).
@@ -1280,20 +1284,22 @@ load_baseline() {
 sha_of() { sha256sum "$1" | cut -d' ' -f1; }
 
 installed_sha() { # sha recorded when a session installed jar $1, or empty
-  [ -f "$STATE_DIR/installed" ] || return 0
-  awk -v n="$1" '$2 == n { s = $1 } END { if (s) print s }' "$STATE_DIR/installed"
+  [ -f "$INSTALLED" ] || return 0
+  awk -v n="$1" '$2 == n { s = $1 } END { if (s) print s }' "$INSTALLED"
 }
 
 # The owner's plugins (#244). A classic session runs its TAKX on the baseline plus the jars under test, so at its start
 # it records every jar in plugins/ (owner_plugins_snapshot) and sets the owner's own jars (every jar not in the
 # baseline) aside; before the owner's TAKX starts again, owner_plugins_restore puts exactly those back and checks
-# plugins/ against the record. The record is in the classic state dir and the jars set aside are on disk, so a session
-# that is SIGKILLed mid-run is put right by the next session, --hold or a waiter (launch_takx owner) before the owner's
-# TAKX starts. Until plugins/ matches the record again, the owner's TAKX is never started.
+# plugins/ against the record. The record, the list of jars under test ($INSTALLED) and the jars set aside are all on
+# disk under ~/.local/state/takx-reactive, never in /tmp, which a reboot empties. So a session that is SIGKILLed mid-run
+# is put right by the next session, --hold or a waiter (launch_takx owner) before the owner's TAKX starts, even after a
+# reboot. Until plugins/ matches the record again, the owner's TAKX is never started; nor while a set-aside dir holds
+# jars without a record (owner_plugins_orphans).
 #   $OWNER_PLUGINS/listing  every jar in plugins/ at the start: "sha256 size mtime name", sorted by name
 #   $OWNER_PLUGINS/aside    the directory the owner's jars were moved to ($QUARANTINE_DIR/<UTC>-owner-plugins-<pid>)
 #   $OWNER_PLUGINS/pid      the session that took it
-OWNER_PLUGINS=$CLASSIC_STATE_DIR/owner-plugins
+OWNER_PLUGINS=$OWNER_STATE_DIR/owner-plugins
 OWNER_PLUGINS_JARS=""     # jars in plugins/ when this session started (summary.json ownerPlugins)
 OWNER_PLUGINS_ASIDE=""    # of which the owner's own, set aside for the session
 OWNER_PLUGINS_DIR=""      # where they were set aside
@@ -1312,6 +1318,8 @@ plugins_listing() {
 owner_plugins_snapshot() {
   local tmp=$OWNER_PLUGINS.tmp-$$ aside
   if [ -e "$OWNER_PLUGINS" ]; then log "an earlier record of the owner's plugins is still in $OWNER_PLUGINS; not taking a new one"; return 1; fi
+  owner_plugins_orphans || return 1
+  mkdir -p "$OWNER_STATE_DIR" || { log "cannot create $OWNER_STATE_DIR"; return 1; }
   aside=$QUARANTINE_DIR/$(date -u +%Y%m%dT%H%M%SZ)-owner-plugins-$$
   rm -rf -- "$OWNER_PLUGINS".tmp-* # a record a killed session never finished (nothing was moved yet)
   mkdir -p "$tmp" && plugins_listing "$PLUGINS_DIR" >"$tmp/listing" && printf '%s\n' "$aside" >"$tmp/aside" && echo "$$" >"$tmp/pid" &&
@@ -1329,22 +1337,30 @@ owner_jar_listed() {
 }
 
 # owner_plugins_restore: put plugins/ back as owner_plugins_snapshot recorded it, and check it. Jars under test are
-# removed, any other jar that wasn't there is moved to quarantine, the owner's jars are moved back from where they
-# were set aside (same files: names, bytes and mtimes), then the listing must equal the record. Only then is the record
-# removed. If it doesn't match, it says so loudly and keeps the record and what is set aside, and returns 1: the
-# owner's TAKX is then not started (launch_takx owner). No record: nothing to do. Idempotent, so a restore cut short
-# (SIGKILL) is simply done again.
+# removed, the owner's jars are moved back from where they were set aside (same files: names, bytes and mtimes), then
+# the listing must equal the record. Only then is the record removed. If it doesn't match, it says so loudly and keeps
+# the record and what is set aside, and returns 1: the owner's TAKX is then not started (launch_takx owner). No record:
+# nothing to do. Idempotent, so a restore cut short (SIGKILL) is simply done again.
+# A jar that wasn't there at the start and isn't a jar under test is, in the session's own cleanup, something its run
+# added (a --cmd, a hand-over command): moved to quarantine. In a recovery (the record is a killed session's), the
+# owner may have installed or upgraded plugins by hand since: such a jar is the owner's and stays, and so does an owner's
+# jar whose bytes changed since it was set aside (the old copy goes to quarantine instead of over it); both are warned
+# about and count as expected in the check (#244 review).
 owner_plugins_restore() {
   [ -e "$OWNER_PLUGINS" ] || return 0
-  local aside pid f name cur q d
+  local aside pid f name cur q d recover=0 drop="" extra="" expected
   aside=$(cat "$OWNER_PLUGINS/aside" 2>/dev/null)
   pid=$(cat "$OWNER_PLUGINS/pid" 2>/dev/null)
   if [ ! -f "$OWNER_PLUGINS/listing" ] || [ -z "$aside" ]; then
     warn "PLUGINS NOT RESTORED: the record of the owner's plugins in $OWNER_PLUGINS is incomplete; check $QUARANTINE_DIR/*-owner-plugins-* by hand. The owner's TAKX is not started until $OWNER_PLUGINS is gone"
     return 1
   fi
-  [ "$pid" = "$$" ] || warn "the session with pid ${pid:-?} set the owner's plugins aside in $aside/ and ended without putting them back (it was killed); putting them back now"
+  if [ "$pid" != "$$" ]; then
+    recover=1
+    warn "the session with pid ${pid:-?} set the owner's plugins aside in $aside/ and ended without putting them back (it was killed); putting them back now"
+  fi
   if [ -n "$(takx_pids)" ]; then warn "a TAKX is still running; not putting the owner's plugins back yet"; return 1; fi
+  q=$QUARANTINE_DIR/$(date -u +%Y%m%dT%H%M%SZ)
   for f in "$PLUGINS_DIR"/*.jar; do
     [ -e "$f" ] || [ -L "$f" ] || continue
     name=${f##*/}
@@ -1353,10 +1369,22 @@ owner_plugins_restore() {
     cur=$(sha_of "$f" 2>/dev/null)
     if [ -n "$cur" ] && [ "$(installed_sha "$name")" = "$cur" ]; then
       rm -f -- "$f" && log "removed jar under test $name"
-    elif [ ! -e "$aside/$name" ] && [ ! -L "$aside/$name" ] && cut -d' ' -f4- "$OWNER_PLUGINS/listing" | grep -qxF -- "$name"; then
-      : # recorded under this name but changed, with nothing set aside to put back instead: left as it is, for the check
+    elif cut -d' ' -f4- "$OWNER_PLUGINS/listing" | grep -qxF -- "$name"; then
+      if [ ! -e "$aside/$name" ] && [ ! -L "$aside/$name" ]; then
+        : # recorded under this name but changed, with nothing set aside to put back instead: left as it is, for the check
+      elif [ -f "$f" ] && [ -f "$aside/$name" ] && cmp -s -n "$(stat -c %s -- "$f")" -- "$f" "$aside/$name"; then
+        rm -f -- "$f" && log "plugins/$name is a cut-short copy of the owner's jar in $aside/; removed, the jar goes back"
+      elif [ "$recover" = 1 ] && [ -f "$f" ]; then
+        mkdir -p "$q" && mv -- "$aside/$name" "$q/" &&
+          warn "plugins/$name changed since the killed session set the owner's copy aside: taken as the owner's new version and kept; the old copy is in $q/"
+        drop+="$name"$'\n'; extra+="$(jar_line "$f")"$'\n'
+      else
+        mkdir -p "$q" && mv -- "$f" "$q/" && warn "plugins/$name was changed during the session; moved to quarantine $q/, the owner's copy goes back"
+      fi
+    elif [ "$recover" = 1 ] && [ -f "$f" ]; then
+      warn "plugins/$name was not there when the killed session started and is not a jar under test: taken as one the owner installed since, and kept"
+      extra+="$(jar_line "$f")"$'\n'
     else
-      q=$QUARANTINE_DIR/$(date -u +%Y%m%dT%H%M%SZ)
       mkdir -p "$q" && mv -- "$f" "$q/" && warn "jar $name was not in plugins/ before the session; moved to quarantine $q/"
     fi
   done
@@ -1365,29 +1393,50 @@ owner_plugins_restore() {
       [ -e "$f" ] || [ -L "$f" ] || continue
       name=${f##*/}
       if [ -e "$PLUGINS_DIR/$name" ] || [ -L "$PLUGINS_DIR/$name" ]; then
-        log "plugins/$name is already as recorded; the copy in $aside/ stays there"; continue
+        # plugins/ already has it as recorded (a move cut short across filesystems leaves the source behind).
+        if cmp -s -- "$f" "$PLUGINS_DIR/$name"; then rm -f -- "$f" && log "removed a second copy of $name from $aside/"
+        else mkdir -p "$q" && mv -- "$f" "$q/" && warn "$aside/$name differs from plugins/$name, which is as recorded; moved to quarantine $q/"; fi
+        continue
       fi
       mv -n -- "$f" "$PLUGINS_DIR/$name" && log "put back the owner's jar $name"
     done
   fi
-  if d=$(diff "$OWNER_PLUGINS/listing" <(plugins_listing "$PLUGINS_DIR")); then
-    log "plugins/ matches its listing from before the session ($(wc -l <"$OWNER_PLUGINS/listing") jars: names, sizes, mtimes, sha256s)"
-    : >"$STATE_DIR/installed"
+  expected=$( { DROP=$drop awk 'BEGIN { n = split(ENVIRON["DROP"], a, "\n"); for (i = 1; i <= n; i++) if (a[i] != "") D[a[i]] = 1 }
+      { name = $0; sub(/^[^ ]+ [^ ]+ [^ ]+ /, "", name) } !(name in D)' "$OWNER_PLUGINS/listing"; printf '%s' "$extra"; } | LC_ALL=C sort -t' ' -k4)
+  if d=$(diff <(printf '%s\n' "$expected") <(plugins_listing "$PLUGINS_DIR")); then
+    log "plugins/ matches its listing from before the session ($(wc -l <"$OWNER_PLUGINS/listing") jars: names, sizes, mtimes, sha256s)$( [ -n "$extra" ] && echo ", with the owner's own changes since kept")"
+    : >"$INSTALLED"
     rmdir -- "$aside" 2>/dev/null
     rm -rf -- "$OWNER_PLUGINS"
     return 0
   fi
-  warn "PLUGINS NOT RESTORED: plugins/ differs from its listing before the session (< before, > now; sha256 size mtime name):"
+  warn "PLUGINS NOT RESTORED: plugins/ differs from its listing before the session (< expected, > now; sha256 size mtime name):"
   printf '%s\n' "$d" | grep '^[<>]' | while IFS= read -r f; do log "  $f"; done
-  warn "the owner's jars that could not be put back stay in $aside/, and the record in $OWNER_PLUGINS; the owner's TAKX is not started with a different plugin set. The next session, a waiter or --hold tries again; by hand: take the lock (flock $LOCK_FILE), put the jars back as listed in $OWNER_PLUGINS/listing, then remove $OWNER_PLUGINS"
+  warn "the owner's jars that could not be put back stay in $aside/, and the record in $OWNER_PLUGINS; the owner's TAKX is not started with a different plugin set. The next session, a waiter or --hold tries again. By hand: run \`flock $LOCK_FILE bash\` and, in that shell, put the jars back as listed in $OWNER_PLUGINS/listing, then rm -r $OWNER_PLUGINS and exit"
   return 1
 }
 
-# remove_jars_under_test: jars a session installed (recorded in $STATE_DIR/installed with their sha256) are removed.
+# owner_plugins_orphans: a set-aside dir ($QUARANTINE_DIR/*-owner-plugins-*) that still holds jars but is not the one the
+# record names: its record was lost (deleted by hand, or kept somewhere a reboot cleared before #244's review). Its jars
+# are the owner's and plugins/ may hold jars under test, so nothing is recorded or started until it is sorted out by hand.
+owner_plugins_orphans() {
+  local d mine="" n bad=0
+  [ -f "$OWNER_PLUGINS/aside" ] && mine=$(cat "$OWNER_PLUGINS/aside")
+  for d in "$QUARANTINE_DIR"/*-owner-plugins-*; do
+    [ -d "$d" ] && [ "$d" != "$mine" ] || continue
+    n=$(find "$d" -mindepth 1 -maxdepth 1 | wc -l)
+    [ "$n" -gt 0 ] || continue
+    bad=1
+    warn "PLUGINS NOT RESTORED: $d/ holds $n of the owner's jars that a session set aside, but there is no record of plugins/ for it ($OWNER_PLUGINS). plugins/ may still hold jars under test, so the owner's TAKX is not started and no session runs until this is put right by hand: run \`flock $LOCK_FILE bash\` and, in that shell, remove any jar under test from $PLUGINS_DIR/, move the jars from $d/ back into it, rmdir $d, then exit"
+  done
+  return $bad
+}
+
+# remove_jars_under_test: jars a session installed (recorded in $INSTALLED with their sha256) are removed.
 # Used where no record of plugins/ exists, for jars left by a session that predates it.
 remove_jars_under_test() {
   local f name sha
-  [ -s "$STATE_DIR/installed" ] || return 0
+  [ -s "$INSTALLED" ] || return 0
   for f in "$PLUGINS_DIR"/*.jar; do
     [ -f "$f" ] || continue
     name=${f##*/}
@@ -1395,7 +1444,7 @@ remove_jars_under_test() {
     sha=$(installed_sha "$name")
     [ -n "$sha" ] && [ "$(sha_of "$f")" = "$sha" ] && rm -f -- "$f" && log "removed jar under test $name"
   done
-  : >"$STATE_DIR/installed"
+  : >"$INSTALLED"
 }
 
 # baseline_jars_ok: every jar of the baseline is in plugins/, with the baseline's sha256.
@@ -1417,6 +1466,7 @@ baseline_jars_ok() {
 # are removed, and the baseline jars are intact. The owner's own jars are never moved here.
 owner_plugins_ready() {
   owner_plugins_restore || return 1
+  owner_plugins_orphans || return 1
   remove_jars_under_test
   baseline_jars_ok
 }
@@ -1443,7 +1493,7 @@ reset_plugins() {
       mkdir -p "$q" && mv "$f" "$q/" && warn "unknown jar $name moved to quarantine $q/"
     fi
   done
-  : >"$STATE_DIR/installed"
+  : >"$INSTALLED"
   baseline_jars_ok
 }
 
@@ -1454,7 +1504,7 @@ install_jars() {
     if [ -n "${BASE_SHA[$name]:-}" ]; then log "--jar $name has the name of a stock plugin"; return 1; fi
     sha=$(sha_of "$j")
     # Record before copying, so a crash mid-copy still lets the next reset recognise the jar as ours.
-    printf '%s %s\n' "$sha" "$name" >>"$STATE_DIR/installed"
+    printf '%s %s\n' "$sha" "$name" >>"$INSTALLED"
     cp "$j" "$PLUGINS_DIR/$name.tmp-$$" && mv "$PLUGINS_DIR/$name.tmp-$$" "$PLUGINS_DIR/$name" || return 1
     log "installed $name ($sha)"
   done

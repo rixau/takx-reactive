@@ -51,7 +51,7 @@ touch -d '2025-06-01 10:00:00' "$T/plugins"/plugin.stock-*.jar
 # The owner's own jars: not in the baseline, with old mtimes (nanoseconds too) the restore must keep.
 head -c 3000 /dev/urandom >"$T/plugins/plugin.owner-a-0.1.0.jar"; touch -d '2026-01-02 03:04:05.123456789' "$T/plugins/plugin.owner-a-0.1.0.jar"
 head -c 5000 /dev/urandom >"$T/plugins/plugin.owner-b-0.1.0.jar"; touch -d '2026-02-03 04:05:06.987654321' "$T/plugins/plugin.owner-b-0.1.0.jar"
-cp -p "$T/plugins/plugin.owner-a-0.1.0.jar" "$WORK/owner-a.orig"
+cp -p "$T/plugins/plugin.owner-a-0.1.0.jar" "$WORK/owner-a.orig"; cp -p "$T/plugins/plugin.owner-b-0.1.0.jar" "$WORK/owner-b.orig"
 # Jars under test: one new, one with the name of an owner's jar but other bytes.
 head -c 1000 /dev/urandom >"$WORK/jars/plugin.probe-0.1.0.jar"
 head -c 1500 /dev/urandom >"$WORK/jars/plugin.owner-a-0.1.0.jar"
@@ -111,7 +111,7 @@ S=$WORK/script/takx-session.sh
 [ "$(diff "$REPO/scripts/takx-session.sh" "$S" | grep -c '^[<>]')" = 2 ] && grep -qF "readonly TAKX_PATTERN='^$WRE/takx/jre/bin/java " "$S" &&
   ok "the copy differs from the script in its TAKX pattern only" || { bad "script copy: $(diff "$REPO/scripts/takx-session.sh" "$S")"; exit 1; }
 
-export TAKX_HOME=$T TAKX_BASELINE=$WORK/baseline.txt TAKX_STATE_DIR=$WORK/state TAKX_LOCK_FILE=$WORK/lock \
+export TAKX_HOME=$T TAKX_BASELINE=$WORK/baseline.txt TAKX_STATE_DIR=$WORK/state TAKX_OWNER_STATE_DIR=$WORK/ownerstate TAKX_LOCK_FILE=$WORK/lock \
   TAKX_SESSION_ROOT=$WORK/sessions TAKX_QUARANTINE_DIR=$WORK/quarantine TAKX_HANDOVER_DIR=$WORK/handover \
   TAKX_SPIKE_HOME=$WORK/spike TAKX_SLOTS_DIR=$WORK/slots TAKX_SESSION_DISPLAY=real TAKX_SYSTEMD_RUN=$WORK/bin/systemd-run \
   TAKX_LOCK_WAIT=20 TAKX_SESSION_CAP=60 TAKX_START_TIMEOUT=20 TAKX_OWNER_DISPLAY_WAIT=1 DISPLAY=:199 PATH=$WORK/bin:$PATH
@@ -136,7 +136,7 @@ wait_log() { local t=0; until grep -q -- "$2" "$1" 2>/dev/null; do sleep 0.2; t=
 restored() { # restored NAME OUT
   local now; now=$(listing)
   [ "$now" = "$BEFORE" ] && ok "$1: plugins/ equals its listing from before (names, sizes, mtimes, sha256s)" || bad "$1: plugins/ differs: $(diff <(echo "$BEFORE") <(echo "$now") | grep '^[<>]' | tr '\n' ';')"
-  [ ! -e "$WORK/state/owner-plugins" ] && [ -z "$(ls -d "$WORK"/quarantine/*-owner-plugins-* 2>/dev/null)" ] && ok "$1: record removed, nothing left set aside" || bad "$1: leftovers: $(ls "$WORK/state" "$WORK/quarantine" 2>/dev/null | tr '\n' ' ')"
+  [ ! -e "$WORK/ownerstate/owner-plugins" ] && [ -z "$(ls -d "$WORK"/quarantine/*-owner-plugins-* 2>/dev/null)" ] && ok "$1: record removed, nothing left set aside" || bad "$1: leftovers: $(ls "$WORK/state" "$WORK/quarantine" 2>/dev/null | tr '\n' ' ')"
   wait_owner && [ "$(seen_owner)" = "$OWNER_SET" ] && ok "$1: the owner's TAKX was restarted with the owner's plugins" || bad "$1: owner's TAKX saw: $(seen_owner | awk '{print $2}' | tr '\n' ' ')"
   [ "$(ours | wc -l)" = 1 ] && ok "$1: only the owner's TAKX is running" || bad "$1: $(ours | wc -l) fake TAKX running"
   [ -z "$2" ] || { cmp -s "$2/plugins-before.txt" "$2/plugins-after.txt" && ok "$1: plugins-before.txt = plugins-after.txt" || bad "$1: plugins-before/after differ"; }
@@ -165,7 +165,9 @@ grep -q 'plugins=restored' "$WORK/pass.out" && ok "pass: summary line says plugi
 
 # --- 2. fail
 echo fail >"$T/mode"; reset_seen; LAST=$WORK/sessions/fail/session.log
-"$S" "${ARGS[@]}" --out "$WORK/sessions/fail" >/dev/null 2>&1; expect_rc fail $? 1
+"$S" "${ARGS[@]}" --out "$WORK/sessions/fail" --cmd 'head -c 700 /dev/urandom >"$TAKX_HOME/plugins/plugin.stray.jar"' >/dev/null 2>&1; expect_rc fail $? 1
+grep -q 'jar plugin.stray.jar was not in plugins/ before the session; moved to quarantine' "$LAST" && ls "$WORK"/quarantine/*/plugin.stray.jar >/dev/null 2>&1 &&
+  ok "fail: a jar the session's --cmd added was moved to quarantine" || bad "fail: stray jar not quarantined"
 session_saw_baseline_and_jars fail; restored fail "$WORK/sessions/fail"
 
 # --- 3. cap (no results)
@@ -187,7 +189,7 @@ reset_seen; LAST=$WORK/sessions/kill-a/session.log
 "$S" "${ARGS[@]}" --out "$WORK/sessions/kill-a" >/dev/null 2>&1 & s=$!; BG+=("$s")
 wait_log "$LAST" 'waiting for results' 60 || bad "sigkill: never got to the results wait"
 kill -KILL "$s"; wait "$s" 2>/dev/null
-[ -f "$WORK/state/owner-plugins/listing" ] && [ -f "$(cat "$WORK/state/owner-plugins/aside")/plugin.owner-b-0.1.0.jar" ] &&
+[ -f "$WORK/ownerstate/owner-plugins/listing" ] && [ -f "$(cat "$WORK/ownerstate/owner-plugins/aside")/plugin.owner-b-0.1.0.jar" ] &&
   ok "sigkill: the record and the set-aside jars survive the SIGKILL" || bad "sigkill: record or set-aside jars missing"
 [ -z "$(owner_pid)" ] && ok "sigkill: the owner's TAKX is down (it is restarted by the next session)" || bad "sigkill: owner's TAKX running"
 echo pass >"$T/mode"; reset_seen; LAST=$WORK/sessions/kill-b/session.log
@@ -214,14 +216,16 @@ kill -TERM "$h"; wait "$h"; expect_rc hold $? 0
 # --- 7. an owner's jar changed while set aside: loud, the record and the jars kept, the owner's TAKX NOT restarted
 echo pass >"$T/mode"; reset_seen; LAST=$WORK/sessions/damaged/session.log
 "$S" "${ARGS[@]}" --out "$WORK/sessions/damaged" \
-  --cmd 'a=$(cat "$TAKX_STATE_DIR/owner-plugins/aside"); printf x >>"$a/plugin.owner-a-0.1.0.jar"' >/dev/null 2>&1; expect_rc damaged $? 5
+  --cmd 'a=$(cat "$TAKX_OWNER_STATE_DIR/owner-plugins/aside"); printf x >>"$a/plugin.owner-a-0.1.0.jar"' >/dev/null 2>&1; expect_rc damaged $? 5
 grep -q 'PLUGINS NOT RESTORED: plugins/ differs from its listing before the session' "$LAST" &&
   grep -q "refusing to start the owner's TAKX: plugins/ is not as it was before the session" "$LAST" && ok "damaged: said so loudly and refused the owner's restart" || bad "damaged: log"
 sleep 1
 [ -z "$(ours)" ] && [ -z "$(ls "$T"/seen.owner.* 2>/dev/null)" ] && ok "damaged: the owner's TAKX was not started with a different plugin set" || bad "damaged: a TAKX runs: $(ours)"
 jq -e '.ownerPlugins.restored == false and .baselineRestored == false and .ownerRestart == "pending"' "$WORK/sessions/damaged/summary.json" >/dev/null &&
   ok "damaged: summary.json ownerPlugins.restored false, ownerRestart pending" || bad "damaged: summary $(jq -c '[.ownerPlugins, .ownerRestart]' "$WORK/sessions/damaged/summary.json")"
-[ -f "$WORK/state/owner-plugins/listing" ] && [ -f "$WORK/state/owner-pending" ] && ok "damaged: the record and owner-pending stay" || bad "damaged: record or owner-pending gone"
+cmd=$(grep -o 'run `flock [^`]* bash`' "$LAST" | head -n1 | sed 's/^run `//; s/`$//')
+[ "$cmd" = "flock $WORK/lock bash" ] && timeout 10 $cmd -c 'echo locked' | grep -qx locked && ok "damaged: the printed fix-by-hand command ($cmd) takes the lock and runs a shell" || bad "damaged: printed command '$cmd'"
+[ -f "$WORK/ownerstate/owner-plugins/listing" ] && [ -f "$WORK/state/owner-pending" ] && ok "damaged: the record and owner-pending stay" || bad "damaged: record or owner-pending gone"
 [ ! -e "$T/plugins/plugin.probe-0.1.0.jar" ] && [ -f "$T/plugins/plugin.owner-b-0.1.0.jar" ] && ok "damaged: the jars under test were removed, the intact owner's jar put back" || bad "damaged: $(ls "$T/plugins" | tr '\n' ' ')"
 # The next session refuses too, until the jar is put right; then it restores and restarts the owner's TAKX.
 reset_seen; LAST=$WORK/sessions/damaged-2/session.log
@@ -231,6 +235,69 @@ cp -p "$WORK/owner-a.orig" "$T/plugins/plugin.owner-a-0.1.0.jar"
 reset_seen; LAST=$WORK/sessions/damaged-3/session.log
 "$S" "${ARGS[@]}" --out "$WORK/sessions/damaged-3" >/dev/null 2>&1; expect_rc damaged-fixed $? 0
 restored damaged-fixed "$WORK/sessions/damaged-3"
+
+# --- 8. SIGKILL, then a reboot (/tmp state gone): the record is on disk, so the next session still puts it all back
+echo hang >"$T/mode"; reset_seen; LAST=$WORK/sessions/reboot-a/session.log
+"$S" "${ARGS[@]}" --out "$WORK/sessions/reboot-a" >/dev/null 2>&1 & s=$!; BG+=("$s")
+wait_log "$LAST" 'waiting for results' 60 || bad "reboot: never got to the results wait"
+kill -KILL "$s"; wait "$s" 2>/dev/null
+for p in $(ours); do kill -KILL "$p"; done # the reboot ends every process
+rm -rf "$WORK/state"
+echo pass >"$T/mode"; reset_seen; LAST=$WORK/sessions/reboot-b/session.log
+"$S" "${ARGS[@]}" --restore always --out "$WORK/sessions/reboot-b" >/dev/null 2>&1; expect_rc reboot-next $? 0
+grep -q "ended without putting them back (it was killed); putting them back now" "$LAST" && grep -q 'removed jar under test plugin.probe-0.1.0.jar' "$LAST" &&
+  ok "reboot: the next session found the record and removed the jars under test" || bad "reboot: recovery not logged"
+session_saw_baseline_and_jars reboot-next
+restored reboot "$WORK/sessions/reboot-b"
+
+# --- 9. SIGKILL, then the record itself is lost: a set-aside dir with jars and no record. Refused loudly (exit 5) by the
+# next session and --hold, no TAKX started, the owner's jars left where they are; the printed fix by hand works.
+echo hang >"$T/mode"; reset_seen; LAST=$WORK/sessions/lost-a/session.log
+"$S" "${ARGS[@]}" --out "$WORK/sessions/lost-a" >/dev/null 2>&1 & s=$!; BG+=("$s")
+wait_log "$LAST" 'waiting for results' 60 || bad "lost record: never got to the results wait"
+kill -KILL "$s"; wait "$s" 2>/dev/null
+for p in $(ours); do kill -KILL "$p"; done
+aside=$(cat "$WORK/ownerstate/owner-plugins/aside")
+rm -rf "$WORK/state" "$WORK/ownerstate/owner-plugins"
+asidels=$(ls -l --time-style=full-iso "$aside")
+reset_seen; LAST=$WORK/sessions/lost-b/session.log
+"$S" "${ARGS[@]}" --restore always --out "$WORK/sessions/lost-b" >/dev/null 2>&1; expect_rc lost-record-next $? 5
+grep -q "PLUGINS NOT RESTORED: $aside/ holds 2 of the owner's jars that a session set aside, but there is no record" "$LAST" &&
+  ok "lost record: the next session refused loudly" || bad "lost record: no refusal"
+"$S" --hold </dev/null >"$WORK/lost-hold.out" 2>&1; expect_rc lost-record-hold $? 5
+grep -q 'PLUGINS NOT RESTORED' "$WORK/lost-hold.out" && ok "lost record: --hold refused loudly" || bad "lost record: --hold $(tail -n2 "$WORK/lost-hold.out")"
+sleep 1
+[ -z "$(ours)" ] && [ -z "$(ls "$T"/seen.* 2>/dev/null)" ] && ok "lost record: no TAKX was started (not the owner's, not a session's)" || bad "lost record: TAKX started: $(ours)"
+[ "$(ls -l --time-style=full-iso "$aside")" = "$asidels" ] && ok "lost record: the owner's jars set aside were left as they were" || bad "lost record: $aside changed"
+[ ! -e "$WORK/ownerstate/owner-plugins" ] && ok "lost record: no new record was taken over the jars under test" || bad "lost record: a new record was taken"
+cmd=$(grep -o 'run `flock [^`]* bash`' "$LAST" | head -n1 | sed 's/^run `//; s/`$//')
+timeout 10 $cmd -c "rm -f '$T/plugins/plugin.probe-0.1.0.jar' && mv -f '$aside'/*.jar '$T/plugins/' && rmdir '$aside'"
+expect_rc "lost record: the printed fix by hand ($cmd)" $? 0
+echo pass >"$T/mode"; reset_seen; LAST=$WORK/sessions/lost-c/session.log
+"$S" "${ARGS[@]}" --restore always --out "$WORK/sessions/lost-c" >/dev/null 2>&1; expect_rc lost-record-fixed $? 0
+restored lost-record-fixed "$WORK/sessions/lost-c"
+
+# --- 10. SIGKILL, then the owner installs a new plugin and upgrades one of theirs by hand before the recovery: both are
+# the owner's and stay; the old copy of the upgraded one goes to quarantine, not over the new one.
+echo hang >"$T/mode"; reset_seen; LAST=$WORK/sessions/byhand-a/session.log
+"$S" "${ARGS[@]}" --out "$WORK/sessions/byhand-a" >/dev/null 2>&1 & s=$!; BG+=("$s")
+wait_log "$LAST" 'waiting for results' 60 || bad "by hand: never got to the results wait"
+kill -KILL "$s"; wait "$s" 2>/dev/null
+head -c 4000 /dev/urandom >"$T/plugins/plugin.owner-c-0.2.0.jar"
+head -c 6000 /dev/urandom >"$T/plugins/plugin.owner-b-0.1.0.jar" # replaces nothing: the old one is set aside
+NEWB=$(sha256sum "$T/plugins/plugin.owner-b-0.1.0.jar" | cut -d' ' -f1)
+WANT=$( (echo "$BEFORE" | grep -v '^plugin\.owner-b-0\.1\.0\.jar '; cd "$T/plugins" && for n in plugin.owner-b-0.1.0.jar plugin.owner-c-0.2.0.jar; do
+  printf '%s %s %s %s\n' "$n" "$(stat -c %s "$n")" "$(find . -maxdepth 1 -name "$n" -printf '%T@')" "$(sha256sum "$n" | cut -d' ' -f1)"; done) | LC_ALL=C sort)
+echo pass >"$T/mode"; reset_seen; LAST=$WORK/sessions/byhand-b/session.log
+"$S" "${ARGS[@]}" --out "$WORK/sessions/byhand-b" >/dev/null 2>&1; expect_rc by-hand-next $? 0
+grep -q 'plugins/plugin.owner-c-0.2.0.jar was not there when the killed session started and is not a jar under test: taken as one the owner installed since, and kept' "$LAST" &&
+  grep -q 'plugins/plugin.owner-b-0.1.0.jar changed since the killed session set the owner.s copy aside: taken as the owner.s new version and kept' "$LAST" &&
+  ok "by hand: both warned about and kept" || bad "by hand: log"
+[ "$(listing)" = "$WANT" ] && ok "by hand: plugins/ is the old listing with the owner's new and upgraded jars (exact bytes and mtimes)" || bad "by hand: $(diff <(echo "$WANT") <(listing) | grep '^[<>]' | tr '\n' ';')"
+old=$(ls "$WORK"/quarantine/*/plugin.owner-b-0.1.0.jar 2>/dev/null | head -n1)
+[ -n "$old" ] && cmp -s "$old" "$WORK/owner-b.orig" && ok "by hand: the old owner-b copy is in quarantine ($old)" || bad "by hand: old owner-b copy not found"
+BEFORE=$WANT; OWNER_SET=$(cd "$T/plugins" && sha256sum -- *.jar)
+restored by-hand "" # the next session's own record already has the owner's new jars
 
 # --- every fake TAKX stopped on SIGTERM: no session had to SIGKILL one (a stop that hangs would hide behind the cap)
 slow=$(grep -ho 'TAKX stopped [0-9]*s after SIGTERM' "$WORK"/sessions/*/session.log | awk '$3 + 0 > 5' | sort | uniq -c)
