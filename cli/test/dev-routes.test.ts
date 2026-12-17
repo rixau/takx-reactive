@@ -130,6 +130,24 @@ describe('dev: plugin routes through the dev server (#230)', () => {
     expect((await announce(port, { plugin: 'other-plugin', base, prefixes: ['/x/icon/'] })).status).toBe(400);
     expect((await announce(port, { plugin: 'my-plugin', base: `http://192.168.0.2:${asset.port}/${TOKEN}/`, prefixes: ['/x/icon/'] })).status).toBe(400);
     expect((await raw(port, 'GET', ANNOUNCE_PATH)).status).toBe(405);
+    // A well-formed announcement from a browser page on another site, an opaque origin, a sibling localhost port or a
+    // rebinding Host is refused before its body is read, and changes nothing.
+    const good = JSON.stringify({ plugin: 'my-plugin', base, prefixes: ['/x/icon/'] });
+    const json = { 'Content-Type': 'application/json' };
+    for (const [what, h] of [
+      ['cross-site', { 'Sec-Fetch-Site': 'cross-site' }],
+      ['same-site', { 'Sec-Fetch-Site': 'same-site' }],
+      ['Origin: null', { Origin: 'null' }],
+      ['sibling localhost port', { Origin: `http://127.0.0.1:${port + 1}` }],
+      ['sibling localhost name', { Origin: `http://localhost:${port}` }],
+      ['foreign Origin', { Origin: 'http://evil.example' }],
+      ['foreign Host', { Host: 'evil.example' }],
+      ['foreign Host with port', { Host: `evil.example:${port}` }],
+    ] as [string, Record<string, string>][]) {
+      expect((await raw(port, 'POST', ANNOUNCE_PATH, { ...json, ...h }, good)).status, what).toBe(403);
+    }
+    expect((await raw(port, 'GET', '/x/icon/1')).body.equals(PNG), 'a refused announcement took effect').toBe(false);
+    expect(asset.seen).toHaveLength(0);
     expect((await announce(port, { plugin: 'my-plugin', base, prefixes: ['/x/icon/'] })).status).toBe(204);
 
     const got = await raw(port, 'GET', '/x/icon/42?size=4', { Cookie: 'c=1', Referer: 'http://127.0.0.1/', Accept: 'image/*' });
