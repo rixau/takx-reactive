@@ -2,11 +2,11 @@
 # shellcheck disable=SC2329 # cleanup/summary/... run from traps, which shellcheck cannot see
 # takx-session.sh: the only way agents (and tests) touch the TAKX install on this machine.
 #
-# One session = take the lock, stop TAKX, reset /opt/TAKX/plugins to the committed baseline plus the
-# jars under test, start TAKX on a fresh, throw-away ProjectData with the named app plugins auto-started
-# (no clicking), run an optional test command, wait for the plugins' headless results JSON, collect logs,
-# then stop TAKX, restore the baseline and restart the owner's TAKX if it was running. With --runs N, TAKX is
-# stopped cleanly and started again N-1 times on the same throw-away ProjectData, inside the same lock and cap.
+# One session = take the lock, stop TAKX, record /opt/TAKX/plugins and set the owner's own jars aside, so plugins/ is
+# the committed baseline plus the jars under test, start TAKX on a fresh, throw-away ProjectData with the named app
+# plugins auto-started (no clicking), run an optional test command, wait for the plugins' headless results JSON,
+# collect logs, then stop TAKX, put plugins/ back exactly as it was (#244) and restart the owner's TAKX if it was
+# running. With --runs N, TAKX is stopped cleanly and started again N-1 times on the same throw-away ProjectData, inside the same lock and cap.
 # With --hand-over 'COMMAND' (#78) the session doesn't start TAKX itself: COMMAND (the CLI under test) gets the
 # install and a throw-away ProjectData, and the session puts plugins/, the install and the owner's ProjectData back
 # afterwards and checks the owner's ProjectData is byte-identical.
@@ -144,8 +144,8 @@ Panel test hook (#150):
   `takx-reactive hook <op>` finds it through the variable. A release runtime ignores it.
 
 Hold:
-  --hold              Take the lock, reset plugins to the baseline and start TAKX (the owner's ProjectData)
-                      for manual use, with no cap. Ends when TAKX is closed, Enter/Ctrl-C is pressed in this
+  --hold              Take the lock, put back any plugins a killed session set aside, and start TAKX (the
+                      owner's plugins and ProjectData) for manual use, with no cap. Ends when TAKX is closed, Enter/Ctrl-C is pressed in this
                       terminal, or the script gets SIGTERM; TAKX is left running and the lock released.
 
 Exit codes: 0 all checks passed; 1 a check (or --cmd) failed; 2 results missing or the cap was hit;
@@ -207,7 +207,7 @@ for j in "${JARS[@]+"${JARS[@]}"}"; do
   [[ $(basename "$j") == *.jar ]] || usage_error "--jar '$j' is not a .jar"
 done
 if [ "$HOLD" = 1 ] && { [ ${#JARS[@]} -gt 0 ] || [ ${#APPS[@]} -gt 0 ] || [ -n "$CMD" ] || [ ${#EXPECTS[@]} -gt 0 ] || [ "$RUNS" != 1 ] || [ "$HANDOVER_GIVEN" = 1 ]; }; then
-  usage_error "--hold runs the baseline only; it takes no --jar/--app/--cmd/--expect/--runs/--hand-over"
+  usage_error "--hold runs no test; it takes no --jar/--app/--cmd/--expect/--runs/--hand-over"
 fi
 if [ "$HANDOVER_GIVEN" = 1 ]; then
   [ -n "$HANDOVER_CMD" ] || usage_error "--hand-over needs a command"
@@ -367,8 +367,9 @@ stop_takx() {
 # signals reset to default: a JVM started with SIGTERM ignored (as it is while cleanup runs) installs no
 # SIGTERM handler, and then ignores SIGTERM for good, so the next session would have to SIGKILL it.
 # Every start of the owner's TAKX (post-session restart, --hold, a waiter giving up) goes through here and
-# is refused unless no TAKX is running and plugins/ is exactly the baseline after a reset: the owner's
-# TAKX must never load a jar under test, and never runs on the owner's ProjectData with one.
+# is refused unless no TAKX is running and plugins/ is exactly as the owner had it before the session (#244): the
+# owner's TAKX must never load a jar under test, never runs on the owner's ProjectData with one, and never runs with
+# a different plugin set (owner_plugins_ready).
 # The panel test hook's directory (#150): private to the session (mode 700), so only the session's user reaches the
 # socket a dev runtime opens in it. A Unix socket's path is limited (~107 bytes), so a long --out uses a temp dir. An
 # isolated session's is in its work dir (removed with it, also by the slot watchdog). If <dir>/hook.sock is still too
@@ -418,8 +419,9 @@ launch_takx() {
   if [ "$kind" = owner ]; then
     # An unfinished hand-over (#78) is undone first: the owner's ProjectData must match its snapshot.
     if ! handover_recover; then log "refusing to start the owner's TAKX: an unfinished hand-over could not be undone"; return 1; fi
-    if ! reset_plugins || ! plugins_match_baseline; then
-      log "refusing to start the owner's TAKX: plugins/ does not match the baseline"; return 1
+    # plugins/ as the owner had it before the session (#244): never the jars under test, never a different set.
+    if ! owner_plugins_ready; then
+      log "refusing to start the owner's TAKX: plugins/ is not as it was before the session (or a baseline jar is missing or changed)"; return 1
     fi
   fi
   if [ "$kind" = session ] && [ "$ISOLATED" = 1 ]; then
@@ -1207,25 +1209,123 @@ installed_sha() { # sha recorded when a session installed jar $1, or empty
   awk -v n="$1" '$2 == n { s = $1 } END { if (s) print s }' "$STATE_DIR/installed"
 }
 
-# reset_plugins: plugins/ := baseline. Jars a session installed are removed (they are copies); the spike
-# jar is moved to the spike checkout once; any other unknown jar is moved to quarantine, never deleted.
-reset_plugins() {
-  local f name name_sha q dest rc=0
+# The owner's plugins (#244). A classic session runs its TAKX on the baseline plus the jars under test, so at its start
+# it records every jar in plugins/ (owner_plugins_snapshot) and sets the owner's own jars (every jar not in the
+# baseline) aside; before the owner's TAKX starts again, owner_plugins_restore puts exactly those back and checks
+# plugins/ against the record. The record is in the classic state dir and the jars set aside are on disk, so a session
+# that is SIGKILLed mid-run is put right by the next session, --hold or a waiter (launch_takx owner) before the owner's
+# TAKX starts. Until plugins/ matches the record again, the owner's TAKX is never started.
+#   $OWNER_PLUGINS/listing  every jar in plugins/ at the start: "sha256 size mtime name", sorted by name
+#   $OWNER_PLUGINS/aside    the directory the owner's jars were moved to ($QUARANTINE_DIR/<UTC>-owner-plugins-<pid>)
+#   $OWNER_PLUGINS/pid      the session that took it
+OWNER_PLUGINS=$CLASSIC_STATE_DIR/owner-plugins
+OWNER_PLUGINS_JARS=""     # jars in plugins/ when this session started (summary.json ownerPlugins)
+OWNER_PLUGINS_ASIDE=""    # of which the owner's own, set aside for the session
+OWNER_PLUGINS_DIR=""      # where they were set aside
+OWNER_PLUGINS_OK=""       # true once plugins/ matched the record again, false if it could not be put back
+
+# jar_line FILE: "sha256 size mtime(ns) name", one line of a listing. plugins_listing DIR: every jar in DIR, by name.
+jar_line() { printf '%s %s %s\n' "$(sha_of "$1")" "$(stat -c '%s %.9Y' -- "$1")" "${1##*/}"; }
+plugins_listing() {
+  local f
+  for f in "$1"/*.jar; do [ -f "$f" ] && jar_line "$f"; done | LC_ALL=C sort -t' ' -k4
+}
+
+# owner_plugins_snapshot: record plugins/ before this session changes it. Called with the lock held, no TAKX running
+# and no earlier record left (owner_plugins_restore ran first). The record is complete before anything is moved: it is
+# written to a temp dir and renamed into place.
+owner_plugins_snapshot() {
+  local tmp=$OWNER_PLUGINS.tmp-$$ aside
+  if [ -e "$OWNER_PLUGINS" ]; then log "an earlier record of the owner's plugins is still in $OWNER_PLUGINS; not taking a new one"; return 1; fi
+  aside=$QUARANTINE_DIR/$(date -u +%Y%m%dT%H%M%SZ)-owner-plugins-$$
+  rm -rf -- "$OWNER_PLUGINS".tmp-* # a record a killed session never finished (nothing was moved yet)
+  mkdir -p "$tmp" && plugins_listing "$PLUGINS_DIR" >"$tmp/listing" && printf '%s\n' "$aside" >"$tmp/aside" && echo "$$" >"$tmp/pid" &&
+    mv -T -- "$tmp" "$OWNER_PLUGINS" || { log "could not record plugins/ in $OWNER_PLUGINS"; rm -rf -- "$tmp"; return 1; }
+  cp "$OWNER_PLUGINS/listing" "$OUT/plugins-before.txt" 2>/dev/null
+  OWNER_PLUGINS_DIR=$aside
+  OWNER_PLUGINS_JARS=$(wc -l <"$OWNER_PLUGINS/listing")
+  OWNER_PLUGINS_ASIDE=$(cut -d' ' -f4- "$OWNER_PLUGINS/listing" | while IFS= read -r n; do [ -n "${BASE_SHA[$n]:-}" ] || echo "$n"; done | wc -l)
+  log "plugins/ before the session: $OWNER_PLUGINS_JARS jars, $OWNER_PLUGINS_ASIDE of them the owner's own beside the baseline (record: $OWNER_PLUGINS/listing); they are set aside in $aside/ and put back before the owner's TAKX starts again"
+}
+
+# owner_jar_listed NAME SHA: the record of plugins/ has this jar (only while a session has the owner's jars set aside).
+owner_jar_listed() {
+  [ -f "$OWNER_PLUGINS/listing" ] && awk -v n="$1" -v s="$2" '{ name = $0; sub(/^[^ ]+ [^ ]+ [^ ]+ /, "", name) } name == n && $1 == s { f = 1 } END { exit !f }' "$OWNER_PLUGINS/listing"
+}
+
+# owner_plugins_restore: put plugins/ back as owner_plugins_snapshot recorded it, and check it. Jars under test are
+# removed, any other jar that wasn't there is moved to quarantine, the owner's jars are moved back from where they
+# were set aside (same files: names, bytes and mtimes), then the listing must equal the record. Only then is the record
+# removed. If it doesn't match, it says so loudly and keeps the record and what is set aside, and returns 1: the
+# owner's TAKX is then not started (launch_takx owner). No record: nothing to do. Idempotent, so a restore cut short
+# (SIGKILL) is simply done again.
+owner_plugins_restore() {
+  [ -e "$OWNER_PLUGINS" ] || return 0
+  local aside pid f name cur q d
+  aside=$(cat "$OWNER_PLUGINS/aside" 2>/dev/null)
+  pid=$(cat "$OWNER_PLUGINS/pid" 2>/dev/null)
+  if [ ! -f "$OWNER_PLUGINS/listing" ] || [ -z "$aside" ]; then
+    warn "PLUGINS NOT RESTORED: the record of the owner's plugins in $OWNER_PLUGINS is incomplete; check $QUARANTINE_DIR/*-owner-plugins-* by hand. The owner's TAKX is not started until $OWNER_PLUGINS is gone"
+    return 1
+  fi
+  [ "$pid" = "$$" ] || warn "the session with pid ${pid:-?} set the owner's plugins aside in $aside/ and ended without putting them back (it was killed); putting them back now"
+  if [ -n "$(takx_pids)" ]; then warn "a TAKX is still running; not putting the owner's plugins back yet"; return 1; fi
   for f in "$PLUGINS_DIR"/*.jar; do
-    [ -e "$f" ] || continue
-    name=$(basename "$f")
-    [ -n "${BASE_SHA[$name]:-}" ] && continue
-    name_sha=$(sha_of "$f")
-    if [ -n "$(installed_sha "$name")" ] && [ "$(installed_sha "$name")" = "$name_sha" ]; then
-      rm -f "$f" && log "removed jar under test $name"
-    elif [ "$name" = "$SPIKE_JAR" ] && [ ! -e "$SPIKE_HOME/$SPIKE_JAR" ] && [ -d "$SPIKE_HOME" ]; then
-      mv "$f" "$SPIKE_HOME/$SPIKE_JAR" && log "one-time migration: moved $name to $SPIKE_HOME/"
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    name=${f##*/}
+    # Exactly as recorded (bytes, size, mtime): there before the session and never moved, or already put back.
+    if [ -f "$f" ] && grep -qxF -- "$(jar_line "$f")" "$OWNER_PLUGINS/listing"; then continue; fi
+    cur=$(sha_of "$f" 2>/dev/null)
+    if [ -n "$cur" ] && [ "$(installed_sha "$name")" = "$cur" ]; then
+      rm -f -- "$f" && log "removed jar under test $name"
+    elif [ ! -e "$aside/$name" ] && [ ! -L "$aside/$name" ] && cut -d' ' -f4- "$OWNER_PLUGINS/listing" | grep -qxF -- "$name"; then
+      : # recorded under this name but changed, with nothing set aside to put back instead: left as it is, for the check
     else
       q=$QUARANTINE_DIR/$(date -u +%Y%m%dT%H%M%SZ)
-      mkdir -p "$q" && mv "$f" "$q/" && warn "unknown jar $name moved to quarantine $q/"
+      mkdir -p "$q" && mv -- "$f" "$q/" && warn "jar $name was not in plugins/ before the session; moved to quarantine $q/"
     fi
   done
+  if [ -d "$aside" ]; then
+    for f in "$aside"/*.jar; do
+      [ -e "$f" ] || [ -L "$f" ] || continue
+      name=${f##*/}
+      if [ -e "$PLUGINS_DIR/$name" ] || [ -L "$PLUGINS_DIR/$name" ]; then
+        log "plugins/$name is already as recorded; the copy in $aside/ stays there"; continue
+      fi
+      mv -n -- "$f" "$PLUGINS_DIR/$name" && log "put back the owner's jar $name"
+    done
+  fi
+  if d=$(diff "$OWNER_PLUGINS/listing" <(plugins_listing "$PLUGINS_DIR")); then
+    log "plugins/ matches its listing from before the session ($(wc -l <"$OWNER_PLUGINS/listing") jars: names, sizes, mtimes, sha256s)"
+    : >"$STATE_DIR/installed"
+    rmdir -- "$aside" 2>/dev/null
+    rm -rf -- "$OWNER_PLUGINS"
+    return 0
+  fi
+  warn "PLUGINS NOT RESTORED: plugins/ differs from its listing before the session (< before, > now; sha256 size mtime name):"
+  printf '%s\n' "$d" | grep '^[<>]' | while IFS= read -r f; do log "  $f"; done
+  warn "the owner's jars that could not be put back stay in $aside/, and the record in $OWNER_PLUGINS; the owner's TAKX is not started with a different plugin set. The next session, a waiter or --hold tries again; by hand: take the lock (flock $LOCK_FILE), put the jars back as listed in $OWNER_PLUGINS/listing, then remove $OWNER_PLUGINS"
+  return 1
+}
+
+# remove_jars_under_test: jars a session installed (recorded in $STATE_DIR/installed with their sha256) are removed.
+# Used where no record of plugins/ exists, for jars left by a session that predates it.
+remove_jars_under_test() {
+  local f name sha
+  [ -s "$STATE_DIR/installed" ] || return 0
+  for f in "$PLUGINS_DIR"/*.jar; do
+    [ -f "$f" ] || continue
+    name=${f##*/}
+    [ -n "${BASE_SHA[$name]:-}" ] && continue
+    sha=$(installed_sha "$name")
+    [ -n "$sha" ] && [ "$(sha_of "$f")" = "$sha" ] && rm -f -- "$f" && log "removed jar under test $name"
+  done
   : >"$STATE_DIR/installed"
+}
+
+# baseline_jars_ok: every jar of the baseline is in plugins/, with the baseline's sha256.
+baseline_jars_ok() {
+  local name dest rc=0
   for name in "${!BASE_SHA[@]}"; do
     dest=$PLUGINS_DIR/$name
     if [ ! -f "$dest" ]; then
@@ -1237,11 +1337,39 @@ reset_plugins() {
   return $rc
 }
 
-plugins_match_baseline() {
-  local got want
-  got=$(cd "$PLUGINS_DIR" && find . -maxdepth 1 -name '*.jar' -printf '%f\n' | sort)
-  want=$(printf '%s\n' "${!BASE_SHA[@]}" | sort)
-  [ "$got" = "$want" ]
+# owner_plugins_ready: before the owner's TAKX starts (launch_takx owner) and at the end of a session: plugins/ is put
+# back as it was before the session (a record left by this or a killed session), jars under test left without a record
+# are removed, and the baseline jars are intact. The owner's own jars are never moved here.
+owner_plugins_ready() {
+  owner_plugins_restore || return 1
+  remove_jars_under_test
+  baseline_jars_ok
+}
+
+# reset_plugins (a classic session's start, after owner_plugins_snapshot): plugins/ := baseline. The owner's own jars
+# (in the record) are set aside, to be put back by owner_plugins_restore; jars a session installed are removed (they
+# are copies); the spike jar is moved to the spike checkout once; any other unknown jar is moved to quarantine.
+reset_plugins() {
+  local f name name_sha q
+  for f in "$PLUGINS_DIR"/*.jar; do
+    [ -e "$f" ] || continue
+    name=$(basename "$f")
+    [ -n "${BASE_SHA[$name]:-}" ] && continue
+    name_sha=$(sha_of "$f")
+    if [ -n "$OWNER_PLUGINS_DIR" ] && owner_jar_listed "$name" "$name_sha"; then
+      mkdir -p "$OWNER_PLUGINS_DIR" && mv -n -- "$f" "$OWNER_PLUGINS_DIR/$name" && [ ! -e "$f" ] &&
+        log "set aside the owner's jar $name for the session (in $OWNER_PLUGINS_DIR/)" || { log "could not set aside the owner's jar $name"; return 1; }
+    elif [ -n "$(installed_sha "$name")" ] && [ "$(installed_sha "$name")" = "$name_sha" ]; then
+      rm -f "$f" && log "removed jar under test $name"
+    elif [ "$name" = "$SPIKE_JAR" ] && [ ! -e "$SPIKE_HOME/$SPIKE_JAR" ] && [ -d "$SPIKE_HOME" ]; then
+      mv "$f" "$SPIKE_HOME/$SPIKE_JAR" && log "one-time migration: moved $name to $SPIKE_HOME/"
+    else
+      q=$QUARANTINE_DIR/$(date -u +%Y%m%dT%H%M%SZ)
+      mkdir -p "$q" && mv "$f" "$q/" && warn "unknown jar $name moved to quarantine $q/"
+    fi
+  done
+  : >"$STATE_DIR/installed"
+  baseline_jars_ok
 }
 
 install_jars() {
@@ -1442,7 +1570,8 @@ handover_restore() {
   fi
   if [ -n "$(takx_pids)" ]; then warn "a TAKX is still running; not restoring the hand-over snapshot yet"; return 1; fi
   mkdir -p "$evid"
-  # plugins/: exactly as before the command ran (the baseline plus the --jars, which reset_plugins removes next).
+  # plugins/: exactly as before the command ran (the baseline plus the --jars; owner_plugins_restore then removes the
+  # --jars and puts the owner's own jars back).
   while IFS= read -r -d '' e; do
     name=${e##*/}
     if [ ! -e "$h/plugins/$name" ] && [ ! -L "$h/plugins/$name" ]; then
@@ -2365,7 +2494,7 @@ summary() {
     --argjson displayLost "$DISPLAY_LOST" --argjson attempts "$ATTEMPT" --arg ownerRestart "$OWNER_RESTART" --arg ownerStart "$OWNER_START" --arg displayAtCap "$DISPLAY_AT_CAP" \
     --argjson displayEvidence "$(printf '%s\n' "${DISPLAY_EVIDENCE[@]+"${DISPLAY_EVIDENCE[@]}"}" | jq -R . | jq -s 'map(select(. != ""))')" \
     --argjson handover "$handover" --argjson isolated "$(iso_summary)" --arg backend "$DISPLAY_BACKEND" --arg ownerDisplay "$OWNER_DISPLAY" --argjson ownerChanges "$OWNER_CHANGES" --argjson ownerLost "$OWNER_LOST" \
-    --arg hookError "$HOOK_ERROR" \
+    --arg hookError "$HOOK_ERROR" --arg opJars "$OWNER_PLUGINS_JARS" --arg opAside "$OWNER_PLUGINS_ASIDE" --arg opDir "$OWNER_PLUGINS_DIR" --arg opOk "$OWNER_PLUGINS_OK" \
     --argjson sessionDisplays "$(printf '%s\n' "${PRIV_DISPLAYS[@]+"${PRIV_DISPLAYS[@]}"}" | jq -R . | jq -s 'map(select(. != ""))')" \
     '{verdict: $verdict, exit: $exit, out: $out, seconds: $secs, checks: {pass: $pass, fail: $fail, skip: $skip},
       results: {missing: $missing, invalid: $invalid, partial: $partial}, capHit: ($capHit == 1),
@@ -2376,7 +2505,9 @@ summary() {
       displayAtCap: (if $displayAtCap == "" then null else $displayAtCap end), handover: $handover, isolated: $isolated,
       display: {backend: (if $backend == "" then null else $backend end), sessionDisplays: (if $backend == "real" then [$ownerDisplay] else $sessionDisplays end),
                 ownerDisplay: $ownerDisplay, ownerDesktopChanges: $ownerChanges, ownerDisplayLost: ($ownerLost == 1)},
-      hookError: (if $hookError == "" then null else $hookError end)}' \
+      hookError: (if $hookError == "" then null else $hookError end),
+      ownerPlugins: (if $opJars == "" then null else {jars: ($opJars | tonumber), setAside: ($opAside | tonumber), dir: $opDir,
+                     restored: (if $opOk == "" then null else ($opOk == "true") end)} end)}' \
     >"$OUT/summary.json" 2>/dev/null
   local line="takx-session: $verdict (exit $FINAL_RC) checks pass=$CHECK_PASS fail=$CHECK_FAIL skip=$CHECK_SKIP missing=$RES_MISSING"
   [ -n "${CMD_RC:-}" ] && line="$line cmd=$CMD_RC"
@@ -2404,7 +2535,7 @@ summary() {
     [ ${#ISO_OWNER_DIED[@]} -gt 0 ] && line="$line OWNER-TAKX-EXITED"
     line="$line baseline=untouched(isolated) $(($(now) - START_TS))s out=$OUT"
   else
-    line="$line baseline=$([ "$BASELINE_OK" = 1 ] && echo restored || echo NOT-RESTORED) $(($(now) - START_TS))s out=$OUT"
+    line="$line plugins=$([ "$BASELINE_OK" = 1 ] && echo restored || echo NOT-RESTORED) $(($(now) - START_TS))s out=$OUT"
   fi
   echo "$line" >>"$SESSION_LOG"
   echo "$line"
@@ -2452,13 +2583,17 @@ cleanup() {
     rm -rf "$HANDOVER_DIR" # a snapshot cut short before the command ran
   fi
   collect_logs
-  if reset_plugins && plugins_match_baseline; then
-    BASELINE_OK=1; log "plugins/ matches the baseline (${#BASE_SHA[@]} stock jars)"
+  # plugins/ back as it was before the session (#244): the jars under test out, the owner's own jars back, checked
+  # against the record taken at the start. If that fails, the owner's TAKX is not restarted (launch_takx refuses).
+  STAGE="plugins restore"
+  if owner_plugins_ready; then
+    BASELINE_OK=1; OWNER_PLUGINS_OK=true
   else
-    warn "plugins/ does NOT match the baseline: $(cd "$PLUGINS_DIR" && echo ./*.jar)"
+    OWNER_PLUGINS_OK=false
+    warn "plugins/ is NOT as it was before the session: $(cd "$PLUGINS_DIR" && echo ./*.jar)"
     [ "$FINAL_RC" = 0 ] && FINAL_RC=$EXIT_ENV
   fi
-  (cd "$PLUGINS_DIR" && sha256sum ./*.jar) >"$OUT/plugins-after.txt" 2>/dev/null
+  plugins_listing "$PLUGINS_DIR" >"$OUT/plugins-after.txt" 2>/dev/null
   restore_owner_prefs
   if [ "$KEEP_DATA" = 0 ] && [ -d "$DATA_DIR" ]; then rm -rf "$DATA_DIR"; fi
   hook_dir_remove
@@ -2477,7 +2612,7 @@ cleanup() {
         log "the display $DISPLAY is not answering; waiting up to ${OWNER_DISPLAY_WAIT}s before restarting the owner's TAKX"
         wait_for_display "$OWNER_DISPLAY_WAIT"
       fi
-      log "restarting the owner's TAKX (baseline plugins, owner's ProjectData)"
+      log "restarting the owner's TAKX (the owner's plugins and ProjectData)"
       if launch_takx owner; then
         rm -f "$STATE_DIR/owner-pending"; OWNER_RESTART=restarted
       else
@@ -2532,7 +2667,8 @@ waiter_give_up() {
   [ -f "$STATE_DIR/owner-pending" ] || return 0
   flock -n 9 || return 0
   log "restarting the owner's TAKX, left pending by an earlier session"
-  # launch_takx resets plugins/ first (a crashed holder can leave jars under test) and refuses otherwise.
+  # launch_takx puts plugins/ back first (a crashed holder can leave jars under test and the owner's set aside) and
+  # refuses otherwise.
   if launch_takx owner; then rm -f "$STATE_DIR/owner-pending"; else log "left for the next session"; fi
 }
 
@@ -2598,13 +2734,14 @@ if [ "$MODE" = hold ]; then
   DISPLAY_BACKEND=real # the owner uses TAKX on the real display (#126)
   STAGE=stop; stop_takx || exit "$EXIT_ENV"
   handover_recover || exit "$EXIT_ENV"
-  STAGE=reset; reset_plugins || exit "$EXIT_ENV"
+  # The owner's own plugins (#244): what a killed session set aside is put back; nothing of the owner's is moved.
+  STAGE=plugins; owner_plugins_ready || exit "$EXIT_ENV"
   STAGE=start; launch_takx owner || exit "$EXIT_START"
   rm -f "$STATE_DIR/owner-pending"
   record_takx "$TAKX_PID" owner
   cat >&2 <<EOF
 
-TAKX is running (pid $TAKX_PID) on the baseline plugins and your own ProjectData. The TAKX lock is held,
+TAKX is running (pid $TAKX_PID) on your own plugins and ProjectData. The TAKX lock is held,
 with no time cap, until you end the hold by any of:
   - closing TAKX,
   - pressing Enter or Ctrl-C here (TAKX keeps running),
@@ -2665,6 +2802,11 @@ TOUCHED=1
 stop_takx || exit "$EXIT_ENV"
 # An earlier hand-over whose session died is undone before this session changes anything (#78).
 handover_recover || exit "$EXIT_ENV"
+# The owner's plugins (#244): what a killed session set aside is put back first, then plugins/ is recorded, then the
+# owner's own jars are set aside for this session's run (reset_plugins) and put back in cleanup.
+STAGE=plugins
+owner_plugins_ready || exit "$EXIT_ENV"
+owner_plugins_snapshot || exit "$EXIT_ENV"
 backup_owner_prefs
 STAGE=reset
 reset_plugins || exit "$EXIT_ENV"

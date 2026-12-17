@@ -100,6 +100,11 @@ jobs:
       - name: Test how takx-session.sh starts the owner's TAKX (no TAKX needed)
         if: ${{ !cancelled() }}
         run: scripts/test/takx-session-owner-start.test.sh
+      # A classic session leaves plugins/ as it found it (#244): a fake install, a fake TAKX, every exit path.
+      - name: Test that a classic session puts the owner's plugins back (no TAKX needed)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: scripts/test/takx-session-owner-plugins.test.sh
       # The TAKX install CI runs on (#150, part 3): pack, verify and fetch on a made-up install and a stub gh.
       - name: Test takx-ci-install.sh (no TAKX needed)
         if: ${{ !cancelled() }}
