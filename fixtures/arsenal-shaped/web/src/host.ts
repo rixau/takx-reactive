@@ -19,7 +19,6 @@ interface ApiBridge {
   fetchImage(id: string, path: string): string;
 }
 type HostWindow = {
-  _takx?: unknown;
   _takxPanel?: { isVisible(): boolean };
   __atakBridge?: unknown;
   _authBridge?: AuthBridge;
@@ -79,7 +78,8 @@ export type HostReady = 'takxready' | 'already-injected' | 'timeout';
  * rather than a blank page.
  */
 export function whenHostReady(timeoutMs = 15_000): Promise<HostReady> {
-  if (w()._takx !== undefined && w()._authBridge !== undefined) return Promise.resolve('already-injected');
+  // _takxPanel, not _takx: this panel has no core bridge (#188), and _takxPanel comes in the same injection.
+  if (w()._takxPanel !== undefined && w()._authBridge !== undefined) return Promise.resolve('already-injected');
   return new Promise((resolve) => {
     const done = (how: HostReady) => {
       window.removeEventListener('takxready', onReady);

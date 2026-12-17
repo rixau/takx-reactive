@@ -108,9 +108,40 @@ async function drive() {
     for (const b of ['_authBridge', '_apiBridge']) expect(p.bridges.includes(b), `${b} not in ${p.bridges.join(',')}`);
     const missing = text('#diag-bridges');
     expect(missing === 'all', `the page checked its contract: ${missing}`);
-    // WORKAROUND(#151, removed by #188): the core bridge is there although the page never uses it.
-    const core = evalJs(`return typeof window._takx`);
-    return `bridges ${p.bridges.join(',')}; every contract method present; core _takx: ${core} (#151)`;
+    return `bridges ${p.bridges.join(',')}; every contract method present`;
+  });
+
+  await check('core-bridge-absent', () => {
+    // #188: the panel registers only its custom bridges, so the page has no window._takx, and no global anywhere on
+    // window offers the core bridge's map, marker, CoT or preference write API. The version handshake still ran,
+    // against the takx-reactive bridge jar the plugin carries.
+    const r = evalJs(`
+      const writeApi = ['addMarker', 'updateMarker', 'removeMarker', 'setMarkerIcon', 'addShape', 'sendCot',
+        'sendCotToContacts', 'setPreference', 'removePreference', 'createMapGroup', 'removeMapGroup', 'setGroupVisible',
+        'setItemMeta', 'panTo', 'publishHostEvent', 'getBridgeVersion'];
+      const offering = [];
+      for (const name of Object.getOwnPropertyNames(window)) {
+        let v;
+        try { v = window[name]; } catch (e) { continue; }
+        if (!v || (typeof v !== 'object' && typeof v !== 'function') || v === window) continue;
+        for (const m of writeApi) {
+          let f;
+          try { f = v[m]; } catch (e) { continue; }
+          if (typeof f === 'function') offering.push(name + '.' + m);
+        }
+      }
+      return { takx: typeof window._takx, own: Object.prototype.hasOwnProperty.call(window, '_takx'),
+        inWindow: '_takx' in window, panel: typeof window._takxPanel, offering };`, 'what the page can reach of the core API');
+    expect(r.takx === 'undefined' && !r.own && !r.inWindow, `window._takx is there: ${JSON.stringify(r)}`);
+    expect(r.panel === 'object', `window._takxPanel is ${r.panel}`);
+    expect(r.offering.length === 0, `the page can reach ${r.offering.join(', ')}`);
+    const list = ok(hook(['panels']), 'panels');
+    const p = list.find((x) => x.plugin === 'arsenal-shaped');
+    expect(p && p.compatible === true, `the panel is not compatible: ${JSON.stringify(p)}`);
+    const log = readFileSync(join(process.env.TAKX_HOME ?? '/nonexistent', 'takx.log'), 'utf-8');
+    const checked = log.split('\n').find((l) => l.includes("arsenal-shaped: no core bridge; checking the plugin's takx-reactive bridge jar"));
+    expect(checked, "takx.log has no line saying the version was checked against the plugin's bridge jar");
+    return `no window._takx; no global offers the core write API; version checked: ${checked.replace(/^.*\[takx-reactive\] /, '').slice(0, 160)}`;
   });
 
   await check('unmarked-method-unreachable', () => {
@@ -119,7 +150,7 @@ async function drive() {
     const contract = JSON.parse(readFileSync(join(FIXTURE, 'web', 'src', 'bridge-contract.json'), 'utf-8'));
     const r = evalJs(`
       const seen = {};
-      for (const name of ['_authBridge', '_apiBridge', '_takx', '_takxPanel']) {
+      for (const name of ['_authBridge', '_apiBridge', '_takxPanel']) {
         const b = window[name];
         seen[name] = {
           names: b ? Object.getOwnPropertyNames(b).sort() : null,

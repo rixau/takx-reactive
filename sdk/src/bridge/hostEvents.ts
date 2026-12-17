@@ -8,7 +8,7 @@
 // (#25).
 import type { HostEvent, HostEventListener, HostEventRefusal } from '../types/hostEvents';
 import { on, off } from '../events';
-import { callBridge, callBridgeOr, inTakxHost, onBridgeReady } from './native';
+import { callBridge, callBridgeOr, inTakxHost, noCoreBridge, onBridgeReady } from './native';
 import {
   HOST_EVENT_CHANNEL,
   HOST_NAMESPACE,
@@ -108,8 +108,9 @@ export function unsubscribeHostEvent<T = unknown>(topic: string, fn: HostEventLi
 }
 
 function nativeSubscribe(topic: string, subscribe: boolean): void {
-  // Inside TAKX before injection: nothing to tell yet; replayed on takxready (as `on` does).
-  if (!window._takx && inTakxHost()) return;
+  // Inside TAKX before injection: nothing to tell yet; replayed on takxready (as `on` does). A panel without a core
+  // bridge (#188) goes on, so callBridgeOr warns once that the host event bus needs it.
+  if (!window._takx && inTakxHost() && !noCoreBridge()) return;
   try {
     if (subscribe) callBridgeOr(undefined, 'subscribeHostEvent', topic);
     else callBridgeOr(undefined, 'unsubscribeHostEvent', topic);
