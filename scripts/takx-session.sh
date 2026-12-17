@@ -436,18 +436,75 @@ launch_takx() {
       TAKX_REACTIVE_TEST_HOOK="$HOOK_DIR" setsid ./TAKX "-J-Dprojectdata.dir=$DATA_DIR" \
       </dev/null >>"$OUT/launcher.out" 2>&1 9>&-) &
   else
-    (cd "$TAKX_HOME" && exec env --default-signal=INT,TERM,HUP -u TAKX_REACTIVE_RESULTS_DIR -u TAKX_REACTIVE_CHECKS -u TAKX_SESSION_DIR \
-      -u TAKX_REACTIVE_RUN -u TAKX_REACTIVE_RUNS -u TAKX_REACTIVE_ATTEMPT -u TAKX_SESSION_DEADLINE -u TAKX_REACTIVE_TEST_HOOK \
-      setsid ./TAKX </dev/null >/dev/null 2>&1 9>&-) &
+    owner_takx_spawn || return 1
   fi
   t0=$(now)
   while [ $(($(now) - t0)) -lt 30 ]; do
     pid=$(takx_pids | head -n1)
-    if [ -n "$pid" ]; then TAKX_PID=$pid; record_takx "$pid" "$kind"; log "TAKX started (pid $pid, $kind)"; return 0; fi
+    if [ -n "$pid" ]; then TAKX_PID=$pid; record_takx "$pid" "$kind"; log "TAKX started (pid $pid, $kind$( [ "$kind" = owner ] && echo ", ${OWNER_START:-?}"))"; return 0; fi
     sleep 0.2
   done
   log "no TAKX JVM appeared within 30s of running $TAKX_HOME/TAKX"
   return 1
+}
+# owner_takx_spawn: start the owner's TAKX (launch_takx owner, which has done every check) outside this script's process
+# tree and cgroup (#233): in a transient systemd user unit of its own, takx-owner-<UTC time>-<pid>.service, given only
+# the owner's DISPLAY and XAUTHORITY (owner_display_env set them) and GDK_SCALE/GDK_DPI_SCALE if set. A TAKX started as
+# this script's child lives in the caller's cgroup (an agent's tmux scope, a terminal's), and systemd stops every
+# process of that cgroup when it is stopped or OOM-killed: that took the owner's TAKX down once. Where systemd-run --user
+# can't be used (not installed, no user bus, TAKX_SYSTEMD_RUN=off), it falls back to setsid, as before, with a warning.
+# OWNER_START says which was used (summary.json ownerStart).
+SYSTEMD_RUN=${TAKX_SYSTEMD_RUN:-systemd-run}
+SYSTEMD_RUN_TIMEOUT=${TAKX_SYSTEMD_RUN_TIMEOUT:-20}
+{ is_int "$SYSTEMD_RUN_TIMEOUT" && [ "$SYSTEMD_RUN_TIMEOUT" -gt 0 ]; } || usage_error "TAKX_SYSTEMD_RUN_TIMEOUT must be a number of seconds"
+OWNER_START=""
+# owner_unit_state UNIT: the unit's LoadState (not-found: systemd never created it, or collected it), bounded. Exit
+# status: systemctl's, 124 if it didn't answer within 5 s.
+owner_unit_state() {
+  timeout 5 systemctl --user show -p LoadState --value "$1.service" 2>/dev/null </dev/null 8>&- 9>&-
+}
+owner_takx_spawn() {
+  local unit out rc st src envs=()
+  unit=takx-owner-$(date -u +%Y%m%dT%H%M%SZ)-$$
+  OWNER_START=""
+  if [ "$SYSTEMD_RUN" != off ] && command -v "$SYSTEMD_RUN" >/dev/null 2>&1; then
+    [ -n "${DISPLAY+1}" ] && envs+=(-E "DISPLAY=$DISPLAY")
+    [ -n "${XAUTHORITY+1}" ] && envs+=(-E "XAUTHORITY=$XAUTHORITY")
+    # The display's scale (#155), if the caller has one.
+    [ -n "${GDK_SCALE:-}" ] && envs+=(-E "GDK_SCALE=$GDK_SCALE")
+    [ -n "${GDK_DPI_SCALE:-}" ] && envs+=(-E "GDK_DPI_SCALE=$GDK_DPI_SCALE")
+    # Without --wait, systemd-run returns once the unit has started. Bounded: a user bus that doesn't answer.
+    out=$(timeout "$SYSTEMD_RUN_TIMEOUT" "$SYSTEMD_RUN" --user --collect --quiet --unit="$unit" --description="TAKX (the owner's, started by takx-session.sh)" \
+      --working-directory="$TAKX_HOME" -p StandardInput=null -p StandardOutput=null -p StandardError=null "${envs[@]+"${envs[@]}"}" \
+      -- "$TAKX_HOME/TAKX" </dev/null 2>&1 8>&- 9>&-)
+    rc=$?
+    OWNER_START=$unit.service
+    if [ "$rc" = 0 ]; then
+      log "the owner's TAKX starts in its own systemd user unit $OWNER_START (outside this session's cgroup)"
+      return 0
+    fi
+    # Only a quick, clear failure falls back. A systemd-run that timed out (124) or was killed has usually reached the
+    # user manager already, and the job runs anyway, maybe late: starting TAKX again would run two on the owner's
+    # ProjectData. Such a start is left to launch_takx's wait (no JVM in time: the restart fails, owner-pending stays).
+    if [ "$rc" = 124 ] || [ "$rc" -gt 128 ]; then
+      warn "systemd-run did not answer within ${SYSTEMD_RUN_TIMEOUT}s (exit $rc). The unit $OWNER_START may still start, so no other start is tried; waiting for its TAKX"
+      return 0
+    fi
+    st=$(owner_unit_state "$unit"); src=$?
+    if [ -n "$(takx_pids)" ] || [ "$src" = 124 ] || { [ "$src" = 0 ] && [ "$st" != not-found ]; }; then
+      warn "systemd-run exited with $rc ($(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)), but the unit $OWNER_START $( [ "$src" = 124 ] && echo "could not be looked up (systemctl timed out)" || echo "is ${st:-running a TAKX}"); no other start is tried, waiting for its TAKX"
+      return 0
+    fi
+    OWNER_START=""
+    warn "systemd-run --user could not start the owner's TAKX in a unit of its own (exit $rc: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-300)). Falling back to setsid: the owner's TAKX then stays in this session's cgroup, so an OOM kill or a stop of the caller's scope (a terminal, tmux) takes it down too (#233)"
+  else
+    warn "systemd-run is not available ($( [ "$SYSTEMD_RUN" = off ] && echo "TAKX_SYSTEMD_RUN=off" || echo "no $SYSTEMD_RUN")). Falling back to setsid: the owner's TAKX then stays in this session's cgroup, so an OOM kill or a stop of the caller's scope (a terminal, tmux) takes it down too (#233)"
+  fi
+  (cd "$TAKX_HOME" && exec env --default-signal=INT,TERM,HUP -u TAKX_REACTIVE_RESULTS_DIR -u TAKX_REACTIVE_CHECKS -u TAKX_SESSION_DIR \
+    -u TAKX_REACTIVE_RUN -u TAKX_REACTIVE_RUNS -u TAKX_REACTIVE_ATTEMPT -u TAKX_SESSION_DEADLINE -u TAKX_REACTIVE_TEST_HOOK \
+    setsid ./TAKX </dev/null >/dev/null 2>&1 8>&- 9>&-) &
+  OWNER_START=setsid
+  return 0
 }
 # The isolation environment of an isolated session's TAKX (set by iso_prepare): its own HOME, TMPDIR and XDG dirs,
 # the copy's JVM wrapper, no install4j JRE database, GTK settings in memory (no dconf) and no accessibility bus.
@@ -1548,7 +1605,10 @@ run_handover() {
   STAGE="hand-over"
   log "handing TAKX over to: $HANDOVER_CMD"
   log "  TAKX_HOME=$TAKX_HOME TAKX_PROJECTDATA_DIR=$DATA_DIR XDG_STATE_HOME=$OUT/handover/state; output in $OUT/handover.out"
-  (exec env --default-signal=INT,TERM,HUP "${iso[@]+"${iso[@]}"}" TAKX_HOME="$TAKX_HOME" TAKX_PROJECTDATA_DIR="$DATA_DIR" XDG_STATE_HOME="$OUT/handover/state" \
+  # Isolated: the command and every TAKX it starts are first in line for the OOM killer, as the session's own TAKX is
+  # (launch_takx), never the owner's TAKX. A TAKX the CLI starts in a unit of its own keeps the command's value (#233).
+  ({ [ "$ISOLATED" = 1 ] && echo 1000 >/proc/self/oom_score_adj; } 2>/dev/null
+  exec env --default-signal=INT,TERM,HUP "${iso[@]+"${iso[@]}"}" TAKX_HOME="$TAKX_HOME" TAKX_PROJECTDATA_DIR="$DATA_DIR" XDG_STATE_HOME="$OUT/handover/state" \
     TAKX_REACTIVE_HANDOVER=1 TAKX_REACTIVE_NO_UPDATE_CHECK=1 TAKX_SESSION_DIR="$OUT" TAKX_REACTIVE_RESULTS_DIR="$RESULTS_DIR" \
     TAKX_REACTIVE_CHECKS="$CHECKS" TAKX_REACTIVE_RUN=1 TAKX_REACTIVE_RUNS=1 TAKX_REACTIVE_ATTEMPT=1 TAKX_SESSION_DEADLINE="$DEADLINE" \
     TAKX_REACTIVE_TEST_HOOK="$HOOK_DIR" setsid bash -c "$HANDOVER_CMD" </dev/null >"$OUT/handover.out" 2>&1 9>&-) &
@@ -2302,7 +2362,7 @@ summary() {
     --argjson missing "$RES_MISSING" --argjson invalid "$RES_INVALID" --argjson capHit "$CAP_HIT" \
     --arg cmdRc "${CMD_RC:-}" --argjson baselineRestored "$BASELINE_OK" --argjson runs "$RUNS" --argjson runsDone "$RUNS_DONE" \
     --argjson partial "$PARTIAL_FILES" --argjson dumps "$DUMPS" --argjson externalStop "$EXTERNAL_STOP" \
-    --argjson displayLost "$DISPLAY_LOST" --argjson attempts "$ATTEMPT" --arg ownerRestart "$OWNER_RESTART" --arg displayAtCap "$DISPLAY_AT_CAP" \
+    --argjson displayLost "$DISPLAY_LOST" --argjson attempts "$ATTEMPT" --arg ownerRestart "$OWNER_RESTART" --arg ownerStart "$OWNER_START" --arg displayAtCap "$DISPLAY_AT_CAP" \
     --argjson displayEvidence "$(printf '%s\n' "${DISPLAY_EVIDENCE[@]+"${DISPLAY_EVIDENCE[@]}"}" | jq -R . | jq -s 'map(select(. != ""))')" \
     --argjson handover "$handover" --argjson isolated "$(iso_summary)" --arg backend "$DISPLAY_BACKEND" --arg ownerDisplay "$OWNER_DISPLAY" --argjson ownerChanges "$OWNER_CHANGES" --argjson ownerLost "$OWNER_LOST" \
     --arg hookError "$HOOK_ERROR" \
@@ -2312,6 +2372,7 @@ summary() {
       cmdExit: (if $cmdRc == "" then null else ($cmdRc | tonumber) end), baselineRestored: ($baselineRestored == 1),
       runs: $runs, runsCompleted: $runsDone, threadDumps: $dumps, externalStop: ($externalStop == 1),
       displayLost: $displayLost, attempts: $attempts, displayEvidence: $displayEvidence, ownerRestart: $ownerRestart,
+      ownerStart: (if $ownerStart == "" then null else $ownerStart end),
       displayAtCap: (if $displayAtCap == "" then null else $displayAtCap end), handover: $handover, isolated: $isolated,
       display: {backend: (if $backend == "" then null else $backend end), sessionDisplays: (if $backend == "real" then [$ownerDisplay] else $sessionDisplays end),
                 ownerDisplay: $ownerDisplay, ownerDesktopChanges: $ownerChanges, ownerDisplayLost: ($ownerLost == 1)},

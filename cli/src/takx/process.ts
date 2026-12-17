@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { CliError } from '../lib/errors';
 import { formatCommand } from '../lib/exec';
@@ -208,10 +208,13 @@ export async function start(opts: StartOptions): Promise<number> {
   log.step(`Starting TAKX: ${formatCommand(install.launcher, args)}`);
   let exited: { code: number | null; signal: NodeJS.Signals | null } | undefined;
   let startError: Error | undefined;
-  const child = spawn(install.launcher, args, { cwd: install.home, env, detached: true, stdio: 'ignore' });
-  child.on('error', (e) => (startError = e));
-  child.on('exit', (code, signal) => (exited = { code, signal }));
-  child.unref();
+  const unit = startInUnit({ launcher: install.launcher, home: install.home, args, env, platform: opts.platform ?? process.platform, log });
+  if (unit === null) {
+    const child = spawn(install.launcher, args, { cwd: install.home, env, detached: true, stdio: 'ignore' });
+    child.on('error', (e) => (startError = e));
+    child.on('exit', (code, signal) => (exited = { code, signal }));
+    child.unref();
+  }
 
   const timeoutMs = opts.timeoutMs ?? timeoutFrom(env, START_TIMEOUT_ENV, DEFAULT_START_TIMEOUT_MS);
   const end = Date.now() + timeoutMs;
@@ -230,8 +233,129 @@ export async function start(opts: StartOptions): Promise<number> {
       );
     }
     if (Date.now() >= end) {
-      throw new CliError(`No TAKX JVM appeared within ${Math.round(timeoutMs / 1000)} s of running ${install.launcher}.`, 1, 'Start TAKX yourself to see why.');
+      throw new CliError(
+        `No TAKX JVM appeared within ${Math.round(timeoutMs / 1000)} s of running ${install.launcher}${unit ? ` in ${unit}` : ''}.`,
+        1,
+        unit ? `See its output with: journalctl --user -u ${unit}` : 'Start TAKX yourself to see why.',
+      );
     }
     await sleep(100);
   }
+}
+
+/**
+ * Where TAKX is started in a unit of its own (#233): the `systemd-run` to use, or null for a plain detached child.
+ * `TAKX_REACTIVE_SYSTEMD_RUN` names one (a path or a command on PATH), or turns it off (`0`, `off`). Linux only. Under
+ * the CLI tests' guard (`TAKX_REACTIVE_TEST_TAKX_ROOT`) only an explicit one is used, so no test ever starts a real unit.
+ */
+export const SYSTEMD_RUN_ENV = 'TAKX_REACTIVE_SYSTEMD_RUN';
+export function systemdRun(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string | null {
+  if (platform !== 'linux') return null;
+  const v = env[SYSTEMD_RUN_ENV];
+  if (v === '0' || v === 'off') return null;
+  if (v) return v;
+  if (process.env[TEST_ROOT_ENV] || env[TEST_ROOT_ENV]) return null;
+  return 'systemd-run';
+}
+
+/**
+ * The caller's variables a TAKX started in a unit gets (a unit starts from the user manager's environment, not the
+ * caller's): the display and its scale (GDK_SCALE, GDK_DPI_SCALE, #155), the JVM options a developer may set
+ * (JAVA_TOOL_OPTIONS, _JAVA_OPTIONS, JDK_JAVA_OPTIONS; an isolated copy's JVM wrapper removes them again),
+ * LD_LIBRARY_PATH, the locale and time zone (LANG, LANGUAGE, LC_*, TZ), and the TAKX_* and INSTALL4J_* variables
+ * (a takx-session.sh hand-over's session, results,
+ * hook and isolation variables, #78, #150). Passed by name (`-E NAME`), so no value is on a command line.
+ */
+export function unitEnvNames(env: NodeJS.ProcessEnv): string[] {
+  return Object.keys(env)
+    .filter((k) => env[k] !== undefined && /^(DISPLAY|XAUTHORITY|WAYLAND_DISPLAY|GDK_SCALE|GDK_DPI_SCALE|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS|LD_LIBRARY_PATH|LANG|LANGUAGE|LC_[A-Z_]+|TZ|TAKX_[A-Za-z0-9_]*|INSTALL4J_[A-Za-z0-9_]*)$/.test(k))
+    .sort();
+}
+
+/** This process's OOM score adjustment, if it can be read: a TAKX in its own unit keeps it (an isolated session's 1000). */
+function ownOomScoreAdj(): number | null {
+  try {
+    const v = Number(readFileSync('/proc/self/oom_score_adj', 'utf-8').trim());
+    return Number.isInteger(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Seconds systemd-run may take before the CLI stops waiting for it (default 20); for tests. */
+export const SYSTEMD_RUN_TIMEOUT_ENV = 'TAKX_REACTIVE_SYSTEMD_RUN_TIMEOUT';
+
+/**
+ * Start TAKX's launcher in a transient systemd user unit of its own (`takx-<UTC time>-<pid>.service`), outside the
+ * caller's process tree and cgroup (#233): a TAKX started as a child of a terminal, tmux or an agent's session lives in
+ * that scope's cgroup, and systemd stops every process in it when the scope is stopped or OOM-killed. Returns the unit's
+ * name, or null where a unit can't be used: the caller then starts TAKX as a detached child, as before.
+ *
+ * Only a quick, clear failure returns null (systemd-run missing, or failing at once while the manager has no such unit,
+ * e.g. no user bus), with a warning. A systemd-run that times out or is killed has usually reached the manager already,
+ * whose job may still run, late; so does a failure the manager can't be asked about. Those return the unit, and the
+ * caller's wait for the JVM decides: starting TAKX again would run two (#233 review).
+ */
+export function startInUnit(opts: {
+  launcher: string;
+  home: string;
+  args: string[];
+  env: NodeJS.ProcessEnv;
+  platform: NodeJS.Platform;
+  log: Logger;
+}): string | null {
+  const cmd = systemdRun(opts.env, opts.platform);
+  if (!cmd) return null;
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+  const unit = `takx-${stamp}-${process.pid}.service`;
+  const adj = ownOomScoreAdj();
+  const argv = [
+    '--user',
+    '--collect',
+    '--quiet',
+    `--unit=${unit}`,
+    '--description=TAKX (started by takx-reactive)',
+    `--working-directory=${opts.home}`,
+    '-p',
+    'StandardInput=null',
+    ...(adj !== null && adj > 0 ? ['-p', `OOMScoreAdjust=${adj}`] : []),
+    ...unitEnvNames(opts.env).flatMap((k) => ['-E', k]),
+    '--',
+    opts.launcher,
+    ...opts.args,
+  ];
+  const timeout = timeoutFrom(opts.env, SYSTEMD_RUN_TIMEOUT_ENV, 20_000);
+  const r = spawnSync(cmd, argv, { env: opts.env, stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf-8', timeout });
+  if (r.status === 0 && !r.error) {
+    opts.log.detail(`TAKX runs in its own systemd user unit ${unit}, outside this command's session`);
+    return unit;
+  }
+  const code = (r.error as NodeJS.ErrnoException | undefined)?.code;
+  const why = r.error ? r.error.message : `exit ${r.status ?? r.signal}${r.stderr?.trim() ? `: ${r.stderr.trim().split('\n')[0]}` : ''}`;
+  const fallback = (what: string) => {
+    opts.log.warn(
+      `Couldn't start TAKX in a systemd user unit of its own (${cmd} ${what}); starting it from this command instead. ` +
+        `It then stops with this command's terminal or session scope (set ${SYSTEMD_RUN_ENV}=off to skip the unit).`,
+    );
+    return null;
+  };
+  // systemd-run itself couldn't be run: nothing reached the manager.
+  if (code === 'ENOENT' || code === 'EACCES') return fallback(why);
+  if (code === 'ETIMEDOUT' || r.signal) {
+    opts.log.warn(`${cmd} did not answer within ${Math.round(timeout / 1000)} s. The unit ${unit} may still start, so TAKX isn't started another way; waiting for it.`);
+    return unit;
+  }
+  // A quick failure: fall back only if the manager has no such unit (or there is no user bus to ask).
+  const q = spawnSync('systemctl', ['--user', 'show', '-p', 'LoadState', '--value', unit], { env: opts.env, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf-8', timeout: 5000 });
+  const qCode = (q.error as NodeJS.ErrnoException | undefined)?.code;
+  if (qCode === 'ETIMEDOUT' || q.signal) {
+    opts.log.warn(`${cmd} failed (${why}) and the unit ${unit} couldn't be looked up in time; TAKX isn't started another way, waiting for it.`);
+    return unit;
+  }
+  const state = q.status === 0 && !q.error ? q.stdout.trim() : '';
+  if (state && state !== 'not-found') {
+    opts.log.warn(`${cmd} failed (${why}), but the unit ${unit} is ${state}; TAKX isn't started another way, waiting for it.`);
+    return unit;
+  }
+  return fallback(why);
 }
