@@ -15,6 +15,8 @@ import java.util.function.BooleanSupplier;
 /**
  * Puts the bridge object into a WebView's page after every load, and pushes events into it.
  * <ul>
+ *   <li>The core bridge is optional (#188): without one the page has no {@code window._takx} at all, and everything
+ *   else ({@code _takxPanel}, the custom bridges, {@code takxready}, the event channel) is the same.</li>
  *   <li>Never gives the page a Java object (#187): each bridge ({@code _takx}, {@code _takxPanel}, every custom bridge)
  *   is set as a frozen plain JS object built in the page ({@link BridgeSurface#script()}) whose functions are the
  *   bridge's {@link BridgeMethod} methods, each calling the bridge's {@link BridgeDispatch} held in a closure.</li>
@@ -97,14 +99,22 @@ final class BridgeInjector
     static final long DEFAULT_PAUSED_HOST_EVENT_MAX_BYTES = 2L << 20;
 
     private final String owner;
-    private volatile Object bridge; // strong reference on purpose (gotcha 5); dropped by release()
+    private volatile Object bridge; // strong reference on purpose (gotcha 5); dropped by release(); null: no core (#188)
+    /** Whether the panel has a core bridge ({@code window._takx}); without one the page gets no {@code _takx} (#188). */
+    private final boolean hasCore;
     private volatile Map<String, Object> custom; // name -> custom bridge; strong references (gotcha 5); release() empties
     // The dispatchers the page's objects call (#187); strong references, as the page holds them weakly (gotcha 5).
     private volatile BridgeDispatch coreDispatch;
     private volatile Map<String, BridgeDispatch> customDispatch;
     private volatile BridgeDispatch panelDispatch;
-    /** The page's {@code window._takx} object of the last injection, for {@link #holdsBridge(WebEngine)}. FX thread. */
-    private volatile JSObject pageCore;
+    /**
+     * The anchor {@link #holdsBridge(WebEngine)} asks the page about: the object the last injection set as
+     * {@link #anchorGlobal}, {@code window._takx}, or {@code window._takxPanel} for a panel without a core bridge
+     * (#188). FX thread.
+     */
+    private volatile JSObject pageAnchor;
+    /** The global {@link #pageAnchor} was set as, or null before an injection. FX thread. */
+    private volatile String anchorGlobal;
     private final AtomicInteger injections = new AtomicInteger();
     private final AtomicLong dropped = new AtomicLong(); // overflow drops of the paused queue only (#186)
     /** Set once an event was dropped because no page held the channel; that is logged once per panel (#185). */
@@ -129,11 +139,15 @@ final class BridgeInjector
         this(owner, bridge, Map.of());
     }
 
-    /** @param custom the panel's custom bridges by JS name, already validated ({@link BridgeNames}) */
+    /**
+     * @param bridge the core bridge, set as {@code window._takx}, or null for none (#188)
+     * @param custom the panel's custom bridges by JS name, already validated ({@link BridgeNames})
+     */
     BridgeInjector(String owner, Object bridge, Map<String, Object> custom)
     {
         this.owner = owner;
-        this.bridge = Objects.requireNonNull(bridge, "bridge");
+        this.bridge = bridge;
+        this.hasCore = bridge != null;
         this.custom = java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(Objects.requireNonNull(custom, "custom")));
         for (String name : this.custom.keySet())
         {
@@ -142,8 +156,11 @@ final class BridgeInjector
             if (problem != null) throw new IllegalArgumentException("invalid bridge name \"" + name + "\": " + problem);
         }
         // What the page can call (#187), checked now so a bad mark fails the build of the panel, not a page load.
-        this.coreDispatch = new BridgeDispatch(owner, BRIDGE_GLOBAL, bridge);
-        warnIfEmpty(coreDispatch);
+        if (bridge != null)
+        {
+            this.coreDispatch = new BridgeDispatch(owner, BRIDGE_GLOBAL, bridge);
+            warnIfEmpty(coreDispatch);
+        }
         final Map<String, BridgeDispatch> d = new java.util.LinkedHashMap<>();
         for (Map.Entry<String, Object> e : this.custom.entrySet())
         {
@@ -181,13 +198,14 @@ final class BridgeInjector
             this.engine = null;
             return;
         }
-        // Whether the page still holds the bridge is asked of the page itself: is window._takx still the object this
-        // injector set (JSObject.equals compares the JS object, #187)? Not load state, not location,
+        // Whether the page still holds the bridge is asked of the page itself: is window._takx (window._takxPanel
+        // without a core bridge, #188) still the object this injector set (JSObject.equals compares the JS object,
+        // #187)? Not load state, not location,
         // not DOM wrapper identity:
         // - after SUCCEEDED, a large module bundle that finishes late makes the worker go SCHEDULED -> RUNNING ->
         //   CANCELLED -> READY for the same page (seen in TAKX), and JavaFX may publish the document only then;
         // - a hash or history.pushState route change moves the location but keeps the page (and the bridge);
-        // - a new document has no window._takx until the next injection.
+        // - a new document has neither global until the next injection.
         // Never ask WebKit for the DOM (#181): no getDocument(), and on documentProperty an InvalidationListener, which
         // is told of a new document without computing it (a ChangeListener would call getDocument() on every load).
         // WebKit's DOM classes implement org.w3c.dom.xpath (the JDK module jdk.xml.dom), which TAKX's plugin modules
@@ -221,14 +239,19 @@ final class BridgeInjector
                 && policy.allows(NavigationPolicy.Action.NAVIGATE, location) ? location : null;
     }
 
-    /** FX thread: true if the engine's current page has this injector's bridge object as window._takx. */
+    /**
+     * FX thread: true if the engine's current page still has the anchor this injector set: its core bridge object as
+     * window._takx, or, for a panel without a core bridge, its panel object as window._takxPanel (#188). False before
+     * the first injection, after {@link #release()}, and for an injector with neither (never the case in a panel).
+     */
     private boolean holdsBridge(WebEngine eng)
     {
         try
         {
-            // Not eng.getDocument() != null first: see the constructor (#181). Without a page, window._takx is undefined.
-            final JSObject p = pageCore;
-            return bridge != null && p != null && p.equals(eng.executeScript("window." + BRIDGE_GLOBAL));
+            // Not eng.getDocument() != null first: see the constructor (#181). Without a page, the global is undefined.
+            final JSObject p = pageAnchor;
+            final String global = anchorGlobal;
+            return !detached && p != null && global != null && p.equals(eng.executeScript("window." + global));
         } catch (RuntimeException e)
         {
             return false;
@@ -238,7 +261,7 @@ final class BridgeInjector
     private void inject(WebEngine eng)
     {
         final Object b = bridge;
-        if (detached || b == null) return;
+        if (detached) return;
         final String location = eng.getLocation();
         if (location == null || location.isEmpty() || location.startsWith("about:")) return; // blanked by dispose
         if (!policy.allows(NavigationPolicy.Action.NAVIGATE, location))
@@ -272,13 +295,30 @@ final class BridgeInjector
         }
         final JSObject window = (JSObject) eng.executeScript("window");
         final BridgeDispatch core = coreDispatch;
-        if (core == null) return; // released meanwhile
+        if (detached || (hasCore && core == null)) return; // released meanwhile
         // The runtime's own globals first: nothing a custom bridge or the page does can keep them out.
-        final JSObject coreObject = pageObject(eng, core);
-        window.setMember(BRIDGE_GLOBAL, coreObject);
-        pageCore = coreObject;
+        JSObject anchor = null;
+        String anchorName = null;
+        if (core != null)
+        {
+            anchor = pageObject(eng, core);
+            anchorName = BRIDGE_GLOBAL;
+            window.setMember(BRIDGE_GLOBAL, anchor);
+        }
+        // Without a core bridge the page has no window._takx at all (#188): not an empty object, nothing.
         final BridgeDispatch info = panelDispatch;
-        if (info != null) window.setMember(PANEL_GLOBAL, pageObject(eng, info));
+        if (info != null)
+        {
+            final JSObject panelObject = pageObject(eng, info);
+            window.setMember(PANEL_GLOBAL, panelObject);
+            if (anchor == null)
+            {
+                anchor = panelObject;
+                anchorName = PANEL_GLOBAL;
+            }
+        }
+        pageAnchor = anchor;
+        anchorGlobal = anchorName;
         final Map<String, Object> extras = custom;
         final Map<String, BridgeDispatch> dispatchers = customDispatch;
         for (String name : extras.keySet())
@@ -292,7 +332,8 @@ final class BridgeInjector
         final int n = injections.incrementAndGet();
         eng.executeScript("window.dispatchEvent(new Event('" + READY_EVENT + "'))");
         ReactiveRuntime.log.info("[takx-reactive] {}: bridge injected as window.{}{} and {} dispatched (load #{}, {})",
-                owner, BRIDGE_GLOBAL, extras.isEmpty() ? "" : ", custom bridges " + extras.keySet(), READY_EVENT, n,
+                owner, core != null ? BRIDGE_GLOBAL : PANEL_GLOBAL + " (no core bridge, no window." + BRIDGE_GLOBAL + ")",
+                extras.isEmpty() ? "" : ", custom bridges " + extras.keySet(), READY_EVENT, n,
                 SessionToken.redact(location));
     }
 
@@ -310,8 +351,17 @@ final class BridgeInjector
     private void logExposed(BridgeDispatch core, java.util.Collection<BridgeDispatch> customs)
     {
         final StringBuilder b = new StringBuilder();
-        b.append("window.").append(core.name()).append(' ').append(core.surface().names());
-        for (BridgeDispatch d : customs) b.append("; window.").append(d.name()).append(' ').append(d.surface().names());
+        if (core != null) b.append("window.").append(core.name()).append(' ').append(core.surface().names());
+        for (BridgeDispatch d : customs)
+        {
+            if (b.length() > 0) b.append("; ");
+            b.append("window.").append(d.name()).append(' ').append(d.surface().names());
+        }
+        if (core == null)
+        {
+            if (b.length() == 0) b.append("no bridge");
+            b.append(" (no window.").append(BRIDGE_GLOBAL).append(": the panel has no core bridge, #188)");
+        }
         ReactiveRuntime.log.info("[takx-reactive] {}: the page can call {}", owner, b);
     }
 
@@ -683,10 +733,14 @@ final class BridgeInjector
         return queue.bytes(host);
     }
 
-    /** True while this injector still references the bridge object or a custom bridge. Any thread. */
+    /**
+     * True while this injector still references the core bridge, a custom bridge or the runtime's panel object
+     * ({@code window._takxPanel}), so until {@link #release()} for a panel without a plugin bridge too (#188). Any
+     * thread.
+     */
     boolean holdsBridge()
     {
-        return bridge != null || !custom.isEmpty();
+        return bridge != null || !custom.isEmpty() || panelDispatch != null;
     }
 
     /** The custom bridges' JS names, in registration order; empty after {@link #release()}. Any thread. */
@@ -738,7 +792,8 @@ final class BridgeInjector
         coreDispatch = null;
         customDispatch = Map.of();
         panelDispatch = null;
-        pageCore = null;
+        pageAnchor = null;
+        anchorGlobal = null;
         panelInfo = null;
         engine = null;
     }

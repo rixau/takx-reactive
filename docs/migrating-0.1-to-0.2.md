@@ -151,3 +151,53 @@ public final class TrackSimBridge
   (0.1 gave the page a live `java.lang.Character`).
 - `window._takx` and the custom bridges are frozen: a page can't add or replace their functions (it could not on 0.1's
   Java objects either). `window._takxPanel` has only `isVisible()`.
+
+## The core bridge is optional: a page can get only your own bridges (#188)
+
+**What changed.** In 0.1 `ReactivePanel.Builder.build()` threw `bridge(...) is required`, so every plugin registered a
+full `TakxBridge` and every page got its map, marker, CoT and preference write API, used or not (#151). In 0.2
+`bridge(...)` is optional: a panel can have a core bridge, custom bridges, both, or none.
+
+**To drop the core bridge** (a page that talks to your plugin only through `addBridge` objects):
+
+```java
+// 0.1
+panel = ReactivePanel.builder(PLUGIN_ID, MyPlugin.class)
+        .bridge(new TakxBridge(programEnvironment))   // required, although the page never used it
+        .addBridge("_api", apiBridge)
+        .build();
+
+// 0.2
+panel = ReactivePanel.builder(PLUGIN_ID, MyPlugin.class)
+        .addBridge("_api", apiBridge)
+        .build();
+```
+
+Keep the `dev.atakreactive:takx-bridge` dependency (`implementation`, as the scaffold has it) even though you no
+longer construct `TakxBridge`: the runtime reads that jar's version for its version check (below). A plugin that keeps
+`.bridge(new TakxBridge(...))` has nothing to do.
+
+**What the page loses without it.**
+
+- `window._takx` doesn't exist (not an empty object). Everything else is the same: `window._takxPanel`, the custom
+  bridges, `takxready`, every `ReactivePanel.emit` event on the `takx:<name>` channel, queued while hidden.
+- `@takx-reactive/sdk` still imports and runs. Its host functions (markers, preferences, CoT, map items, the host event
+  bus) throw `NoCoreBridgeError`, a `BridgeUnavailableError`; its hooks return their empty values with one warning per
+  method; `isNative()` is `false`; `on`/`off` work for your own events. The SDK can tell this apart from "not injected
+  yet" because the runtime sets `window._takxPanel` in the same injection.
+- The SDK's in-page version comparison (`getVersionInfo().mismatch`) has no bridge to compare against.
+
+**Pages that waited for `window._takx`.** A page without the SDK that detects "already injected" with
+`window._takx !== undefined` waits forever (or times out) once the core bridge is gone: test `window._takxPanel`, or
+your own bridge, instead.
+
+**The version check without `TakxBridge`.** In 0.1 a core bridge that wasn't a `TakxBridge` skipped the
+bridge/runtime version check. In 0.2, a panel whose core bridge isn't a `PanelBridge` (or that has none) is checked
+against the version of the `takx-bridge` jar in the plugin, read through the plugin's class loader (the anchor class
+given to `ReactivePanel.builder`). A plugin built against another major.minor shows the version error page instead of
+its page, as with `TakxBridge`. **Breaking** for a plugin that registered a plain object as its core bridge and was
+built against another runtime line: it was loaded before and is refused now; rebuild it against this runtime. A plugin
+with no `takx-bridge` jar at all isn't checked, and the runtime logs a warning naming it.
+
+**`ReactivePanel.holdsBridge()`** now also counts the runtime's own `window._takxPanel` object, so it is `true` until
+`destroy()` for a panel with no bridge of its own as well.

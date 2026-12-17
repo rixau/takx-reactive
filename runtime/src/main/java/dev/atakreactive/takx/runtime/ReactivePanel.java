@@ -33,9 +33,14 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * <pre>{@code
  * // in the app plugin, on the EDT
  * panel = ReactivePanel.builder("my-plugin", MyPlugin.class)
- *         .bridge(myBridge)                     // window._takx
+ *         .bridge(new TakxBridge(programEnvironment)) // window._takx (optional: what @takx-reactive/sdk calls)
  *         .addBridge("myPlugin", myPluginApi)   // window.myPlugin (optional, any number)
  *                                               // the page calls only @BridgeMethod methods of each (#187)
+ *         .build();
+ *
+ * // a page that needs only its own bridges: no window._takx, so no map, marker, CoT or preference API (#188)
+ * panel = ReactivePanel.builder("my-plugin", MyPlugin.class)
+ *         .addBridge("myPlugin", myPluginApi)
  *         .build();
  * ReactiveDocking.dock(uiSpaceManager, panel, "My Plugin", iconUrl);
  * // in stop(), on the EDT
@@ -161,7 +166,7 @@ public final class ReactivePanel extends JPanel
         this.owner = b.owner;
         this.consoleSink = b.consoleSink;
         this.lifecycle = new PanelLifecycle(new LifecycleEffects());
-        this.compatibility = checkCompatibility(b.owner, b.bridge);
+        this.compatibility = checkCompatibility(b.owner, b.bridge, b.loader);
         ReactiveRuntime.ensureInitialized(); // implicit exit off and the HTTP/2 flag, before the first JFXPanel
 
         final long t0 = System.nanoTime();
@@ -284,23 +289,40 @@ public final class ReactivePanel extends JPanel
         return base == null || base.isEmpty() ? token : base + " " + token;
     }
 
-    /** EDT. The bridge/runtime version handshake (#9). */
-    private static RuntimeCompatibility.Result checkCompatibility(String owner, Object bridge)
+    /**
+     * EDT. The bridge/runtime version handshake (#9): the core bridge's version if it is a {@link PanelBridge};
+     * otherwise, with no core bridge or another object as one (#188), the version of the takx-reactive bridge jar the
+     * plugin carries, read through its class loader ({@link BridgeJarVersion}). Skipped, with a warning, only when
+     * the plugin has neither.
+     */
+    static RuntimeCompatibility.Result checkCompatibility(String owner, Object bridge, ClassLoader loader)
     {
-        if (!(bridge instanceof PanelBridge pb))
-        {
-            ReactiveRuntime.log.info("[takx-reactive] {}: bridge {} is not a takx-reactive bridge; no version check",
-                    owner, bridge.getClass().getName());
-            return new RuntimeCompatibility.Result(RuntimeCompatibility.Status.SKIPPED, RuntimeCompatibility.UNKNOWN,
-                    ReactiveRuntime.version(), null);
-        }
         String bridgeVersion;
-        try
+        if (bridge instanceof PanelBridge pb)
         {
-            bridgeVersion = pb.getBridgeVersion();
-        } catch (RuntimeException | LinkageError e)
+            try
+            {
+                bridgeVersion = pb.getBridgeVersion();
+            } catch (RuntimeException | LinkageError e)
+            {
+                bridgeVersion = "unreadable (" + e + ")";
+            }
+        } else
         {
-            bridgeVersion = "unreadable (" + e + ")";
+            bridgeVersion = BridgeJarVersion.of(loader);
+            final String core = bridge == null ? "no core bridge"
+                    : "core bridge " + bridge.getClass().getName() + " is not a takx-reactive bridge";
+            if (bridgeVersion == null)
+            {
+                ReactiveRuntime.log.warn("[takx-reactive] {}: {} and the plugin carries no takx-reactive bridge jar ({}"
+                        + " not found); no version check. Keep dev.atakreactive:takx-bridge in the plugin jar "
+                        + "(the scaffold's implementation dependency) so a runtime of another major.minor is refused "
+                        + "(#188)", owner, core, BridgeJarVersion.BRIDGE_INFO_CLASS);
+                return new RuntimeCompatibility.Result(RuntimeCompatibility.Status.SKIPPED, RuntimeCompatibility.UNKNOWN,
+                        ReactiveRuntime.version(), null);
+            }
+            ReactiveRuntime.log.info("[takx-reactive] {}: {}; checking the plugin's takx-reactive bridge jar ({}) "
+                    + "instead (#188)", owner, core, bridgeVersion);
         }
         final RuntimeCompatibility.Result r = RuntimeCompatibility.check(bridgeVersion);
         switch (r.status())
@@ -623,7 +645,10 @@ public final class ReactivePanel extends JPanel
         return injector.pausedQueueBytes(host);
     }
 
-    /** True while the panel still references its bridge or a custom bridge (until {@link #destroy()}). Any thread. */
+    /**
+     * True while the panel still references its bridges (the core bridge, custom bridges and the runtime's
+     * {@code window._takxPanel} object), so until {@link #destroy()}, with or without a core bridge (#188). Any thread.
+     */
     public boolean holdsBridge()
     {
         return injector.holdsBridge();
@@ -895,6 +920,20 @@ public final class ReactivePanel extends JPanel
          * {@link BridgeMethod} method of {@code bridge}, never the object itself (#187). The functions call it on the
          * JavaFX thread. The panel keeps a strong reference to it. A {@link PanelBridge} (the takx-reactive bridge) has
          * its version checked against the runtime's before the page loads.
+         * <p>
+         * <b>Optional</b> (#188). It is what {@code @takx-reactive/sdk} calls ({@code new TakxBridge(programEnvironment)}):
+         * the map, markers, CoT, preferences and the host event bus. A page that needs only the plugin's own
+         * bridges leaves it out, and then has no {@code window._takx} at all:
+         * <pre>{@code
+         * panel = ReactivePanel.builder(PLUGIN_ID, MyPlugin.class)
+         *         .addBridge("_auth", authBridge)   // window._auth
+         *         .addBridge("_api", apiBridge)     // window._api
+         *         .build();                         // no window._takx
+         * }</pre>
+         * Without it the page still gets {@code window._takxPanel}, its custom bridges, {@code takxready} and every
+         * {@link ReactivePanel#emit} event; the SDK's host functions throw {@code NoCoreBridgeError} and its hooks
+         * return their empty values. The version check then reads the takx-reactive bridge jar the plugin carries
+         * (see {@link #build()}).
          *
          * @throws IllegalArgumentException {@code bridge} marks a method that can't be exposed ({@link BridgeMethod})
          */
@@ -1066,10 +1105,20 @@ public final class ReactivePanel extends JPanel
             return this;
         }
 
-        /** Creates the panel. EDT only; starts loading the page. */
+        /**
+         * Creates the panel. EDT only; starts loading the page.
+         * <p>
+         * Every bridge is optional (#188): a panel may have a core bridge ({@link #bridge}), custom bridges
+         * ({@link #addBridge}), both, or none (a page that only receives {@link ReactivePanel#emit} events and reads
+         * {@code window._takxPanel}). Before the page loads, the plugin's takx-reactive version is checked against the
+         * runtime's: the core bridge's {@link PanelBridge#getBridgeVersion()} if it is one, else the version of the
+         * takx-reactive bridge jar ({@code dev.atakreactive:takx-bridge}) in the plugin's own jar, read through the
+         * class loader of the builder's anchor class. A different major.minor shows an error page instead of the
+         * plugin's page ({@link ReactivePanel#compatibility()}). A plugin with neither is not checked (a warning says
+         * so).
+         */
         public ReactivePanel build()
         {
-            if (bridge == null) throw new IllegalStateException("bridge(...) is required");
             final ReactivePanel panel = new ReactivePanel(this);
             if (bridge instanceof PanelBridge pb)
             {
