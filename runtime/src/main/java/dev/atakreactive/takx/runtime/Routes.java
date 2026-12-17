@@ -218,14 +218,21 @@ final class Routes
             if (executor == null) executor = newExecutor();
             return List.of();
         }
+        // Claim every call still unanswered before any handler thread is interrupted (#277): a handler that sees the
+        // interrupt then finds its call answered and never writes, and no thread is interrupted while it writes its
+        // own answer (that closes the connection, and a client retrying the GET would get the bundle's 404).
+        final List<Call> calls = new ArrayList<>();
+        for (Call c : inFlight)
+        {
+            if (c.claim()) calls.add(c);
+        }
+        inFlight.clear();
         if (executor != null)
         {
-            executor.shutdownNow(); // interrupts running handlers; queued calls are answered below
+            executor.shutdown(); // never interrupts a running handler; queued calls are claimed and return at once
             executor = null;
             ReactiveRuntime.log.info("[takx-reactive] asset server {}: no routes left; route threads stopped", owner);
         }
-        final List<Call> calls = new ArrayList<>(inFlight);
-        inFlight.clear();
         return calls;
     }
 
@@ -399,20 +406,33 @@ final class Routes
             finish(r);
         }
 
-        /** The route went: answer 503 now and interrupt the handler if it is running. */
+        /** Takes the right to answer this call; true for exactly one caller. */
+        boolean claim()
+        {
+            return done.compareAndSet(false, true);
+        }
+
+        /**
+         * The route went and this call was {@link #claim() claimed}: stop the handler and answer 503 now. Only the
+         * claimer interrupts the handler, so the interrupt never lands while the handler's thread writes an answer.
+         */
         void abort()
         {
-            finish(RouteResponse.text(503, "route removed"));
-            final Future<?> f = future;
-            if (f != null) f.cancel(true);
+            stopHandler();
+            answer(RouteResponse.text(503, "route removed"));
         }
 
         void timedOut()
         {
-            if (done.get()) return;
+            if (!claim()) return; // answered meanwhile: its thread may be writing, so it is never interrupted
             routes.warn("route {} didn't answer {} {} within {} ms -> 504", route.prefix(), method,
                     NavigationLock.forLog(path), route.timeoutMillis());
-            finish(RouteResponse.text(504, "route timed out"));
+            stopHandler();
+            answer(RouteResponse.text(504, "route timed out"));
+        }
+
+        private void stopHandler()
+        {
             final Future<?> f = future;
             if (f != null) f.cancel(true);
         }
@@ -420,7 +440,12 @@ final class Routes
         /** Sends {@code r} unless the call was already answered. */
         void finish(RouteResponse r)
         {
-            if (!done.compareAndSet(false, true)) return;
+            if (claim()) answer(r);
+        }
+
+        /** Sends {@code r}; the caller {@link #claim() claimed} the call. */
+        private void answer(RouteResponse r)
+        {
             final ScheduledFuture<?> to = timeout;
             if (to != null) to.cancel(false);
             synchronized (routes)
