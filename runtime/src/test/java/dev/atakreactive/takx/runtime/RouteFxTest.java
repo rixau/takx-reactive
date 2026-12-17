@@ -78,6 +78,55 @@ class RouteFxTest
     @Test
     void routeDocumentsNeverRunScriptOrGetTheBridges() throws Exception
     {
+        // The runtime's log (slf4j-simple writes to the current System.err): a route URL's query never reaches it.
+        final java.io.PrintStream err = System.err;
+        final java.io.ByteArrayOutputStream logged = new java.io.ByteArrayOutputStream();
+        System.setErr(new java.io.PrintStream(teeTo(err, logged), true, StandardCharsets.UTF_8));
+        try
+        {
+            run(logged);
+        } finally
+        {
+            System.setErr(err);
+        }
+    }
+
+    private static java.io.OutputStream teeTo(java.io.OutputStream a, java.io.OutputStream b)
+    {
+        return new java.io.OutputStream()
+        {
+            @Override
+            public void write(int c) throws java.io.IOException
+            {
+                a.write(c);
+                synchronized (b)
+                {
+                    b.write(c);
+                }
+            }
+
+            @Override
+            public void write(byte[] buf, int off, int len) throws java.io.IOException
+            {
+                a.write(buf, off, len);
+                synchronized (b)
+                {
+                    b.write(buf, off, len);
+                }
+            }
+        };
+    }
+
+    private static String logged(java.io.ByteArrayOutputStream b)
+    {
+        synchronized (b)
+        {
+            return b.toString(StandardCharsets.UTF_8);
+        }
+    }
+
+    private void run(java.io.ByteArrayOutputStream logged) throws Exception
+    {
         final TestBridge probe = new TestBridge();
         final ReactivePanel p = onEdt(() -> ReactivePanel.builder("routes-fx", RouteFxTest.class).webRoot("routeweb")
                 .addBridge("probe", probe).addRoute("/x/", this::serve)
@@ -120,7 +169,7 @@ class RouteFxTest
             // The main frame: the navigation lock refuses to make a route the panel's page, by any means.
             final long blocked = p.blockedNavigations();
             final int htmlLoads = count("html-img");
-            page(p, "location.href = 'x/doc.html'");
+            page(p, "location.href = 'x/doc.html?q=SECRETQ1#SECRETF1'");
             await("the blocked navigation", () -> p.blockedNavigations() > blocked);
             page(p, "(function(){var f=document.createElement('form');f.method='get';f.action='x/doc.html';"
                     + "document.body.appendChild(f);f.submit();})()");
@@ -142,8 +191,8 @@ class RouteFxTest
                 f.set(wp, null);
                 return null;
             });
-            page(p, "location.href = 'x/doc.html'");
-            await("the route document as the main frame", () -> location(p).endsWith("/x/doc.html"));
+            page(p, "location.href = 'x/doc.html?q=SECRETQ2#SECRETF2'");
+            await("the route document as the main frame", () -> location(p).contains("/x/doc.html?q=SECRETQ2"));
             Thread.sleep(SETTLE_MS);
             assertEquals(1, p.injections(), "the bridges were injected into the route document");
             assertEquals(1, p.routePagesRefused());
@@ -152,6 +201,19 @@ class RouteFxTest
             assertEquals("undefined", page(p, "typeof window._takx"));
             assertFalse("ran".equals(page(p, "document.title")), "the route document's script ran");
             assertNoScriptRan(p);
+
+            // The log names the blocked and the refused route URL, but never their query or fragment (or the token).
+            final String log = logged(logged);
+            assertTrue(log.contains("blocked navigate of the panel's page to http://127.0.0.1:"), log);
+            assertTrue(log.contains("/x/doc.html?…: a plugin route is never opened"), log);
+            assertTrue(log.contains("not injecting the bridge into http://127.0.0.1:"), log);
+            assertTrue(log.contains("/x/doc.html?…: a plugin route is never a bridged page"), log);
+            for (String secret : List.of("SECRETQ1", "SECRETF1", "SECRETQ2", "SECRETF2"))
+            {
+                assertFalse(log.contains(secret), secret + " reached the log");
+            }
+            final String token = index.substring(index.lastIndexOf('/', index.length() - 2) + 1, index.length() - 1);
+            assertFalse(log.contains(token), "the session token reached the log");
 
             // Handlers ran on the route threads only.
             assertFalse(handlerThreads.isEmpty());

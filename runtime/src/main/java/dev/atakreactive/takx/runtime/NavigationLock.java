@@ -202,7 +202,7 @@ final class NavigationLock
         if (n <= LOG_FIRST || n % LOG_EVERY == 0)
         {
             ReactiveRuntime.log.warn("[takx-reactive] {}: blocked {} to {} (only {} is allowed; {} blocked so far)",
-                    owner, action.name().toLowerCase(java.util.Locale.ROOT).replace('_', ' '), forLog(url),
+                    owner, action.name().toLowerCase(java.util.Locale.ROOT).replace('_', ' '), forLogWithoutQuery(url),
                     policy.origin(), n);
         }
     }
@@ -214,7 +214,7 @@ final class NavigationLock
         {
             ReactiveRuntime.log.warn("[takx-reactive] {}: blocked {} of the panel's page to {}: a plugin route is "
                     + "never opened as the page ({} blocked so far)", owner,
-                    action.name().toLowerCase(java.util.Locale.ROOT).replace('_', ' '), forLog(url), n);
+                    action.name().toLowerCase(java.util.Locale.ROOT).replace('_', ' '), forLogWithoutQuery(url), n);
         }
     }
 
@@ -246,6 +246,22 @@ final class NavigationLock
             eng.getLoadWorker().cancel();
             eng.load(homeUrl);
         });
+    }
+
+    /**
+     * {@link #forLog} without the query and fragment: for every line that can hold a URL the page chose, such as a
+     * plugin route's (#227), whose query is the page's (and the handler's) data. The token is redacted first.
+     */
+    static String forLogWithoutQuery(String url)
+    {
+        if (url == null) return forLog(null);
+        final String r = SessionToken.redact(url);
+        int cut = r.length();
+        final int q = r.indexOf('?');
+        final int h = r.indexOf('#');
+        if (q >= 0) cut = q;
+        if (h >= 0 && h < cut) cut = h;
+        return forLog(cut < r.length() ? r.substring(0, cut) + "?…" : r);
     }
 
     /** A URL for the log: tokens redacted, control characters escaped, at most {@value #MAX_URL_IN_LOG} chars. */

@@ -245,7 +245,7 @@ final class BridgeInjector
             {
                 final Throwable ex = eng.getLoadWorker().getException();
                 ReactiveRuntime.log.warn("[takx-reactive] {}: page load failed ({}): {}", owner,
-                        SessionToken.redact(eng.getLocation()), ex == null ? "no detail" : SessionToken.redact(ex.toString()));
+                        NavigationLock.forLogWithoutQuery(eng.getLocation()), ex == null ? "no detail" : SessionToken.redact(ex.toString()));
             }
         });
     }
@@ -301,7 +301,7 @@ final class BridgeInjector
             // navigation lock refuses this navigation; this holds even if it got through anyway.
             routePagesRefused.incrementAndGet();
             ReactiveRuntime.log.error("[takx-reactive] {}: not injecting the bridge into {}: a plugin route is never "
-                    + "a bridged page", owner, NavigationLock.forLog(location));
+                    + "a bridged page", owner, NavigationLock.forLogWithoutQuery(location));
             return;
         }
         if (!policy.allows(NavigationPolicy.Action.NAVIGATE, location))

@@ -353,6 +353,20 @@ class AssetServerRoutesTest
         }
     }
 
+    /** Log lines that can hold a route URL drop its query and fragment, after redacting the token (#227). */
+    @Test
+    void routeUrlsAreLoggedWithoutQueryOrFragment()
+    {
+        final SessionToken t = SessionToken.random();
+        final String base = "http://127.0.0.1:4000" + t.pathPrefix() + "x/doc.html";
+        final String r = t.value().substring(0, 4) + "…";
+        assertEquals("http://127.0.0.1:4000/" + r + "/x/doc.html?…", NavigationLock.forLogWithoutQuery(base + "?q=secret#f"));
+        assertEquals("http://127.0.0.1:4000/" + r + "/x/doc.html?…", NavigationLock.forLogWithoutQuery(base + "#f?q=secret"));
+        assertEquals("http://127.0.0.1:4000/" + r + "/x/doc.html", NavigationLock.forLogWithoutQuery(base));
+        assertEquals("(no URL)", NavigationLock.forLogWithoutQuery(null));
+        assertFalse(NavigationLock.forLogWithoutQuery(base + "?" + t.value()).contains(t.value()));
+    }
+
     /** Prefix rules. */
     @Test
     void prefixRules()

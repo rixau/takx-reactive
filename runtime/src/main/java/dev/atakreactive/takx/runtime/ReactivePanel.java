@@ -274,7 +274,7 @@ public final class ReactivePanel extends JPanel
                     && !eng.getLocation().isEmpty())
             {
                 ReactiveRuntime.log.info("[takx-reactive] {}: page loaded {} ({} ms after panel creation)", owner,
-                        SessionToken.redact(eng.getLocation()), (System.nanoTime() - createdAt) / 1_000_000);
+                        NavigationLock.forLogWithoutQuery(eng.getLocation()), (System.nanoTime() - createdAt) / 1_000_000);
             }
         });
         fxPanel.setScene(new Scene(v));
