@@ -131,9 +131,10 @@ final class PanelTestHook implements AutoCloseable
     /**
      * How long a panel must stay hidden or shown, with no further pause or resume, before {@code hide} or {@code show}
      * answers. TAKX's {@code showComponent} attaches a collapsed panel twice, a transient window and then the main
-     * frame (#207), and the first resume alone would answer between the two. Not final: tests change it.
+     * frame (#207), and the first resume alone would answer between the two. In TAKX the transient attach lasted 12 ms
+     * on a {@code show} and 400 ms at a loaded TAKX's startup, hence the margin. Not final: tests change it.
      */
-    static volatile long settleMs = 300;
+    static volatile long settleMs = 750;
     /**
      * How long a connection may take to send its first (authenticated) request, how long it may then sit idle between
      * requests, and how long writing one answer may take (a client that stops reading). Past it the connection is
