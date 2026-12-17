@@ -861,36 +861,65 @@ public String install(String catalogId) throws Exception
     final Path jar = plugins.resolve(e.fileName());
     if (!JAR_NAME.matcher(e.fileName()).matches() || !plugins.equals(jar.getParent()))
         throw new IllegalArgumentException("not a plain jar name: " + e.fileName());
-    downloadVerified(e.url(), e.sha256(), plugins.resolve("." + e.fileName() + ".part"), jar);  // check, then move
+    final boolean wrote = downloadVerified(e, plugins.resolve("." + e.fileName() + ".part"), jar);
     // Wait for TAKX only for what is left of this method's timeout after the download, minus a margin.
     final long left = TIMEOUT_MS - MARGIN_MS - (System.nanoTime() - started) / 1_000_000;
-    if (left < 1_000) { Files.delete(jar); throw new TimeoutException("no time left to ask TAKX"); }
+    if (left < 1_000)
+    {
+        if (wrote) Files.delete(jar);
+        throw new TimeoutException("no time left to ask TAKX");
+    }
     final TakxPlugins.LoadResult r = TakxPlugins.load(jar, Duration.ofMillis(left));
     if (r.status() == TakxPlugins.Status.PENDING)
     {
         // later() completes on the EDT: hand the follow-up to a thread of your own
-        r.later().thenAcceptAsync(fin -> panel.emit("store-install", toJson(e, settle(e, jar, fin))), storeExecutor);
+        r.later().thenAcceptAsync(fin -> panel.emit("store-install", toJson(e, settle(e, jar, wrote, fin))), storeExecutor);
         return toJson(e, r);
     }
-    return toJson(e, settle(e, jar, r));
+    return toJson(e, settle(e, jar, wrote, r));
 }
 
-private TakxPlugins.LoadResult settle(Entry e, Path jar, TakxPlugins.LoadResult r) throws IOException
+/** Never deletes a jar this call didn't write: an install of something already installed must leave it alone. */
+private TakxPlugins.LoadResult settle(Entry e, Path jar, boolean wrote, TakxPlugins.LoadResult r)
 {
     switch (r.status())
     {
         case LOADED_STARTED, LOADED_NOT_STARTED, LOADED -> record(e, jar);   // your own record of what you installed
-        case REFUSED, FAILED -> Files.deleteIfExists(jar);                   // else TAKX loads it at its next start
-        case RESTART_REQUIRED -> replaceAtRestart(e, jar);                   // see "Replacing, not adding"
+        case REFUSED, FAILED -> { if (wrote) deleteQuietly(jar); }           // else TAKX loads it at its next start
+        case RESTART_REQUIRED -> replaceAtRestart(e, jar, wrote);            // see "Replacing, not adding"
         default -> { }
     }
     return r;
 }
+
+/**
+ * Downloads to {@code part}, checks the sha256, moves it to {@code jar}; true if it wrote {@code jar}. A file already
+ * there with the same bytes: false, nothing written (load then says what TAKX has, e.g. REFUSED "already loaded").
+ * One with other bytes: an IOException, before any load.
+ */
+private boolean downloadVerified(Entry e, Path part, Path jar) throws IOException
+{
+    if (Files.exists(jar, LinkOption.NOFOLLOW_LINKS))
+    {
+        if (Files.isRegularFile(jar, LinkOption.NOFOLLOW_LINKS) && e.sha256().equals(sha256(jar))) return false;
+        throw new IOException(jar.getFileName() + " is already in plugins/ with other bytes: not replaced");
+    }
+    download(e.url(), part);                                       // your HTTP client, with its own timeouts
+    if (!e.sha256().equals(sha256(part)))
+    {
+        Files.delete(part);
+        throw new IOException("sha256 mismatch: " + e.fileName());
+    }
+    Files.move(part, jar, StandardCopyOption.ATOMIC_MOVE);
+    return true;
+}
 ```
 
-(`settle` throws `IOException`; in the `later()` lambda, wrap it or catch it.) A jar that `load` refused or failed
-to deploy is still in `plugins/`, and TAKX would load it at its next start with nothing in your record: delete it, as
-`settle` does, unless you keep it on purpose for the restart and record that.
+A jar that `load` refused or failed to deploy is still in `plugins/`, and TAKX would load it at its next start with
+nothing in your record: delete it, as `settle` does, unless you keep it on purpose for the restart and record that.
+But **never delete a jar this call didn't write**: installing a plugin that is already installed finds the same bytes
+there, writes nothing, and gets `REFUSED` ("already loaded"); deleting then would remove the
+person's installed plugin at TAKX's next start.
 
 **Where plugins live.** TAKX loads plugins from `plugins/` under its working directory (`System.getProperty("user.dir")`).
 `load` takes only regular `.jar` files directly in that folder (no symbolic links), compared by real path. Write a
@@ -958,7 +987,8 @@ the jar `ownJar` names (on Linux; on Windows, see above), and ask for a restart.
 
 **Keep your own record.** A plugin's `family` is free text its vendor writes, so a jar that declares the family you
 are installing doesn't prove it is the older version of yours: TAKX's own plugins and hand-installed ones can share
-it. Record what you installed (file name and sha256) and only ever remove a jar you have a record of.
+it. Record what you installed (file name and sha256) and only ever remove a jar you have a record of; never delete
+a jar the current install didn't write.
 
 **Security.** The store, not the runtime, is responsible for what it downloads: check a checksum or signature you
 trust before you write a jar to `plugins/`, and before `load`. Never let the page choose a jar path, a URL to download
