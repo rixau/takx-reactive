@@ -13,8 +13,8 @@ import java.util.Set;
  * TAKX's plugin module manager, by reflection (#229, #153). TAKX doesn't export the package that holds it to plugin
  * modules and it isn't in the jars plugins compile against, so the interface is found by its simple name
  * ({@value #SIMPLE_NAME}) among the packages TAKX's client module has defined, loaded through TAKX's client
- * module's class loader (the loader of the {@code IProgramEnvironment} TAKX injects), then the plugin's, then the
- * thread's context loader, and accepted only if it is an interface with the three methods used here. The
+ * module's class loader (the loader of the {@code IProgramEnvironment} TAKX injects, then of TAKX's main window, since
+ * TAKX 5.8.0 injects a proxy whose loader can't see it), then the plugin's, then the thread's context loader, and accepted only if it is an interface with the three methods used here. The
  * package isn't written here: it names a TAKX internal (#112).
  * <p>
  * Anything missing fails closed with {@link TakxPlugins.InternalsMissingException} naming what is missing.
@@ -84,6 +84,24 @@ final class TakxModuleManager
         return findType(packagesOf(loaders), loaders);
     }
 
+    /**
+     * The loaders to look in, in order, without nulls or repeats: the injected {@code IProgramEnvironment}'s, the loaders
+     * of TAKX's open windows' classes (TAKX's main frame is in its client module: this is what works when the
+     * environment is a proxy whose loader can't see the interface), the calling plugin's, the thread's context loader,
+     * and the runtime's.
+     */
+    static List<ClassLoader> candidateLoaders(ClassLoader env, List<ClassLoader> frames, ClassLoader caller,
+                                              ClassLoader context, ClassLoader runtime)
+    {
+        final Set<ClassLoader> out = new LinkedHashSet<>();
+        if (env != null) out.add(env);
+        for (ClassLoader f : frames) if (f != null) out.add(f);
+        if (caller != null) out.add(caller);
+        if (context != null) out.add(context);
+        if (runtime != null) out.add(runtime);
+        return new ArrayList<>(out);
+    }
+
     /** Every package the loaders have defined so far, in order. */
     static Set<String> packagesOf(List<ClassLoader> loaders)
     {
@@ -117,7 +135,11 @@ final class TakxModuleManager
                     final Class<?> c = Class.forName(name, false, l);
                     if (isModuleManagerType(c))
                     {
-                        found.add(c);
+                        if (found.add(c))
+                        {
+                            ReactiveRuntime.log.info("[takx-reactive] TakxPlugins: found {} through loader #{} ({})",
+                                    SIMPLE_NAME, loaders.indexOf(l), l);
+                        }
                         break;
                     }
                 } catch (ClassNotFoundException | LinkageError | RuntimeException e)

@@ -8,7 +8,6 @@ import jakarta.enterprise.inject.spi.CDI;
 
 import java.io.File;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 
@@ -53,11 +52,19 @@ final class TakxPluginsCdi implements TakxPluginsHost
             ReactiveRuntime.log.warn("[takx-reactive] TakxPlugins: TAKX's IProgramEnvironment isn't reachable through "
                     + "CDI; looking in the other class loaders", e);
         }
-        final List<ClassLoader> loaders = Arrays.asList(
-                env == null ? null : env.getClass().getClassLoader(),
-                callerLoader,
-                Thread.currentThread().getContextClassLoader(),
-                TakxPluginsCdi.class.getClassLoader());
+        // TAKX injects a proxy for IProgramEnvironment whose loader may not see the interface (#228's finding), so the
+        // loaders of TAKX's own windows (its main frame's class is in TAKX's client module) come next.
+        final List<ClassLoader> frames = new ArrayList<>();
+        try
+        {
+            for (java.awt.Frame f : java.awt.Frame.getFrames()) frames.add(f.getClass().getClassLoader());
+        } catch (RuntimeException | LinkageError e)
+        {
+            // no windows (headless): the other loaders
+        }
+        final List<ClassLoader> loaders = TakxModuleManager.candidateLoaders(
+                env == null ? null : env.getClass().getClassLoader(), frames, callerLoader,
+                Thread.currentThread().getContextClassLoader(), TakxPluginsCdi.class.getClassLoader());
         final Class<?> type = TakxModuleManager.findType(loaders);
         final Object instance;
         try

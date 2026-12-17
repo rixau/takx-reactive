@@ -77,6 +77,33 @@ class TakxModuleManagerTest
     }
 
     @Test
+    void anEnvironmentLoaderThatCantSeeItFallsThroughToTheWindowsLoader() throws Exception
+    {
+        // TAKX 5.8.0 injects a proxy whose loader can't see the interface; TAKX's main frame's loader can (#228)
+        try (java.net.URLClassLoader blind = new java.net.URLClassLoader(new java.net.URL[0], null))
+        {
+            final ClassLoader frame = TakxModuleManagerTest.class.getClassLoader();
+            final List<ClassLoader> loaders = TakxModuleManager.candidateLoaders(blind, List.of(frame), null, null, null);
+            assertEquals(List.of(blind, frame), loaders);
+            assertThrows(ClassNotFoundException.class,
+                    () -> Class.forName(IPluginModuleManager.class.getName(), false, blind));
+            assertSame(IPluginModuleManager.class, TakxModuleManager.findType(packages(FAKE), loaders));
+            assertThrows(TakxPlugins.InternalsMissingException.class,
+                    () -> TakxModuleManager.findType(packages(FAKE), List.of(blind)));
+        }
+    }
+
+    @Test
+    void candidateLoadersKeepOrderAndDropNullsAndRepeats()
+    {
+        final ClassLoader a = new java.net.URLClassLoader(new java.net.URL[0], null);
+        final ClassLoader b = new java.net.URLClassLoader(new java.net.URL[0], null);
+        final ClassLoader c = new java.net.URLClassLoader(new java.net.URL[0], null);
+        assertEquals(List.of(a, b, c), TakxModuleManager.candidateLoaders(a, Arrays.asList(b, null, a), null, c, b));
+        assertTrue(TakxModuleManager.candidateLoaders(null, List.of(), null, null, null).isEmpty());
+    }
+
+    @Test
     void anInterfaceWithoutTheMethodsIsNotIt()
     {
         assertFalse(TakxModuleManager.isModuleManagerType(dev.atakreactive.takx.runtime.fakemm2.IPluginModuleManager.class));
