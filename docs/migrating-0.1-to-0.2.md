@@ -202,19 +202,42 @@ with no `takx-bridge` jar at all isn't checked, and the runtime logs a warning n
 **`ReactivePanel.holdsBridge()`** now also counts the runtime's own `window._takxPanel` object, so it is `true` until
 `destroy()` for a panel with no bridge of its own as well.
 
-## Plugins that install plugins: use `TakxPlugins` instead of reflecting into TAKX (#229)
+## Installing and updating plugins from a plugin (#153)
 
-**Not breaking.** 0.1 had no API for a plugin that installs or updates plugins (a store), so such a plugin reflected
-into TAKX itself: it loaded TAKX's plugin module manager interface from TAKX's client module, got it through CDI and
-called its hot-load, deployment list and class-loader lookup (#153). That keeps working on TAKX 5.8.0, but it breaks
-silently when TAKX renames anything, and each installed copy of the plugin carries its own version of it. 0.2's
-runtime has one maintained copy, `dev.atakreactive.takx.runtime.TakxPlugins`:
+**New capability, nothing breaks.** 0.1 had no API for a plugin that installs or updates plugins (a store), so such a
+plugin reflected into TAKX itself (#153). That path is unsupported, but 0.2 doesn't break it: it keeps working on TAKX
+5.8.0 as before. It breaks silently when TAKX renames anything, though, and each installed copy of the plugin carries
+its own version of it. 0.2's runtime has one maintained copy, `dev.atakreactive.takx.runtime.TakxPlugins` (#229),
+which a newer runtime can fix for every plugin at once. The README's
+[Installing plugins from a plugin](../README.md#installing-plugins-from-a-plugin) covers it in full.
 
-| Before (your own reflection) | 0.2 |
-|---|---|
-| deployment for your class loader, else your class's code source | `TakxPlugins.ownJar(MyPlugin.class)` (`Optional<Path>`) |
-| the jars of TAKX's known deployments | `TakxPlugins.deployedJars()` |
-| TAKX's hot-load on the EDT (`invokeAndWait`) | `TakxPlugins.load(jars, timeout)` → a `LoadResult` |
+#153's reflection path, step by step, and what replaces each step:
+
+| # | 0.1: your own reflection | 0.2: `TakxPlugins` |
+|---|---|---|
+| 1 | Load TAKX's plugin module manager interface by name from TAKX's client module, trying the class loader of the program environment TAKX injected, your plugin's, then the thread's context loader | Nothing to load: the runtime finds it through TAKX's own loaders (the injected environment's, then that of TAKX's windows: TAKX 5.8.0 injects a proxy whose loader can't see the interface, #228) and accepts it only if TAKX defined it |
+| 2 | Get the instance through CDI (`CDI.current().select(type)`, `isResolvable() ? get() : null`) | Nothing: internal to `TakxPlugins`. If TAKX's internals moved, the methods throw `TakxPlugins.InternalsMissingException` naming what is missing, instead of returning null |
+| 3 | `loadPluginJars(List.of(jar))` by reflection, on the EDT through `SwingUtilities.invokeAndWait` from a worker thread, waiting as long as TAKX's "start these plugins?" dialog stays open | `TakxPlugins.load(jar, timeout)` from your own thread (an async bridge method): TAKX's same call on the EDT, a bounded wait (`PENDING`, then `result.later()`), and a `LoadResult` that says whether the app plugin was started, refused, needs a restart or failed |
+| 4 | `getAllKnownDeployments()`, then `getJarPhysicalFile()` on each, to tell what TAKX loaded | `TakxPlugins.deployedJars()` (`List<Path>`) |
+| 5 | `findDeploymentForClassLoader(MyPlugin.class.getClassLoader())`, then `getJarPhysicalFile()`; else the last `*.jar` segment of your class's code source (`file:`, `jar:` or `vfs:`) | `TakxPlugins.ownJar(MyPlugin.class)` (`Optional<Path>`), with the same fallback |
+
+```java
+// 0.1 (sketched): your own reflection, on a worker thread
+final Class<?> type = Class.forName(MANAGER_INTERFACE, false, takxClientLoader);   // step 1
+final Object manager = CDI.current().select(type).get();                         // step 2
+SwingUtilities.invokeAndWait(() -> type.getMethod("loadPluginJars", List.class)  // step 3: waits for the dialog
+        .invoke(manager, List.of(jar.toFile())));                                // (exceptions elided)
+
+// 0.2: from an async bridge method
+final TakxPlugins.LoadResult r = TakxPlugins.load(jar, Duration.ofSeconds(60));
+switch (r.status())
+{
+    case LOADED_STARTED, LOADED_NOT_STARTED, LOADED -> record(jar, r);           // installed (started or not)
+    case PENDING -> r.later().thenAcceptAsync(fin -> report(fin), myExecutor);    // dialog still open
+    case RESTART_REQUIRED -> moveOldJarOutAndAskForRestart();                     // a loaded version exists
+    case REFUSED, FAILED -> removeAndReport(jar, r.reason());
+}
+```
 
 What changes when you switch:
 
@@ -233,8 +256,8 @@ What changes when you switch:
   (symbolic links included), a takx-reactive runtime jar (use `takx-reactive install-runtime`, #182), more than 32
   jars or more than 256 MiB in one load (`MAX_JARS`, `MAX_LOAD_BYTES`; each jar is hashed again on the EDT, #248; place
   bigger sets in `plugins/` for TAKX's next start instead), and a jar whose
-  TAKX module name (its file name up to the first `-<digit>`) equals or is a prefix of a deployed module's, or the other
-  way round. A new version of an already loaded module (your own update included) is `RESTART_REQUIRED`: TAKX can't
+  TAKX module name (its file name up to the first `-<digit>`) is a prefix of a deployed module's, or the other way
+  round, without being equal (#148: replace a plugin's file, never add a second version beside it). A new version of an already loaded module (your own update included) is `RESTART_REQUIRED`: TAKX can't
   unload a module. Delete the old jar from `plugins/` before that restart, or TAKX finds both.
 - **When TAKX's internals move**, `deployedJars` and `load` fail closed (`TakxPlugins.InternalsMissingException`, or a
   `FAILED` result, naming what is missing) instead of degrading silently; `ownJar` still answers from the code source.
@@ -242,6 +265,11 @@ What changes when you switch:
 - It never answers or skips TAKX's dialog and never writes TAKX's auto-start preferences, so a plugin started from the
   dialog is not started again after a TAKX restart (#76). Never let a page choose the jar path or the URL a jar comes
   from: `TakxPlugins` has no bridge methods on purpose.
+- **Your store's own duties don't change.** Check a checksum or signature before a jar goes into `plugins/` (the
+  runtime doesn't know what you meant to download), and keep your own record of what you installed: a vendor's
+  `family` doesn't prove which installed jar is the older version of yours, so remove only jars you have a record of.
+- The Arsenal-shaped fixture is a store built this way, checked in TAKX (#231): `fixtures/arsenal-shaped/`,
+  `StoreBridge.java`.
 
 ## Async bridge methods: blocking work off the JavaFX thread (#189)
 

@@ -20,7 +20,7 @@ RUNTIME=(runtime/src/main runtime/src/devOnly runtime/src/legal runtime/build.gr
 F=fixtures/arsenal-shaped
 # The fixture jar merges in the bridge and compiles against the runtime, so their sources count too.
 FIXTURE=("${BRIDGE[@]}" runtime/src/main runtime/src/devOnly runtime/build.gradle
-  "$F/plugin/src/main" "$F/plugin/build.gradle" "$F/plugin/settings.gradle"
+  "$F/plugin/src/main" "$F/plugin/src/storeItem" "$F/plugin/build.gradle" "$F/plugin/settings.gradle"
   "$F/web/src" "$F/web/index.html" "$F/web/package.json" "$F/web/package-lock.json" "$F/web/vite.config.ts" "$F/web/tsconfig.json")
 case $1 in
   bridge) set -- "${BRIDGE[@]}" ;;

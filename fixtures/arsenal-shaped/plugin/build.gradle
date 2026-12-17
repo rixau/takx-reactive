@@ -105,10 +105,74 @@ final class FixtureBuildInfo
 }
 sourceSets.main.java.srcDir(generateBuildInfo)
 
+// The store's catalog (#231): tiny app plugins that the fixture installs into TAKX's plugins/ through TakxPlugins, as a
+// store plugin installs what it downloaded. Each is built here from src/storeItem/StoreItemApp.java.in (no network, no
+// committed binaries) and carried in the fixture's jar under store/ with its sha256 in store/catalog.tsv, which the
+// store checks before it writes the jar to plugins/ (a store verifies what it downloads before loading it). Stored as
+// .bin, not .jar: the fixture's jar carries no jar (see the check in `jar` below). alpha 1.1.0 is the update of a
+// loaded alpha 1.0.0 (RESTART_REQUIRED). Module names (the file name up to the first -<digit>) are not prefixes of
+// each other or of any other plugin's.
+def storeItems = [
+    [id: 'alpha', version: '1.0.0'],
+    [id: 'bravo', version: '1.0.0'],
+    [id: 'charlie', version: '1.0.0'],
+    [id: 'alpha', version: '1.1.0'],
+]
+def storeTemplate = file('src/storeItem/StoreItemApp.java.in')
+def storeIcon = file('src/main/resources/icons/fixture.png')
+def storeJarTasks = storeItems.collect { item ->
+    def key = "${item.id}-${item.version}"
+    def taskKey = key.replaceAll(/[^A-Za-z0-9]/, '_')
+    def srcDir = layout.buildDirectory.dir("store-items/src/${key}")
+    def gen = tasks.register("generateStoreItem_${taskKey}") {
+        inputs.file(storeTemplate)
+        inputs.property('item', key)
+        outputs.dir(srcDir)
+        doLast {
+            def f = srcDir.get().file("dev/atakreactive/takx/fixture/store/${item.id}/StoreItemApp.java").asFile
+            f.parentFile.mkdirs()
+            f.setText(storeTemplate.getText('UTF-8').replace('@ID@', item.id).replace('@VERSION@', item.version), 'UTF-8')
+        }
+    }
+    def compile = tasks.register("compileStoreItem_${taskKey}", JavaCompile) {
+        source = files(gen)
+        classpath = configurations.compileClasspath   // TAKX's compile jars and slf4j; nothing is bundled
+        destinationDirectory = layout.buildDirectory.dir("store-items/classes/${key}")
+    }
+    tasks.register("storeItemJar_${taskKey}", Jar) {
+        from(compile.flatMap { it.destinationDirectory })
+        from(storeIcon) { into 'icons' }
+        archiveFileName = "plugin.arsenal-store-${item.id}-${item.version}.jar"
+        destinationDirectory = layout.buildDirectory.dir('store-items/jars')
+        preserveFileTimestamps = false
+        reproducibleFileOrder = true
+    }
+}
+// store/catalog.tsv: "<id> <version> <file> <sha256> <size>", one line per item.
+def storeCatalogDir = layout.buildDirectory.dir('store-items/catalog')
+def storeCatalog = tasks.register('storeCatalog') {
+    dependsOn(storeJarTasks)
+    def jarFiles = storeJarTasks.collect { t -> t.flatMap { it.archiveFile } }
+    inputs.files(jarFiles)
+    outputs.dir(storeCatalogDir)
+    doLast {
+        def lines = storeItems.withIndex().collect { item, i ->
+            def f = jarFiles[i].get().asFile
+            def sha = java.security.MessageDigest.getInstance('SHA-256').digest(f.bytes).encodeHex().toString()
+            "${item.id}\t${item.version}\t${f.name}\t${sha}\t${f.length()}"
+        }
+        def out = storeCatalogDir.get().file('store/catalog.tsv').asFile
+        out.parentFile.mkdirs()
+        out.setText(lines.join('\n') + '\n', 'UTF-8')
+    }
+}
+
 jar {
     inputs.dir(webDist).withPropertyName('webDist')
     from({ configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) } }) { exclude 'META-INF/**' }
     into('web') { from webDist }
+    from(storeCatalog)
+    into('store') { from(storeJarTasks) { rename { it + '.bin' } } }
     manifest {
         attributes('Implementation-Title': 'takx-reactive Arsenal-shaped fixture',
                    'Implementation-Version': project.version.toString(),
@@ -126,7 +190,7 @@ jar {
         def jarFile = task.archiveFile.get().asFile
         def names = new java.util.zip.ZipFile(jarFile).withCloseable { z -> z.entries().collect { it.name } }
         def problems = []
-        ['web/index.html', 'dev/atakreactive/takx/fixture/arsenal/ArsenalShapedPlugin.class',
+        ['web/index.html', 'dev/atakreactive/takx/fixture/arsenal/ArsenalShapedPlugin.class', 'store/catalog.tsv',
          'dev/atakreactive/takx/bridge/TakxBridge.class'].each { if (!names.contains(it)) problems << "missing ${it}" }
         // JavaFX and the runtime belong to the runtime plugin, TAKX's classes to TAKX.
         def bundled = names.findAll { it ==~ /(javafx|com\/sun\/javafx|com\/sun\/webkit|dev\/atakreactive\/takx\/runtime|gov\/takx|gov\/tak)\/.+/ || it.endsWith('.jar') }

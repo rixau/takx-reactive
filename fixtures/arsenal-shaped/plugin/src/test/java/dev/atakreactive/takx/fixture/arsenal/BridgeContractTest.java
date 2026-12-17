@@ -31,7 +31,8 @@ class BridgeContractTest
     /** The JS name each bridge is registered under, and its class. */
     private static final Map<String, Class<?>> BRIDGES = Map.of(
             ArsenalShapedPlugin.AUTH_BRIDGE, AuthBridge.class,
-            ArsenalShapedPlugin.API_BRIDGE, ApiBridge.class);
+            ArsenalShapedPlugin.API_BRIDGE, ApiBridge.class,
+            ArsenalShapedPlugin.STORE_BRIDGE, StoreBridge.class);
 
     static Map<String, Set<String>> contract() throws Exception
     {
@@ -74,6 +75,15 @@ class BridgeContractTest
     {
         assertEquals(java.util.List.of("fetchImage", "request"), BridgeMethods.asyncBy(ApiBridge.class));
         assertEquals(java.util.List.of("signIn"), BridgeMethods.asyncBy(AuthBridge.class));
+        // TakxPlugins refuses the JavaFX thread, and load waits for TAKX's dialog (#231)
+        assertEquals(java.util.List.of("install", "installed"), BridgeMethods.asyncBy(StoreBridge.class));
+    }
+
+    /** The store's wait for TAKX stays below its install method's own timeout, so the page gets PENDING, not a timeout. */
+    @Test
+    void theStoresWaitIsBelowItsInstallTimeout()
+    {
+        assertTrue(StoreBridge.MAX_WAIT_MS + StoreBridge.MARGIN_MS <= StoreBridge.INSTALL_TIMEOUT_MS);
     }
 
     /** A public method without the mark is not page API: AuthBridge has one on purpose. */

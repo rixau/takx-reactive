@@ -353,7 +353,7 @@ TAKX_HOME=/path/to/install scripts/takx-ci-e2e.sh [--out DIR] [hook] [hook-relea
 | `hook` | `example/e2e/run-hook-e2e.sh --no-build`: the example driven only through the dev runtime's panel test hook (16 checks) | ~31 s |
 | `hook-release` | `run-hook-e2e.sh --release --no-build`: the release runtime refuses the hook | ~29 s |
 | `example-all` | the example's own checks, `--checks all` (Test page, stub-bridge rerun, demo pages, panel lifecycle; 155 checks), release runtime | ~320 s, of which `test-page-stub-bridge` takes ~230 s |
-| `arsenal-fixture` | `fixtures/arsenal-shaped/e2e/run.sh --no-build`: the Arsenal-shaped fixture (#184; custom bridges only, no SDK, network I/O on loopback) driven only through the hook, plus its TAKX logs checked for ERROR after exit (12 checks; [fixtures/arsenal-shaped/README.md](../fixtures/arsenal-shaped/README.md)) | ~30 s |
+| `arsenal-fixture` | `fixtures/arsenal-shaped/e2e/run.sh --no-build`: the Arsenal-shaped fixture (#184; custom bridges only, no SDK, network I/O on loopback) driven only through the hook, plus a store that installs plugins through `TakxPlugins` with TAKX's dialog answered through the hook (#231), its TAKX logs checked for ERROR after exit and the owner's side checked unchanged (24 checks; [fixtures/arsenal-shaped/README.md](../fixtures/arsenal-shaped/README.md)) | ~30 s |
 
 The whole job is about 10-11 minutes (the build, ~1-2 min; the install download, ~360 MB; the three sessions, ~6.5 min),
 in parallel with the other jobs. Measured in a container like the runner (Ubuntu 24.04, 4 CPUs, 6 GB, no TAKX

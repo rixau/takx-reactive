@@ -18,9 +18,21 @@ What makes it different from the example:
   own process, because isolated sessions have their network inputs off: a short synchronous request, a long one as an
   async bridge method that returns a `Promise` (#189), an async sign-in whose state also arrives as an event, and an
   image that needs the session.
+- **A store.** `StoreBridge` (`window._storeBridge`) installs plugins from a catalog into TAKX's `plugins/` and
+  hot-loads them through the runtime's `TakxPlugins` (#229, #231), from async bridge methods, as Arsenal installs what
+  it downloaded. The "downloads" are four tiny app plugins (`plugin.arsenal-store-{alpha,bravo,charlie}-1.0.0.jar` and
+  `alpha` 1.1.0) that `plugin/build.gradle` builds from `plugin/src/storeItem/StoreItemApp.java.in` and the fixture's
+  jar carries under `store/` (as `.bin`), with their sha256s in `store/catalog.tsv`; the store checks each against it
+  before writing it to `plugins/`. The page names a catalog entry, never a path. The store keeps its own record of what
+  it installed and, on `RESTART_REQUIRED` for a new version of one of its own, moves the old jar out of `plugins/` (to
+  `arsenal-store/replaced/` under TAKX's working directory); with no record of the old jar, or when the move fails, it
+  takes the new jar back out of `plugins/` and the result says the update didn't happen (`StoreBridgeTest`). Catalog
+  file names must be plain jar names in `plugins/`, and the wait for TAKX is what is left of `install`'s timeout. The e2e runs in an isolated session, so those jars only
+  ever reach the session's copy of TAKX.
 - **No test code in the jar.** `e2e/` drives the page from outside, only through the dev runtime's panel test hook
   (`takx-reactive hook wait/eval/click/text/hide/show`), with no helper in the plugin: `hook hide`/`show` (#205) collapse
-  the panel to its dock button and bring it back, as a person's click on TAKX's dock does.
+  the panel to its dock button and bring it back, as a person's click on TAKX's dock does. `hook dialogs`/`answer`
+  (#228) answer TAKX's "start these plugins?" dialog as a person would; nothing in the fixture or the runtime answers it.
 
 ## Layout
 
@@ -30,7 +42,7 @@ What makes it different from the example:
 | `check-fresh.sh` | Fails unless a built jar was built from this checkout's sources as they are now, by content (#209) |
 | `source-hash.sh` | The content hash of a set of sources that the jars carry and `check-fresh.sh` recomputes |
 | `check-no-sdk.sh` | No SDK dependency and no SDK code in the bundle (`web/dist`, or a jar's `web/`) |
-| `plugin/` | The plugin: `ArsenalShapedPlugin` (the panel, `FakeApi` on loopback, a worker pool), `AuthBridge`, `ApiBridge`; `BridgeContractTest` |
+| `plugin/` | The plugin: `ArsenalShapedPlugin` (the panel, `FakeApi` on loopback), `AuthBridge`, `ApiBridge`, `StoreBridge` (the store, #231); `BridgeContractTest`, `StoreBridgeTest`; `src/storeItem/` the store items' template, built into `store/` |
 | `web/` | The page: React and Vite, no SDK. `src/host.ts` holds the workarounds; `src/bridge-contract.json` is the bridges' contract, which the page and `BridgeContractTest` both read |
 | `e2e/run.sh` | The headless e2e: an isolated TAKX session with the dev runtime, the fixture and the example plugin alongside, `e2e/fixture-e2e.mjs` as its `--cmd` |
 
@@ -84,10 +96,18 @@ Each check has a stable id, so a later ticket can add one or flip one when it re
 | `image-data-uri` | Click "Load the icon": an image that needs the session, shown from a `data:` URI (#149) |
 | `hidden-event-delivered-on-show` | Sign out, hide the panel (`hook hide`), sign in while hidden (the `fixture-auth` event is emitted while the panel is paused): the hidden page still shows "signed out". Show it (`hook show`): the queued event arrives once, after `dropDownVisible: true`, and the page shows the sign-in from the event, with no re-read (#186; `fixture-auth` is `latestOnlyWhilePaused`) |
 | `takx-log-no-error` | The session's `takx.log` has the fixture's `start()` line and a runtime line (else the check would see nothing), and no ERROR line from the runtime (`takx-reactive-*` loggers) or the fixture (`arsenal-shaped`) in the session's `takx.log` |
+| `own-jar` | Click "Installed plugins" (`_storeBridge.installed`, async): `TakxPlugins.ownJar` is the fixture's jar, and `deployedJars` lists it and the runtime's (#229, #231) |
+| `install-plugin-yes` | Install alpha 1.0.0: the store writes it to the copy's `plugins/` and calls `TakxPlugins.load` from its async `install`; TAKX's dialog (`Input`, "...Do you want to start these plugin(s)", naming the app, Yes/No) opens and the promise waits; `hook answer Yes`: `LOADED_STARTED`, `deployedJars` lists it, the app logged `start()` |
+| `install-plugin-no` | Install bravo, `hook answer No`: `LOADED_NOT_STARTED`, still deployed, no `start()` |
+| `install-pending-timeout` | Install charlie with a 2 s wait: `PENDING` while the dialog stays open; the page and a sync bridge call answer in under 1.2 s meanwhile; `hook answer Yes`: `later()` completes (on the EDT, handed to the store's thread) and its `LOADED_STARTED` arrives as a `fixture-store` event |
+| `replace-loaded-refused` | Install alpha 1.1.0 while 1.0.0 is loaded: `RESTART_REQUIRED` with no dialog; 1.0.0 still deployed, 1.1.0 not; the store moved 1.0.0 out of `plugins/`, so only 1.1.0 is there for the next start |
+| `owner-side-unchanged` | (`run.sh`, before and after the session) `$TAKX_HOME/plugins`' listing (`ls -l --time-style=full-iso`), the owner's TAKX (pid and start time, by its JVM's executable) and `/tmp/jcommoncommo`'s sha256s are identical, no `plugin.arsenal-store-*` jar is in the install's `plugins/`, and the session reports no isolation violation |
 | `takx-log-no-error-at-exit` | (`run.sh`, after the session) the same over the session's `takx.log`, `error.log`, `output.log` and `launcher.out`, TAKX's exit included |
 
 Plus `BridgeContractTest` in `plugin/` (Gradle `test`, run by `build.sh`): each bridge's `@BridgeMethod` methods
 (`BridgeMethods.exposedBy`) are exactly `web/src/bridge-contract.json` (#187).
+
+`run.sh` also fails (`check-count`) unless exactly 24 checks ran (`EXPECTED_CHECKS`): change it with the table.
 
 ## The workarounds
 
@@ -99,11 +119,15 @@ Each is marked `WORKAROUND(#finding, removed by #ticket)` in the source.
 
 Replaced so far:
 
+- **#153, installing plugins from a plugin (#229, #231).** 0.1 had no API: a store reflected into TAKX's plugin module
+  manager itself (the five steps in #153). The fixture's store uses the runtime's `TakxPlugins` instead (`own-jar`,
+  `install-plugin-yes`, `install-plugin-no`, `install-pending-timeout`, `replace-loaded-refused`).
+
 - **#147, async bridge methods (#189).** 0.1: a bridge method ran on the JavaFX thread that every panel shares, so
   `AuthBridge.signIn`, `ApiBridge.request` and `fetchImage` started work on the plugin's own worker pool, returned at
   once, and answered through `ReactivePanel.emit` (`fixture-api`), with request ids the page matched up. Now each is
   `@BridgeMethod(async = true)`: the page gets a `Promise`, the runtime runs the method on the plugin's bridge threads,
-  and the plugin has no worker pool. `long-call-async` (was `long-call-via-emit`) and
+  and the plugin has no worker pool for them. `long-call-async` (was `long-call-via-emit`) and
   `async-call-keeps-panels-responsive` check it; `BridgeContractTest` checks which methods are async. The sign-in
   still pushes the session as `fixture-auth`: it is state every view listens to, not a reply.
 
