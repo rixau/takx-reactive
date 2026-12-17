@@ -16,7 +16,7 @@ import {
   type HostReady,
 } from './host';
 
-type Source = 'startup' | 'event' | 'reread' | 'action';
+type Source = 'startup' | 'event' | 'action';
 interface ApiEvent {
   id: string;
   kind: 'response' | 'image' | 'error';
@@ -34,7 +34,9 @@ export function App({ hostReady }: { hostReady: Promise<HostReady> }) {
   const [ready, setReady] = useState<HostReady | 'waiting'>('waiting');
   const [auth, setAuth] = useState<{ state: AuthState; source: Source } | null>(null);
   const [visible, setVisible] = useState<boolean>(panelVisible());
-  const [rereads, setRereads] = useState(0);
+  // fixture-auth events received, and whether the panel was visible (window._takxPanel) when the last one arrived.
+  const [authEvents, setAuthEvents] = useState(0);
+  const [authVisibleAtEvent, setAuthVisibleAtEvent] = useState('');
   const [ping, setPing] = useState('');
   const [slow, setSlow] = useState('');
   const [icon, setIcon] = useState<{ src: string | null; status: string }>({ src: null, status: '' });
@@ -49,6 +51,8 @@ export function App({ hostReady }: { hostReady: Promise<HostReady> }) {
     const offs = [
       on(AUTH_EVENT, (data) => {
         setEvents(received.events);
+        setAuthEvents((n) => n + 1);
+        setAuthVisibleAtEvent(String(panelVisible()));
         if (data && typeof data === 'object') setAuth({ state: data as AuthState, source: 'event' });
       }),
       on(API_EVENT, (data) => {
@@ -59,14 +63,9 @@ export function App({ hostReady }: { hostReady: Promise<HostReady> }) {
       }),
       on(VISIBLE_EVENT, (data) => {
         setEvents(received.events);
-        const shown = data === true;
-        setVisible(shown);
-        // WORKAROUND(#146, removed by #186): events emitted while the panel is hidden are dropped, not queued, so
-        // whatever changed meanwhile (a sign-in that finished) is re-read when the panel comes back.
-        if (shown) {
-          setRereads((n) => n + 1);
-          readAuth('reread');
-        }
+        // No re-read on dropDownVisible: true (#186): an event emitted while the panel was hidden is queued and
+        // arrives right after it.
+        setVisible(data === true);
       }),
     ];
     let live = true;
@@ -134,7 +133,7 @@ export function App({ hostReady }: { hostReady: Promise<HostReady> }) {
         <div>in TAKX at startup (user agent): <span id="diag-in-takx">{String(inTakxAtStartup)}</span></div>
         <div>window.__atakBridge: <span id="diag-channel">{eventGlobal()}</span></div>
         <div>bridges: <span id="diag-bridges">{ready === 'waiting' ? '' : missing.length === 0 ? 'all' : `missing ${missing.join(', ')}`}</span></div>
-        <div>visible: <span id="diag-visible">{String(visible)}</span>, re-reads: <span id="diag-rereads">{rereads}</span>, events: <span id="diag-events">{events}</span></div>
+        <div>visible: <span id="diag-visible">{String(visible)}</span>, auth events: <span id="diag-auth-events">{authEvents}</span> (visible at the last: <span id="diag-auth-visible">{authVisibleAtEvent}</span>), events: <span id="diag-events">{events}</span></div>
       </footer>
     </main>
   );

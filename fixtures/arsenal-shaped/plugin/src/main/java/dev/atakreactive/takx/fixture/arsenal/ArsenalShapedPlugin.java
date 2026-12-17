@@ -106,6 +106,8 @@ public class ArsenalShapedPlugin extends AAppPlugin
         final AuthBridge authBridge = new AuthBridge(client, auth, workers);
         final ApiBridge apiBridge = new ApiBridge(client, workers);
         final ReactivePanel p = ReactivePanel.builder(PLUGIN_ID, ArsenalShapedPlugin.class)
+                // The session state is state-like: while the panel is hidden only its latest value is kept (#186).
+                .latestOnlyWhilePaused(AUTH_EVENT)
                 // WORKAROUND(#151, removed by #188): the builder requires a core bridge, so the page gets TakxBridge's whole API
                 // (map, markers, CoT, preferences) although it uses none of it. Removed when a panel can be built
                 // with custom bridges only.

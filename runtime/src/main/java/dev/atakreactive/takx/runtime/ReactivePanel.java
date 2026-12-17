@@ -44,10 +44,11 @@ import java.util.concurrent.CopyOnWriteArrayList;
  *
  * <b>Lifecycle: detaching pauses, only the host destroys</b> (spec BHV-HI-24; #8).
  * When TAKX takes the panel off screen (an auto-hide flap collapses, the panel is reparented into a pop-out window,
- * the dock is rearranged), it <i>pauses</i>: {@link #emit} drops events and the page gets
- * {@code dropDownVisible false}. The WebView, the page and its JS state are kept; nothing reloads. When it is shown
- * again it <i>resumes</i> and the page gets {@code dropDownVisible true}. Each detach and re-attach is exactly one
- * pause and one resume. A host that hides the panel itself calls {@link #pause()} / {@link #resume()}; that is
+ * the dock is rearranged), it <i>pauses</i>: the page gets {@code dropDownVisible false} and {@link #emit} queues
+ * events instead of delivering them. The WebView, the page and its JS state are kept; nothing reloads. When it is
+ * shown again it <i>resumes</i>: the page gets {@code dropDownVisible true}, then the queued events, in order (#186;
+ * see {@link Builder#pausedQueueCapacity} and {@link Builder#latestOnlyWhilePaused}). Each detach and re-attach is
+ * exactly one pause and one resume. A host that hides the panel itself calls {@link #pause()} / {@link #resume()}; that is
  * recorded as its intent, which a detach never changes. Only the host calls {@link #destroy()}, from its
  * {@code stop()}. Before it is first shown the panel is neither paused nor resumed: the page loads and receives
  * events.
@@ -109,13 +110,21 @@ public final class ReactivePanel extends JPanel
      */
     public static final String VISIBLE_EVENT = "dropDownVisible";
 
+    /** The default of {@link Builder#pausedQueueCapacity} (#186). */
+    public static final int DEFAULT_PAUSED_QUEUE_CAPACITY = BridgeInjector.DEFAULT_PAUSED_QUEUE_CAPACITY;
+    /** The largest {@link Builder#pausedQueueCapacity} (#186). */
+    public static final int MAX_PAUSED_QUEUE_CAPACITY = BridgeInjector.MAX_PAUSED_QUEUE_CAPACITY;
+
     /**
      * Told about the panel's pause, resume and destroy, on the EDT. This is where an app plugin stops and restarts
      * the producers of its events (rixau/atak-reactive#88).
      */
     public interface LifecycleListener
     {
-        /** The panel was taken off screen or the host paused it. Events are being dropped. */
+        /**
+         * The panel was taken off screen or the host paused it. Events are queued until it resumes (bounded: see
+         * {@link Builder#pausedQueueCapacity}), so a producer that can pause should still stop here.
+         */
         default void paused()
         {
         }
@@ -169,6 +178,7 @@ public final class ReactivePanel extends JPanel
         devWait = DevServerWait.create(owner, devUrl, assets.server());
         navigationPolicy = new NavigationPolicy(NavigationPolicy.originOf(pageUrl));
         injector = new BridgeInjector(owner, b.bridge, b.custom.snapshot());
+        injector.setPausedQueue(b.pausedQueueCapacity, b.latestOnly); // #186
         panelName = PanelNames.acquire(owner, b.panelName != null ? b.panelName : PanelNames.fromWebRoot(b.webRoot));
         injector.setPanelInfo(new PanelInfo(injector::visibleOnFx));
         hostEvents = new PanelHostEvents(HostEventBus.instance(), owner, panelName, this::deliverHostEvent);
@@ -397,7 +407,10 @@ public final class ReactivePanel extends JPanel
      * {@code takx:<event>} on {@code window}, its {@code detail} the parsed JSON, which any page can listen for (the
      * SDK's {@code on} does); a page that defines {@code window.__atakBridge.emit} itself also gets it there. Any
      * thread; queues to the JavaFX thread and returns at once. Dropped while no page holds the bridge (the first such
-     * drop is logged, once per panel). JSON that doesn't parse is logged and dropped; it is never run as script.
+     * drop is logged, once per panel). While the panel is paused it is queued and delivered when the panel resumes,
+     * after {@code dropDownVisible true}, if the same page still holds the bridge then (#186; bounded, see
+     * {@link Builder#pausedQueueCapacity} and {@link Builder#latestOnlyWhilePaused}). JSON that doesn't parse is
+     * logged and dropped; it is never run as script.
      *
      * @param json the event data as a JSON text; null sends {@code null}
      * @throws IllegalArgumentException {@code event} starts with {@code __takx}: the runtime's own channels, such as
@@ -410,7 +423,8 @@ public final class ReactivePanel extends JPanel
 
     /**
      * {@link #emit(String, String)}, but delivered only if {@code deliverIf} still returns true when the event
-     * reaches the JavaFX thread; it is called there, once, just before the script would run. For a producer that
+     * reaches the JavaFX thread; it is called there, once, just before the script would run (for an event queued
+     * while the panel was paused, when the queue is delivered on resume). For a producer that
      * can be stopped while its events are queued (a stream the page stopped, a page that was replaced). It must be
      * quick and must not block.
      *
@@ -423,8 +437,8 @@ public final class ReactivePanel extends JPanel
 
     /**
      * The host event bus's delivery to this panel's page (#30, Phase 3 step 2):
-     * package-private, so only the runtime's bus reaches {@code __takxHostEvent}. Pause-gated, queued with
-     * {@code runLater}; any thread, never waits.
+     * package-private, so only the runtime's bus reaches {@code __takxHostEvent}. Pause-gated (queued while paused
+     * with the plugin's events, #186), queued with {@code runLater}; any thread, never waits.
      */
     void deliverHostEvent(String envelope, java.util.function.BooleanSupplier stillWanted)
     {
@@ -565,10 +579,21 @@ public final class ReactivePanel extends JPanel
         return resumes;
     }
 
-    /** Events {@link #emit} dropped because the panel was paused. Any thread. */
+    /**
+     * Events dropped because the paused panel's queue was full (#186): each overflow drops the oldest queued event.
+     * Events queued and delivered on resume, a "latest only" value replaced by a newer one, and events discarded
+     * because the page was replaced or the panel destroyed are not counted. (Before 0.2 every event sent while paused
+     * was dropped and counted here.) Any thread.
+     */
     public long eventsDroppedWhilePaused()
     {
         return injector.droppedWhilePaused();
+    }
+
+    /** Events queued for the panel's resume right now (#186). Any thread. */
+    int pausedQueueSize()
+    {
+        return injector.pausedQueueSize();
     }
 
     /** True while the panel still references its bridge or a custom bridge (until {@link #destroy()}). Any thread. */
@@ -751,8 +776,10 @@ public final class ReactivePanel extends JPanel
         @Override
         public void resumed(PanelLifecycle.Cause cause)
         {
-            injector.setPaused(false);
+            // Visibility first, then open the gate: the page sees dropDownVisible true before the events queued while
+            // paused (#186), which setPaused(false) delivers on the JavaFX thread right after it.
             injector.emitVisibility(VISIBLE_EVENT, true);
+            injector.setPaused(false);
             ReactiveRuntime.log.info("[takx-reactive] {}: panel resumed ({}, resume #{}; {})", owner,
                     cause.name().toLowerCase(), lifecycle.resumes(), where());
             for (LifecycleListener l : listeners) call(l::resumed);
@@ -802,6 +829,8 @@ public final class ReactivePanel extends JPanel
         private int width = 460;
         private int height = 900;
         private ConsoleRouter.Sink consoleSink = ConsoleRouter.LOG;
+        private int pausedQueueCapacity = DEFAULT_PAUSED_QUEUE_CAPACITY;
+        private final java.util.Set<String> latestOnly = new java.util.LinkedHashSet<>();
 
         private Builder(String owner, ClassLoader loader)
         {
@@ -897,6 +926,48 @@ public final class ReactivePanel extends JPanel
         {
             this.width = width;
             this.height = height;
+            return this;
+        }
+
+        /**
+         * How many events the panel queues while it is paused (#186; default {@value ReactivePanel#DEFAULT_PAUSED_QUEUE_CAPACITY},
+         * at most {@value ReactivePanel#MAX_PAUSED_QUEUE_CAPACITY}). They are delivered in order when it resumes,
+         * after {@code dropDownVisible true}. When the queue is full the oldest queued event is dropped and counted
+         * in {@link ReactivePanel#eventsDroppedWhilePaused()}. Events named in {@link #latestOnlyWhilePaused} don't
+         * count toward it. {@code 0} queues nothing: every event sent while paused is dropped, as in 0.1.
+         * Host events (the host event bus) share this queue.
+         *
+         * @throws IllegalArgumentException {@code capacity} is negative or above the maximum
+         */
+        public Builder pausedQueueCapacity(int capacity)
+        {
+            if (capacity < 0 || capacity > MAX_PAUSED_QUEUE_CAPACITY)
+            {
+                throw new IllegalArgumentException("pausedQueueCapacity must be 0.." + MAX_PAUSED_QUEUE_CAPACITY
+                        + ": " + capacity);
+            }
+            this.pausedQueueCapacity = capacity;
+            return this;
+        }
+
+        /**
+         * Events that keep only their latest value while the panel is paused (#186): for a state-like event (sign-in
+         * status, a selection, a connection state) a newer emit replaces the queued one, so on resume the page gets
+         * just the current value, at the position of that last emit. Each such name takes one slot, never counts
+         * toward {@link #pausedQueueCapacity} and is never dropped by its overflow. Applies only while paused; a
+         * {@code deliverIf} is checked for the kept value when it is delivered. Can be called more than once; names
+         * add up.
+         *
+         * @throws IllegalArgumentException a name is null, empty, or reserved for the runtime ({@code __takx...})
+         */
+        public Builder latestOnlyWhilePaused(String... events)
+        {
+            for (String e : Objects.requireNonNull(events, "events"))
+            {
+                if (e == null || e.isEmpty()) throw new IllegalArgumentException("event name is null or empty");
+                BridgeInjector.refuseReserved(e);
+                latestOnly.add(e);
+            }
             return this;
         }
 

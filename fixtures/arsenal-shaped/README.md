@@ -77,7 +77,7 @@ Each check has a stable id, so a later ticket can add one or flip one when it re
 | `long-call-via-emit` | Click "Slow request" (1.5 s on a worker): the page answers at once meanwhile (the JavaFX thread isn't blocked), then shows the `fixture-api` event's answer and the worker's name |
 | `sign-in-via-emit` | Click "Sign in": the result arrives as a `fixture-auth` event |
 | `image-data-uri` | Click "Load the icon": an image that needs the session, shown from a `data:` URI (#149) |
-| `hidden-event-recovered-by-reread` | Sign out, hide the panel, sign in while hidden (the event is emitted while the panel is paused): the hidden page still shows "signed out" (the event was dropped, #146). Show it: the page shows the sign-in, from the re-read on `dropDownVisible`. #186 flips the first half to delivery on show |
+| `hidden-event-delivered-on-show` | Sign out, hide the panel (`hook hide`), sign in while hidden (the `fixture-auth` event is emitted while the panel is paused): the hidden page still shows "signed out". Show it (`hook show`): the queued event arrives once, after `dropDownVisible: true`, and the page shows the sign-in from the event, with no re-read (#186; `fixture-auth` is `latestOnlyWhilePaused`) |
 | `takx-log-no-error` | The session's `takx.log` has the fixture's `start()` line and a runtime line (else the check would see nothing), and no ERROR line from the runtime (`takx-reactive-*` loggers) or the fixture (`arsenal-shaped`) in the session's `takx.log` |
 | `takx-log-no-error-at-exit` | (`run.sh`, after the session) the same over the session's `takx.log`, `error.log`, `output.log` and `launcher.out`, TAKX's exit included |
 
@@ -89,7 +89,6 @@ Each is marked `WORKAROUND(#finding, removed by #ticket)` in the source.
 
 | Workaround | Where | Finding | Replaced by |
 |---|---|---|---|
-| The page re-reads its state on `dropDownVisible: true`, since events emitted while hidden are dropped | `web/src/App.tsx` | #146 | #186 |
 | Only the page's contract is public on a bridge; everything else is package-private, and `BridgeContractTest` reflects over each bridge's public methods | `plugin/` bridges, `BridgeContractTest` | #151 | #187 |
 | A full `TakxBridge` is registered (map, CoT, preference API) because `bridge(...)` is required | `ArsenalShapedPlugin.showPanel` | #151 | #188 |
 | Long work runs on worker threads and answers through `ReactivePanel.emit` | `AuthBridge.signIn`, `ApiBridge.request`/`fetchImage` | #147 | #189 |

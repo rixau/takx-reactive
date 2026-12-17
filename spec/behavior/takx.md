@@ -111,17 +111,27 @@ Every domain relies on them. Terms:
 - **Verify:** Start both streams, reload the page twice, then stop each once from the new page: no more events.
 - **Refs:** JM-subscribe, JM-startMapItemStream, JM-startCotStream, JM-subscribeHostEvent.
 
-### BHV-TX-07 — A paused panel drops events; the page re-syncs on resume
-- **Rule:** While the panel is paused (off screen or paused by the host, #8), the runtime drops
-  every Java → JS event when it reaches the JavaFX thread. Nothing is queued or replayed. Host-side streams and
-  listeners keep running; only delivery stops. When the panel resumes, the page gets `dropDownVisible true` and
-  re-reads what it shows: `mapItemStore` re-seeds from `getMapItemsSnapshot`, `usePreference` and `useSelfLocation`
-  re-read (#26 item 4). Discrete events (`mapClick`, `itemSelected`, `cotReceived`, host
-  events) lost while paused are not recovered.
+### BHV-TX-07 — A paused panel queues events, bounded; they are delivered on resume
+- **Rule:** While the panel is paused (off screen or paused by the host, #8), every gated Java → JS event
+  (`ReactivePanel.emit`, the bridge's `emit`, host events) that reaches the JavaFX thread is queued for that page
+  (#186). The queue holds at most `pausedQueueCapacity` events (default 256, `0` = drop as in 0.1); on overflow the
+  oldest is dropped and counted in `eventsDroppedWhilePaused()`, which counts nothing else. An event name given to
+  `latestOnlyWhilePaused` keeps only its last value, at the position of its last emit, takes no capacity and is never
+  evicted. When the panel resumes, the page gets `dropDownVisible true`, then the queue in order, each event once,
+  before anything sent after the resume; `deliverIf` / a host event's subscription check is asked then. The queue
+  belongs to the page that held the bridge: a new injection (any page load) or `destroy()` discards it, so nothing
+  reaches the next page. TAKX's double attach on show (resume, pause, resume) delivers it on the first resume, once.
+  The visibility event and theme updates are never queued. **Exception:** the bridge library's coalescing streams
+  (CoT, map items, self location, preferences) still skip delivery while paused and re-sync on resume
+  (`mapItemStore` re-seeds from `getMapItemsSnapshot`, `usePreference` and `useSelfLocation` re-read; #26 item 4):
+  a re-seed is current, a replayed batch would not be.
 - **Why:** atak-reactive queued events without limit while a panel was closed and replayed them in a burst, or lost
-  them into a reloading page (BHV-HO-09, BHV-HI-31, issue rixau/atak-reactive#88).
-- **Verify:** Collapse the panel, change a marker, show the panel: the change is visible after the re-seed, and no
-  queued batch arrives.
+  them into a reloading page (BHV-HO-09, BHV-HI-31, issue rixau/atak-reactive#88). TAKX 0.1 dropped them, and a page
+  that didn't re-read on `dropDownVisible true` showed stale state (#146). The bound and the page keying answer both.
+- **Verify:** `ReactivePanelLifecycleFxTest` (order after visibility, overflow, latest-only, double attach, page
+  reload, destroy); in TAKX, the Arsenal-shaped fixture's `hidden-event-delivered-on-show` and the example's
+  `lifecycle-collapse-and-show`. Collapse the panel, change a marker, show the panel: the change is visible after the
+  re-seed, and no queued batch arrives.
 - **Refs:** EV-dropDownVisible, EV-mapItemsChanged, EV-cotReceived, EV-preferenceChanged, EV-selfLocationChanged.
 
 ### BHV-TX-08 — Events from before the panel exists are dropped

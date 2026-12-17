@@ -188,33 +188,33 @@ async function drive() {
     return `4x4 PNG shown from a data: URI fetched with the session (#149)`;
   });
 
-  await check('hidden-event-recovered-by-reread', async () => {
+  await check('hidden-event-delivered-on-show', async () => {
     ok(hook(['click', PANEL, '#btn-signout']), 'click Sign out');
     waitUntil(textIs('#auth-status', 'signed out'), 'signed out');
-    const rereads0 = Number(text('#diag-rereads'));
     // A person collapsing the panel in TAKX's dock: the hook's hide answers once the panel reports paused (#205).
     const hidden = ok(hook(['hide', PANEL], 20_000), 'hook hide');
     expect(hidden.paused === true && hidden.showing === false, `hook hide: ${JSON.stringify(hidden)}`);
     waitUntil(textIs('#diag-visible', 'false'), 'the page to hear dropDownVisible: false', 10_000);
+    const authEvents0 = Number(text('#diag-auth-events'));
     ok(hook(['click', PANEL, '#btn-signin']), 'click Sign in while hidden');
-    // Java's side finishes while the panel is hidden; its fixture-auth event is emitted then.
+    // Java's side finishes while the panel is hidden; its fixture-auth event is emitted then, and queued (#186).
     waitUntil(`return JSON.parse(window._authBridge.getAuthState()).signedIn === true`, 'Java to finish signing in', 10_000);
     await sleep(700);
-    // The event was emitted while the panel was paused and must not have reached the page (#146: dropped). #186 flips
-    // this: queued while hidden, delivered on show.
     const whileHidden = text('#auth-status');
     expect(whileHidden === 'signed out', `while hidden the page showed ${JSON.stringify(whileHidden)}: the fixture-auth event reached the hidden page`);
+    expect(Number(text('#diag-auth-events')) === authEvents0, 'a fixture-auth event reached the hidden page');
+    // show answers once the panel has stayed resumed for its settle window, after TAKX's double attach (#205, #213).
     const shown = ok(hook(['show', PANEL], 20_000), 'hook show');
-    expect(shown.paused === false && shown.showing === true, `hook show: ${JSON.stringify(shown)}`);
+    expect(shown.paused === false && shown.showing === true && shown.settled === true, `hook show: ${JSON.stringify(shown)}`);
     waitUntil(textIs('#auth-status', SIGNED_IN), 'the page to show the sign-in after it is shown again', 15_000);
+    await sleep(700); // a second delivery (the double attach) would arrive in this window
     const src = evalJs(`return document.getElementById('auth-status').dataset.source`);
-    const rereads = Number(text('#diag-rereads'));
-    // WORKAROUND(#146, removed by #186): the event was dropped while hidden; the re-read on dropDownVisible recovers it.
-    expect(src === 'reread', `the state came from ${src}, not the re-read on dropDownVisible`);
-    // TAKX's showComponent can attach the panel twice on the way (a transient window first), so at least one.
-    expect(rereads > rereads0, `re-reads ${rereads0} -> ${rereads}`);
+    expect(src === 'event', `the state came from ${src}, not the queued fixture-auth event`);
+    const delivered = Number(text('#diag-auth-events')) - authEvents0;
+    expect(delivered === 1, `the queued fixture-auth event arrived ${delivered} times, not once`);
+    expect(text('#diag-auth-visible') === 'true', 'the queued event arrived before dropDownVisible: true');
     expect(text('#diag-visible') === 'true', 'the page did not hear dropDownVisible: true');
-    return `while hidden the page showed "${whileHidden}"; on show it re-read and showed "${SIGNED_IN}" (re-reads ${rereads0} -> ${rereads})`;
+    return `while hidden the page showed "${whileHidden}"; on show the queued fixture-auth event arrived once, after dropDownVisible: true, and the page showed "${SIGNED_IN}" without a re-read (resumes ${hidden.resumes ?? '?'} -> ${shown.resumes ?? '?'})`;
   });
 
   await check('takx-log-no-error', () => {

@@ -292,7 +292,8 @@ manifest says `TAKX-Reactive-Build: dev`, and TAKX logs it as a dev build at sta
 | `useTheme()` | `TakxTheme` | TAKX's look and feel as CSS variables (`--takx-color-*`, `--takx-font-*`), re-rendering when it changes. TAKX-only. |
 
 Hooks return their empty value until the bridge arrives. The map, preference and location hooks re-read on every
-`takxready` and when the panel comes back on screen, because events are dropped, not queued, while it is hidden.
+`takxready` and when the panel comes back on screen: their streams skip delivery while it is hidden and re-sync
+instead (your own events are queued, see [Events](#events)).
 
 ```tsx
 import { addMarker, panTo, removeMarker, useMapEvent, usePluginMarkers, useSelfLocation } from '@takx-reactive/sdk';
@@ -371,7 +372,7 @@ TAKX has no Android intents, so takx-reactive replaces `sendBroadcast` and `useI
 on its own plugin's namespace, and on another plugin's `<id>/inbox/...`; `takx/...` belongs to the runtime. Every plugin
 can subscribe to every exact topic (no wildcards), so don't put secrets in a payload; `event.from` names the
 publisher. Events are delivered asynchronously, to the publisher
-too (`event.self`), and are dropped while a panel is hidden. Payloads are at most 64 KiB, with rate limits per panel.
+too (`event.self`), and are queued while a panel is hidden, like its other events (see [Events](#events)). Payloads are at most 64 KiB, with rate limits per panel.
 Java code publishes and subscribes through `ReactiveRuntime.hostEvents(pluginId)`.
 
 ```tsx
@@ -405,7 +406,7 @@ export function Panel() {
   useTheme(); // re-renders when TAKX's look and feel changes
   return (
     <div style={{ background: 'var(--takx-color-background)', color: 'var(--takx-color-foreground)' }}>
-      {visible ? 'On screen' : 'Hidden: events are dropped, not queued'}
+      {visible ? 'On screen' : 'Hidden: events are queued until the panel is back'}
     </div>
   );
 }
@@ -434,6 +435,20 @@ first such drop of each panel, naming the event.
 The runtime also dispatches `takxready` on `window` after it injects the bridge, on every page load. A large bundle
 can start after it, so check for `window._takx` at startup too (the SDK does).
 
+**While the panel is hidden** (collapsed, popped out and moving, or paused by the plugin), events are **queued, not
+dropped** (#186). When it comes back, the page gets `dropDownVisible` `true`, then the queued events in the order they
+were emitted, each once, before anything emitted after. The queue is bounded and belongs to the page:
+
+- At most 256 events per panel (`ReactivePanel.builder(...).pausedQueueCapacity(n)`, up to 10 000; `0` drops them as
+  0.1 did). When it is full, the oldest queued event is dropped and counted in `ReactivePanel.eventsDroppedWhilePaused()`.
+- For a state-like event (sign-in status, a selection), `.latestOnlyWhilePaused("sign-in", ...)` keeps only its last
+  value: a newer emit replaces the queued one. These take no capacity and are never dropped for room.
+- A page load or `destroy()` discards the queue: events queued for one page never reach the next.
+- `emit(event, json, deliverIf)` asks `deliverIf` when the queue is delivered, not when it was emitted. Host events
+  are queued the same way and delivered only if the page is still subscribed.
+- The built-in map item, CoT, location and preference streams don't queue: they skip delivery while hidden and the
+  SDK's hooks re-read on `dropDownVisible` `true`, so they show the current state, not a replay.
+
 ### Pages without the SDK
 
 A page that doesn't load `@takx-reactive/sdk` (a UI shared with an ATAK plugin, say, that only talks to its own
@@ -458,8 +473,8 @@ custom bridges) needs four things. Moving a 0.1 page: [`docs/migrating-0.1-to-0.
   is there before any bridge. Use it to choose a code path (TAKX or ATAK or a browser), then wait for the bridges as
   above.
 - **Visibility:** `visibilitychange` never fires in a TAKX panel. Listen for `takx:dropDownVisible` (`true`/`false`) and
-  read the current value with `window._takxPanel.isVisible()`. Events emitted while the panel is hidden are dropped,
-  so re-read your state when it comes back (`dropDownVisible` `true`).
+  read the current value with `window._takxPanel.isVisible()`. Events emitted while the panel is hidden are queued
+  and arrive right after `dropDownVisible` `true` (see above), so the page doesn't need to re-read its state.
 
 ## Custom bridges
 

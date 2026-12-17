@@ -46,7 +46,7 @@ on<{ value?: string }>('memo-set', (d) => memoEvent('memo-set', d));
 on<{ value?: string }>('memo-get', (d) => memoEvent('memo-get', d));
 
 // Events the #8 lifecycle checks look for, reported back as received: dropDownVisible (pause/resume) and
-// while-paused (must not arrive while the panel is paused).
+// while-paused (queued while the panel is paused, delivered once on show after dropDownVisible true, #186).
 for (const event of ['dropDownVisible', 'while-paused']) {
   on<unknown>(event, (data) => {
     console.log(`[probe] event ${event}`);
