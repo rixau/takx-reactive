@@ -121,6 +121,8 @@
       javaObject: attempt(function () { return sec.javaObject(); }),
       bigNumber: attempt(function () { return sec.bigNumber(); }),
       boom: attempt(function () { return sec.boom(); }),
+      twelve: attempt(function () { return sec.twelve(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, undefined); }),
+      twelveFirst: attempt(function () { return sec.twelve(undefined, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11); }),
       viaApply: attempt(function () { return sec.ok.apply(null, ['y']); }),
       viaCall: attempt(function () { return sec.ok.call(sec, 'z'); }),
       visible: attempt(function () { return window._takxPanel.isVisible(); }),

@@ -71,7 +71,8 @@ class BridgeSecurityFxTest
             // Once per panel, at the first injection (#151's first suggestion): every bridge and its methods.
             final String logged = log.toString();
             assertTrue(logged.contains("sec-test: the page can call window._takx [eventReceived, ready]; "
-                    + "window.sec [bigNumber, boom, fromDefault, fromInterface, fromSuper, javaObject, ok, overridden]"),
+                    + "window.sec [bigNumber, boom, fromDefault, fromInterface, fromSuper, javaObject, ok, overridden, "
+                    + "twelve]"),
                     logged);
             final String json = core.events.stream().filter(e -> e.startsWith("sec ")).findFirst().orElseThrow()
                     .substring("sec ".length());
@@ -80,7 +81,7 @@ class BridgeSecurityFxTest
             assertEquals("", r.get("leaks"), "a Java object reached page code: " + json);
             assertEquals("", r.get("reachable"), json);
             assertEquals(List.of("bigNumber", "boom", "fromDefault", "fromInterface", "fromSuper", "javaObject", "ok",
-                    "overridden"), r.get("secNames"));
+                    "overridden", "twelve"), r.get("secNames"));
             assertEquals(List.of("eventReceived", "ready"), r.get("takxNames"));
             assertEquals(List.of("isVisible"), r.get("panelNames"));
             assertEquals(true, r.get("frozen"));
@@ -104,6 +105,11 @@ class BridgeSecurityFxTest
                     .contains("java.math.BigDecimal"), json);
             assertEquals("throws:java.lang.IllegalStateException: boom from java", c.get("boom"));
             assertEquals("string:ok:y", c.get("viaApply"));
+            // Review of #223: undefined flags are exact indices, so index 11 never flags index 1 (nor 1 flag 11).
+            assertEquals("string:Integer:0,Integer:1,Integer:2,Integer:3,Integer:4,Integer:5,Integer:6,Integer:7,"
+                    + "Integer:8,Integer:9,Integer:10,String:undefined", c.get("twelve"));
+            assertEquals("string:String:undefined,Integer:1,Integer:2,Integer:3,Integer:4,Integer:5,Integer:6,"
+                    + "Integer:7,Integer:8,Integer:9,Integer:10,Integer:11", c.get("twelveFirst"));
             assertEquals("string:ok:z", c.get("viaCall"));
             assertTrue(String.valueOf(c.get("visible")).startsWith("boolean:"), json);
             assertEquals(0, sec.forbidden.get(), "an unmarked method of the bridge ran");

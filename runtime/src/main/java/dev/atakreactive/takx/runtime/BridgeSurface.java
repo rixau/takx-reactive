@@ -159,11 +159,40 @@ final class BridgeSurface
     {
         if (m.isAnnotationPresent(BridgeMethod.class)) return true;
         if (m.getDeclaringClass() == Object.class) return false;
+        if (declaredMarked(type, m.getName(), m.getParameterTypes())) return true;
+        // A generic override (get(String) implementing a marked get(T)): javac adds a synthetic bridge method with the
+        // erased signature, get(Object), which delegates to it. If such a bridge method is marked (on itself or where
+        // it is declared), so is the method it delegates to. Reflection doesn't say which one that is, so it must be
+        // the only non-bridge method of that name and arity; otherwise the mark is ambiguous and refused.
+        for (Method b : type.getMethods())
+        {
+            if (!b.isBridge() || !b.getName().equals(m.getName()) || b.getParameterCount() != m.getParameterCount()) continue;
+            if (!b.isAnnotationPresent(BridgeMethod.class) && !declaredMarked(type, b.getName(), b.getParameterTypes())) continue;
+            int candidates = 0;
+            for (Method c : type.getMethods())
+            {
+                if (!c.isBridge() && !Modifier.isStatic(c.getModifiers()) && c.getName().equals(m.getName())
+                        && c.getParameterCount() == m.getParameterCount()) candidates++;
+            }
+            if (candidates != 1)
+            {
+                throw new IllegalArgumentException(type.getName() + ": @BridgeMethod " + m.getName() + " is marked on a "
+                        + "generic method and " + candidates + " methods of that name and arity could implement it; "
+                        + "mark the implementing method itself and give the others different names");
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /** True if a supertype of {@code type} declares a marked, non-static, non-private {@code name(params)}. */
+    private static boolean declaredMarked(Class<?> type, String name, Class<?>[] params)
+    {
         for (Class<?> c : supertypes(type))
         {
             try
             {
-                final Method d = c.getDeclaredMethod(m.getName(), m.getParameterTypes());
+                final Method d = c.getDeclaredMethod(name, params);
                 if (d.isAnnotationPresent(BridgeMethod.class) && !Modifier.isStatic(d.getModifiers())
                         && !Modifier.isPrivate(d.getModifiers())) return true;
             } catch (NoSuchMethodException e)
@@ -277,7 +306,7 @@ final class BridgeSurface
                     }
                 }
             }
-            b.append("],''").append(undef).append(",r);if(r.e!==undefined)throw new E(r.e);");
+            b.append("],','").append(undef).append(",r);if(r.e!==undefined)throw new E(r.e);");
             b.append(e.returnsVoid() ? "return;" : "return v;").append("};");
         }
         b.append("return typeof F==='function'?F(o):o;}};})()");
@@ -289,7 +318,8 @@ final class BridgeSurface
     /**
      * Converts the page's normalised arguments for {@code e}.
      *
-     * @param undef indices of REFERENCE arguments that were {@code undefined}, as {@code "i,"} entries
+     * @param undef indices of REFERENCE arguments that were {@code undefined}: {@code ","} then an {@code "i,"} entry
+     *              each, so every index is delimited on both sides ({@code ",1,11,"})
      * @throws IllegalArgumentException "argument type mismatch", as WebKit's direct call threw
      */
     static Object[] arguments(Exposed e, JSObject args, String undef)
@@ -306,7 +336,7 @@ final class BridgeSurface
                 case NUMBER -> primitive(t, number(v));
                 case CHAR -> v instanceof String s ? (Object) (s.isEmpty() ? '\0' : s.charAt(0))
                         : (Object) (char) int32(number(v));
-                case REFERENCE -> undef != null && undef.contains(i + ",") ? undefinedFor(t) : reference(t, v);
+                case REFERENCE -> undef != null && undef.contains("," + i + ",") ? undefinedFor(t) : reference(t, v);
             };
         }
         return out;

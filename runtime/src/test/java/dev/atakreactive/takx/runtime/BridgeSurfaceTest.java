@@ -20,7 +20,7 @@ class BridgeSurfaceTest
     void onlyMarkedMethodsAreExposedIncludingInheritedAndInterfaceMarks()
     {
         assertEquals(List.of("bigNumber", "boom", "fromDefault", "fromInterface", "fromSuper", "javaObject", "ok",
-                "overridden"), BridgeMethods.exposedBy(SecurityBridge.class));
+                "overridden", "twelve"), BridgeMethods.exposedBy(SecurityBridge.class));
         assertEquals(List.of("who"), BridgeMethods.exposedBy(DefaultMethodBridge.class));
         assertEquals(List.of("eventReceived", "ready"), BridgeMethods.exposedBy(TestBridge.class));
         assertEquals(List.of("isVisible"), BridgeMethods.exposedBy(PanelInfo.class));
@@ -28,6 +28,8 @@ class BridgeSurfaceTest
         assertEquals(List.of(), BridgeMethods.exposedBy(Unmarked.class));
         assertEquals(List.of("value"), BridgeMethods.exposedBy(Covariant.class));
         assertEquals(String.class, BridgeSurface.of(Covariant.class).method("value").method().getReturnType());
+        assertEquals(List.of("get"), BridgeMethods.exposedBy(StringGetter.class));
+        assertEquals(List.of(String.class), List.of(BridgeSurface.of(StringGetter.class).method("get").types()));
     }
 
     public static class Unmarked
@@ -53,6 +55,37 @@ class BridgeSurfaceTest
         public String value()
         {
             return "v";
+        }
+    }
+
+    public interface Getter<T>
+    {
+        @BridgeMethod
+        String get(T key);
+    }
+
+    /** A generic interface's mark covers the concrete implementation (javac's bridge method get(Object) is synthetic). */
+    public static class StringGetter implements Getter<String>
+    {
+        @Override
+        public String get(String key)
+        {
+            return key;
+        }
+    }
+
+    /** Two methods could implement the marked get(T): refused, not guessed. */
+    public static class AmbiguousGetter implements Getter<String>
+    {
+        @Override
+        public String get(String key)
+        {
+            return key;
+        }
+
+        public String get(Integer key)
+        {
+            return "" + key;
         }
     }
 
@@ -155,6 +188,7 @@ class BridgeSurfaceTest
         assertRefused(ReturnsList.class, "returns java.util.List");
         assertRefused(ReturnsBridge.class, "the page never gets a Java object");
         assertRefused(TakesList.class, "takes a java.util.List");
+        assertRefused(AmbiguousGetter.class, "is marked on a generic method and 2 methods");
         assertEquals(List.of("o"), BridgeMethods.exposedBy(OverloadedOneMarked.class));
         // The builder refuses it at once, before any panel exists.
         final ReactivePanel.Builder b = ReactivePanel.builder("surface-test", BridgeSurfaceTest.class);
@@ -175,6 +209,8 @@ class BridgeSurfaceTest
     {
         final String s = BridgeSurface.of(SecurityBridge.class).script();
         assertTrue(s.contains("o[\"ok\"]=function(a0){if(arguments.length!==1)return;"), s);
+        // Undefined flags start with a delimiter, so each index is delimited on both sides (",11," never matches ",1,").
+        assertTrue(s.contains("],','+(a0===undefined?'0,':'')"), s);
         assertFalse(s.contains("secret") || s.contains("inheritedUnmarked") || s.contains("hiddenDefault"), s);
         assertFalse(s.contains("window"), "the factory reads no page global but String, Number, Error, Object.freeze: " + s);
     }

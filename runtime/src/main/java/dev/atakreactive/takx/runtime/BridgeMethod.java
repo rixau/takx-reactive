@@ -15,7 +15,9 @@ import java.lang.annotation.Target;
  * <ul>
  *   <li>The method must be public and not static. It may be declared on the bridge's class, a superclass or an
  *   interface (a default method included); a mark on a method also marks every method that overrides or implements
- *   it, so an interface can declare a page contract and a class implement it without repeating the marks.</li>
+ *   it, so an interface can declare a page contract and a class implement it without repeating the marks. That holds
+ *   for a generic interface too ({@code get(T)} marked covers {@code get(String)}), unless two methods of that name
+ *   and arity could implement it: then the bridge is refused.</li>
  *   <li>Names must be unique: two marked methods with the same name (overloads) are refused.</li>
  *   <li>Parameters: {@code String}, the primitives, their boxes, {@code Number}, {@code Object} and
  *   {@code netscape.javascript.JSObject}. Returns: {@code void}, those types, and {@code char}/{@code Character} (sent
