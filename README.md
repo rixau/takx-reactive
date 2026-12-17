@@ -11,8 +11,8 @@ wherever TAKX supports the feature, so React code moves between ATAK and TAKX pl
 >   [GitHub release](https://github.com/rixau/takx-reactive/releases) and its `SHA256SUMS`. `npx @takx-reactive/cli`
 >   runs the latest release ([Quick start](#quick-start)).
 > - **0.2.0** is being built on the `release/0.2.0` branch (roadmap [#159](https://github.com/rixau/takx-reactive/issues/159))
->   and isn't published. This README describes it; what only 0.2.0 has is marked **(0.2.0)**, such as
->   `takx-reactive install-runtime` ([Installing the runtime](#installing-the-runtime)).
+>   and isn't published. This README describes 0.2.0 as built so far; the install steps mark what needs it
+>   **(0.2.0)**, such as `takx-reactive install-runtime` ([Installing the runtime](#installing-the-runtime)).
 > - Licensed like atak-reactive: the Java side **GPLv3**, the SDK and CLI **MIT** (see [License](#license)).
 > - **Linux** is tested in TAKX 5.8.0. **Windows** is untested in a real TAKX until the owner's smoke test ([#113](https://github.com/rixau/takx-reactive/issues/113)).
 > - TAKX **5.8.x** only.
@@ -39,7 +39,7 @@ Four parts, all versioned together from `version.txt`:
 - **SDK** (`sdk/`, `@takx-reactive/sdk`). Hooks, functions and stores over `window._takx`, ported from
   `@atak-reactive/sdk` 0.5.1.
 - **CLI** (`cli/`, `@takx-reactive/cli`). `init` scaffolds a plugin, `dev` runs it in TAKX with hot reload, `build`
-  makes the release jar, `preflight` checks the machine.
+  makes the release jar, `install-runtime` (0.2.0) installs the runtime into TAKX, `preflight` checks the machine.
 
 Calls from the page are synchronous, as in atak-reactive. Reads run on TAKX's UI thread (the Swing EDT) while the
 JavaFX thread waits, with a timeout. Writes are queued to the EDT and return at once, so **a write's return value
