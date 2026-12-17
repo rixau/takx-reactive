@@ -814,8 +814,15 @@ panel = ReactivePanel.builder(PLUGIN_ID, MyPlugin.class)
   that added it lives; two such panels may add one prefix only with the same handler object. When the panel is
   destroyed its routes go, and the server (kept for the TAKX run so the origin stays) holds no handler of a stopped
   plugin.
-- **Dev server:** with `takx-reactive dev` the page comes from Vite's origin, so a relative route URL doesn't reach the
-  asset server.
+- **Under `takx-reactive dev`** the page comes from Vite, so the same relative URL goes to Vite. `dev` (and
+  `dev serve`) add a small proxy to Vite for that (#230): requests under your route prefixes are forwarded to the
+  panel's asset server, token added, and its answer (status, type, the route's policy) is passed back unchanged, so the
+  page's code is the same in dev and in a release build. The dev runtime tells the proxy where the asset server is each
+  time the panel loads a page from Vite (`POST /__takx-reactive/routes`, from TAKX to Vite on loopback); the token stays
+  in the `dev` process's memory, never in a file, a log (four characters at most) or the page. Under dev, routes are
+  reachable without the token by local processes through Vite, as the dev page and its sources are; a release runtime
+  never takes a dev URL and never sends this. Routes must be relative to the page at Vite's root (`base: './'`, as the
+  scaffold has it). A plain `vite` without the CLI doesn't know the routes: the runtime logs that it answered 404.
 
 ## Embedded views
 

@@ -25,8 +25,9 @@ import java.net.URL;
  * <ul>
  *   <li>{@code window._authBridge}: {@link AuthBridge}, an async sign-in (#189) whose state is also pushed as an
  *   event.</li>
- *   <li>{@code window._apiBridge}: {@link ApiBridge}, a short synchronous request, a long async one (#189), and an
- *   image as a {@code data:} URI.</li>
+ *   <li>{@code window._apiBridge}: {@link ApiBridge}, a short synchronous request and a long async one (#189).</li>
+ *   <li>The route {@code /x/icon/}: {@link IconRoute}, an image that needs the session, fetched in Java and served on
+ *   the panel's own origin (#227, #230), so the page shows it with a plain relative {@code <img src>}.</li>
  *   <li>{@code window._storeBridge}: {@link StoreBridge}, the store (#231): installs plugins from its catalog into
  *   TAKX's {@code plugins/} and hot-loads them through {@code TakxPlugins}, and reports its own jar and TAKX's
  *   deployed jars.</li>
@@ -35,9 +36,9 @@ import java.net.URL;
  * marker, CoT or preference API. The plugin still carries the takx-reactive bridge jar, which is what the runtime checks
  * its version against.
  * <p>
- * It carries the 0.1 workarounds a real plugin needs, each marked {@code WORKAROUND(#N)} with the ticket that is
- * expected to remove it (fixtures/arsenal-shaped/README.md lists them). No test code: fixtures/arsenal-shaped/e2e
- * drives the page from outside through the panel test hook.
+ * It landed with the 0.1 workarounds a real plugin needed, each marked {@code WORKAROUND(#N)}; each 0.2 ticket that
+ * replaced one changed the fixture to the supported API (fixtures/arsenal-shaped/README.md lists them). No test code:
+ * fixtures/arsenal-shaped/e2e drives the page from outside through the panel test hook.
  */
 @AppPlugin(
         spec = @PluginSpecification(
@@ -126,6 +127,9 @@ public class ArsenalShapedPlugin extends AAppPlugin
                 .addBridge(AUTH_BRIDGE, authBridge)
                 .addBridge(API_BRIDGE, apiBridge)
                 .addBridge(STORE_BRIDGE, storeBridge)
+                // The session-protected icon (#230): <img src="x/icon/fixture"> in the page, fetched here with the
+                // session. Replaces 0.1's base64 data: URI over the bridge (#149).
+                .addRoute(IconRoute.PREFIX, new IconRoute(client))
                 .build();
         authBridge.attach(p);
         storeBridge.attach(p);

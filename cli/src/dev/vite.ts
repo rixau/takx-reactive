@@ -8,6 +8,7 @@ import { CliError } from '../lib/errors';
 import { type Logger } from '../lib/log';
 import { VITE_CONFIGS } from '../preflight/project';
 import { hmrOverHttp, type HmrPollOptions } from './hmrPoll';
+import { takxRoutes } from './routeProxy';
 import { DEV_HOST, devUrl, portTakenError, releasePort } from './port';
 
 /**
@@ -70,6 +71,8 @@ export interface StartViteOptions {
   fromFlag?: boolean;
   log: Logger;
   hmr?: HmrPollOptions;
+  /** The plugin id: forwards the plugin's routes (#227) to its asset server in TAKX (#230). */
+  pluginId?: string;
 }
 
 export interface RunningVite {
@@ -88,7 +91,7 @@ export async function startVite(o: StartViteOptions): Promise<RunningVite> {
     root: o.webDir,
     configFile: configFile ?? false,
     mode: 'development',
-    plugins: [hmrOverHttp(o.hmr)],
+    plugins: [hmrOverHttp(o.hmr), ...(o.pluginId ? [takxRoutes({ pluginId: o.pluginId })] : [])],
     server: {
       host: DEV_HOST,
       port: o.port,

@@ -12,7 +12,7 @@ import java.net.URL;
  * #147's workaround). {@link HttpURLConnection}, as the store plugin uses: {@code java.base} only. Never a proxy: the
  * API is on loopback.
  */
-final class ApiClient
+class ApiClient // not final: IconRouteTest counts its requests
 {
     static final int CONNECT_TIMEOUT_MS = 2_000;
     static final int READ_TIMEOUT_MS = 8_000;

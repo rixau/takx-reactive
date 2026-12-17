@@ -242,7 +242,7 @@ async function runDev(sub: Sub, cwd: string, flags: DevFlags, env: NodeJS.Proces
 
     if (sub === 'serve') {
       log.info(`Serving only: TAKX needs the dev runtime, this plugin's dev jar and ${devUrlJvmArg(id, url).slice(2)} ("takx-reactive dev install").`);
-      const vite = await startVite({ webDir, port, held, fromFlag: flags.port !== undefined, log });
+      const vite = await startVite({ webDir, port, held, fromFlag: flags.port !== undefined, log, pluginId: id });
       held = null;
       return await serveUntilInterrupted(vite, log, null);
     }
@@ -370,7 +370,7 @@ async function prepareTakx(
 
   if (!plan.restart.length) {
     log.done(`TAKX (pid ${withUrl.join(', ')}) already runs this dev runtime, plugin jar and ${url}: not restarting it.`);
-    const vite = viteStart ? await startVite({ ...viteStart, log }) : null;
+    const vite = viteStart ? await startVite({ ...viteStart, log, pluginId: id }) : null;
     state = writeDevState({ ...state, takx: { pid: withUrl[0]!, devUrl: url } }, env);
     return { state, vite };
   }
@@ -423,7 +423,7 @@ async function prepareTakx(
   let viteError: unknown;
   if (viteStart && !failure) {
     try {
-      vite = await startVite({ ...viteStart, log });
+      vite = await startVite({ ...viteStart, log, pluginId: id });
     } catch (e) {
       viteError = e;
     }

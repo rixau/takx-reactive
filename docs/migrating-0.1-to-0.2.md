@@ -312,3 +312,56 @@ const body = await window._api.request('/plugins');
 - Keep `emit` for state other views listen to (a sign-in that every view shows), not for the answer to one call.
 - An async method can't take or return a `JSObject`; pass JSON text.
 
+## Serving resources the plugin fetches (#149)
+
+**New capability, nothing breaks.** In 0.1 a page could not load a sub-resource that the plugin has to fetch with its
+own credential (an icon or logo behind the user's session): the CSP allows nothing from another origin, and the asset
+server served only the bundle (#149). The workaround was a bridge method per kind of resource that fetched it in Java
+and returned a base64 `data:` URI. That still works in 0.2. The replacement is a **plugin route** (#227): a handler for
+a path prefix on the panel's own asset server, which the page loads with a plain relative URL. The bytes never cross
+the bridge, nothing runs on the JavaFX thread, the page keeps no decoded copy in a JS string, and the credential stays
+in Java. The README's [Serving resources the plugin fetches](../README.md#serving-resources-the-plugin-fetches) covers
+it in full.
+
+```java
+// 0.1: a bridge method per kind of image, base64 over the bridge
+@BridgeMethod(async = true)
+public String getIcon(String id) throws IOException
+{
+    final Response r = api.get("/apps/" + id + "/icon");           // with the session
+    return r.ok() ? "data:image/png;base64," + Base64.getEncoder().encodeToString(r.body()) : null;
+}
+
+// 0.2: a route on the panel's builder
+ReactivePanel.builder(PLUGIN_ID, MyPlugin.class)
+        .addRoute("/x/icon/", req -> {                             // a route thread, never the FX thread or EDT
+            if (!req.path().matches("[0-9]{1,9}")) return RouteResponse.notFound(); // untrusted: validate it
+            final Response r = api.get("/apps/" + req.path() + "/icon"); // with the session
+            return r.ok() ? RouteResponse.ok("image/png", r.body()) : RouteResponse.text(r.status(), "unavailable");
+        })
+        .build();
+```
+
+```tsx
+// 0.1
+const [src, setSrc] = useState<string | null>(null);
+useEffect(() => { window._api.getIcon(app.id).then(setSrc); }, [app.id]);
+return src && <img src={src} alt="" />;
+
+// 0.2: relative to index.html, so it resolves under the panel's session token
+return <img src={`x/icon/${app.id}`} alt="" />;
+```
+
+- **Validate the path.** `req.path()` (below the prefix) and `req.query()` come from the page: check them against what
+  you serve (an id pattern, an allowlist) before they become part of a URL your plugin fetches.
+- **Relative URLs.** `x/icon/42`, not `/x/icon/42`: the page is served under `/<session token>/`, and an absolute path
+  would drop it (`403`).
+- **Errors are statuses.** Return the upstream's `401`/`403`/`404` (`RouteResponse.text`, `notFound`); the `<img>`
+  fires `error`, as with any failed image. A route can't redirect or set headers, and serves no JavaScript or
+  WebAssembly.
+- **No caching.** Route responses are `no-cache` without an `ETag`: an image the page shows many times should keep one
+  `src` per resource.
+- **Under `takx-reactive dev`** the same relative URL works: the CLI's Vite forwards your route prefixes to the asset
+  server (#230). A dev server you run yourself, without the CLI, doesn't.
+- The `data:` URI bridge method can go once nothing calls it; remove it from your page contract too (#187).
+

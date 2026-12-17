@@ -17,7 +17,7 @@ What makes it different from the example:
 - **Network I/O.** The bridges call a fake registry API (`FakeApi.java`) that the plugin runs on `127.0.0.1` in TAKX's
   own process, because isolated sessions have their network inputs off: a short synchronous request, a long one as an
   async bridge method that returns a `Promise` (#189), an async sign-in whose state also arrives as an event, and an
-  image that needs the session.
+  image that needs the session, which a plugin route (#227) fetches in Java and serves on the panel's own origin (#230).
 - **A store.** `StoreBridge` (`window._storeBridge`) installs plugins from a catalog into TAKX's `plugins/` and
   hot-loads them through the runtime's `TakxPlugins` (#229, #231), from async bridge methods, as Arsenal installs what
   it downloaded. The "downloads" are four tiny app plugins (`plugin.arsenal-store-{alpha,bravo,charlie}-1.0.0.jar` and
@@ -42,8 +42,8 @@ What makes it different from the example:
 | `check-fresh.sh` | Fails unless a built jar was built from this checkout's sources as they are now, by content (#209) |
 | `source-hash.sh` | The content hash of a set of sources that the jars carry and `check-fresh.sh` recomputes |
 | `check-no-sdk.sh` | No SDK dependency and no SDK code in the bundle (`web/dist`, or a jar's `web/`) |
-| `plugin/` | The plugin: `ArsenalShapedPlugin` (the panel, `FakeApi` on loopback), `AuthBridge`, `ApiBridge`, `StoreBridge` (the store, #231); `BridgeContractTest`, `StoreBridgeTest`; `src/storeItem/` the store items' template, built into `store/` |
-| `web/` | The page: React and Vite, no SDK. `src/host.ts` holds the workarounds; `src/bridge-contract.json` is the bridges' contract, which the page and `BridgeContractTest` both read |
+| `plugin/` | The plugin: `ArsenalShapedPlugin` (the panel, `FakeApi` on loopback), `AuthBridge`, `ApiBridge`, `StoreBridge` (the store, #231), `IconRoute` (the `/x/icon/` route, #230); `BridgeContractTest`, `StoreBridgeTest`, `IconRouteTest`; `src/storeItem/` the store items' template, built into `store/` |
+| `web/` | The page: React and Vite, no SDK. `src/host.ts` is its side of the bridges; `src/bridge-contract.json` is the bridges' contract, which the page and `BridgeContractTest` both read |
 | `e2e/run.sh` | The headless e2e: an isolated TAKX session with the dev runtime, the fixture and the example plugin alongside, `e2e/fixture-e2e.mjs` as its `--cmd` |
 
 ## Running it
@@ -93,7 +93,9 @@ Each check has a stable id, so a later ticket can add one or flip one when it re
 | `slow-sync-call-logged` | A direct `_apiBridge.slowSync(note)` (a deliberately slow synchronous method, 400 ms): `takx.log` has the runtime's slow-call warning naming `arsenal-shaped`, `_apiBridge.slowSync` and the duration, and no log line holds the argument (#190) |
 | `async-call-keeps-panels-responsive` | A 5 s async call: for its first 3.5 s the fixture's page, its synchronous `_apiBridge.get` and the example plugin's panel (installed alongside) each answer a hook round trip in under 1.2 s; then the promise resolves (#189) |
 | `sign-in-via-emit` | Click "Sign in" (async, #189): the session state arrives as a `fixture-auth` event |
-| `image-data-uri` | Click "Load the icon": an image that needs the session, shown from a `data:` URI (#149) |
+| `image-route` | Click "Load the icon": an image that needs the session, `<img src="x/icon/fixture">` served by the plugin's route (`IconRoute`, #227), which fetches it from `FakeApi` with the session (#230; was `image-data-uri`, #149's workaround). It is 4x4, its `src` is on the panel's own origin under the page's base (not `data:`), and the page holds no credential: the session token is in none of its document, cookies, `localStorage`/`sessionStorage`, `_authBridge`/`_apiBridge` or the auth state |
+| `image-route-signed-out` | Sign out, click "Load the icon": the image fails (`error`, 0 px), and a `fetch` of the route from the page answers 401/403 |
+| `route-needs-session-token` | From Node, as another local process: the route on the panel's origin without the session token, and with a wrong one, is 403 |
 | `hidden-event-delivered-on-show` | Sign out, hide the panel (`hook hide`), sign in while hidden (the `fixture-auth` event is emitted while the panel is paused): the hidden page still shows "signed out". Show it (`hook show`): the queued event arrives once, after `dropDownVisible: true`, and the page shows the sign-in from the event, with no re-read (#186; `fixture-auth` is `latestOnlyWhilePaused`) |
 | `takx-log-no-error` | The session's `takx.log` has the fixture's `start()` line and a runtime line (else the check would see nothing), and no ERROR line from the runtime (`takx-reactive-*` loggers) or the fixture (`arsenal-shaped`) in the session's `takx.log` |
 | `own-jar` | Click "Installed plugins" (`_storeBridge.installed`, async): `TakxPlugins.ownJar` is the fixture's jar, and `deployedJars` lists it and the runtime's (#229, #231) |
@@ -107,17 +109,26 @@ Each check has a stable id, so a later ticket can add one or flip one when it re
 Plus `BridgeContractTest` in `plugin/` (Gradle `test`, run by `build.sh`): each bridge's `@BridgeMethod` methods
 (`BridgeMethods.exposedBy`) are exactly `web/src/bridge-contract.json` (#187).
 
-`run.sh` also fails (`check-count`) unless exactly 24 checks ran (`EXPECTED_CHECKS`): change it with the table.
+`run.sh` also fails (`check-count`) unless exactly 26 checks ran (`EXPECTED_CHECKS`): change it with the table.
 
 ## The workarounds
 
-Each is marked `WORKAROUND(#finding, removed by #ticket)` in the source.
+Each was marked `WORKAROUND(#finding, removed by #ticket)` in the source; none is left.
 
 | Workaround | Where | Finding | Replaced by |
 |---|---|---|---|
-| An image that needs the plugin's session is fetched in Java and handed over as a base64 `data:` URI | `ApiBridge.fetchImage` | #149 | Phase 3 |
+| An image that needs the plugin's session is fetched in Java and handed over as a base64 `data:` URI | `ApiBridge.fetchImage` (removed) | #149 | Replaced by #227/#230 |
 
 Replaced so far:
+
+- **#149, sub-resources the plugin fetches (#227, #230).** 0.1 had no way for a page to load a resource that needs the
+  plugin's credential, so `ApiBridge.fetchImage` fetched the icon in Java (async, #189) and resolved a base64 `data:`
+  URI the page set as `src`. Now `IconRoute` is a plugin route (`addRoute("/x/icon/", ...)`): the page sets
+  `<img src="x/icon/fixture">`, relative to its `index.html`, so it resolves under the session token, and the handler
+  fetches the image with the session, from an allowlist of ids (the page's path never becomes part of a URL the plugin
+  fetches). `image-route` (was `image-data-uri`), `image-route-signed-out` and `route-needs-session-token` check it.
+  Under `takx-reactive dev` the same relative URL works: the CLI's Vite forwards the route prefixes to the asset
+  server (the main README's "Serving resources the plugin fetches").
 
 - **#153, installing plugins from a plugin (#229, #231).** 0.1 had no API: a store reflected into TAKX's plugin module
   manager itself (the five steps in #153). The fixture's store uses the runtime's `TakxPlugins` instead (`own-jar`,

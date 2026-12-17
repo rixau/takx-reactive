@@ -78,6 +78,8 @@ public final class ReactivePanel extends JPanel
     private volatile NavigationLock navigationLock; // set on the FX thread
     /** Dev builds with a dev URL only (#77): the waiting page shown while the dev server doesn't answer. */
     private final DevServerWait devWait;
+    /** Dev builds with a dev URL only (#230); null otherwise. */
+    private final DevRoutes devRoutes;
     private final ConsoleRouter.Sink consoleSink;
     private final Path webViewDir;
     private final RuntimeCompatibility.Result compatibility;
@@ -212,7 +214,10 @@ public final class ReactivePanel extends JPanel
         injector = new BridgeInjector(owner, b.bridge, b.custom.snapshot());
         // A plugin route's document never gets the bridges (#227), whichever panel of the server registered it.
         final AssetServer server = assets.server();
-        routePage = server::isRouteUrl;
+        // Dev builds with a dev URL (#230): the dev proxy answers route URLs on the dev origin; they are route pages too.
+        devRoutes = DevRoutes.create(owner, devUrl, server);
+        final DevRoutes dr = devRoutes;
+        routePage = dr == null ? server::isRouteUrl : url -> server.isRouteUrl(url) || dr.isDevRouteUrl(url);
         injector.setRoutePage(routePage);
         injector.setPausedQueue(b.pausedQueueCapacity, b.latestOnly); // #186
         injector.setPausedQueueBytes(b.pausedQueueMaxBytes, b.pausedHostEventCapacity, b.pausedHostEventMaxBytes); // #226
@@ -264,6 +269,7 @@ public final class ReactivePanel extends JPanel
         // Before the first load: the page may only navigate within its own origin (#7).
         navigationLock = NavigationLock.install(eng, navigationPolicy, owner, pageUrl, true, devWait, routePage);
         injector.attach(eng, navigationPolicy);
+        if (devRoutes != null) devRoutes.attach(eng); // tells the dev proxy where the routes are (#230)
         if (devWait != null)
         {
             devWait.attach(eng); // a dev server that doesn't answer gets the waiting page (#77)

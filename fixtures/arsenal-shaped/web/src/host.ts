@@ -1,6 +1,6 @@
 // The page's side of the plugin's own bridges. No @takx-reactive/sdk: like the store plugin (#157), this app talks to
-// its bridges (_authBridge, _apiBridge, _storeBridge) directly and carries the 0.1 workarounds still needed, each marked with the
-// ticket expected to remove it. A bridge method marked @BridgeMethod(async = true) returns a Promise (#189).
+// its bridges (_authBridge, _apiBridge, _storeBridge) directly. (It landed with 0.1's workarounds, each marked
+// with the ticket expected to remove it; all of them are replaced by 0.2 APIs now.) A bridge method marked @BridgeMethod(async = true) returns a Promise (#189).
 import contract from './bridge-contract.json';
 
 export interface AuthState {
@@ -18,8 +18,6 @@ interface ApiBridge {
   get(path: string): string;
   /** Async (#189): resolves `{"status","body","thread"}` JSON; rejects with an Error on a failed request. */
   request(path: string): Promise<string>;
-  /** Async (#189): resolves `{"status","dataUri"}` JSON. */
-  fetchImage(path: string): Promise<string>;
 }
 interface StoreBridge {
   /** The catalog, `[{"key","id","version","file"}]` JSON. */
