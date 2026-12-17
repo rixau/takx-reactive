@@ -1951,10 +1951,12 @@ iso_inspect() {
   done
   log "isolated TAKX pid $pid: $(grep -c . <<<"$maps") mapped files, $(grep -c . <<<"$fds") open files, $(grep -c . <<<"$socks") listening sockets, none on a fixed port or shared with the owner unless a violation is logged ($out)"
 }
-# iso_is_jvm PID: its executable is a java binary (the copy's JRE), not the JVM wrapper's bash before it execs.
+# iso_is_jvm PID: its executable is a java binary (the copy's JRE, even if since deleted), not the JVM wrapper's bash
+# before it execs.
 iso_is_jvm() {
   local exe
   exe=$(readlink "/proc/$1/exe" 2>/dev/null) || return 1
+  exe=${exe% (deleted)} # a JVM whose binary was replaced or removed while it runs is still a JVM
   [ "${exe##*/}" = java ]
 }
 # iso_settings PID: the session's TAKX really runs with its own settings, read from the process itself: the last

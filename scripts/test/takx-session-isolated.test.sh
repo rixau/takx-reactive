@@ -10,6 +10,9 @@ set -uo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SESSION="$REPO/scripts/takx-session.sh"
 WORK=$(mktemp -d)
+# Nothing may be created outside $WORK, even by a broken script under a mutation: the cwd's entries and the repo's git
+# status are compared at the end.
+CWD_BEFORE=$(ls -A) GIT_BEFORE=$(git -C "$REPO" status --porcelain 2>/dev/null)
 FAKES=()
 cleanup() { local p; for p in "${FAKES[@]+"${FAKES[@]}"}"; do kill "$p" 2>/dev/null; done; rm -rf "$WORK"; }
 trap cleanup EXIT
@@ -166,7 +169,9 @@ SLOTS_DIR="pool//"
 (cd "$WORK" && slot_acquire && exec 9>&- && echo "$SLOT $SLOTS_DIR") >"$WORK/acq" 2>>"$WORK/fn.log"
 [ "$(cat "$WORK/acq")" = "1 $RWORK/pool" ] && ok "a relative slots dir with trailing slashes is made canonical: $(cat "$WORK/acq")" ||
   bad "slot_acquire gave '$(cat "$WORK/acq")', wanted '1 $RWORK/pool'"
-SLOTS_DIR=$(cut -d' ' -f2- "$WORK/acq") SLOT=1
+# The settings check below uses its own absolute paths under $WORK, never what slot_acquire returned (a broken
+# slot_acquire would return a relative path and make the test write into the cwd).
+SLOTS_DIR=$RWORK/pool SLOT=1
 SLOT_DIR=$SLOTS_DIR/$SLOT WORK_SAVE=$WORK
 WORK=$SLOT_DIR/work TAKX_HOME=$SLOT_DIR/work/takx OUT=$RWORK/iso-out DATA_DIR=$RWORK/iso-out/takx-data
 mkdir -p "$TAKX_HOME/jre/bin" "$WORK/home" "$WORK/tmp" "$WORK/jvm/bin" "$OUT/isolated" "$DATA_DIR"
@@ -200,6 +205,13 @@ iso_inspect "$wrapper"
 [ -z "${ISO_CHECK[takx-settings]:-}" ] && [ ${#ISO_VIOLATIONS[@]} = 0 ] && ok "the wrapper before its exec is not sampled: no violation" ||
   bad "wrapper sampled: settings ${ISO_CHECK[takx-settings]:-unset}, violations: ${ISO_VIOLATIONS[*]+${ISO_VIOLATIONS[*]}}"
 kill "$wrapper" 2>/dev/null; wait "$wrapper" 2>/dev/null
+# A JVM whose java binary was deleted (or replaced) while it runs: the kernel reports '<path>/java (deleted)'. Still sampled.
+mkdir -p "$RWORK/del"; cp "$(command -v bash)" "$RWORK/del/java"
+("$RWORK/del/java" -c 'read -r -t 60 _ <"$1"' x "$WORK/fifo" </dev/null >/dev/null 2>&1) & FAKES+=($!); deleted=${FAKES[-1]}
+sleep 0.3; rm -f "$RWORK/del/java"
+[[ $(readlink "/proc/$deleted/exe") == *"/java (deleted)" ]] && iso_is_jvm "$deleted" &&
+  ok "a JVM whose binary was deleted is still a JVM ($(readlink "/proc/$deleted/exe"))" || bad "deleted binary: exe '$(readlink "/proc/$deleted/exe")', iso_is_jvm $(iso_is_jvm "$deleted" && echo yes || echo no)"
+kill "$deleted" 2>/dev/null; wait "$deleted" 2>/dev/null
 WORK=$WORK_SAVE
 
 # --- #167: a hand-over's TAKX goes through the memory gate: the hand-over reserves a peak for its slot, which every
@@ -234,6 +246,10 @@ r=$(grep -n 'iso_handover_reserve "$(time_left)"' "$SESSION" | cut -d: -f1); c=$
 u=$(awk -v c="$c" 'NR > c && /iso_handover_unreserve/ {print NR; exit}' "$SESSION")
 [ -n "$r" ] && [ -n "$c" ] && [ -n "$u" ] && [ "$r" -lt "$c" ] && grep -A3 '^iso_cleanup() {' "$SESSION" | grep -q iso_handover_unreserve &&
   ok "run_handover reserves before the command (line $r < $c), unreserves after it (line $u) and in cleanup" || bad "hand-over wiring: reserve $r, command $c, unreserve $u"
+
+[ "$(ls -A)" = "$CWD_BEFORE" ] && [ "$(git -C "$REPO" status --porcelain 2>/dev/null)" = "$GIT_BEFORE" ] &&
+  ok "nothing was created outside the test's temp dir (cwd and git status unchanged)" ||
+  bad "files appeared outside the temp dir: $(diff <(echo "$CWD_BEFORE") <(ls -A) | grep '^>'; diff <(echo "$GIT_BEFORE") <(git -C "$REPO" status --porcelain) | grep '^>')"
 
 echo
 echo "takx-session-isolated.test: $PASS passed, $FAILS failed"
