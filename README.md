@@ -824,6 +824,10 @@ in the plugin under test, through the **panel test hook** of the dev runtime (`t
   [scripts/README.md](scripts/README.md#the-panel-test-hook-150).
 - **Example.** `example/e2e/run-hook-e2e.sh` runs the example plugin in an isolated session with the dev runtime and
   drives it only through the hook (`example/e2e/hook-e2e.mjs`); `--release` checks that a release runtime refuses it.
+- **A plugin built outside the scaffold.** [fixtures/arsenal-shaped/](fixtures/arsenal-shaped/README.md) is a test
+  plugin shaped like a real third-party one (#184): its own Gradle build against the published artifacts, a web app in
+  another directory with custom bridges only and no SDK, network I/O on loopback, driven only through the hook
+  (`fixtures/arsenal-shaped/e2e/run.sh`).
 
 **Windows.** [docs/windows-smoke-test.md](docs/windows-smoke-test.md) is the kit for running the Test page in TAKX on
 Windows (`scripts/windows-smoke.ps1`).

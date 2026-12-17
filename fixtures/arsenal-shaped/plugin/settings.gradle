@@ -1,0 +1,3 @@
+// The Arsenal-shaped fixture's own build (#184): not part of the repo's root build (settings.gradle at the root does
+// not include it). It consumes dev.atakreactive:takx-bridge and :takx-runtime from mavenLocal(), as a third party does.
+rootProject.name = 'arsenal-shaped-fixture'

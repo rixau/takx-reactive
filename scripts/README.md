@@ -14,7 +14,7 @@
 | `test-publish-example-ac2.sh` | Tests it against `test/fake-arsenal.py`, a local stand-in for AC2's upload API (CI: `publish-example-scripts`). |
 | `test-publish-example.sh` | Tests the two scripts above on made-up jars and a stub `gh` (CI: `publish-example-scripts`). |
 | `takx-ci-install.sh` | The TAKX install CI runs on (#150): `pack` (owner: a full install, read-only, into a reproducible `.tar.zst` without what is the owner's: logs, node identity, installer records, and at any depth heap dumps, core files, JVM crash and replay logs and recordings; `verify` also rejects a heap dump, recording or core file by its contents, whatever its name), `verify DIR`, `fetch --dest DIR` (CI: the pinned archive from the private release), `status` (exit 3 while nothing is pinned). See "TAKX in CI". `test/takx-ci-install.test.sh` tests it on a made-up install and a stub `gh`. |
-| `takx-ci-e2e.sh` | The `takx-e2e` CI job's suites (`hook`, `hook-release`, `example-all`), each an isolated session on the install at `$TAKX_HOME`, with output fit for a public log. See "TAKX in CI". |
+| `takx-ci-e2e.sh` | The `takx-e2e` CI job's suites (`hook`, `hook-release`, `example-all`, `arsenal-fixture`), each an isolated session on the install at `$TAKX_HOME`, with output fit for a public log. See "TAKX in CI". |
 | `x-host-window.py` | Keeps a never-mapped window open on the owner's display for the session's Xephyr to draw into (#126; needs only python3 and libX11). |
 | `check-local-consumer.sh` | Builds a plugin outside the repo against the jars `./gradlew publishToMavenLocal` installed (#71); `--example` builds the example plugin that way. |
 | `check-license.sh` | The license publish gate (#100, per component since #109): exits 1 while any component in `license.txt` (`java=`, `sdk=`, `cli=`) is `PENDING`, or the POMs, package.json, the licence texts (`LICENSE`, `sdk/LICENSE`, `cli/LICENSE`), npm tarballs or jars (bridge, runtime, example) disagree with it; `--warn` prints the problems and exits 0. CI runs it strictly. `test-check-license.sh` tests it, the Gradle publish guard and the npm hooks, on the checkout and on copies switched to `PENDING` or broken. |
@@ -315,7 +315,7 @@ runner, through `--isolated` sessions on Xvfb, from the install pinned in `scrip
 the pin emptied it reports `TAKX e2e skipped` as a notice and passes.
 
 ```sh
-TAKX_HOME=/path/to/install scripts/takx-ci-e2e.sh [--out DIR] [hook] [hook-release] [example-all]
+TAKX_HOME=/path/to/install scripts/takx-ci-e2e.sh [--out DIR] [hook] [hook-release] [example-all] [arsenal-fixture]
 ```
 
 | Suite | What | Session time (4 vCPUs) |
@@ -323,6 +323,7 @@ TAKX_HOME=/path/to/install scripts/takx-ci-e2e.sh [--out DIR] [hook] [hook-relea
 | `hook` | `example/e2e/run-hook-e2e.sh --no-build`: the example driven only through the dev runtime's panel test hook (14 checks) | ~31 s |
 | `hook-release` | `run-hook-e2e.sh --release --no-build`: the release runtime refuses the hook | ~29 s |
 | `example-all` | the example's own checks, `--checks all` (Test page, stub-bridge rerun, demo pages, panel lifecycle; 155 checks), release runtime | ~320 s, of which `test-page-stub-bridge` takes ~230 s |
+| `arsenal-fixture` | `fixtures/arsenal-shaped/e2e/run.sh --no-build`: the Arsenal-shaped fixture (#184; custom bridges only, no SDK, network I/O on loopback) driven only through the hook, plus its TAKX logs checked for ERROR after exit (12 checks; [fixtures/arsenal-shaped/README.md](../fixtures/arsenal-shaped/README.md)) | ~30 s |
 
 The whole job is about 10-11 minutes (the build, ~1-2 min; the install download, ~360 MB; the three sessions, ~6.5 min),
 in parallel with the other jobs. Measured in a container like the runner (Ubuntu 24.04, 4 CPUs, 6 GB, no TAKX

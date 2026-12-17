@@ -644,6 +644,39 @@ jobs:
           javap -constants -cp "$JAR" dev.atakreactive.takx.example.ExampleBuildInfo | grep -F "String VERSION = \"${EXPECTED}\"" \
             || { echo "::error::ExampleBuildInfo.VERSION in $JAR is not ${EXPECTED}"; exit 1; }
 
+  # The Arsenal-shaped fixture (#184): a plugin built outside the root build and the `init` scaffold, against the
+  # artifacts `publishToMavenLocal` installs, with a web app in another directory and no SDK. Builds it, runs its bridge
+  # contract test and checks the bundle carries no SDK code (fixtures/arsenal-shaped/build.sh). takx-e2e runs it in TAKX.
+  arsenal-fixture-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: fixtures/arsenal-shaped/web/package-lock.json
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Download the TAKX jars
+        run: ./scripts/download-takx-jar.sh
+        env:
+          GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
+      - name: Publish the bridge and the runtime to Maven local
+        run: ./gradlew publishToMavenLocal
+      # Against ~/.m2 as a third party does; build.sh checks the jars there are this checkout's (check-fresh.sh).
+      - name: Build the fixture (web, plugin, contract test, no-SDK check)
+        run: MAVEN_REPO_LOCAL=$HOME/.m2/repository fixtures/arsenal-shaped/build.sh
+      - name: List the fixture jar
+        run: unzip -l fixtures/arsenal-shaped/plugin/build/libs/plugin.arsenal-shaped-fixture-0.1.0.jar
+
   # The runtime in a real TAKX (#150, part 3), each suite an isolated session (scripts/takx-session.sh --isolated) on
   # Xvfb: the example driven only through the dev runtime's panel test hook, the release runtime refusing the hook, and
   # the example's own checks (`--checks all`). About 6.5 min of sessions on a 4-vCPU runner (scripts/README.md, "TAKX in
@@ -683,6 +716,7 @@ jobs:
           cache-dependency-path: |
             example/web/package-lock.json
             cli/package-lock.json
+            fixtures/arsenal-shaped/web/package-lock.json
       - uses: gradle/actions/setup-gradle@v6
         if: steps.install.outputs.ready == 'true'
       # The compile jars and the TAKX jar list; takx-ci-e2e.sh hides every console line that names what the list names.
@@ -712,7 +746,13 @@ jobs:
         run: |
           ./gradlew :runtime:jar :runtime:devJar :example:jar
           (cd cli && npm ci && npm run build)
-      - name: The runtime in TAKX (hook, hook-release, example-all)
+      # The Arsenal-shaped fixture (#184), built outside the root build against the artifacts in ~/.m2.
+      - name: Build the Arsenal-shaped fixture
+        if: steps.install.outputs.ready == 'true'
+        run: |
+          ./gradlew publishToMavenLocal
+          MAVEN_REPO_LOCAL=$HOME/.m2/repository fixtures/arsenal-shaped/build.sh
+      - name: The runtime in TAKX (hook, hook-release, example-all, arsenal-fixture)
         if: steps.install.outputs.ready == 'true'
         run: scripts/takx-ci-e2e.sh
         env:
@@ -736,8 +776,8 @@ jobs:
         run: |
           FILES=$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" \
             --paginate --jq '.[].filename')
-          if echo "$FILES" | grep -qE '^(lib|runtime|example|cli/src/templates)/|^cli/test/scaffold-build\.sh$|^scripts/check-release\.sh$|^scripts/(takx-session|takx-ci-e2e)\.sh$|^scripts/(windows-smoke\.ps1|test/windows-smoke\.test\.ps1|test/fake-takx\.cs|test/send-ctrl-c\.cs)$|^(build|settings)\.gradle$|^gradle/|^version\.txt$'; then
-            echo "::warning title=TAKX jar jobs deferred::This fork PR changes lib/, runtime/, example/, init's templates or the Gradle build, but lib-compile, runtime-compile, runtime-windows, windows-smoke-kit, example-build and takx-e2e did not run (they need the private TAKX jars and install). Re-push the branch to this repo to verify before merge."
+          if echo "$FILES" | grep -qE '^(lib|runtime|example|fixtures|cli/src/templates)/|^cli/test/scaffold-build\.sh$|^scripts/check-release\.sh$|^scripts/(takx-session|takx-ci-e2e)\.sh$|^scripts/(windows-smoke\.ps1|test/windows-smoke\.test\.ps1|test/fake-takx\.cs|test/send-ctrl-c\.cs)$|^(build|settings)\.gradle$|^gradle/|^version\.txt$'; then
+            echo "::warning title=TAKX jar jobs deferred::This fork PR changes lib/, runtime/, example/, fixtures/, init's templates or the Gradle build, but lib-compile, runtime-compile, runtime-windows, windows-smoke-kit, example-build, arsenal-fixture-build and takx-e2e did not run (they need the private TAKX jars and install). Re-push the branch to this repo to verify before merge."
           else
-            echo "::notice title=TAKX jar jobs skipped::Fork PR does not touch the Java builds; lib-compile, runtime-compile, runtime-windows, windows-smoke-kit, example-build and takx-e2e run on the branch after merge."
+            echo "::notice title=TAKX jar jobs skipped::Fork PR does not touch the Java builds; lib-compile, runtime-compile, runtime-windows, windows-smoke-kit, example-build, arsenal-fixture-build and takx-e2e run on the branch after merge."
           fi

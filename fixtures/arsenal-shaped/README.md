@@ -1,0 +1,94 @@
+# Arsenal-shaped fixture
+
+A test plugin shaped like the first real third-party plugin built on takx-reactive, a plugin store (#157). It exercises
+the paths the example plugin doesn't, and it is the test bed for 0.2.0: it lands **with the 0.1 workarounds in place
+and passing**, and each ticket that replaces a workaround with a supported API changes the fixture and flips or adds
+the check that proves it (#184, #159).
+
+What makes it different from the example:
+
+- **Built outside the `init` scaffold.** `plugin/` is its own Gradle build (not in the root `settings.gradle`, not
+  `cli/src/templates/plugin/takx-reactive.gradle`). It gets `dev.atakreactive:takx-bridge` and `:takx-runtime` from
+  the local Maven repository, as a third party does before or instead of Central. Its web app is in another directory,
+  `web/`, built on its own and copied into the jar's `web/`.
+- **Custom bridges only, no `@takx-reactive/sdk`.** The page talks to `window._authBridge` and `window._apiBridge`
+  directly. `check-no-sdk.sh` checks that the web app doesn't depend on the SDK and that the bundle has none of the
+  SDK's string markers (each marker is first checked to still be in `sdk/src`).
+- **Network I/O.** The bridges call a fake registry API (`FakeApi.java`) that the plugin runs on `127.0.0.1` in TAKX's
+  own process, because isolated sessions have their network inputs off: a short synchronous request, a long one on a
+  worker thread that answers through `ReactivePanel.emit`, a sign-in whose result arrives as an event, and an image that
+  needs the session.
+- **No test code in the jar.** `e2e/` drives the page from outside, only through the dev runtime's panel test hook
+  (`takx-reactive hook wait/eval/click/text`). One helper bridge is the exception, `window._fixtureDock`
+  (`hidePanel()`/`showPanel()`): it stands in for a person collapsing the panel in TAKX's dock, which the hook can't do
+  yet (#205 replaces it).
+
+## Layout
+
+| Path | What |
+|---|---|
+| `build.sh` | Builds the web app (npm), then the plugin and its unit test (Gradle), then checks the jar |
+| `check-fresh.sh` | Fails when a built jar is older than its sources (a build from an older checkout) |
+| `check-no-sdk.sh` | No SDK dependency and no SDK code in the bundle (`web/dist`, or a jar's `web/`) |
+| `plugin/` | The plugin: `ArsenalShapedPlugin` (the panel, `FakeApi` on loopback, a worker pool), `AuthBridge`, `ApiBridge`, `DockBridge`; `BridgeContractTest` |
+| `web/` | The page: React and Vite, no SDK. `src/host.ts` holds the workarounds; `src/bridge-contract.json` is the bridges' contract, which the page and `BridgeContractTest` both read |
+| `e2e/run.sh` | The headless e2e: an isolated TAKX session with the dev runtime and the fixture, `e2e/fixture-e2e.mjs` as its `--cmd` |
+
+## Running it
+
+Node 20+ (22 as in `.nvmrc`), Java 17+, and the TAKX compile jars (`scripts/download-takx-jar.sh`, or an install at
+`/opt/TAKX` or `$TAKX_HOME`, only read).
+
+```sh
+fixtures/arsenal-shaped/build.sh       # publishToMavenLocal from this checkout into a scratch repo (build/fixture-m2), then the fixture
+# -> fixtures/arsenal-shaped/plugin/build/libs/plugin.arsenal-shaped-fixture-0.1.0.jar
+MAVEN_REPO_LOCAL=~/.m2/repository fixtures/arsenal-shaped/build.sh   # against your own publishToMavenLocal instead
+
+fixtures/arsenal-shaped/e2e/run.sh     # builds the dev runtime, the fixture (as above) and the CLI, then the session
+fixtures/arsenal-shaped/e2e/run.sh --no-build [--out DIR]   # with what is already built
+```
+
+`version.txt` stays the same for a whole release, so a jar's version can't tell an old build from a current one.
+`check-fresh.sh` compares modification times instead: with `MAVEN_REPO_LOCAL`, `build.sh` stops if the bridge or
+runtime jar there is older than `lib/` or `runtime/`'s sources, and `run.sh --no-build` stops if the dev runtime or
+the fixture jar is older than what it was built from. Each says what to rebuild.
+
+`run.sh` runs `scripts/takx-session.sh --isolated --checks none` (10 minute cap) beside any TAKX you have open, never
+touching it. It prints one line per check and exits 0 only if every check passed. CI runs it as the `arsenal-fixture`
+suite of `scripts/takx-ci-e2e.sh` in the `takx-e2e` job.
+
+## Checks
+
+Each check has a stable id, so a later ticket can add one or flip one when it replaces a workaround.
+
+| Id | What |
+|---|---|
+| `page-loaded` | The panel loaded and the page found its bridges |
+| `custom-bridges-present` | `hook panels` lists `_authBridge` and `_apiBridge`; the page found every method of `bridge-contract.json`; reports whether the core `_takx` is there (#151) |
+| `no-sdk-in-bundle` | `check-no-sdk.sh` on the jar under test |
+| `own-event-channel` | `window.__atakBridge` is the page's own (#146 workaround in place) |
+| `waited-for-takxready` | The page's first bridge call came after `takxready` or after the bridges were already there |
+| `sync-call-returns` | Click "Ping the API": the synchronous `_apiBridge.get('/ping')` answer is shown |
+| `long-call-via-emit` | Click "Slow request" (1.5 s on a worker): the page answers at once meanwhile (the JavaFX thread isn't blocked), then shows the `fixture-api` event's answer and the worker's name |
+| `sign-in-via-emit` | Click "Sign in": the result arrives as a `fixture-auth` event |
+| `image-data-uri` | Click "Load the icon": an image that needs the session, shown from a `data:` URI (#149) |
+| `hidden-event-recovered-by-reread` | Sign out, hide the panel, sign in while hidden (the event is emitted while the panel is paused): the hidden page still shows "signed out" (the event was dropped, #146). Show it: the page shows the sign-in, from the re-read on `dropDownVisible`. #186 flips the first half to delivery on show |
+| `takx-log-no-error` | The session's `takx.log` has the fixture's `start()` line and a runtime line (else the check would see nothing), and no ERROR line from the runtime (`takx-reactive-*` loggers) or the fixture (`arsenal-shaped`) in the session's `takx.log` |
+| `takx-log-no-error-at-exit` | (`run.sh`, after the session) the same over the session's `takx.log`, `error.log`, `output.log` and `launcher.out`, TAKX's exit included |
+
+Plus `BridgeContractTest` in `plugin/` (Gradle `test`, run by `build.sh`).
+
+## The workarounds
+
+Each is marked `WORKAROUND(#finding, removed by #ticket)` in the source.
+
+| Workaround | Where | Finding | Replaced by |
+|---|---|---|---|
+| The page defines `window.__atakBridge` itself, or every `emit` is dropped | `web/src/host.ts` `installEventChannel` | #146 | #185 |
+| The page waits for `takxready` before its first bridge call | `web/src/host.ts` `whenHostReady` | #146 | #185 |
+| The page re-reads its state on `dropDownVisible: true`, since events emitted while hidden are dropped | `web/src/App.tsx` | #146 | #186 |
+| Only the page's contract is public on a bridge; everything else is package-private, and `BridgeContractTest` reflects over each bridge's public methods | `plugin/` bridges, `BridgeContractTest` | #151 | #187 |
+| A full `TakxBridge` is registered (map, CoT, preference API) because `bridge(...)` is required | `ArsenalShapedPlugin.showPanel` | #151 | #188 |
+| Long work runs on worker threads and answers through `ReactivePanel.emit` | `AuthBridge.signIn`, `ApiBridge.request`/`fetchImage` | #147 | #189 |
+| An image that needs the plugin's session is fetched in Java and handed over as a base64 `data:` URI | `ApiBridge.fetchImage` | #149 | Phase 3 |
+| `window._fixtureDock` hides and shows the panel, since the hook can't | `DockBridge` | #150 | #205 |

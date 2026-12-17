@@ -5,10 +5,12 @@
 #
 #   TAKX_HOME=/path/to/install scripts/takx-ci-e2e.sh [--out DIR] [SUITE...]
 #
-# Suites (default: all three, in this order):
-#   hook          the example driven only through the dev runtime's panel test hook (example/e2e/run-hook-e2e.sh)
-#   hook-release  the release runtime refuses the hook (run-hook-e2e.sh --release)
-#   example-all   the example's own checks, `--checks all` (Test page, demo pages, panel lifecycle), release runtime
+# Suites (default: all four, in this order):
+#   hook            the example driven only through the dev runtime's panel test hook (example/e2e/run-hook-e2e.sh)
+#   hook-release    the release runtime refuses the hook (run-hook-e2e.sh --release)
+#   example-all     the example's own checks, `--checks all` (Test page, demo pages, panel lifecycle), release runtime
+#   arsenal-fixture the Arsenal-shaped fixture driven through the hook (fixtures/arsenal-shaped/e2e/run.sh, #184); its
+#                   jar must be built first (fixtures/arsenal-shaped/build.sh)
 #
 # Public logs: a session's console lines are printed with every line that names something on the private TAKX jar
 # list removed ($TAKX_JAR_LIST, else takx/takx-jars-<v>.txt; scripts/download-takx-jar.sh --list-only). Without the
@@ -26,12 +28,12 @@ OUT="" KEEP=0 SUITES=()
 while [ $# -gt 0 ]; do
   case $1 in
     --out) OUT=${2:?--out needs a directory}; KEEP=1; shift 2 ;;
-    hook|hook-release|example-all) SUITES+=("$1"); shift ;;
+    hook|hook-release|example-all|arsenal-fixture) SUITES+=("$1"); shift ;;
     -h|--help) sed -n '2,/^set -uo/{/^set -uo/d;s/^# \{0,1\}//;p}' "$0"; exit 0 ;;
     *) echo "takx-ci-e2e: unknown argument '$1'" >&2; exit 64 ;;
   esac
 done
-[ ${#SUITES[@]} -gt 0 ] || SUITES=(hook hook-release example-all)
+[ ${#SUITES[@]} -gt 0 ] || SUITES=(hook hook-release example-all arsenal-fixture)
 [ -n "${TAKX_HOME:-}" ] && [ -x "$TAKX_HOME/TAKX" ] || { echo "takx-ci-e2e: TAKX_HOME must be a TAKX install (scripts/takx-ci-install.sh fetch)" >&2; exit 5; }
 if [ -z "$OUT" ]; then OUT=$(mktemp -d "${TMPDIR:-/tmp}/takx-ci-e2e.XXXXXX"); else mkdir -p "$OUT"; fi
 OUT=$(cd "$OUT" && pwd)
@@ -98,6 +100,7 @@ for s in "${SUITES[@]}"; do
       for f in "$RT" "$EX"; do [ -f "$f" ] || { echo "takx-ci-e2e: $f is missing (build it first)" >&2; exit 5; }; done
       run_suite example-all timeout --kill-after=30 1500 "$ROOT/scripts/takx-session.sh" --isolated --jar "$RT" --jar "$EX" \
         --app 'dev.atakreactive.takx.example/takx-reactive Example' --expect takx-reactive-example --checks all --cap 1200 ;;
+    arsenal-fixture) run_suite arsenal-fixture timeout --kill-after=30 1200 "$ROOT/fixtures/arsenal-shaped/e2e/run.sh" --no-build ;;
   esac
 done
 
