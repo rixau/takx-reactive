@@ -198,6 +198,9 @@ class AssetServerTest
         assertEquals("'self'", d.get("form-action"));
         assertEquals("'self'", d.get("base-uri"));
         assertEquals("'none'", d.get("object-src"));
+        // JavaFX 21's WebKit doesn't know manifest-src and logs it as unrecognized on every page load (#180);
+        // default-src 'none' covers web app manifests instead. CspDirectivesFxTest checks the whole policy in WebKit.
+        assertFalse(d.containsKey("manifest-src"), AssetServer.CONTENT_SECURITY_POLICY);
         assertEquals("'self' 'unsafe-inline'", d.get("style-src"), "styles: own origin plus inline, never remote");
         for (String v : d.values())
         {
