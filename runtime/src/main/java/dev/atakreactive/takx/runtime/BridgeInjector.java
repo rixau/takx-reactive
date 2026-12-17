@@ -77,7 +77,8 @@ final class BridgeInjector
     static final int MAX_PAUSED_QUEUE_CAPACITY = 10_000;
     /**
      * How many bytes of the plugin's own events a paused panel queues by default (#226): the UTF-8 size of each queued
-     * event's delivery script (its name, its JSON and about 300 bytes of wrapper). On overflow the oldest are dropped
+     * event's delivery script (its name and JSON as escaped JS string literals, typically 1.2–1.5 times the raw JSON, and about 300 bytes of
+     * wrapper). On overflow the oldest are dropped
      * and counted, as for the count. "Latest only" events don't count toward it.
      */
     static final long DEFAULT_PAUSED_QUEUE_MAX_BYTES = 8L << 20;

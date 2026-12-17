@@ -979,7 +979,8 @@ public final class ReactivePanel extends JPanel
          * How many bytes of the plugin's own events the panel queues while it is paused (#226; default
          * {@value ReactivePanel#DEFAULT_PAUSED_QUEUE_MAX_BYTES} bytes, 8 MiB; {@value ReactivePanel#MIN_PAUSED_QUEUE_MAX_BYTES}
          * to {@value ReactivePanel#MAX_PAUSED_QUEUE_MAX_BYTES}). An event's size is the UTF-8 size of the script that
-         * delivers it: its name, its JSON and about 300 bytes. When a new event doesn't fit, the oldest queued events
+         * delivers it: its name and JSON as escaped JS string literals (quotes and backslashes count twice, {@code <} and
+         * {@code >} six times; typical JSON about 1.2–1.5 times its raw size) and about 300 bytes. When a new event doesn't fit, the oldest queued events
          * are dropped until it does, and counted in {@link ReactivePanel#eventsDroppedWhilePaused()}, as for
          * {@link #pausedQueueCapacity}; an event larger than the cap on its own is dropped and counted. Events named in
          * {@link #latestOnlyWhilePaused} don't count toward it; host events have their own budget

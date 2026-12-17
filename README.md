@@ -440,8 +440,9 @@ dropped** (#186). When it comes back, the page gets `dropDownVisible` `true`, th
 were emitted, each once, before anything emitted after. The queue is bounded and belongs to the page:
 
 - At most 256 events per panel (`ReactivePanel.builder(...).pausedQueueCapacity(n)`, up to 10 000; `0` drops them as
-  0.1 did) and at most 8 MiB of them (`.pausedQueueMaxBytes(bytes)`, 1 KiB to 64 MiB; an event's size is its name and
-  JSON plus about 300 bytes, in UTF-8) (#226). When a new event doesn't fit, the oldest queued events are dropped until
+  0.1 did) and at most 8 MiB of them (`.pausedQueueMaxBytes(bytes)`, 1 KiB to 64 MiB; an event's size is the UTF-8 size of
+  the script that delivers it: its name and JSON as escaped JS string literals, so quotes and backslashes count twice and
+  `<`/`>` six times (typical JSON about 1.2–1.5× its raw size), plus about 300 bytes) (#226). When a new event doesn't fit, the oldest queued events are dropped until
   it does, each counted in `ReactivePanel.eventsDroppedWhilePaused()`; an event larger than the byte cap on its own is
   dropped and counted.
 - Host events have a budget of their own: at most 128 events and 2 MiB (`.pausedHostEventBudget(count, bytes)`; count
