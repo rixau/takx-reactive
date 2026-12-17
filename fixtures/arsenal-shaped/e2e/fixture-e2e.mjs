@@ -78,6 +78,18 @@ export function ourErrors(logText) {
   return logText.split('\n').filter((line) => level.test(line) && ours.test(line));
 }
 
+/**
+ * What a log must hold before "no ERROR" means anything: the fixture's start() line and at least one line from the
+ * runtime's logger. Without them the filter above would pass on a log our loggers never reached (a renamed logger,
+ * different log routing). Returns what is missing, empty when both are there.
+ */
+export function missingOurLines(logText) {
+  const missing = [];
+  if (!/\(arsenal-shaped:\d+\) - \[arsenal-shaped\] \S+ start\(\)/.test(logText)) missing.push("the fixture's start() line");
+  if (!/\(takx-reactive-runtime:\d+\)/.test(logText)) missing.push('a takx-reactive-runtime line');
+  return missing;
+}
+
 async function drive() {
   await check('page-loaded', () => {
     const r = ok(hook(['wait', PANEL], 120_000), 'wait for the panel');
@@ -177,7 +189,10 @@ async function drive() {
     // Java's side finishes while the panel is hidden; its fixture-auth event is emitted then.
     waitUntil(`return JSON.parse(window._authBridge.getAuthState()).signedIn === true`, 'Java to finish signing in', 10_000);
     await sleep(700);
+    // The event was emitted while the panel was paused and must not have reached the page (#146: dropped). #186 flips
+    // this: queued while hidden, delivered on show.
     const whileHidden = text('#auth-status');
+    expect(whileHidden === 'signed out', `while hidden the page showed ${JSON.stringify(whileHidden)}: the fixture-auth event reached the hidden page`);
     expect(evalJs(`return window._fixtureDock.showPanel()`) === 'ok', 'showPanel');
     waitUntil(textIs('#auth-status', SIGNED_IN), 'the page to show the sign-in after it is shown again', 15_000);
     const src = evalJs(`return document.getElementById('auth-status').dataset.source`);
@@ -192,15 +207,20 @@ async function drive() {
 
   await check('takx-log-no-error', () => {
     const log = join(process.env.TAKX_HOME ?? '/nonexistent', 'takx.log');
-    const lines = ourErrors(readFileSync(log, 'utf-8'));
+    const t = readFileSync(log, 'utf-8');
+    const missing = missingOurLines(t);
+    expect(missing.length === 0, `takx.log lacks ${missing.join(' and ')}: the check would see nothing`);
+    const lines = ourErrors(t);
     expect(lines.length === 0, `${lines.length} ERROR line(s): ${lines.slice(0, 3).map((l) => l.slice(0, 300)).join(' | ')}`);
-    return 'no ERROR from the runtime or the fixture in takx.log so far (exit: run.sh checks the session copy)';
+    return "the fixture's start() and the runtime's lines are there, none at ERROR in takx.log so far (exit: run.sh checks the session copy)";
   });
 }
 
 if (process.argv[2] === '--our-errors') {
-  // run.sh, after the session: the same filter over the session's copies of TAKX's logs.
+  // run.sh, after the session: the same filter over the session's copies of TAKX's logs. Exit 2 when the logs don't
+  // hold the fixture's start() line and a runtime line (nothing to judge), 1 on an ERROR line of ours, else 0.
   let n = 0;
+  let all = '';
   for (const f of process.argv.slice(3)) {
     let t = '';
     try {
@@ -208,7 +228,13 @@ if (process.argv[2] === '--our-errors') {
     } catch {
       continue;
     }
+    all += t + '\n';
     for (const l of ourErrors(t)) (n++, console.log(`${basename(f)}: ${l.slice(0, 300)}`));
+  }
+  const missing = missingOurLines(all);
+  if (missing.length > 0) {
+    console.log(`the logs lack ${missing.join(' and ')}`);
+    process.exit(2);
   }
   process.exit(n === 0 ? 0 : 1);
 }

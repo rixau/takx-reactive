@@ -671,8 +671,9 @@ jobs:
           GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
       - name: Publish the bridge and the runtime to Maven local
         run: ./gradlew publishToMavenLocal
+      # Against ~/.m2 as a third party does; build.sh checks the jars there are this checkout's (check-fresh.sh).
       - name: Build the fixture (web, plugin, contract test, no-SDK check)
-        run: fixtures/arsenal-shaped/build.sh
+        run: MAVEN_REPO_LOCAL=$HOME/.m2/repository fixtures/arsenal-shaped/build.sh
       - name: List the fixture jar
         run: unzip -l fixtures/arsenal-shaped/plugin/build/libs/plugin.arsenal-shaped-fixture-0.1.0.jar
 
@@ -750,7 +751,7 @@ jobs:
         if: steps.install.outputs.ready == 'true'
         run: |
           ./gradlew publishToMavenLocal
-          fixtures/arsenal-shaped/build.sh
+          MAVEN_REPO_LOCAL=$HOME/.m2/repository fixtures/arsenal-shaped/build.sh
       - name: The runtime in TAKX (hook, hook-release, example-all, arsenal-fixture)
         if: steps.install.outputs.ready == 'true'
         run: scripts/takx-ci-e2e.sh

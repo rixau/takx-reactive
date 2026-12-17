@@ -28,6 +28,7 @@ What makes it different from the example:
 | Path | What |
 |---|---|
 | `build.sh` | Builds the web app (npm), then the plugin and its unit test (Gradle), then checks the jar |
+| `check-fresh.sh` | Fails when a built jar is older than its sources (a build from an older checkout) |
 | `check-no-sdk.sh` | No SDK dependency and no SDK code in the bundle (`web/dist`, or a jar's `web/`) |
 | `plugin/` | The plugin: `ArsenalShapedPlugin` (the panel, `FakeApi` on loopback, a worker pool), `AuthBridge`, `ApiBridge`, `DockBridge`; `BridgeContractTest` |
 | `web/` | The page: React and Vite, no SDK. `src/host.ts` holds the workarounds; `src/bridge-contract.json` is the bridges' contract, which the page and `BridgeContractTest` both read |
@@ -39,13 +40,18 @@ Node 20+ (22 as in `.nvmrc`), Java 17+, and the TAKX compile jars (`scripts/down
 `/opt/TAKX` or `$TAKX_HOME`, only read).
 
 ```sh
-./gradlew publishToMavenLocal          # the bridge and the runtime into ~/.m2 (or -Dmaven.repo.local=DIR)
-fixtures/arsenal-shaped/build.sh       # MAVEN_REPO_LOCAL=DIR if you used -Dmaven.repo.local
+fixtures/arsenal-shaped/build.sh       # publishToMavenLocal from this checkout into a scratch repo (build/fixture-m2), then the fixture
 # -> fixtures/arsenal-shaped/plugin/build/libs/plugin.arsenal-shaped-fixture-0.1.0.jar
+MAVEN_REPO_LOCAL=~/.m2/repository fixtures/arsenal-shaped/build.sh   # against your own publishToMavenLocal instead
 
-fixtures/arsenal-shaped/e2e/run.sh     # builds all of the above, the dev runtime and the CLI, then the session
+fixtures/arsenal-shaped/e2e/run.sh     # builds the dev runtime, the fixture (as above) and the CLI, then the session
 fixtures/arsenal-shaped/e2e/run.sh --no-build [--out DIR]   # with what is already built
 ```
+
+`version.txt` stays the same for a whole release, so a jar's version can't tell an old build from a current one.
+`check-fresh.sh` compares modification times instead: with `MAVEN_REPO_LOCAL`, `build.sh` stops if the bridge or
+runtime jar there is older than `lib/` or `runtime/`'s sources, and `run.sh --no-build` stops if the dev runtime or
+the fixture jar is older than what it was built from. Each says what to rebuild.
 
 `run.sh` runs `scripts/takx-session.sh --isolated --checks none` (10 minute cap) beside any TAKX you have open, never
 touching it. It prints one line per check and exits 0 only if every check passed. CI runs it as the `arsenal-fixture`
@@ -66,8 +72,8 @@ Each check has a stable id, so a later ticket can add one or flip one when it re
 | `long-call-via-emit` | Click "Slow request" (1.5 s on a worker): the page answers at once meanwhile (the JavaFX thread isn't blocked), then shows the `fixture-api` event's answer and the worker's name |
 | `sign-in-via-emit` | Click "Sign in": the result arrives as a `fixture-auth` event |
 | `image-data-uri` | Click "Load the icon": an image that needs the session, shown from a `data:` URI (#149) |
-| `hidden-event-recovered-by-reread` | Sign out, hide the panel, sign in while hidden (the event is emitted while the panel is paused), show it: the page shows the sign-in, from the re-read on `dropDownVisible` |
-| `takx-log-no-error` | No ERROR line from the runtime (`takx-reactive-*` loggers) or the fixture (`arsenal-shaped`) in the session's `takx.log` |
+| `hidden-event-recovered-by-reread` | Sign out, hide the panel, sign in while hidden (the event is emitted while the panel is paused): the hidden page still shows "signed out" (the event was dropped, #146). Show it: the page shows the sign-in, from the re-read on `dropDownVisible`. #186 flips the first half to delivery on show |
+| `takx-log-no-error` | The session's `takx.log` has the fixture's `start()` line and a runtime line (else the check would see nothing), and no ERROR line from the runtime (`takx-reactive-*` loggers) or the fixture (`arsenal-shaped`) in the session's `takx.log` |
 | `takx-log-no-error-at-exit` | (`run.sh`, after the session) the same over the session's `takx.log`, `error.log`, `output.log` and `launcher.out`, TAKX's exit included |
 
 Plus `BridgeContractTest` in `plugin/` (Gradle `test`, run by `build.sh`).
