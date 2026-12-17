@@ -33,8 +33,14 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * <pre>{@code
  * // in the app plugin, on the EDT
  * panel = ReactivePanel.builder("my-plugin", MyPlugin.class)
- *         .bridge(myBridge)                     // window._takx
+ *         .bridge(new TakxBridge(programEnvironment)) // window._takx (optional: what @takx-reactive/sdk calls)
  *         .addBridge("myPlugin", myPluginApi)   // window.myPlugin (optional, any number)
+ *                                               // the page calls only @BridgeMethod methods of each (#187)
+ *         .build();
+ *
+ * // a page that needs only its own bridges: no window._takx, so no map, marker, CoT or preference API (#188)
+ * panel = ReactivePanel.builder("my-plugin", MyPlugin.class)
+ *         .addBridge("myPlugin", myPluginApi)
  *         .build();
  * ReactiveDocking.dock(uiSpaceManager, panel, "My Plugin", iconUrl);
  * // in stop(), on the EDT
@@ -44,10 +50,11 @@ import java.util.concurrent.CopyOnWriteArrayList;
  *
  * <b>Lifecycle: detaching pauses, only the host destroys</b> (spec BHV-HI-24; #8).
  * When TAKX takes the panel off screen (an auto-hide flap collapses, the panel is reparented into a pop-out window,
- * the dock is rearranged), it <i>pauses</i>: {@link #emit} drops events and the page gets
- * {@code dropDownVisible false}. The WebView, the page and its JS state are kept; nothing reloads. When it is shown
- * again it <i>resumes</i> and the page gets {@code dropDownVisible true}. Each detach and re-attach is exactly one
- * pause and one resume. A host that hides the panel itself calls {@link #pause()} / {@link #resume()}; that is
+ * the dock is rearranged), it <i>pauses</i>: the page gets {@code dropDownVisible false} and {@link #emit} queues
+ * events instead of delivering them. The WebView, the page and its JS state are kept; nothing reloads. When it is
+ * shown again it <i>resumes</i>: the page gets {@code dropDownVisible true}, then the queued events, in order (#186;
+ * see {@link Builder#pausedQueueCapacity} and {@link Builder#latestOnlyWhilePaused}). Each detach and re-attach is
+ * exactly one pause and one resume. A host that hides the panel itself calls {@link #pause()} / {@link #resume()}; that is
  * recorded as its intent, which a detach never changes. Only the host calls {@link #destroy()}, from its
  * {@code stop()}. Before it is first shown the panel is neither paused nor resumed: the page loads and receives
  * events.
@@ -109,13 +116,31 @@ public final class ReactivePanel extends JPanel
      */
     public static final String VISIBLE_EVENT = "dropDownVisible";
 
+    /** The default of {@link Builder#pausedQueueCapacity} (#186). */
+    public static final int DEFAULT_PAUSED_QUEUE_CAPACITY = BridgeInjector.DEFAULT_PAUSED_QUEUE_CAPACITY;
+    /** The largest {@link Builder#pausedQueueCapacity} (#186). */
+    public static final int MAX_PAUSED_QUEUE_CAPACITY = BridgeInjector.MAX_PAUSED_QUEUE_CAPACITY;
+    /** The default of {@link Builder#pausedQueueMaxBytes}: 8 MiB (#226). */
+    public static final long DEFAULT_PAUSED_QUEUE_MAX_BYTES = BridgeInjector.DEFAULT_PAUSED_QUEUE_MAX_BYTES;
+    /** The smallest byte cap {@link Builder#pausedQueueMaxBytes} and {@link Builder#pausedHostEventBudget} take: 1 KiB. */
+    public static final long MIN_PAUSED_QUEUE_MAX_BYTES = BridgeInjector.MIN_PAUSED_QUEUE_MAX_BYTES;
+    /** The largest byte cap {@link Builder#pausedQueueMaxBytes} and {@link Builder#pausedHostEventBudget} take: 64 MiB. */
+    public static final long MAX_PAUSED_QUEUE_MAX_BYTES = BridgeInjector.MAX_PAUSED_QUEUE_MAX_BYTES;
+    /** The default event count of {@link Builder#pausedHostEventBudget} (#226). */
+    public static final int DEFAULT_PAUSED_HOST_EVENT_CAPACITY = BridgeInjector.DEFAULT_PAUSED_HOST_EVENT_CAPACITY;
+    /** The default byte cap of {@link Builder#pausedHostEventBudget}: 2 MiB (#226). */
+    public static final long DEFAULT_PAUSED_HOST_EVENT_MAX_BYTES = BridgeInjector.DEFAULT_PAUSED_HOST_EVENT_MAX_BYTES;
+
     /**
      * Told about the panel's pause, resume and destroy, on the EDT. This is where an app plugin stops and restarts
      * the producers of its events (rixau/atak-reactive#88).
      */
     public interface LifecycleListener
     {
-        /** The panel was taken off screen or the host paused it. Events are being dropped. */
+        /**
+         * The panel was taken off screen or the host paused it. Events are queued until it resumes (bounded: see
+         * {@link Builder#pausedQueueCapacity}), so a producer that can pause should still stop here.
+         */
         default void paused()
         {
         }
@@ -141,7 +166,7 @@ public final class ReactivePanel extends JPanel
         this.owner = b.owner;
         this.consoleSink = b.consoleSink;
         this.lifecycle = new PanelLifecycle(new LifecycleEffects());
-        this.compatibility = checkCompatibility(b.owner, b.bridge);
+        this.compatibility = checkCompatibility(b.owner, b.bridge, b.loader);
         ReactiveRuntime.ensureInitialized(); // implicit exit off and the HTTP/2 flag, before the first JFXPanel
 
         final long t0 = System.nanoTime();
@@ -169,6 +194,8 @@ public final class ReactivePanel extends JPanel
         devWait = DevServerWait.create(owner, devUrl, assets.server());
         navigationPolicy = new NavigationPolicy(NavigationPolicy.originOf(pageUrl));
         injector = new BridgeInjector(owner, b.bridge, b.custom.snapshot());
+        injector.setPausedQueue(b.pausedQueueCapacity, b.latestOnly); // #186
+        injector.setPausedQueueBytes(b.pausedQueueMaxBytes, b.pausedHostEventCapacity, b.pausedHostEventMaxBytes); // #226
         panelName = PanelNames.acquire(owner, b.panelName != null ? b.panelName : PanelNames.fromWebRoot(b.webRoot));
         injector.setPanelInfo(new PanelInfo(injector::visibleOnFx));
         hostEvents = new PanelHostEvents(HostEventBus.instance(), owner, panelName, this::deliverHostEvent);
@@ -190,6 +217,8 @@ public final class ReactivePanel extends JPanel
 
         // Only after initializeSceneGraphClasses above: the WebView initialises Node on the FX thread (#41).
         webViewQueuedAfterSceneGraphInit = ReactiveRuntime.sceneGraphInitialized();
+        // The panel test hook's registry (#150): dev builds only; a release build never registers a panel.
+        if (!RuntimeBuildInfo.RELEASE) PanelRegistry.add(this);
         Platform.runLater(this::createWebView);
     }
 
@@ -246,8 +275,10 @@ public final class ReactivePanel extends JPanel
     }
 
     /**
-     * The token the runtime appends to the WebView's user agent: {@code TakxReactive/<runtime version>}. The SDK reads
-     * it to know it runs inside TAKX (sdk/src/bridge/native.ts, #25).
+     * The token the runtime appends to the WebView's user agent: {@code TakxReactive/<runtime version>}. Set before the
+     * first load, so a page's very first script can tell synchronously that it runs inside TAKX
+     * ({@code navigator.userAgent.includes('TakxReactive/')}), before any bridge is injected (#185). The SDK reads it
+     * the same way (sdk/src/bridge/native.ts, #25).
      */
     public static final String USER_AGENT_TOKEN = "TakxReactive";
 
@@ -258,23 +289,40 @@ public final class ReactivePanel extends JPanel
         return base == null || base.isEmpty() ? token : base + " " + token;
     }
 
-    /** EDT. The bridge/runtime version handshake (#9). */
-    private static RuntimeCompatibility.Result checkCompatibility(String owner, Object bridge)
+    /**
+     * EDT. The bridge/runtime version handshake (#9): the core bridge's version if it is a {@link PanelBridge};
+     * otherwise, with no core bridge or another object as one (#188), the version of the takx-reactive bridge jar the
+     * plugin carries, read through its class loader ({@link BridgeJarVersion}). Skipped, with a warning, only when
+     * the plugin has neither.
+     */
+    static RuntimeCompatibility.Result checkCompatibility(String owner, Object bridge, ClassLoader loader)
     {
-        if (!(bridge instanceof PanelBridge pb))
-        {
-            ReactiveRuntime.log.info("[takx-reactive] {}: bridge {} is not a takx-reactive bridge; no version check",
-                    owner, bridge.getClass().getName());
-            return new RuntimeCompatibility.Result(RuntimeCompatibility.Status.SKIPPED, RuntimeCompatibility.UNKNOWN,
-                    ReactiveRuntime.version(), null);
-        }
         String bridgeVersion;
-        try
+        if (bridge instanceof PanelBridge pb)
         {
-            bridgeVersion = pb.getBridgeVersion();
-        } catch (RuntimeException | LinkageError e)
+            try
+            {
+                bridgeVersion = pb.getBridgeVersion();
+            } catch (RuntimeException | LinkageError e)
+            {
+                bridgeVersion = "unreadable (" + e + ")";
+            }
+        } else
         {
-            bridgeVersion = "unreadable (" + e + ")";
+            bridgeVersion = BridgeJarVersion.of(loader);
+            final String core = bridge == null ? "no core bridge"
+                    : "core bridge " + bridge.getClass().getName() + " is not a takx-reactive bridge";
+            if (bridgeVersion == null)
+            {
+                ReactiveRuntime.log.warn("[takx-reactive] {}: {} and the plugin carries no takx-reactive bridge jar ({}"
+                        + " not found); no version check. Keep dev.atakreactive:takx-bridge in the plugin jar "
+                        + "(the scaffold's implementation dependency) so a runtime of another major.minor is refused "
+                        + "(#188)", owner, core, BridgeJarVersion.BRIDGE_INFO_CLASS);
+                return new RuntimeCompatibility.Result(RuntimeCompatibility.Status.SKIPPED, RuntimeCompatibility.UNKNOWN,
+                        ReactiveRuntime.version(), null);
+            }
+            ReactiveRuntime.log.info("[takx-reactive] {}: {}; checking the plugin's takx-reactive bridge jar ({}) "
+                    + "instead (#188)", owner, core, bridgeVersion);
         }
         final RuntimeCompatibility.Result r = RuntimeCompatibility.check(bridgeVersion);
         switch (r.status())
@@ -335,6 +383,21 @@ public final class ReactivePanel extends JPanel
         return injector.customNames();
     }
 
+    /**
+     * Every page call to this panel's bridges runs through {@code i} (#187; #189/#190 and tests), on the thread the
+     * method runs on (the JavaFX thread, or the plugin's bridge thread for an async method). Any thread.
+     */
+    void setBridgeInterceptor(BridgeDispatch.Interceptor i)
+    {
+        injector.setInterceptor(i);
+    }
+
+    /** This panel's async bridge calls (#189). Any thread. */
+    AsyncCalls asyncCalls()
+    {
+        return injector.asyncCalls();
+    }
+
     /** The plugin's WebView user data directory ({@code <ProjectData>/takx-reactive/<owner>/webview}). */
     public Path webViewDataDirectory()
     {
@@ -389,8 +452,13 @@ public final class ReactivePanel extends JPanel
     }
 
     /**
-     * Pushes an event to the page ({@code window.__atakBridge.emit(event, JSON.parse(json))}). Any thread; queues to
-     * the JavaFX thread and returns at once. Dropped while no page holds the bridge. JSON that doesn't parse is
+     * Pushes an event to the page on the runtime's event channel (#185): a DOM {@code CustomEvent} named
+     * {@code takx:<event>} on {@code window}, its {@code detail} the parsed JSON, which any page can listen for (the
+     * SDK's {@code on} does); a page that defines {@code window.__atakBridge.emit} itself also gets it there. Any
+     * thread; queues to the JavaFX thread and returns at once. Dropped while no page holds the bridge (the first such
+     * drop is logged, once per panel). While the panel is paused it is queued and delivered when the panel resumes,
+     * after {@code dropDownVisible true}, if the same page still holds the bridge then (#186; bounded, see
+     * {@link Builder#pausedQueueCapacity} and {@link Builder#latestOnlyWhilePaused}). JSON that doesn't parse is
      * logged and dropped; it is never run as script.
      *
      * @param json the event data as a JSON text; null sends {@code null}
@@ -404,7 +472,8 @@ public final class ReactivePanel extends JPanel
 
     /**
      * {@link #emit(String, String)}, but delivered only if {@code deliverIf} still returns true when the event
-     * reaches the JavaFX thread; it is called there, once, just before the script would run. For a producer that
+     * reaches the JavaFX thread; it is called there, once, just before the script would run (for an event queued
+     * while the panel was paused, when the queue is delivered on resume). For a producer that
      * can be stopped while its events are queued (a stream the page stopped, a page that was replaced). It must be
      * quick and must not block.
      *
@@ -417,8 +486,8 @@ public final class ReactivePanel extends JPanel
 
     /**
      * The host event bus's delivery to this panel's page (#30, Phase 3 step 2):
-     * package-private, so only the runtime's bus reaches {@code __takxHostEvent}. Pause-gated, queued with
-     * {@code runLater}; any thread, never waits.
+     * package-private, so only the runtime's bus reaches {@code __takxHostEvent}. Pause-gated (queued while paused,
+     * #186, under the host events' own budget, {@link Builder#pausedHostEventBudget}, #226), queued with {@code runLater}; any thread, never waits.
      */
     void deliverHostEvent(String envelope, java.util.function.BooleanSupplier stillWanted)
     {
@@ -535,6 +604,12 @@ public final class ReactivePanel extends JPanel
         return lifecycleState == PanelLifecycle.State.PAUSED;
     }
 
+    /** True while the host has asked for the panel to stay paused ({@link #pause()}), on screen or not. EDT. */
+    boolean hostWantsPaused()
+    {
+        return !lifecycle.hostResumed();
+    }
+
     /** True after {@link #destroy()}. Any thread. */
     public boolean isDestroyed()
     {
@@ -553,13 +628,36 @@ public final class ReactivePanel extends JPanel
         return resumes;
     }
 
-    /** Events {@link #emit} dropped because the panel was paused. Any thread. */
+    /**
+     * Events dropped because the paused panel's queue was full (#186): each overflow drops the oldest queued event
+     * of the same budget, whether the count or the byte cap was reached (#226; the plugin's events and host events
+     * have separate budgets, see {@link Builder#pausedQueueMaxBytes} and {@link Builder#pausedHostEventBudget}). An
+     * event too large for its byte cap on its own is dropped and counted too.
+     * Events queued and delivered on resume, a "latest only" value replaced by a newer one, and events discarded
+     * because the page was replaced or the panel destroyed are not counted. (Before 0.2 every event sent while paused
+     * was dropped and counted here.) Any thread.
+     */
     public long eventsDroppedWhilePaused()
     {
         return injector.droppedWhilePaused();
     }
 
-    /** True while the panel still references its bridge or a custom bridge (until {@link #destroy()}). Any thread. */
+    /** Events queued for the panel's resume right now (#186). Any thread. */
+    int pausedQueueSize()
+    {
+        return injector.pausedQueueSize();
+    }
+
+    /** Bytes queued right now for the plugin's events ({@code host} false) or host events (#226). Any thread. */
+    long pausedQueueBytes(boolean host)
+    {
+        return injector.pausedQueueBytes(host);
+    }
+
+    /**
+     * True while the panel still references its bridges (the core bridge, custom bridges and the runtime's
+     * {@code window._takxPanel} object), so until {@link #destroy()}, with or without a core bridge (#188). Any thread.
+     */
     public boolean holdsBridge()
     {
         return injector.holdsBridge();
@@ -568,7 +666,9 @@ public final class ReactivePanel extends JPanel
     /**
      * Destroys the panel: releases the WebView (the page is blanked and the WebView dropped from the panel), the
      * reference to the bridge object, and this panel's hold on the plugin's asset server (the server keeps running,
-     * so the plugin's next panel gets the same origin). Only the host calls it, from its {@code stop()}, after
+     * so the plugin's next panel gets the same origin). Async bridge calls still pending are cancelled (interrupted,
+     * their results dropped) and the panel's hold on the plugin's bridge executor is released: the plugin's last
+     * panel shuts it down, without waiting for it (#189). Only the host calls it, from its {@code stop()}, after
      * removing the panel from TAKX; nothing in the runtime does. EDT; idempotent. Never calls
      * {@code Platform.exit()}: the FX runtime is shared by every plugin and can't be restarted in this JVM.
      * <p>
@@ -608,6 +708,7 @@ public final class ReactivePanel extends JPanel
             injector.release(); // again, after createWebView has certainly finished attaching
         });
         assets.close();
+        if (!RuntimeBuildInfo.RELEASE) PanelRegistry.remove(this);
         PanelNames.release(owner, panelName);
         ReactiveRuntime.panelDestroyed();
         ReactiveRuntime.log.info("[takx-reactive] {}: panel destroyed (paused {}x, resumed {}x)", owner, pauses,
@@ -738,8 +839,10 @@ public final class ReactivePanel extends JPanel
         @Override
         public void resumed(PanelLifecycle.Cause cause)
         {
-            injector.setPaused(false);
+            // Visibility first, then open the gate: the page sees dropDownVisible true before the events queued while
+            // paused (#186), which setPaused(false) delivers on the JavaFX thread right after it.
             injector.emitVisibility(VISIBLE_EVENT, true);
+            injector.setPaused(false);
             ReactiveRuntime.log.info("[takx-reactive] {}: panel resumed ({}, resume #{}; {})", owner,
                     cause.name().toLowerCase(), lifecycle.resumes(), where());
             for (LifecycleListener l : listeners) call(l::resumed);
@@ -789,6 +892,11 @@ public final class ReactivePanel extends JPanel
         private int width = 460;
         private int height = 900;
         private ConsoleRouter.Sink consoleSink = ConsoleRouter.LOG;
+        private int pausedQueueCapacity = DEFAULT_PAUSED_QUEUE_CAPACITY;
+        private long pausedQueueMaxBytes = DEFAULT_PAUSED_QUEUE_MAX_BYTES;
+        private int pausedHostEventCapacity = DEFAULT_PAUSED_HOST_EVENT_CAPACITY;
+        private long pausedHostEventMaxBytes = DEFAULT_PAUSED_HOST_EVENT_MAX_BYTES;
+        private final java.util.Set<String> latestOnly = new java.util.LinkedHashSet<>();
 
         private Builder(String owner, ClassLoader loader)
         {
@@ -819,13 +927,32 @@ public final class ReactivePanel extends JPanel
         }
 
         /**
-         * The object exposed to the page as {@code window._takx}. It must be a public class; WebKit calls its
-         * public methods on the JavaFX thread. The panel keeps a strong reference to it. A {@link PanelBridge} (the
-         * takx-reactive bridge) has its version checked against the runtime's before the page loads.
+         * The core bridge, exposed to the page as {@code window._takx}: a JS object with one function per
+         * {@link BridgeMethod} method of {@code bridge}, never the object itself (#187). The functions call it on the
+         * JavaFX thread (an async method on the plugin's bridge threads, #189). The panel keeps a strong reference to it. A {@link PanelBridge} (the takx-reactive bridge) has
+         * its version checked against the runtime's before the page loads.
+         * <p>
+         * <b>Optional</b> (#188). It is what {@code @takx-reactive/sdk} calls ({@code new TakxBridge(programEnvironment)}):
+         * the map, markers, CoT, preferences and the host event bus. A page that needs only the plugin's own
+         * bridges leaves it out, and then has no {@code window._takx} at all:
+         * <pre>{@code
+         * panel = ReactivePanel.builder(PLUGIN_ID, MyPlugin.class)
+         *         .addBridge("_auth", authBridge)   // window._auth
+         *         .addBridge("_api", apiBridge)     // window._api
+         *         .build();                         // no window._takx
+         * }</pre>
+         * Without it the page still gets {@code window._takxPanel}, its custom bridges, {@code takxready} and every
+         * {@link ReactivePanel#emit} event; the SDK's host functions throw {@code NoCoreBridgeError} and its hooks
+         * return their empty values. The version check then reads the takx-reactive bridge jar the plugin carries
+         * (see {@link #build()}).
+         *
+         * @throws IllegalArgumentException {@code bridge} marks a method that can't be exposed ({@link BridgeMethod})
          */
         public Builder bridge(Object bridge)
         {
-            this.bridge = Objects.requireNonNull(bridge, "bridge");
+            Objects.requireNonNull(bridge, "bridge");
+            BridgeSurface.of(bridge.getClass()); // a bad mark fails here, with the plugin's stack
+            this.bridge = bridge;
             return this;
         }
 
@@ -844,22 +971,31 @@ public final class ReactivePanel extends JPanel
          *   ever replaced.</li>
          *   <li>Bridges belong to this panel: another panel (of this or another plugin) using the same name has its
          *   own object, and neither page sees the other's.</li>
-         *   <li>{@code bridge} must be an instance of a named public class; WebKit calls its public methods on the
-         *   JavaFX thread. The panel keeps a strong reference to it until {@link ReactivePanel#destroy()} and sets
-         *   it on every page load, after {@code window._takx} and before {@code takxready}, only into a page on the
-         *   panel's own origin. If the page won't take it (a throwing or read-only {@code window.<name>}), that is
-         *   logged as an error and everything else is still injected.</li>
-         *   <li><b>The page can call every public method and read every public field of {@code bridge}</b>, its
-         *   superclasses' included, as with {@code window._takx}. Pass a narrow object made for the page, not an
-         *   existing service. (Reflection through {@code getClass()} is limited by the bundled JavaFX 21's WebKit
-         *   allowlist, not by takx-reactive.)</li>
+         *   <li>{@code bridge} must be an instance of a named public class. The panel keeps a strong reference to it
+         *   until {@link ReactivePanel#destroy()} and sets its page object on every page load, after
+         *   {@code window._takx} and before {@code takxready}, only into a page on the panel's own origin. If the page
+         *   won't take it (a throwing or read-only {@code window.<name>}), that is logged as an error and everything
+         *   else is still injected.</li>
+         *   <li><b>The page can call only the methods marked {@link BridgeMethod}</b> (#187). {@code window.<name>} is
+         *   a frozen JS object with one function per marked method, never {@code bridge} itself: unmarked public
+         *   methods, public fields and everything inherited from {@code Object} ({@code getClass()} included) are
+         *   unreachable, and a method's result reaches the page only as a string, number, boolean or null. A mark on
+         *   an interface method covers its implementations. A bridge with no marked method logs a warning naming it
+         *   when the panel is built; each panel logs every bridge's methods at its first injection.
+         *   {@link BridgeMethods#exposedBy} lists them for a unit test.</li>
+         *   <li>Marked methods run on the JavaFX thread, which every panel shares: keep them short. A method that does
+         *   network I/O or anything else that can block is {@code @BridgeMethod(async = true)} (#189): the page gets a
+         *   {@code Promise} and the method runs on the plugin's bridge threads, with a timeout
+         *   ({@link BridgeMethod#async()}).</li>
          * </ul>
          *
-         * @throws IllegalArgumentException the name is invalid, reserved or already used on this panel, or the
-         *                                  object isn't of a named public class
+         * @throws IllegalArgumentException the name is invalid, reserved or already used on this panel, the object
+         *                                  isn't of a named public class, or it marks a method that can't be exposed
+         *                                  ({@link BridgeMethod})
          */
         public Builder addBridge(String name, Object bridge)
         {
+            if (bridge != null) BridgeSurface.of(bridge.getClass()); // a bad mark fails here, with the plugin's stack
             custom.add(name, bridge);
             return this;
         }
@@ -887,6 +1023,95 @@ public final class ReactivePanel extends JPanel
             return this;
         }
 
+        /**
+         * How many events the panel queues while it is paused (#186; default {@value ReactivePanel#DEFAULT_PAUSED_QUEUE_CAPACITY},
+         * at most {@value ReactivePanel#MAX_PAUSED_QUEUE_CAPACITY}). They are delivered in order when it resumes,
+         * after {@code dropDownVisible true}. When the queue is full the oldest queued event is dropped and counted
+         * in {@link ReactivePanel#eventsDroppedWhilePaused()}. Events named in {@link #latestOnlyWhilePaused} don't
+         * count toward it. {@code 0} queues nothing: every event the plugin sends while paused is dropped, as in 0.1.
+         * The queued events' size is capped too ({@link #pausedQueueMaxBytes}). Host events (the host event bus) don't
+         * count toward either: they have their own budget ({@link #pausedHostEventBudget}), so they never push the
+         * plugin's events out (#226).
+         *
+         * @throws IllegalArgumentException {@code capacity} is negative or above the maximum
+         */
+        public Builder pausedQueueCapacity(int capacity)
+        {
+            if (capacity < 0 || capacity > MAX_PAUSED_QUEUE_CAPACITY)
+            {
+                throw new IllegalArgumentException("pausedQueueCapacity must be 0.." + MAX_PAUSED_QUEUE_CAPACITY
+                        + ": " + capacity);
+            }
+            this.pausedQueueCapacity = capacity;
+            return this;
+        }
+
+        /**
+         * How many bytes of the plugin's own events the panel queues while it is paused (#226; default
+         * {@value ReactivePanel#DEFAULT_PAUSED_QUEUE_MAX_BYTES} bytes, 8 MiB; {@value ReactivePanel#MIN_PAUSED_QUEUE_MAX_BYTES}
+         * to {@value ReactivePanel#MAX_PAUSED_QUEUE_MAX_BYTES}). An event's size is the UTF-8 size of the script that
+         * delivers it: its name and JSON as escaped JS string literals (quotes and backslashes count twice, {@code <} and
+         * {@code >} six times; typical JSON about 1.2–1.5 times its raw size) and about 300 bytes. When a new event doesn't fit, the oldest queued events
+         * are dropped until it does, and counted in {@link ReactivePanel#eventsDroppedWhilePaused()}, as for
+         * {@link #pausedQueueCapacity}; an event larger than the cap on its own is dropped and counted. Events named in
+         * {@link #latestOnlyWhilePaused} don't count toward it; host events have their own budget
+         * ({@link #pausedHostEventBudget}).
+         *
+         * @throws IllegalArgumentException {@code maxBytes} is outside the range
+         */
+        public Builder pausedQueueMaxBytes(long maxBytes)
+        {
+            BridgeInjector.requireBytes("pausedQueueMaxBytes", maxBytes);
+            this.pausedQueueMaxBytes = maxBytes;
+            return this;
+        }
+
+        /**
+         * The budget of host events (the host event bus, other plugins' publishes) queued while the panel is paused
+         * (#226): at most {@code capacity} events (default {@value ReactivePanel#DEFAULT_PAUSED_HOST_EVENT_CAPACITY},
+         * 0 to {@value ReactivePanel#MAX_PAUSED_QUEUE_CAPACITY}) and {@code maxBytes} bytes (default
+         * {@value ReactivePanel#DEFAULT_PAUSED_HOST_EVENT_MAX_BYTES}, 2 MiB; the range of {@link #pausedQueueMaxBytes}).
+         * Separate from the plugin's own budget: a flood of host events drops only older host events, never the
+         * plugin's queued events, and the reverse. Overflow drops the oldest host event and is counted in
+         * {@link ReactivePanel#eventsDroppedWhilePaused()}. {@code capacity 0} drops every host event sent while
+         * paused.
+         *
+         * @throws IllegalArgumentException a value is outside its range
+         */
+        public Builder pausedHostEventBudget(int capacity, long maxBytes)
+        {
+            if (capacity < 0 || capacity > MAX_PAUSED_QUEUE_CAPACITY)
+            {
+                throw new IllegalArgumentException("pausedHostEventBudget capacity must be 0.."
+                        + MAX_PAUSED_QUEUE_CAPACITY + ": " + capacity);
+            }
+            BridgeInjector.requireBytes("pausedHostEventBudget maxBytes", maxBytes);
+            this.pausedHostEventCapacity = capacity;
+            this.pausedHostEventMaxBytes = maxBytes;
+            return this;
+        }
+
+        /**
+         * Events that keep only their latest value while the panel is paused (#186): for a state-like event (sign-in
+         * status, a selection, a connection state) a newer emit replaces the queued one, so on resume the page gets
+         * just the current value, at the position of that last emit. Each such name takes one slot, never counts
+         * toward {@link #pausedQueueCapacity} and is never dropped by its overflow. Applies only while paused; a
+         * {@code deliverIf} is checked for the kept value when it is delivered. Can be called more than once; names
+         * add up.
+         *
+         * @throws IllegalArgumentException a name is null, empty, or reserved for the runtime ({@code __takx...})
+         */
+        public Builder latestOnlyWhilePaused(String... events)
+        {
+            for (String e : Objects.requireNonNull(events, "events"))
+            {
+                if (e == null || e.isEmpty()) throw new IllegalArgumentException("event name is null or empty");
+                BridgeInjector.refuseReserved(e);
+                latestOnly.add(e);
+            }
+            return this;
+        }
+
         /** Tests: where console lines go instead of the TAKX log. */
         Builder consoleSink(ConsoleRouter.Sink sink)
         {
@@ -894,10 +1119,20 @@ public final class ReactivePanel extends JPanel
             return this;
         }
 
-        /** Creates the panel. EDT only; starts loading the page. */
+        /**
+         * Creates the panel. EDT only; starts loading the page.
+         * <p>
+         * Every bridge is optional (#188): a panel may have a core bridge ({@link #bridge}), custom bridges
+         * ({@link #addBridge}), both, or none (a page that only receives {@link ReactivePanel#emit} events and reads
+         * {@code window._takxPanel}). Before the page loads, the plugin's takx-reactive version is checked against the
+         * runtime's: the core bridge's {@link PanelBridge#getBridgeVersion()} if it is one, else the version of the
+         * takx-reactive bridge jar ({@code dev.atakreactive:takx-bridge}) in the plugin's own jar, read through the
+         * class loader of the builder's anchor class. A different major.minor shows an error page instead of the
+         * plugin's page ({@link ReactivePanel#compatibility()}). A plugin with neither is not checked (a warning says
+         * so).
+         */
         public ReactivePanel build()
         {
-            if (bridge == null) throw new IllegalStateException("bridge(...) is required");
             final ReactivePanel panel = new ReactivePanel(this);
             if (bridge instanceof PanelBridge pb)
             {

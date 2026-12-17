@@ -42,7 +42,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PROJECT_MARKER, type ProjectConfig } from '../src/lib/project';
-import { FAKE_TAKX_MARKER, findTakxJvms, TEST_ROOT_ENV } from '../src/lib/takxHome';
+import { FAKE_TAKX_MARKER, findTakxJvms, ISOLATED_JAVA, TEST_ROOT_ENV } from '../src/lib/takxHome';
 import { NO_UPDATE_CHECK_ENV } from '../src/lib/updateCheck';
 import { writeRuntimeJar, zipBytes } from './fixtures/runtimeJar';
 
@@ -125,7 +125,8 @@ export function makeProject(opts: ProjectOptions = {}): string {
     const text =
       typeof opts.config === 'string'
         ? opts.config
-        : `${JSON.stringify({ schemaVersion: 1, pluginId: 'test.plugin', devPort: freePort(), ...opts.config }, null, 2)}\n`;
+        : // freePort only when the caller gave no port: it spawns a Node process, slow on Windows (#175).
+          `${JSON.stringify({ schemaVersion: 1, pluginId: 'test.plugin', devPort: opts.config?.devPort ?? freePort(), ...opts.config }, null, 2)}\n`;
     writeFileSync(join(root, PROJECT_MARKER), text);
   }
   if (opts.files) writeTree(root, opts.files);
@@ -150,6 +151,11 @@ export interface FakeTakxOptions {
   projectDataParent?: string | null;
   /** Jars (or any files) to put in `plugins/`, name → content. */
   plugins?: Record<string, string>;
+  /**
+   * Start the JVM as an isolated session's copy does (#150): argv[0] is
+   * `<home>/jre/bin/java-takx-isolated` instead of `<home>/jre/bin/java`.
+   */
+  isolated?: boolean;
 }
 
 export interface FakeTakx {
@@ -165,6 +171,11 @@ export interface FakeTakx {
   events(): string[];
   /** Make the fake JVM ignore SIGTERM (like a hung TAKX); SIGKILL still works. Applies to JVMs started afterwards. */
   setIgnoreSigterm(on: boolean): void;
+  /**
+   * Make the fake JVM keep a forked copy of itself (same command line, the JVM as parent) for
+   * as long as it runs, logged as `forked-child pid=<n> parent=<jvm>`. Applies to JVMs started afterwards.
+   */
+  setForkedChild(on: boolean): void;
   /** Exit code the launcher uses when it fails to start (simulates a broken install); null to start normally. */
   setLaunchFailure(code: number | null): void;
   /** Start TAKX the way a user would (the launcher, detached). Resolves once the JVM has logged `start`. */
@@ -214,19 +225,28 @@ for a in "$@"; do
     *) app+=("$a") ;;
   esac
 done
-exec -a "$D/jre/bin/java" bash "$D/.fake/jvm.sh" ${FAKE_TAKX_MARKER} "\${jvm[@]}" -classpath "$D/load" install4j.org.jboss.modules.Main_TAKX "\${app[@]}"
+exec -a "$D/jre/bin/$(cat "$D/.fake/argv0")" bash "$D/.fake/jvm.sh" ${FAKE_TAKX_MARKER} "\${jvm[@]}" -classpath "$D/load" install4j.org.jboss.modules.Main_TAKX "\${app[@]}"
 `;
 
 const JVM = `# Fake TAKX JVM (cli/test/testkit.ts). argv[0] is <home>/jre/bin/java, so its command
 # line matches TAKX's process pattern. Logs start and SIGTERM; exits 0 on SIGTERM (a
-# clean TAKX shutdown) unless .fake/ignore-sigterm exists.
+# clean TAKX shutdown) unless .fake/ignore-sigterm exists. With .fake/forked-child it keeps a
+# forked copy of itself (a subshell that never execs, so its command line is the JVM's, like
+# a JVM's posix_spawn child before exec) until the JVM is gone (#215).
 D="$(cd "$(dirname "$0")/.." && pwd)"
 LOG="$D/.fake/events.log"
 echo "start pid=$$ $*" >> "$LOG"
+FC=
+if [ -f "$D/.fake/forked-child" ]; then
+  # Gone with the JVM: reaped on SIGTERM below, or ends itself within 0.1 s of a SIGKILL.
+  ( while kill -0 $$ 2>/dev/null; do sleep 0.1; done ) &
+  FC=$!
+  echo "forked-child pid=$FC parent=$$" >> "$LOG"
+fi
 if [ -f "$D/.fake/ignore-sigterm" ]; then
   trap 'echo "sigterm-ignored pid=$$" >> "$LOG"' TERM
 else
-  trap 'echo "sigterm pid=$$" >> "$LOG"; echo "stop pid=$$" >> "$LOG"; exit 0' TERM
+  trap 'echo "sigterm pid=$$" >> "$LOG"; if [ -n "$FC" ]; then kill "$FC" 2>/dev/null; wait "$FC"; fi; echo "stop pid=$$" >> "$LOG"; exit 0' TERM
 fi
 while :; do sleep 0.1 & wait $!; done
 `;
@@ -275,7 +295,7 @@ function realUid(pid: number): number | null {
  * independent of `takxJvmCmdlineMatcher`/`findTakxJvms` (the code under test): it reads
  * `/proc/<pid>/cmdline` itself and requires
  * - `home` to be inside TEMP_ROOT (a kit temp dir, never /opt/TAKX),
- * - argv[0] to be exactly `<home>/jre/bin/java`,
+ * - argv[0] to be exactly `<home>/jre/bin/java` (or `<home>/jre/bin/java-takx-isolated`, `isolated`),
  * - argv[1] to be `<home>/.fake/jvm.sh` and argv[2] FAKE_TAKX_MARKER (where the fake
  *   launcher's `exec -a <java> bash jvm.sh <marker> ...` puts them),
  * - the process to belong to the current user,
@@ -285,7 +305,7 @@ export function isOwnFakeJvm(pid: number, home: string): boolean {
   if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid || pid === process.ppid) return false;
   if (!home.startsWith(`${TEMP_ROOT}/`) || home.split('/').includes('..')) return false;
   const argv = readArgv(pid);
-  if (!argv || argv[0] !== join(home, 'jre', 'bin', 'java')) return false;
+  if (!argv || ![join(home, 'jre', 'bin', 'java'), join(home, 'jre', 'bin', ISOLATED_JAVA)].includes(argv[0]!)) return false;
   if (argv[1] !== join(home, '.fake', 'jvm.sh') || argv[2] !== FAKE_TAKX_MARKER) return false;
   if (typeof process.getuid === 'function' && realUid(pid) !== process.getuid()) return false;
   return true;
@@ -304,6 +324,7 @@ export function makeFakeTakx(opts: FakeTakxOptions = {}): FakeTakx {
   mkdirSync(join(home, 'jre', 'bin'), { recursive: true });
   writeFileSync(eventLog, '');
   writeFileSync(join(fakeDir, 'jvm.sh'), JVM);
+  writeFileSync(join(fakeDir, 'argv0'), opts.isolated ? ISOLATED_JAVA : 'java');
 
   const launcher = join(home, 'TAKX');
   if (opts.launcher !== false) {
@@ -356,6 +377,11 @@ export function makeFakeTakx(opts: FakeTakxOptions = {}): FakeTakx {
     events,
     setIgnoreSigterm(on) {
       const f = join(fakeDir, 'ignore-sigterm');
+      if (on) writeFileSync(f, '');
+      else rmSync(f, { force: true });
+    },
+    setForkedChild(on) {
+      const f = join(fakeDir, 'forked-child');
       if (on) writeFileSync(f, '');
       else rmSync(f, { force: true });
     },
@@ -423,6 +449,8 @@ export interface RunOptions {
   /** Text for the CLI's stdin. */
   input?: string;
   timeoutMs?: number;
+  /** Another build of the CLI to run (default {@link CLI_ENTRY}), e.g. one built with a runtime sha256 pin. */
+  entry?: string;
 }
 
 export interface RunResult {
@@ -474,7 +502,7 @@ function result(status: number | null, signal: string | null, stdout: string, st
 /** Run the built CLI synchronously. Don't use it while the test process must serve something (use `runCliAsync`). */
 export function runCli(args: string[], opts: RunOptions = {}): RunResult {
   ensureBuilt();
-  const r = spawnSync(process.execPath, [CLI_ENTRY, ...args], {
+  const r = spawnSync(process.execPath, [opts.entry ?? CLI_ENTRY, ...args], {
     cwd: opts.cwd ?? tempDir('takx-cli-cwd-'),
     env: cleanEnv(opts),
     input: opts.input,
@@ -488,7 +516,7 @@ export function runCli(args: string[], opts: RunOptions = {}): RunResult {
 export function runCliAsync(args: string[], opts: RunOptions = {}): Promise<RunResult> {
   ensureBuilt();
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [CLI_ENTRY, ...args], {
+    const child = spawn(process.execPath, [opts.entry ?? CLI_ENTRY, ...args], {
       cwd: opts.cwd ?? tempDir('takx-cli-cwd-'),
       env: cleanEnv(opts),
       stdio: ['pipe', 'pipe', 'pipe'],

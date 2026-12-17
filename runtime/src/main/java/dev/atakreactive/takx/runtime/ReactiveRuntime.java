@@ -62,6 +62,12 @@ public final class ReactiveRuntime
         return DevMode.releaseBuild();
     }
 
+    /** True once {@link #ensureInitialized} has run (JavaFX may be up). Any thread. */
+    static boolean initialized()
+    {
+        return initialized;
+    }
+
     /**
      * Sets the process-wide JavaFX state, once. Must run before the first JFXPanel exists and before any WebView
      * loads; {@link ReactivePanel} calls it first thing. Any thread; never waits on the JavaFX thread.
@@ -94,6 +100,9 @@ public final class ReactiveRuntime
                     System.getProperty(HTTP2_LOADER_PROPERTY), System.getProperty("java.version"),
                     Thread.currentThread().getName());
         }
+        // The panel test hook (#150): only if asked for, and only in a dev build; a release build logs and refuses.
+        // Starts on its own thread, so the EDT creating the first panel never waits for it.
+        TestHookGate.startIfAsked();
     }
 
     /**

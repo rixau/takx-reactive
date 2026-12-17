@@ -119,9 +119,9 @@ export interface DropdownBridge {
 
 /**
  * Phase 3 "Host event bus" (#30), the TAKX replacement for Android intents. The runtime routes events between
- * every panel and Java listener in TAKX and delivers them to a page as `window.__atakBridge.emit('__takxHostEvent',
- * {topic, payload, from, panel, self})`. Rules (topic grammar, who may publish where, limits) and the Java plan:
- * #30.
+ * every panel and Java listener in TAKX and delivers them to a page on its event channel as `takx:__takxHostEvent`
+ * (detail {topic, payload, from, panel, self}, #185). Rules (topic grammar, who may publish where, limits) and the
+ * Java plan: #30.
  */
 export interface HostEventsBridge {
   /**
@@ -162,9 +162,20 @@ declare global {
     _takx?: NativeBridge;
     /** The runtime's panel object (#8): `isVisible()` is the panel's visibility when the page starts. */
     _takxPanel?: { isVisible(): boolean };
-    /** Java pushes events with `window.__atakBridge.emit(event, data)` (same global as `@atak-reactive/sdk`). */
+    /**
+     * The 0.1 event global (same name as `@atak-reactive/sdk`). Since #185 events arrive on the runtime's channel
+     * (`takx:<name>` CustomEvents on window); the SDK keeps this as a shim (marked `_takxShim`) that re-dispatches
+     * there, for code that calls it. A page's own `__atakBridge` still gets every event from the runtime.
+     */
     __atakBridge?: {
       emit(event: string, data: unknown): void;
+      /** Set on a shim that re-dispatches on the channel: the runtime skips it, so nothing arrives twice. */
+      _takxShim?: boolean;
     };
+    /**
+     * The delivered event's name, set only while the runtime calls a page's own `__atakBridge.emit` (#185); the SDK's
+     * shim ignores a call for that same event then, and only that event (#221).
+     */
+    __takxDelivering?: string;
   }
 }

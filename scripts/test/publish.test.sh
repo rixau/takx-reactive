@@ -101,6 +101,26 @@ expect fail "a file changed after signing fails its signature" 'not a valid sign
 signed_bundle; echo 0000 > "$(bridge_dir)/takx-bridge-$V.jar.sha1"
 expect fail "a wrong checksum fails" 'sha1 doesn.t match' "$MVN" verify --dir "$STAGE" --commit "$COMMIT"
 
+# #148: Central serves a .sha256 and .sha512 only when the bundle carries them, and consumers pin the runtime by sha256.
+signed_bundle
+missing=0
+for f in $(find "$STAGE/dev" -type f ! -name '*.asc' ! -name '*.md5' ! -name '*.sha*'); do
+  for sum in sha256 sha512; do
+    [ "$(cat "$f.$sum" 2>/dev/null)" = "$(${sum}sum "$f" | cut -d' ' -f1)" ] || missing=$((missing + 1))
+  done
+done
+[ "$(find "$STAGE/dev" -name '*.sha256' | wc -l)" -gt 0 ] && [ $missing = 0 ] \
+  && ok "sign writes a .sha256 and a .sha512 (bare hex) beside every artifact file" \
+  || bad "sign left $missing .sha256/.sha512 files missing or wrong"
+signed_bundle; rm "$STAGE/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar.sha256"
+expect fail "a missing .sha256 fails" "takx-runtime-$V\.jar has no \.sha256" "$MVN" verify --dir "$STAGE" --commit "$COMMIT"
+signed_bundle; sha256sum "$(bridge_dir)/takx-bridge-$V.pom" | cut -d' ' -f1 > "$STAGE/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar.sha256"
+expect fail "a wrong .sha256 fails" "takx-runtime-$V\.jar\.sha256 doesn.t match" "$MVN" verify --dir "$STAGE" --commit "$COMMIT"
+signed_bundle; echo 0000 > "$(bridge_dir)/takx-bridge-$V-sources.jar.sha512"
+expect fail "a wrong .sha512 fails" 'sources\.jar\.sha512 doesn.t match' "$MVN" verify --dir "$STAGE" --commit "$COMMIT"
+signed_bundle; rm "$(bridge_dir)/takx-bridge-$V.pom.sha512"
+expect fail "a missing .sha512 fails" 'pom has no \.sha512' "$MVN" verify --dir "$STAGE" --commit "$COMMIT"
+
 signed_bundle; rm "$(bridge_dir)/takx-bridge-$V-javadoc.jar"*
 expect fail "a missing javadoc jar fails" 'javadoc\.jar is missing' "$MVN" verify --dir "$STAGE" --commit "$COMMIT"
 
@@ -160,6 +180,11 @@ echo "# publish-maven.sh upload"
 signed_bundle PENDING
 expect pass "upload --dry-run with a PENDING license warns and uploads nothing" 'DRY RUN: would POST' \
   "$MVN" upload --dir "$STAGE" --commit "$COMMIT" --dry-run
+for f in "takx-runtime/$V/takx-runtime-$V.jar.sha256" "takx-runtime/$V/takx-runtime-$V.jar.sha512" \
+         "takx-runtime-dev/$V/takx-runtime-dev-$V.jar.sha256" "takx-bridge/$V/takx-bridge-$V.pom.sha256"; do
+  grep -qx "  dev/atakreactive/$f" "$WORK/last.log" || { bad "... the dry run's bundle listing has no $f" "$WORK/last.log"; f=''; break; }
+done
+[ -n "$f" ] && ok "... and its bundle zip carries the .sha256 and .sha512 files"
 expect fail "upload --publish with a PENDING license stops before any request" 'license is "PENDING' \
   env SONATYPE_USERNAME=u SONATYPE_PASSWORD=p CENTRAL_PORTAL_URL=http://127.0.0.1:9 "$MVN" upload --dir "$STAGE" --commit "$COMMIT" --publish
 expect fail "upload without --dry-run or --publish refuses" 'needs --dry-run or --publish' "$MVN" upload --dir "$STAGE" --commit "$COMMIT"
@@ -194,6 +219,90 @@ start_fake '{"central":{"present":["takx-bridge","takx-runtime","takx-runtime-de
 expect pass "wait-central returns once every POM is served" 'every artifact is on' env CENTRAL_REPO_URL="$FAKE_URL/maven2" "$MVN" wait-central --timeout 1
 start_fake '{"central":{"present":["takx-bridge"]}}'
 expect fail "wait-central times out naming what's missing" 'takx-runtime \(404\)' env CENTRAL_REPO_URL="$FAKE_URL/maven2" "$MVN" wait-central --timeout 0
+
+# ----------------------------------------------------------------------------- GitHub release assets (#148)
+
+echo "# publish-release-assets.sh"
+REL="$REPO/scripts/publish-release-assets.sh"
+NPMD="$WORK/npm-tgz"; mkdir -p "$NPMD"
+for p in sdk cli; do echo "tarball $p" > "$NPMD/takx-reactive-$p-$V.tgz"; done
+RUNTIME_ASSET="plugin.takx-reactive-runtime-$V.jar" DEV_ASSET="plugin.takx-reactive-runtime-$V-dev.jar"
+WANT_ASSETS=$(printf '%s\n' "$RUNTIME_ASSET" "$DEV_ASSET" "takx-bridge-$V.jar" "takx-reactive-cli-$V.tgz" "takx-reactive-sdk-$V.tgz" | LC_ALL=C sort)
+# assets_ok <out dir> <staging or central dir>: the five assets under their release names, each the source's bytes,
+# and SHA256SUMS lists exactly them and checks.
+assets_ok() {
+  local out=$1 src=$2 a
+  [ "$(cd "$out" && ls | grep -v '^SHA256SUMS$' | LC_ALL=C sort)" = "$WANT_ASSETS" ] || return 1
+  [ "$(awk '{ print $2 }' "$out/SHA256SUMS" | LC_ALL=C sort)" = "$WANT_ASSETS" ] || return 1
+  (cd "$out" && sha256sum --quiet -c SHA256SUMS) || return 1
+  cmp -s "$out/$RUNTIME_ASSET" "$src/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar" || return 1
+  cmp -s "$out/$DEV_ASSET" "$src/dev/atakreactive/takx-runtime-dev/$V/takx-runtime-dev-$V.jar" || return 1
+  cmp -s "$out/takx-bridge-$V.jar" "$src/dev/atakreactive/takx-bridge/$V/takx-bridge-$V.jar" || return 1
+  for a in sdk cli; do cmp -s "$out/takx-reactive-$a-$V.tgz" "$NPMD/takx-reactive-$a-$V.tgz" || return 1; done
+  # The runtime's line in SHA256SUMS is the hash a consumer pins, and the one Central serves beside takx-runtime.
+  [ "$(awk -v n="$RUNTIME_ASSET" '$2 == n { print $1 }' "$out/SHA256SUMS")" \
+    = "$(sha256sum "$src/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar" | cut -d' ' -f1)" ]
+}
+
+expect pass "names maps takx-runtime to the name TAKX resolves" "^takx-runtime takx-runtime-$V\.jar $RUNTIME_ASSET\$" "$REL" names
+expect pass "... and takx-runtime-dev to its -dev name" "^takx-runtime-dev takx-runtime-dev-$V\.jar $DEV_ASSET\$" "$REL" names
+
+signed_bundle
+OUTD="$WORK/assets"; rm -rf "$OUTD"
+expect pass "collect (fresh) takes the staged jars and renames them" "$RUNTIME_ASSET <- .*takx-runtime-$V\.jar" \
+  "$REL" collect --out "$OUTD" --staging "$STAGE" --npm "$NPMD"
+assets_ok "$OUTD" "$STAGE" && ok "... five assets under their TAKX names, the staged bytes, all in SHA256SUMS" \
+  || bad "... the assets or SHA256SUMS are wrong" "$WORK/last.log"
+if ls "$OUTD" | grep -qx "takx-runtime-$V.jar"; then bad "... the Maven-named runtime is attached too"; else ok "... and no Maven-named runtime jar"; fi
+expect fail "collect refuses a non-empty --out" 'is not empty' "$REL" collect --out "$OUTD" --staging "$STAGE" --npm "$NPMD"
+rm -rf "$OUTD"; echo 0000 > "$STAGE/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar.sha256"
+expect fail "collect (fresh) refuses a staged jar that doesn't match its .sha256" 'staged takx-runtime-[^ ]*: sha256 is' \
+  "$REL" collect --out "$OUTD" --staging "$STAGE" --npm "$NPMD"
+signed_bundle; rm -rf "$OUTD" "$NPMD/takx-reactive-cli-$V.tgz"
+expect fail "collect refuses a missing npm tarball" "no npm tarball at .*takx-reactive-cli-$V\.tgz" \
+  "$REL" collect --out "$OUTD" --staging "$STAGE" --npm "$NPMD"
+echo "tarball cli" > "$NPMD/takx-reactive-cli-$V.tgz"
+
+# runtime-sha256: the CLI's install-runtime pin (#182). fresh: the staged runtime jar; stdout carries only the hex.
+RT_JAR="dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar"
+want=$(sha256sum "$STAGE/$RT_JAR" | cut -d' ' -f1)
+if [ "$("$REL" runtime-sha256 --staging "$STAGE" 2>/dev/null)" = "$want" ]; then ok "runtime-sha256 (fresh) prints the staged takx-runtime jar's sha256, alone on stdout"
+else bad "runtime-sha256 (fresh) doesn't print the staged jar's sha256"; fi
+echo 0000 > "$STAGE/$RT_JAR.sha256"
+expect fail "runtime-sha256 (fresh) refuses a staged jar that doesn't match its .sha256" 'staged takx-runtime-[^ ]*: sha256 is' \
+  "$REL" runtime-sha256 --staging "$STAGE"
+signed_bundle
+expect fail "runtime-sha256 (fresh) without a staged runtime fails" 'takx-runtime: no staged jar' "$REL" runtime-sha256 --staging "$WORK/nothing-staged"
+
+# resume-npm: the jars come from Central (a file:// directory here), never from the rebuilt staging.
+RC="$WORK/central-rel"; make_bundle "$RC" MIT "$COMMIT"; "$MVN" sign --dir "$RC" --throwaway > /dev/null 2>&1
+rm -rf "$OUTD"; make_bundle "$STAGE" MIT "$COMMIT"; echo rebuilt > "$STAGE/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar"
+expect pass "collect (resume-npm) downloads the jars from Central" "$RUNTIME_ASSET <- file://$RC/dev/atakreactive/takx-runtime/$V/takx-runtime-$V\.jar" \
+  env CENTRAL_REPO_URL="file://$RC" "$REL" collect --mode resume-npm --out "$OUTD" --staging "$STAGE" --npm "$NPMD"
+assets_ok "$OUTD" "$RC" && ok "... Central's bytes under the TAKX names (not the rebuilt jar), all in SHA256SUMS" \
+  || bad "... the assets aren't Central's bytes" "$WORK/last.log"
+rm -rf "$OUTD"; find "$RC" -name '*.sha256' -delete
+expect pass "collect (resume-npm) of a version Central has no .sha256 for checks the .sha1" 'no \.sha256 for .*checked its \.sha1 only' \
+  env CENTRAL_REPO_URL="file://$RC" "$REL" collect --mode resume-npm --out "$OUTD" --npm "$NPMD"
+rm -rf "$OUTD"; echo garbage >> "$RC/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar"
+expect fail "collect (resume-npm) refuses a download that doesn't match Central's .sha1" 'takx-runtime-[^ ]*\.jar: sha1 is' \
+  env CENTRAL_REPO_URL="file://$RC" "$REL" collect --mode resume-npm --out "$OUTD" --npm "$NPMD"
+rm -rf "$OUTD"; sha1sum "$RC/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar" | cut -d' ' -f1 > "$RC/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar.sha1"
+echo 0000 > "$RC/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar.sha256"
+expect fail "... or Central's .sha256" 'takx-runtime-[^ ]*\.jar: sha256 is' \
+  env CENTRAL_REPO_URL="file://$RC" "$REL" collect --mode resume-npm --out "$OUTD" --npm "$NPMD"
+# runtime-sha256 (resume-npm): Central's bytes, checked, never the rebuilt staging.
+rm -f "$RC/$RT_JAR.sha256"
+want=$(sha256sum "$RC/$RT_JAR" | cut -d' ' -f1)
+if [ "$(CENTRAL_REPO_URL="file://$RC" "$REL" runtime-sha256 --mode resume-npm --staging "$STAGE" 2>/dev/null)" = "$want" ] \
+  && ! cmp -s "$RC/$RT_JAR" "$STAGE/$RT_JAR"; then ok "runtime-sha256 (resume-npm) prints the sha256 of Central's jar, not the rebuild's"
+else bad "runtime-sha256 (resume-npm) doesn't print Central's sha256"; fi
+echo 0000 > "$RC/$RT_JAR.sha256"
+expect fail "runtime-sha256 (resume-npm) refuses a jar that doesn't match Central's .sha256" 'takx-runtime-[^ ]*\.jar: sha256 is' \
+  env CENTRAL_REPO_URL="file://$RC" "$REL" runtime-sha256 --mode resume-npm
+rm -rf "$OUTD" "$RC/dev/atakreactive/takx-runtime-dev" "$RC/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar.sha256"
+expect fail "collect (resume-npm) fails when a jar isn't on Central" "takx-runtime-dev: couldn.t download" \
+  env CENTRAL_REPO_URL="file://$RC" "$REL" collect --mode resume-npm --out "$OUTD" --npm "$NPMD"
 
 # ------------------------------------------------------------------------------------------------------------ npm
 

@@ -58,6 +58,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * {@code popout} only runs the pop-out diagnosis; {@code bridges} only runs {@link BridgeChecks};
  * {@code dropdown} only runs the {@code closeDropdown} checks ({@link LifecycleChecks#closeDropdownChecks}, #52).</li>
  * <li>{@code perf}, {@code perf-scenario}, {@code perf-compare}: the Perf harness ({@link PerfChecks}, #103).</li>
+ * <li>{@code none}: nothing runs and nothing is written, as in an interactive run; for a session that drives the
+ * example from outside through the dev runtime's panel test hook (#150, {@code example/e2e/}).</li>
  * <li>{@code test-page}: only the Test page's checks (#32, {@code example/web/src/checks/testPage.ts}), each
  * reported as {@code test-page:<id>} (pass, or skip with its reason until Phase 3 adds the bridge method), plus
  * {@code test-page-ran} ({@link TestPageVerdict}).</li>
@@ -86,6 +88,8 @@ final class HeadlessChecks
     static final List<String> PHASE1_PAGE_CHECKS = List.of("takxready-received", "user-agent-token", "js-to-java-call", "home-connected",
             "home-versions", "home-versions-compatible");
     static final String SET_TEST_PAGE = "test-page";
+    /** How long emit-round-trip waits after the echo's first arrival before counting arrivals (#185). */
+    static final long ECHO_SETTLE_MS = 500;
     static final String SET_DEMO = "demo";
     /** The Test page's {@code ui-scale} check alone (#155; testPage.ts UI_SCALE_SET). */
     static final String SET_UI_SCALE = "ui-scale";
@@ -95,7 +99,7 @@ final class HeadlessChecks
      * page from passing on skips ({@link TestPageVerdict}).
      */
     static final List<String> TEST_PAGE_REQUIRED_PASSES = List.of("bridge-connected", "sdk-version", "hooks-mounted",
-            "events-on-off", "use-dropdown-visible", "to-mgrs", "to-utm", "from-mgrs-roundtrip", "from-utm-roundtrip",
+            "events-on-off", "event-channel-once", "use-dropdown-visible", "to-mgrs", "to-utm", "from-mgrs-roundtrip", "from-utm-roundtrip",
             "format-coordinate", "distance-to", "host-event-topic-rules", "cleanup");
 
     private record Check(String id, String status, String detail, long ms)
@@ -266,11 +270,16 @@ final class HeadlessChecks
         check("emit-round-trip", () -> {
             final long t0 = System.nanoTime();
             final String marker = "{\"t\":" + t0 + "}";
-            b[0].emit("echo", marker); // TakxBridge.emit -> window.__atakBridge -> the SDK's on('echo') listener
+            b[0].emit("echo", marker); // TakxBridge.emit -> takx:echo on window (#185) -> the SDK's on('echo') listener
             final long arrived = waitFor("the echo event back from the page", () -> b[0].eventArrivals.get("echo " + marker),
                     10_000);
-            return "Java emit -> window.__atakBridge -> SDK on('echo') listener -> _takx.eventReceived in "
-                    + (arrived - t0) / 1000 + " us";
+            // Exactly once (#185): the runtime dispatches on the channel and skips the SDK's marked __atakBridge shim,
+            // so a second arrival would mean the event was delivered twice. Count after a settle window.
+            Thread.sleep(ECHO_SETTLE_MS);
+            final long copies = b[0].events.stream().filter(e -> e.equals("echo " + marker)).count();
+            expect(copies == 1, "the page reported the echo " + copies + " times, want exactly 1");
+            return "Java emit -> takx:echo channel -> SDK on('echo') listener -> _takx.eventReceived in "
+                    + (arrived - t0) / 1000 + " us; arrived exactly once (" + ECHO_SETTLE_MS + " ms settle)";
         });
         phase1PageChecks(p[0], b[0], cb[0]);
         mismatchChecks();

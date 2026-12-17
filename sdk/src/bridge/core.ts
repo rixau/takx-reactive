@@ -21,9 +21,10 @@ import { peekBridge, mismatchMessage, callBridge } from './native';
 import { SDK_VERSION } from '../version';
 
 export { SDK_VERSION };
-export { BridgeUnavailableError, BridgeNotReadyError, BridgeMethodMissingError } from './native';
+export { BridgeUnavailableError, BridgeNotReadyError, BridgeMethodMissingError, NoCoreBridgeError } from './native';
 export { hasBridgeMethod as isSupported } from './native';
 
+/** True once the runtime has injected `window._takx`; always false in a panel without a core bridge (#188). */
 export function isNative(): boolean {
   return typeof window._takx !== 'undefined';
 }

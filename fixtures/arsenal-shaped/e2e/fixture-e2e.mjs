@@ -1,0 +1,373 @@
+#!/usr/bin/env node
+// The Arsenal-shaped fixture (#184) driven ONLY from outside, through the dev runtime's panel test hook (#150): every
+// step in the page is a `takx-reactive hook ...` command. The fixture's jar has no test code and runs no checks of its
+// own. Run by fixtures/arsenal-shaped/e2e/run.sh as an isolated session's --cmd; prints one line per check and writes
+// the verdict to $TAKX_REACTIVE_RESULTS_DIR/arsenal-shaped-e2e.json (the session's results channel).
+//
+// Each check has a stable id so later tickets can add checks or flip one when they replace a workaround (README.md,
+// "Checks"). Env: TAKX_REACTIVE_TEST_HOOK and TAKX_REACTIVE_RESULTS_DIR (the session sets them), TAKX_HOME (the
+// isolated copy, for its takx.log), FIXTURE_JAR (the jar under test), HOOK_CLI (default: this checkout's CLI).
+import { spawnSync } from 'node:child_process';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const FIXTURE = join(HERE, '..');
+const ROOT = join(FIXTURE, '..', '..');
+const CLI = process.env.HOOK_CLI ?? join(ROOT, 'cli', 'dist', 'index.cjs');
+const RESULTS = process.env.TAKX_REACTIVE_RESULTS_DIR;
+const HOOK = process.env.TAKX_REACTIVE_TEST_HOOK;
+const PANEL = 'arsenal-shaped/web';
+/** The example plugin's panel, installed alongside (run.sh) for the cross-plugin responsiveness check (#189). */
+const EXAMPLE = 'takx-reactive-example/web';
+const RESULTS_ID = 'arsenal-shaped-e2e';
+/** What the fixture's page and Java are expected to say (App.tsx, FakeApi.java). */
+const USER = 'fixture-user';
+const SIGNED_IN = `signed in as ${USER}`;
+
+const checks = [];
+const startedAt = new Date().toISOString();
+
+/** One `takx-reactive hook` command: {status, stdout, stderr, ms}, bounded by its own timeout. */
+function hook(args, timeoutMs = 30_000) {
+  const t0 = Date.now();
+  const r = spawnSync(process.execPath, [CLI, 'hook', ...args, '--timeout', String(timeoutMs)], {
+    encoding: 'utf-8',
+    timeout: timeoutMs + 15_000,
+    env: { ...process.env, TAKX_REACTIVE_NO_UPDATE_CHECK: '1' },
+  });
+  return { status: r.status, stdout: (r.stdout ?? '').trim(), stderr: (r.stderr ?? '').trim(), ms: Date.now() - t0 };
+}
+function expect(cond, what) {
+  if (!cond) throw new Error(what);
+}
+function ok(r, what) {
+  expect(r.status === 0, `${what}: exit ${r.status}: ${r.stderr.split('\n').slice(-2).join(' | ')}`);
+  return r.stdout === '' ? undefined : JSON.parse(r.stdout);
+}
+const evalJs = (js, what = 'eval', timeoutMs) => ok(hook(['eval', PANEL, js], timeoutMs), what);
+const text = (sel) => evalJs(`const e = document.querySelector(${JSON.stringify(sel)}); return e ? e.textContent : null`, `text of ${sel}`);
+/** Waits until the function body returns truthy; fails with what the page shows if it never does. */
+function waitUntil(js, what, timeoutMs = 15_000) {
+  const r = hook(['wait', PANEL, '--until', js], timeoutMs);
+  expect(r.status === 0, `${what}: not within ${timeoutMs} ms (${r.stderr.split('\n').slice(-1)[0]})`);
+}
+const textIs = (sel, want) =>
+  `const e = document.querySelector(${JSON.stringify(sel)}); return !!e && e.textContent === ${JSON.stringify(want)}`;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function check(id, fn) {
+  const t0 = Date.now();
+  try {
+    const detail = await fn();
+    checks.push({ id, status: 'pass', detail: String(detail ?? ''), ms: Date.now() - t0 });
+  } catch (e) {
+    checks.push({ id, status: 'fail', detail: String(e?.message ?? e), ms: Date.now() - t0 });
+  }
+  console.log(`${checks.at(-1).status.toUpperCase()} ${id}: ${checks.at(-1).detail}`);
+}
+
+/**
+ * The runtime's and the fixture's own lines in a TAKX log at ERROR (or SEVERE/FATAL). TAKX's log names each line's
+ * logger in parentheses: the runtime logs as `takx-reactive-runtime`, the fixture as `arsenal-shaped`. A line from
+ * another logger counts when it names them (a stack trace's first line, TAKX failing to start the plugin). TAKX's own
+ * errors (its GL and multicast noise in a headless session) are not ours to fail on.
+ */
+export function ourErrors(logText) {
+  const level = / (ERROR|SEVERE|FATAL) /;
+  const ours = /\((takx-reactive[\w.-]*|arsenal-shaped)[:)]|\[takx-reactive\]|\[arsenal-shaped\]|dev\.atakreactive|arsenal-shaped|takx-reactive/;
+  return logText.split('\n').filter((line) => level.test(line) && ours.test(line));
+}
+
+/**
+ * What a log must hold before "no ERROR" means anything: the fixture's start() line and at least one line from the
+ * runtime's logger. Without them the filter above would pass on a log our loggers never reached (a renamed logger,
+ * different log routing). Returns what is missing, empty when both are there.
+ */
+export function missingOurLines(logText) {
+  const missing = [];
+  if (!/\(arsenal-shaped:\d+\) - \[arsenal-shaped\] \S+ start\(\)/.test(logText)) missing.push("the fixture's start() line");
+  if (!/\(takx-reactive-runtime:\d+\)/.test(logText)) missing.push('a takx-reactive-runtime line');
+  return missing;
+}
+
+async function drive() {
+  await check('page-loaded', () => {
+    const r = ok(hook(['wait', PANEL], 120_000), 'wait for the panel');
+    expect(r.loaded === true, `not loaded: ${JSON.stringify(r)}`);
+    waitUntil(`return document.getElementById('diag-ready')?.textContent !== 'waiting'`, 'the page to find its bridges', 20_000);
+    const h1 = text('h1');
+    expect(h1 === 'Arsenal-shaped fixture', `h1 is ${JSON.stringify(h1)}`);
+    return `loaded ${r.location}`;
+  });
+
+  await check('panel-shown', () => {
+    // The example plugin is installed alongside (#189's responsiveness check) and docks in the same place, so the
+    // fixture's panel may start hidden behind it, paused, with its events and async results queued for its show (#186).
+    // Show it, as a person's click on its dock button does; the checks below run with it showing.
+    const shown = ok(hook(['show', PANEL], 20_000), 'hook show');
+    expect(shown.paused === false && shown.showing === true, `hook show: ${JSON.stringify(shown)}`);
+    waitUntil(textIs('#diag-visible', 'true'), 'the page to hear dropDownVisible: true', 10_000);
+    return `showing, not paused (settled ${shown.settled})`;
+  });
+
+  await check('custom-bridges-present', () => {
+    const list = ok(hook(['panels']), 'panels');
+    const p = list.find((x) => x.plugin === 'arsenal-shaped');
+    expect(p, `no arsenal-shaped panel in ${JSON.stringify(list)}`);
+    expect(p.loaded && p.compatible, JSON.stringify(p));
+    for (const b of ['_authBridge', '_apiBridge']) expect(p.bridges.includes(b), `${b} not in ${p.bridges.join(',')}`);
+    const missing = text('#diag-bridges');
+    expect(missing === 'all', `the page checked its contract: ${missing}`);
+    return `bridges ${p.bridges.join(',')}; every contract method present`;
+  });
+
+  await check('core-bridge-absent', () => {
+    // #188: the panel registers only its custom bridges, so the page has no window._takx, and no global anywhere on
+    // window offers the core bridge's map, marker, CoT or preference write API. The version handshake still ran,
+    // against the takx-reactive bridge jar the plugin carries.
+    const r = evalJs(`
+      const writeApi = ['addMarker', 'updateMarker', 'removeMarker', 'setMarkerIcon', 'addShape', 'sendCot',
+        'sendCotToContacts', 'setPreference', 'removePreference', 'createMapGroup', 'removeMapGroup', 'setGroupVisible',
+        'setItemMeta', 'panTo', 'publishHostEvent', 'getBridgeVersion'];
+      const offering = [];
+      for (const name of Object.getOwnPropertyNames(window)) {
+        let v;
+        try { v = window[name]; } catch (e) { continue; }
+        if (!v || (typeof v !== 'object' && typeof v !== 'function') || v === window) continue;
+        for (const m of writeApi) {
+          let f;
+          try { f = v[m]; } catch (e) { continue; }
+          if (typeof f === 'function') offering.push(name + '.' + m);
+        }
+      }
+      return { takx: typeof window._takx, own: Object.prototype.hasOwnProperty.call(window, '_takx'),
+        inWindow: '_takx' in window, panel: typeof window._takxPanel, offering };`, 'what the page can reach of the core API');
+    expect(r.takx === 'undefined' && !r.own && !r.inWindow, `window._takx is there: ${JSON.stringify(r)}`);
+    expect(r.panel === 'object', `window._takxPanel is ${r.panel}`);
+    expect(r.offering.length === 0, `the page can reach ${r.offering.join(', ')}`);
+    const list = ok(hook(['panels']), 'panels');
+    const p = list.find((x) => x.plugin === 'arsenal-shaped');
+    expect(p && p.compatible === true, `the panel is not compatible: ${JSON.stringify(p)}`);
+    const log = readFileSync(join(process.env.TAKX_HOME ?? '/nonexistent', 'takx.log'), 'utf-8');
+    const checked = log.split('\n').find((l) => l.includes("arsenal-shaped: no core bridge; checking the plugin's takx-reactive bridge jar"));
+    expect(checked, "takx.log has no line saying the version was checked against the plugin's bridge jar");
+    return `no window._takx; no global offers the core write API; version checked: ${checked.replace(/^.*\[takx-reactive\] /, '').slice(0, 160)}`;
+  });
+
+  await check('unmarked-method-unreachable', () => {
+    // #187: the page gets a JS object of the @BridgeMethod methods only, never the Java object. AuthBridge has a public
+    // Java-facing method on purpose (sessionToken); under 0.1 it was page API. Nothing of Object either.
+    const contract = JSON.parse(readFileSync(join(FIXTURE, 'web', 'src', 'bridge-contract.json'), 'utf-8'));
+    const r = evalJs(`
+      const seen = {};
+      for (const name of ['_authBridge', '_apiBridge', '_takxPanel']) {
+        const b = window[name];
+        seen[name] = {
+          names: b ? Object.getOwnPropertyNames(b).sort() : null,
+          reachable: ['sessionToken', 'getClass', 'hashCode', 'wait', 'notify', 'equals', 'emit', 'isSubscribed',
+            'subscriptions', 'panelAttached', 'pageLoading', 'state', 'client', 'workers', 'panel']
+            .filter((k) => b && b[k] !== undefined),
+          toStringIsJs: !!b && b.toString === Object.prototype.toString,
+        };
+      }
+      return seen;`, 'what the page can reach');
+    for (const [name, methods] of Object.entries(contract)) {
+      expect(JSON.stringify(r[name].names) === JSON.stringify([...methods].sort()),
+        `${name} has ${JSON.stringify(r[name].names)}, the contract ${JSON.stringify(methods)}`);
+    }
+    for (const [name, v] of Object.entries(r)) {
+      expect(v.names !== null, `${name} is missing`);
+      expect(v.reachable.length === 0, `${name} lets the page reach ${v.reachable.join(', ')}`);
+      expect(v.toStringIsJs, `${name}.toString is not JS's own: a Java object?`);
+    }
+    expect(r._takxPanel.names.join() === 'isVisible', `_takxPanel has ${r._takxPanel.names}`);
+    return `typeof _authBridge.sessionToken is undefined; each bridge has only its @BridgeMethod methods, no getClass (#187)`;
+  });
+
+  await check('no-sdk-in-bundle', () => {
+    const jar = process.env.FIXTURE_JAR;
+    expect(jar, 'FIXTURE_JAR is not set');
+    const r = spawnSync('bash', [join(FIXTURE, 'check-no-sdk.sh'), jar], { encoding: 'utf-8', timeout: 60_000 });
+    expect(r.status === 0, `${(r.stdout + r.stderr).trim()}`);
+    // In the page: nothing defined the SDK's 0.1 event global either (next check).
+    return r.stdout.trim().replace(/^check-no-sdk: /, '');
+  });
+
+  await check('runtime-event-channel', () => {
+    // #185: the page defines no event global, and events still arrive (the sign-in checks below get the session state
+    // as an event), on the runtime's takx:<name> channel.
+    const ch = text('#diag-channel');
+    expect(ch === 'none', `window.__atakBridge is ${ch}: something defined the 0.1 event global`);
+    const raw = evalJs(`return typeof window.__atakBridge`);
+    expect(raw === 'undefined', `typeof window.__atakBridge is ${raw}`);
+    return 'no window.__atakBridge; events come on the runtime\'s takx:<name> channel (#185)';
+  });
+
+  await check('in-takx-from-first-script', () => {
+    // #185: the synchronous host check, from the user agent, read before any bridge was injected.
+    const sync = text('#diag-in-takx');
+    expect(sync === 'true', `the page's first script read in-TAKX = ${sync}`);
+    return 'navigator.userAgent had TakxReactive/ at startup (#185)';
+  });
+
+  await check('waited-for-takxready', () => {
+    // The documented pattern (README "Pages without the SDK"): no bridge call before the bridges are announced.
+    const how = text('#diag-ready');
+    expect(how === 'takxready' || how === 'already-injected', `host: ${how}`);
+    return `first bridge call after ${how}`;
+  });
+
+  await check('sync-call-returns', () => {
+    ok(hook(['click', PANEL, '#btn-ping']), 'click Ping');
+    waitUntil(`return (document.getElementById('ping-result')?.textContent ?? '') !== ''`, 'a ping result', 10_000);
+    const shown = text('#ping-result');
+    expect(shown === '200 {"ok":true}', `the page shows ${JSON.stringify(shown)}`);
+    const t0 = Date.now();
+    const direct = evalJs(`return JSON.parse(window._apiBridge.get('/ping'))`, 'a direct sync call');
+    expect(direct?.status === 200, JSON.stringify(direct));
+    return `page shows ${shown}; a direct call round trip ${Date.now() - t0} ms`;
+  });
+
+  await check('long-call-async', () => {
+    ok(hook(['click', PANEL, '#btn-slow']), 'click Slow request');
+    // #189: the 1.5 s request is an async bridge method: the page got a promise at once, the request runs on the
+    // plugin's bridge threads, and the JavaFX thread (every panel's) answers meanwhile.
+    const r = hook(['eval', PANEL, `return document.getElementById('slow-result').textContent`], 10_000);
+    const during = ok(r, 'read while the request runs');
+    expect(during === 'pending', `while the request runs the page shows ${JSON.stringify(during)}`);
+    expect(r.ms < 1_200, `the page took ${r.ms} ms to answer while the request ran: the JavaFX thread was blocked`);
+    waitUntil(`return (document.getElementById('slow-result')?.textContent ?? '').startsWith('200 ')`, 'the slow answer', 15_000);
+    const shown = text('#slow-result');
+    expect(/^200 \{"slow":1500\} via takx-reactive-arsenal-shaped-bridge-\d+$/.test(shown), `the page shows ${JSON.stringify(shown)}`);
+    const kind = evalJs(`const p = window._apiBridge.request('/ping'); const isPromise = p instanceof Promise; p.catch(() => {}); return isPromise`);
+    expect(kind === true, `_apiBridge.request returned ${kind}, not a Promise`);
+    return `page answered in ${r.ms} ms during the request; the promise resolved "${shown}" (#189, no worker or emit)`;
+  });
+
+  await check('async-call-keeps-panels-responsive', async () => {
+    // #189: a 5 s async call in this plugin leaves its own page, its own synchronous bridge call and another plugin's
+    // panel (the example, installed alongside) answering at once, sampled for the first 3.5 s of the call.
+    ok(hook(['wait', EXAMPLE], 120_000), "wait for the example's panel");
+    ok(hook(['wait', EXAMPLE, '--selector', 'h1'], 30_000), "wait for the example's heading");
+    evalJs(`document.getElementById('btn-slow').dataset.ms = '5000'; return true`, 'set the 5 s delay');
+    ok(hook(['click', PANEL, '#btn-slow']), 'click Slow request (5 s)');
+    const t0 = Date.now();
+    const worst = { own: 0, sync: 0, example: 0 };
+    let samples = 0;
+    while (Date.now() - t0 < 3_500) {
+      const own = hook(['eval', PANEL, `return document.getElementById('slow-result').textContent`], 10_000);
+      expect(ok(own, 'own page during the call') === 'pending', `the call ended early: ${own.stdout}`);
+      const sync = hook(['eval', PANEL, `return JSON.parse(window._apiBridge.get('/ping')).status`], 10_000);
+      expect(ok(sync, 'sync call during the call') === 200, `the sync call answered ${sync.stdout}`);
+      const ex = hook(['eval', EXAMPLE, `return document.querySelector('h1')?.textContent ?? null`], 10_000);
+      expect(typeof ok(ex, "the example's page during the call") === 'string', `the example's page answered ${ex.stdout}`);
+      worst.own = Math.max(worst.own, own.ms);
+      worst.sync = Math.max(worst.sync, sync.ms);
+      worst.example = Math.max(worst.example, ex.ms);
+      samples++;
+    }
+    for (const [what, ms] of Object.entries(worst)) {
+      expect(ms < 1_200, `${what} took ${ms} ms during the 5 s call: a JavaFX thread was blocked`);
+    }
+    waitUntil(`return (document.getElementById('slow-result')?.textContent ?? '').startsWith('200 ')`, 'the 5 s answer', 15_000);
+    const shown = text('#slow-result');
+    expect(/^200 \{"slow":5000\} via takx-reactive-arsenal-shaped-bridge-\d+$/.test(shown), `the page shows ${JSON.stringify(shown)}`);
+    evalJs(`delete document.getElementById('btn-slow').dataset.ms; return true`);
+    return `${samples} samples in 3.5 s of a 5 s async call: own page <= ${worst.own} ms, sync call <= ${worst.sync} ms, example's panel <= ${worst.example} ms (hook round trips); then "${shown}"`;
+  });
+
+  await check('sign-in-via-emit', () => {
+    ok(hook(['click', PANEL, '#btn-signin']), 'click Sign in');
+    waitUntil(textIs('#auth-status', SIGNED_IN), 'signed in', 15_000);
+    const src = evalJs(`return document.getElementById('auth-status').dataset.source`);
+    expect(src === 'event', `the state came from ${src}, not the fixture-auth event`);
+    return `${SIGNED_IN} (from the fixture-auth event)`;
+  });
+
+  await check('image-data-uri', () => {
+    // WORKAROUND(#149, Phase 3): the icon needs the session, so Java fetches it (async, #189) and hands over a data: URI.
+    ok(hook(['click', PANEL, '#btn-icon']), 'click Load the icon');
+    waitUntil(`const i = document.getElementById('icon'); return !!i && i.complete && i.naturalWidth > 0`, 'the icon to load', 15_000);
+    const img = evalJs(`const i = document.getElementById('icon'); return {w: i.naturalWidth, h: i.naturalHeight, src: i.src.slice(0, 22)}`);
+    expect(img.w === 4 && img.h === 4, `icon is ${img.w}x${img.h}`);
+    expect(img.src === 'data:image/png;base64,', `src starts ${img.src}`);
+    return `4x4 PNG shown from a data: URI fetched with the session (#149)`;
+  });
+
+  await check('hidden-event-delivered-on-show', async () => {
+    ok(hook(['click', PANEL, '#btn-signout']), 'click Sign out');
+    waitUntil(textIs('#auth-status', 'signed out'), 'signed out');
+    // A person collapsing the panel in TAKX's dock: the hook's hide answers once the panel reports paused (#205).
+    const hidden = ok(hook(['hide', PANEL], 20_000), 'hook hide');
+    expect(hidden.paused === true && hidden.showing === false, `hook hide: ${JSON.stringify(hidden)}`);
+    waitUntil(textIs('#diag-visible', 'false'), 'the page to hear dropDownVisible: false', 10_000);
+    const authEvents0 = Number(text('#diag-auth-events'));
+    ok(hook(['click', PANEL, '#btn-signin']), 'click Sign in while hidden');
+    // Java's side finishes while the panel is hidden; its fixture-auth event is emitted then, and queued (#186).
+    waitUntil(`return JSON.parse(window._authBridge.getAuthState()).signedIn === true`, 'Java to finish signing in', 10_000);
+    await sleep(700);
+    const whileHidden = text('#auth-status');
+    expect(whileHidden === 'signed out', `while hidden the page showed ${JSON.stringify(whileHidden)}: the fixture-auth event reached the hidden page`);
+    expect(Number(text('#diag-auth-events')) === authEvents0, 'a fixture-auth event reached the hidden page');
+    // show answers once the panel has stayed resumed for its settle window, after TAKX's double attach (#205, #213).
+    const shown = ok(hook(['show', PANEL], 20_000), 'hook show');
+    expect(shown.paused === false && shown.showing === true && shown.settled === true, `hook show: ${JSON.stringify(shown)}`);
+    waitUntil(textIs('#auth-status', SIGNED_IN), 'the page to show the sign-in after it is shown again', 15_000);
+    await sleep(700); // a second delivery (the double attach) would arrive in this window
+    const src = evalJs(`return document.getElementById('auth-status').dataset.source`);
+    expect(src === 'event', `the state came from ${src}, not the queued fixture-auth event`);
+    const delivered = Number(text('#diag-auth-events')) - authEvents0;
+    expect(delivered === 1, `the queued fixture-auth event arrived ${delivered} times, not once`);
+    expect(text('#diag-auth-visible') === 'true', 'the queued event arrived before dropDownVisible: true');
+    expect(text('#diag-visible') === 'true', 'the page did not hear dropDownVisible: true');
+    return `while hidden the page showed "${whileHidden}"; on show the queued fixture-auth event arrived once, after dropDownVisible: true, and the page showed "${SIGNED_IN}" without a re-read (resumes ${hidden.resumes ?? '?'} -> ${shown.resumes ?? '?'})`;
+  });
+
+  await check('takx-log-no-error', () => {
+    const log = join(process.env.TAKX_HOME ?? '/nonexistent', 'takx.log');
+    const t = readFileSync(log, 'utf-8');
+    const missing = missingOurLines(t);
+    expect(missing.length === 0, `takx.log lacks ${missing.join(' and ')}: the check would see nothing`);
+    const lines = ourErrors(t);
+    expect(lines.length === 0, `${lines.length} ERROR line(s): ${lines.slice(0, 3).map((l) => l.slice(0, 300)).join(' | ')}`);
+    return "the fixture's start() and the runtime's lines are there, none at ERROR in takx.log so far (exit: run.sh checks the session copy)";
+  });
+}
+
+if (process.argv[2] === '--our-errors') {
+  // run.sh, after the session: the same filter over the session's copies of TAKX's logs. Exit 2 when the logs don't
+  // hold the fixture's start() line and a runtime line (nothing to judge), 1 on an ERROR line of ours, else 0.
+  let n = 0;
+  let all = '';
+  for (const f of process.argv.slice(3)) {
+    let t = '';
+    try {
+      t = readFileSync(f, 'utf-8');
+    } catch {
+      continue;
+    }
+    all += t + '\n';
+    for (const l of ourErrors(t)) (n++, console.log(`${basename(f)}: ${l.slice(0, 300)}`));
+  }
+  const missing = missingOurLines(all);
+  if (missing.length > 0) {
+    console.log(`the logs lack ${missing.join(' and ')}`);
+    process.exit(2);
+  }
+  process.exit(n === 0 ? 0 : 1);
+}
+
+if (!HOOK || !RESULTS) {
+  console.error('run inside takx-session.sh (TAKX_REACTIVE_TEST_HOOK and TAKX_REACTIVE_RESULTS_DIR)');
+  process.exit(64);
+}
+await drive();
+const failed = checks.filter((c) => c.status !== 'pass').length;
+console.log(`${RESULTS_ID}: ${failed === 0 ? 'PASS' : 'FAIL'} ${checks.length - failed}/${checks.length}`);
+const doc = { plugin: RESULTS_ID, version: '1', startedAt, finishedAt: new Date().toISOString(), checks };
+const file = join(RESULTS, `${RESULTS_ID}.json`);
+writeFileSync(`${file}.tmp`, JSON.stringify(doc, null, 2));
+renameSync(`${file}.tmp`, file);
+process.exit(failed === 0 ? 0 : 1);

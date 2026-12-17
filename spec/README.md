@@ -36,8 +36,8 @@ then the domain your ticket implements.
 | `hostevents.yaml` | `HostEventsBridge` | 3 | `__takxHostEvent` | #51 |
 | **Total** | | **45** | **9** | |
 
-**Size:** 45 methods, 9 events, 19 payload types; 147 behaviour clauses (130 of atak-reactive's 209 kept with a TAKX
-rule, 17 new); 72 fixture files with 220 cases.
+**Size:** 45 methods, 9 events, 19 payload types; 148 behaviour clauses (130 of atak-reactive's 209 kept with a TAKX
+rule, 18 new); 72 fixture files with 220 cases.
 
 ## Conventions
 

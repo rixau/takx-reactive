@@ -109,6 +109,19 @@ class ReactivePanelLifecycleFxTest
         throw new AssertionError("unreachable");
     }
 
+    /** The events in {@code events} named {@code name}. */
+    private static List<String> named(List<String> events, String name)
+    {
+        return events.stream().filter(e -> e.startsWith(name + " ")).toList();
+    }
+
+    private static <T> T onFx(Callable<T> c) throws Exception
+    {
+        final FutureTask<T> task = new FutureTask<>(c);
+        Platform.runLater(task);
+        return task.get(EDT_BUDGET_MS, TimeUnit.MILLISECONDS);
+    }
+
     private static List<String> visibility(TestBridge b)
     {
         final List<String> v = new ArrayList<>();
@@ -166,9 +179,12 @@ class ReactivePanelLifecycleFxTest
                 visibility(b));
     }
 
-    /** An auto-hide flap collapsing hides the window: the panel pauses, events stop, and resume on show. */
+    /**
+     * An auto-hide flap collapsing hides the window: the panel pauses and events are queued (#186); on show the page
+     * gets dropDownVisible true, then the queued events in order, each once.
+     */
     @Test
-    void hiddenWindowPausesAndDropsEventsUntilShown() throws Exception
+    void hiddenWindowQueuesEventsAndDeliversThemInOrderAfterVisibleOnShow() throws Exception
     {
         final TestBridge b = new TestBridge();
         final JFrame[] f = new JFrame[1];
@@ -182,22 +198,276 @@ class ReactivePanelLifecycleFxTest
         await("pause", p::isPaused);
         assertEquals(1, p.pauseCount());
         final int before = b.events.size();
-        p.emit("while-paused", "{}");
-        await("the event to be dropped", () -> p.eventsDroppedWhilePaused() >= 1);
+        for (int i = 1; i <= 3; i++) p.emit("while-paused", "{\"n\":" + i + "}");
+        await("the events to be queued", () -> p.pausedQueueSize() == 3);
         Thread.sleep(200);
-        for (int i = before; i < b.events.size(); i++)
-        {
-            assertFalse(b.events.get(i).startsWith("while-paused"), "an event reached the paused page");
-        }
+        assertEquals(List.of(), named(b.eventsSince(before), "while-paused"), "an event reached the paused page");
 
         onEdt(() -> {
             f[0].setVisible(true);
             return null;
         });
         await("resume", () -> !p.isPaused());
+        await("the queued events", () -> named(b.eventsSince(before), "while-paused").size() >= 3);
+        Thread.sleep(300); // nothing more arrives
+        final List<String> after = b.eventsSince(before);
+        assertEquals(List.of("while-paused {\"n\":1}", "while-paused {\"n\":2}", "while-paused {\"n\":3}"),
+                named(after, "while-paused"), "in order, each once");
+        assertTrue(after.indexOf("dropDownVisible true") >= 0
+                && after.indexOf("dropDownVisible true") < after.indexOf("while-paused {\"n\":1}"),
+                "visibility first: " + after);
+        assertEquals(0, p.eventsDroppedWhilePaused(), "nothing overflowed");
+        assertEquals(0, p.pausedQueueSize());
         assertEquals(2, p.resumeCount());
         assertEquals("\"x\"", reply(p, b, "memo-get", "{}", "memo"), "page state lost");
         assertEquals(1, p.injections());
+    }
+
+    /**
+     * The queue is bounded (#186): overflow drops the oldest and counts it; a latest-only event keeps its last value,
+     * takes no capacity and is never evicted; deliverIf is asked on resume, not when the event was queued.
+     */
+    @Test
+    void pausedQueueOverflowsOldestFirstAndKeepsLatestOnlyValues() throws Exception
+    {
+        final TestBridge b = new TestBridge();
+        final JFrame[] f = new JFrame[1];
+        final ReactivePanel p = onEdt(() -> {
+            final ReactivePanel panel = ReactivePanel.builder("lc-cap", ReactivePanelLifecycleFxTest.class)
+                    .webRoot("testweb").bridge(b).consoleSink((o, p_, m, s, l) -> { })
+                    .pausedQueueCapacity(3).latestOnlyWhilePaused("status").build();
+            panels.add(panel);
+            f[0] = frame(panel);
+            return panel;
+        });
+        await("page ready", () -> !b.ready.isEmpty());
+        await("shown", () -> p.resumeCount() == 1);
+        onEdt(() -> {
+            f[0].setVisible(false);
+            return null;
+        });
+        await("pause", p::isPaused);
+        final int before = b.events.size();
+        final java.util.concurrent.atomic.AtomicBoolean wantedLater = new java.util.concurrent.atomic.AtomicBoolean();
+        final java.util.concurrent.atomic.AtomicBoolean unwantedLater = new java.util.concurrent.atomic.AtomicBoolean(true);
+        p.emit("status", "\"s1\"");
+        p.emit("e", "1");
+        p.emit("e", "2");
+        p.emit("status", "\"s2\"");
+        p.emit("e", "3");
+        p.emit("e", "4");                          // overflow: drops e 1
+        p.emit("gated", "\"yes\"", wantedLater::get); // overflow: drops e 2
+        p.emit("gated", "\"no\"", unwantedLater::get); // overflow: drops e 3
+        p.emit("status", "\"s3\"");
+        await("queued", () -> p.eventsDroppedWhilePaused() == 3 && p.pausedQueueSize() == 4);
+        wantedLater.set(true);
+        unwantedLater.set(false);
+        onEdt(() -> {
+            f[0].setVisible(true);
+            return null;
+        });
+        await("resume", () -> !p.isPaused());
+        await("the queued events", () -> b.eventsSince(before).contains("status \"s3\""));
+        Thread.sleep(300);
+        final List<String> got = new ArrayList<>();
+        for (String e : b.eventsSince(before))
+        {
+            if (e.startsWith("e ") || e.startsWith("status ") || e.startsWith("gated ")) got.add(e);
+        }
+        assertEquals(List.of("e 4", "gated \"yes\"", "status \"s3\""), got);
+        assertEquals(3, p.eventsDroppedWhilePaused(), "only overflow is counted");
+        assertEquals(0, p.pausedQueueSize());
+    }
+
+    /** A hidden panel built with {@code configure}'s queue options; returns it with its window. */
+    private ReactivePanel hiddenPanel(String owner, TestBridge b, JFrame[] f,
+                                      java.util.function.UnaryOperator<ReactivePanel.Builder> configure) throws Exception
+    {
+        final ReactivePanel p = onEdt(() -> {
+            final ReactivePanel panel = configure.apply(ReactivePanel.builder(owner, ReactivePanelLifecycleFxTest.class)
+                    .webRoot("testweb").bridge(b).consoleSink((o, p_, m, s, l) -> { })).build();
+            panels.add(panel);
+            f[0] = frame(panel);
+            return panel;
+        });
+        await("page ready", () -> !b.ready.isEmpty());
+        await("shown", () -> p.resumeCount() == 1);
+        onEdt(() -> {
+            f[0].setVisible(false);
+            return null;
+        });
+        await("pause", p::isPaused);
+        return p;
+    }
+
+    /** The events named {@code e}, {@code __takxHostEvent} or {@code status} since {@code before}. */
+    private static List<String> queuedKinds(TestBridge b, int before)
+    {
+        final List<String> got = new ArrayList<>();
+        for (String e : b.eventsSince(before))
+        {
+            if (e.startsWith("e ") || e.startsWith(HostEventRules.CHANNEL + " ") || e.startsWith("status ")) got.add(e);
+        }
+        return got;
+    }
+
+    /**
+     * The plugin's queued events are capped in bytes too (#226): an event that doesn't fit drops the oldest until it
+     * does, each counted like a count overflow; one larger than the cap on its own is dropped and counted.
+     */
+    @Test
+    void pausedQueueByteCapDropsTheOldestAndCountsThem() throws Exception
+    {
+        final TestBridge b = new TestBridge();
+        final JFrame[] f = new JFrame[1];
+        final ReactivePanel p = hiddenPanel("lc-bytes", b, f, x -> x.pausedQueueMaxBytes(4096));
+        final int before = b.events.size();
+        final String big = "\"" + "x".repeat(1500) + "\"";
+        p.emit("e", "1");
+        p.emit("e", big);
+        p.emit("e", big);
+        p.emit("e", big);                               // over 4 KiB: drops e 1 and the first big one
+        p.emit("e", "\"" + "y".repeat(5000) + "\"");  // larger than the cap: dropped on its own
+        p.emit("e", "2");
+        await("queued", () -> p.eventsDroppedWhilePaused() == 3 && p.pausedQueueSize() == 3);
+        assertTrue(p.pausedQueueBytes(false) <= 4096, "bytes held: " + p.pausedQueueBytes(false));
+        onEdt(() -> {
+            f[0].setVisible(true);
+            return null;
+        });
+        await("resume", () -> !p.isPaused());
+        await("the queued events", () -> b.eventsSince(before).contains("e 2"));
+        Thread.sleep(300);
+        assertEquals(List.of("e " + big, "e " + big, "e 2"), queuedKinds(b, before));
+        assertEquals(3, p.eventsDroppedWhilePaused());
+        assertEquals(0, p.pausedQueueBytes(false));
+    }
+
+    /**
+     * Host events have their own budget (#226): another plugin flooding a subscribed topic while the panel is hidden
+     * drops only older host events; the plugin's own queued events all arrive, in order, on show.
+     */
+    @Test
+    void aFloodOfHostEventsWhileHiddenLeavesThePluginsOwnEventsIntact() throws Exception
+    {
+        final TestBridge b = new TestBridge();
+        final JFrame[] f = new JFrame[1];
+        final ReactivePanel p = hiddenPanel("lc-host-flood", b, f,
+                x -> x.pausedQueueCapacity(3).pausedHostEventBudget(2, ReactivePanel.MIN_PAUSED_QUEUE_MAX_BYTES));
+        final int before = b.events.size();
+        p.emit("e", "1");
+        p.emit("e", "2");
+        for (int i = 1; i <= 50; i++) p.deliverHostEvent("{\"n\":" + i + "}", () -> true);
+        p.emit("e", "3");
+        await("queued", () -> p.pausedQueueSize() == 5);
+        assertEquals(48, p.eventsDroppedWhilePaused(), "only host events overflowed");
+        onEdt(() -> {
+            f[0].setVisible(true);
+            return null;
+        });
+        await("resume", () -> !p.isPaused());
+        await("the queued events", () -> b.eventsSince(before).contains("e 3"));
+        Thread.sleep(300);
+        assertEquals(List.of("e 1", "e 2", HostEventRules.CHANNEL + " {\"n\":49}",
+                HostEventRules.CHANNEL + " {\"n\":50}", "e 3"), queuedKinds(b, before));
+        assertEquals(48, p.eventsDroppedWhilePaused());
+    }
+
+    /**
+     * TAKX's showComponent attaches a collapsed panel twice (#184): resume, pause, resume. The queue is delivered on
+     * the first resume and never again.
+     */
+    @Test
+    void queuedEventsAreDeliveredOnceAcrossADoubleAttach() throws Exception
+    {
+        final TestBridge b = new TestBridge();
+        final JFrame[] f = new JFrame[1];
+        final ReactivePanel p = shownPanel("lc-double", b, f);
+        onEdt(() -> {
+            f[0].setVisible(false);
+            return null;
+        });
+        await("pause", p::isPaused);
+        final int before = b.events.size();
+        p.emit("once", "1");
+        await("queued", () -> p.pausedQueueSize() == 1);
+        final JFrame transientWindow = onEdt(() -> frame(null));
+        onEdt(() -> {
+            transientWindow.getContentPane().add(p, BorderLayout.CENTER); // first attach: a transient window
+            transientWindow.validate();
+            return null;
+        });
+        await("first resume", () -> p.resumeCount() == 2);
+        onEdt(() -> {
+            transientWindow.getContentPane().remove(p);
+            f[0].getContentPane().add(p, BorderLayout.CENTER);
+            f[0].setVisible(true); // then the main window
+            f[0].validate();
+            return null;
+        });
+        await("second resume", () -> p.resumeCount() == 3);
+        Thread.sleep(400);
+        assertEquals(List.of("once 1"), named(b.eventsSince(before), "once"), "delivered exactly once");
+        assertEquals(0, p.pausedQueueSize());
+    }
+
+    /** Events queued for a page never reach the next one (#186): a reload while paused discards them. */
+    @Test
+    void queuedEventsNeverCrossAPageLoad() throws Exception
+    {
+        final TestBridge b = new TestBridge();
+        final JFrame[] f = new JFrame[1];
+        final ReactivePanel p = shownPanel("lc-reload", b, f);
+        onEdt(() -> {
+            p.pause();
+            return null;
+        });
+        assertTrue(p.isPaused());
+        final int before = b.events.size();
+        p.emit("for-old-page", "1");
+        await("queued", () -> p.pausedQueueSize() == 1);
+        onFx(() -> {
+            p.webView().getEngine().reload();
+            return null;
+        });
+        await("the reloaded page", () -> b.ready.size() == 2 && p.injections() == 2);
+        assertEquals(0, p.pausedQueueSize(), "the new page's injection discards the old page's queue");
+        p.emit("for-new-page", "2");
+        await("queued for the new page", () -> p.pausedQueueSize() == 1);
+        onEdt(() -> {
+            p.resume();
+            return null;
+        });
+        await("the new page's event", () -> !named(b.eventsSince(before), "for-new-page").isEmpty());
+        Thread.sleep(300);
+        assertEquals(List.of(), named(b.eventsSince(before), "for-old-page"), "crossed into the next page");
+        assertEquals(List.of("for-new-page 2"), named(b.eventsSince(before), "for-new-page"));
+    }
+
+    /** destroy() frees the queue; nothing queued is delivered afterwards (#186). */
+    @Test
+    void destroyDiscardsTheQueue() throws Exception
+    {
+        final TestBridge b = new TestBridge();
+        final JFrame[] f = new JFrame[1];
+        final ReactivePanel p = shownPanel("lc-destroy-queue", b, f);
+        onEdt(() -> {
+            f[0].setVisible(false);
+            return null;
+        });
+        await("pause", p::isPaused);
+        final int before = b.events.size();
+        p.emit("never", "1");
+        await("queued", () -> p.pausedQueueSize() == 1);
+        onEdt(() -> {
+            p.destroy();
+            return null;
+        });
+        assertEquals(0, p.pausedQueueSize(), "destroy() frees the queue");
+        p.emit("never", "2");
+        Thread.sleep(300);
+        assertEquals(0, p.pausedQueueSize());
+        assertEquals(List.of(), named(b.eventsSince(before), "never"));
     }
 
     /** BHV-HI-24: a pause the host asked for holds across detach and re-attach; a detach pause doesn't stick. */

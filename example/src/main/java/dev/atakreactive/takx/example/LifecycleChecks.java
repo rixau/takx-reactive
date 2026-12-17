@@ -222,16 +222,28 @@ final class LifecycleChecks
             final Step hide = step(p, w, () -> ui.hideComponent(p), 700);
             expectConsistent(hide);
             expect(!hide.showing() && hide.paused() && hide.pauses() == 1, "collapse: " + hide.summary());
+            // Emitted while paused: queued, and delivered once on show, after dropDownVisible true (#186).
             final long dropped0 = p.eventsDroppedWhilePaused();
-            p.emit("while-paused", "{}");
-            waitFor("the event dropped while paused", () -> p.eventsDroppedWhilePaused() > dropped0 ? true : null, 5_000);
+            final int before = b.events.size();
+            final String marker = "while-paused {\"n\":" + (System.nanoTime() % 1_000_000_000L) + "}";
+            p.emit("while-paused", marker.substring("while-paused ".length()));
+            Thread.sleep(700);
+            expect(b.events.stream().skip(before).noneMatch(e -> e.startsWith("while-paused")),
+                    "an event reached the paused page");
             final Step show = step(p, w, () -> ui.showComponent(p), 700);
             expectConsistent(show);
             expect(show.showing() && !show.paused(), "show: " + show.summary());
-            final String same = expectSamePage(p, b, value, injections[0]);
-            expect(b.events.stream().noneMatch(e -> e.startsWith("while-paused")), "an event reached the paused page");
-            return "collapse: " + hide.summary() + " | show: " + show.summary() + " | event dropped while paused, "
-                    + same + ", visibility events " + visibilityEvents(b);
+            waitFor("the queued event on show", () -> b.events.contains(marker) ? true : null, 5_000);
+            final String same = expectSamePage(p, b, value, injections[0]); // also lets a second delivery arrive
+            final List<String> since = b.events.stream().skip(before).toList();
+            final long delivered = since.stream().filter(e -> e.startsWith("while-paused")).count();
+            expect(delivered == 1, "the queued event arrived " + delivered + " times: " + since);
+            final int visibleAt = since.indexOf(ReactivePanel.VISIBLE_EVENT + " true");
+            expect(visibleAt >= 0 && visibleAt < since.indexOf(marker), "the queued event came before dropDownVisible "
+                    + "true: " + since);
+            expect(p.eventsDroppedWhilePaused() == dropped0, "counted as dropped: " + p.eventsDroppedWhilePaused());
+            return "collapse: " + hide.summary() + " | show: " + show.summary() + " | event queued while paused and "
+                    + "delivered once after dropDownVisible true, " + same + ", visibility events " + visibilityEvents(b);
         });
         hc.check("lifecycle-popout", () -> {
             final Step out = step(p, w, () -> ui.showExternalizedComponent(p, true), 1_000);

@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+# Tests for fixtures/arsenal-shaped/check-fresh.sh and source-hash.sh (#209): a jar is fresh only if its manifest's
+# TAKX-Reactive-Source-Hash is the content hash of the checkout's sources now, whatever the file times or the
+# checkout's path. Each case runs on made-up checkouts and jars in a temp dir (copies of the scripts, so ROOT is the
+# made-up checkout), and also through build.sh (MAVEN_REPO_LOCAL) and run.sh --no-build, which must stop before
+# building or starting anything. No Gradle, no TAKX, nothing written outside the temp dir.
+#
+#   scripts/test/check-fresh.test.sh
+
+set -uo pipefail
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+W=$(mktemp -d)
+trap 'rm -rf "$W"' EXIT
+mkdir -p "$W/tmp"; export TMPDIR=$W/tmp   # anything the scripts under test make goes in here too
+V=9.9.9
+
+PASS=0 FAILS=0
+ok() { PASS=$((PASS + 1)); echo "ok   $1"; }
+bad() { FAILS=$((FAILS + 1)); echo "FAIL $1"; sed 's/^/     | /' "$W/log" 2>/dev/null | tail -6; }
+expect_rc() { if [ "$2" = "$3" ]; then ok "$1: exit $2"; else bad "$1: exit $2, wanted $3"; fi; }
+check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+
+# A made-up checkout at $1: the fixture's scripts (copied), and a few sources of each set.
+checkout() {
+  local c=$1 f=$1/fixtures/arsenal-shaped
+  mkdir -p "$f/e2e" "$f/plugin/src/main/java" "$f/web/src" "$c/lib/src/main/java/b" "$c/runtime/src/main/java/r" \
+    "$c/runtime/src/devOnly/java" "$c/runtime/src/legal" "$c/runtime/build/libs" "$c/cli/dist" "$c/scripts"
+  cp "$REPO/fixtures/arsenal-shaped/"{check-fresh.sh,source-hash.sh,build.sh} "$f/"
+  cp "$REPO/fixtures/arsenal-shaped/e2e/run.sh" "$f/e2e/"
+  echo $V >"$c/version.txt"
+  # run.sh installs the example alongside (#189): it only needs its jar to exist.
+  mkdir -p "$c/example/build/libs"; echo $V >"$c/example/version.txt"; echo 'jar' >"$c/example/build/libs/plugin.takx-reactive-example-$V.jar"
+  echo 'root build' >"$c/build.gradle"
+  echo 'lib build' >"$c/lib/build.gradle"
+  echo 'runtime build' >"$c/runtime/build.gradle"
+  echo 'class A {}' >"$c/lib/src/main/java/b/A.java"
+  echo 'class Gone {}' >"$c/lib/src/main/java/b/Gone.java"
+  echo 'class R {}' >"$c/runtime/src/main/java/r/R.java"
+  echo 'class Hook {}' >"$c/runtime/src/devOnly/java/Hook.java"
+  echo 'notices' >"$c/runtime/src/legal/NOTICES"
+  echo 'class P {}' >"$f/plugin/src/main/java/P.java"
+  echo 'plugin build' >"$f/plugin/build.gradle"
+  echo 'app' >"$f/web/src/main.ts"
+  echo '<html>' >"$f/web/index.html"
+  echo '{}' >"$f/web/package-lock.json"
+  echo 'cli' >"$c/cli/dist/index.cjs"
+  printf '#!/bin/sh\necho "takx-session.sh must not start" >&2; exit 99\n' >"$c/scripts/takx-session.sh"
+  chmod +x "$c/scripts/takx-session.sh"
+}
+# A jar at $3 stamped the way the build stamps it: the hash of checkout $1's SET $2 as it is now. Optional $4: a
+# manifest without the stamp.
+stamp() {
+  local c=$1 set=$2 jar=$3 hash paths
+  hash=$("$c/fixtures/arsenal-shaped/source-hash.sh" "$set")
+  paths=$("$c/fixtures/arsenal-shaped/source-hash.sh" --paths "$set" | paste -sd' ')
+  mkdir -p "$(dirname "$jar")"
+  python3 - "$jar" "$hash" "$paths" "${4:-}" <<'EOF'
+import sys, zipfile, textwrap
+jar, h, paths, plain = sys.argv[1:5]
+attrs = [('Manifest-Version', '1.0'), ('Implementation-Version', '9.9.9')]
+if not plain:
+    attrs += [('TAKX-Reactive-Source-Hash', h), ('TAKX-Reactive-Sources', paths)]
+def wrap(line):  # 72-byte manifest lines with continuation lines, as java.util.jar writes them
+    out, first = [], True
+    while line:
+        n = 72 if first else 71
+        out.append(('' if first else ' ') + line[:n]); line = line[n:]; first = False
+    return '\r\n'.join(out)
+mf = ''.join(wrap(f'{k}: {v}') + '\r\n' for k, v in attrs) + '\r\n'
+with zipfile.ZipFile(jar, 'w') as z:
+    z.writestr('META-INF/MANIFEST.MF', mf)
+    z.writestr('x/Y.class', 'bytes')
+EOF
+}
+fresh() { (cd "$1" && fixtures/arsenal-shaped/check-fresh.sh "REBUILD-HINT" "$2" "$3") >"$W/log" 2>&1; }
+
+# --- a fresh build passes; the Groovy and bash hashes are the same formula (spot-check: an empty set)
+A=$W/a
+checkout "$A"
+stamp "$A" bridge "$A/m2/bridge.jar"
+fresh "$A" "$A/m2/bridge.jar" bridge; expect_rc "fresh bridge jar" $? 0
+stamp "$A" runtime "$A/m2/runtime.jar"
+fresh "$A" "$A/m2/runtime.jar" runtime; expect_rc "fresh runtime jar" $? 0
+check "the hash is sha256 over 'sha256  path' lines in byte order (find | sort | sha256sum)" \
+  '[ "$("$A/fixtures/arsenal-shaped/source-hash.sh" bridge)" = "$(cd "$A" && find lib/src/main lib/build.gradle build.gradle version.txt -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -d" " -f1)" ]'
+check "a hash doesn't depend on where the checkout is" \
+  '[ "$("$A/fixtures/arsenal-shaped/source-hash.sh" runtime)" = "$(cp -a "$A" "$W/elsewhere" && "$W/elsewhere/fixtures/arsenal-shaped/source-hash.sh" runtime)" ]'
+rm -rf "$W/elsewhere"
+# File times play no part: touching every source after the build still passes.
+find "$A/lib" -type f -exec touch -d '+1 hour' {} +
+fresh "$A" "$A/m2/bridge.jar" bridge; expect_rc "sources touched after the build, same content" $? 0
+
+# --- an edited source is refused, even when its time says it's older than the jar
+cp "$A/lib/src/main/java/b/A.java" "$W/A.java.orig"
+echo 'class A { int x; }' >"$A/lib/src/main/java/b/A.java"
+touch -d '2001-01-01' "$A/lib/src/main/java/b/A.java"
+fresh "$A" "$A/m2/bridge.jar" bridge; expect_rc "edited source (backdated)" $? 1
+check "  the message says how to rebuild" 'grep -q "REBUILD-HINT" "$W/log"'
+cp "$W/A.java.orig" "$A/lib/src/main/java/b/A.java"
+fresh "$A" "$A/m2/bridge.jar" bridge; expect_rc "edit undone" $? 0
+echo 'x' >>"$A/runtime/src/devOnly/java/Hook.java"
+fresh "$A" "$A/m2/runtime.jar" runtime; expect_rc "edited dev-only runtime source" $? 1
+stamp "$A" runtime "$A/m2/runtime.jar"
+
+# --- a change that only deletes a source is refused; so are an added and a renamed one
+rm "$A/lib/src/main/java/b/Gone.java"
+fresh "$A" "$A/m2/bridge.jar" bridge; expect_rc "deleted-only source" $? 1
+stamp "$A" bridge "$A/m2/bridge.jar"
+fresh "$A" "$A/m2/bridge.jar" bridge; expect_rc "rebuilt after the delete" $? 0
+echo 'class New {}' >"$A/lib/src/main/java/b/New.java"
+fresh "$A" "$A/m2/bridge.jar" bridge; expect_rc "added source" $? 1
+stamp "$A" bridge "$A/m2/bridge.jar"
+mv "$A/lib/src/main/java/b/New.java" "$A/lib/src/main/java/b/Renamed.java"
+fresh "$A" "$A/m2/bridge.jar" bridge; expect_rc "renamed source" $? 1
+stamp "$A" bridge "$A/m2/bridge.jar"
+
+# --- a checkout under a folder named build: its sources still count
+B=$W/build/home/build/co
+checkout "$B"
+stamp "$B" bridge "$B/m2/bridge.jar"
+fresh "$B" "$B/m2/bridge.jar" bridge; expect_rc "checkout under build/: fresh" $? 0
+echo 'class A { int y; }' >"$B/lib/src/main/java/b/A.java"
+fresh "$B" "$B/m2/bridge.jar" bridge; expect_rc "checkout under build/: edited source" $? 1
+stamp "$B" bridge "$B/m2/bridge.jar"
+rm "$B/lib/src/main/java/b/Gone.java"
+fresh "$B" "$B/m2/bridge.jar" bridge; expect_rc "checkout under build/: deleted-only source" $? 1
+
+# --- worktrees sharing one Maven repository: another worktree's jar, published after this one's edits, is refused
+M2=$W/shared-m2/dev/atakreactive
+O=$W/other
+checkout "$O"                                       # another worktree, on an older branch
+echo 'class A { /* mine */ }' >"$A/lib/src/main/java/b/A.java"; echo 'class R { /* mine */ }' >"$A/runtime/src/main/java/r/R.java"
+stamp "$A" bridge "$M2/takx-bridge/$V/takx-bridge-$V.jar"; stamp "$A" runtime "$M2/takx-runtime/$V/takx-runtime-$V.jar"
+fresh "$A" "$M2/takx-bridge/$V/takx-bridge-$V.jar" bridge; expect_rc "shared repo: this worktree's own publish" $? 0
+touch -d '-1 hour' "$A/lib/src/main/java/b/A.java" "$A/runtime/src/main/java/r/R.java"
+stamp "$O" bridge "$M2/takx-bridge/$V/takx-bridge-$V.jar"; stamp "$O" runtime "$M2/takx-runtime/$V/takx-runtime-$V.jar"
+check "  (the other worktree's jar is newer than this one's sources)" '[ "$M2/takx-bridge/$V/takx-bridge-$V.jar" -nt "$A/lib/src/main/java/b/A.java" ]'
+fresh "$A" "$M2/takx-bridge/$V/takx-bridge-$V.jar" bridge; expect_rc "shared repo: another worktree's bridge" $? 1
+fresh "$A" "$M2/takx-runtime/$V/takx-runtime-$V.jar" runtime; expect_rc "shared repo: another worktree's runtime" $? 1
+# ... and through build.sh, which must stop before building anything (no npm, no Gradle).
+(cd "$A" && MAVEN_REPO_LOCAL="$W/shared-m2" PATH="$W/nobin:$PATH" timeout 60 fixtures/arsenal-shaped/build.sh) >"$W/log" 2>&1
+expect_rc "build.sh MAVEN_REPO_LOCAL=<shared repo with another worktree's jars>" $? 1
+check "  says to publish again" 'grep -q "publish again" "$W/log" && ! grep -q "web app (npm)" "$W/log"'
+
+# --- run.sh --no-build refuses a stale dev runtime or fixture jar before starting a session
+RT=$A/runtime/build/libs/plugin.takx-reactive-runtime-$V-dev.jar
+FJ=$A/fixtures/arsenal-shaped/plugin/build/libs/plugin.arsenal-shaped-fixture-0.1.0.jar
+stamp "$O" runtime "$RT"; stamp "$A" fixture "$FJ"
+(cd "$A" && timeout 60 fixtures/arsenal-shaped/e2e/run.sh --no-build) >"$W/log" 2>&1
+expect_rc "run.sh --no-build: dev runtime from another checkout" $? 1
+check "  says to rebuild the dev runtime, starts no session" 'grep -q "runtime:devJar" "$W/log" && ! grep -q "must not start" "$W/log"'
+stamp "$A" runtime "$RT"
+echo 'more app' >>"$A/fixtures/arsenal-shaped/web/src/main.ts"
+(cd "$A" && timeout 60 fixtures/arsenal-shaped/e2e/run.sh --no-build) >"$W/log" 2>&1
+expect_rc "run.sh --no-build: fixture jar older than a web edit" $? 1
+check "  says to run build.sh, starts no session" 'grep -q "arsenal-shaped/build.sh" "$W/log" && ! grep -q "must not start" "$W/log"'
+echo 'class Lib {}' >"$A/lib/src/main/java/b/Lib.java"; stamp "$A" fixture "$FJ"
+fresh "$A" "$FJ" fixture; expect_rc "fixture jar after rebuilding" $? 0
+rm "$A/lib/src/main/java/b/Lib.java"
+fresh "$A" "$FJ" fixture; expect_rc "fixture jar: a bridge source deleted (the bridge is merged in)" $? 1
+
+# --- jars that can't be checked
+fresh "$A" "$W/none.jar" bridge; expect_rc "no such jar" $? 5
+stamp "$A" bridge "$W/plain.jar" plain
+fresh "$A" "$W/plain.jar" bridge; expect_rc "a jar without the stamp (built before #209)" $? 1
+stamp "$A" bridge "$W/b.jar"
+fresh "$A" "$W/b.jar" runtime; expect_rc "a jar stamped over another set's sources" $? 1
+check "  names both lists" 'grep -q "stamped over other sources" "$W/log"'
+echo 'not a zip' >"$W/junk.jar"
+fresh "$A" "$W/junk.jar" bridge; expect_rc "not a jar" $? 1
+
+echo "$PASS passed, $FAILS failed"
+[ "$FAILS" = 0 ]

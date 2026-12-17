@@ -7,13 +7,16 @@ says how it differs from atak-reactive and why (an issue, or "as atak-reactive")
 ## Transport
 
 ### BHV-HO-01 — One bridge object, injected after load
-- **Rule:** The runtime exposes one bridge object per panel as `window._takx`, injected after the page's load event,
-  followed by a `takxready` event (and again after every page load). The object stays the same for the panel's life,
-  including across page loads. Every call is synchronous; arguments and results are strings, numbers and booleans,
-  structure is JSON text.
+- **Rule:** The runtime exposes one bridge per panel as `window._takx`, injected after the page's load event,
+  followed by a `takxready` event (and again after every page load). The Java bridge stays the same for the panel's
+  life, including across page loads; the page gets a frozen JS object with one function per `@BridgeMethod` method of
+  it, never the Java object (#187), made again for each page. Every core bridge call is synchronous; arguments and
+  results are strings, numbers and booleans, structure is JSON text. A custom bridge's method may be async
+  (BHV-TX-12, #189).
 - **TAKX:** atak-reactive injected `_atak` before any page script. In TAKX the page can run first, so SDK calls
   before `takxready` throw `BridgeNotReadyError` and hooks re-read on `takxready` (#25).
-- **Verify:** `typeof window._takx` is `object` after `takxready`; the same object after a reload.
+- **Verify:** `typeof window._takx` is `object` after `takxready`, with exactly the contract's methods; again after a
+  reload.
 - **Refs:** JM-getBridgeVersion
 
 ### BHV-HO-02 — Absent and boolean results are string literals
@@ -30,13 +33,24 @@ says how it differs from atak-reactive and why (an issue, or "as atak-reactive")
 - **Verify:** `panTo` then `getMapCenter` in one task: no block, either centre is conformant.
 - **Refs:** JM-panTo, JM-closeDropdown
 
-### BHV-HO-04 — Event delivery through `window.__atakBridge.emit`
-- **Rule:** Java delivers an event by running `window.__atakBridge.emit("<name>", JSON.parse("<json>"))` on the
-  JavaFX thread, the name and the JSON passed as JS string literals. If the SDK hasn't installed `__atakBridge` yet,
-  the event is dropped. Events emitted from one thread reach the page in order. Delivery is fire-and-forget. While the
-  panel is paused, events are dropped (BHV-TX-07).
-- **TAKX:** atak-reactive spliced raw JSON into the script; TAKX parses (#9).
-- **Verify:** Emit `a` then `b` from one thread: the listener sees `a` then `b`. Invalid JSON is logged and dropped.
+### BHV-HO-04 — Event delivery on the runtime's channel (`takx:<name>` on `window`)
+- **Rule:** Java delivers an event by running, on the JavaFX thread, a self-contained script that dispatches
+  `new CustomEvent("takx:<name>", { detail: JSON.parse("<json>") })` on `window`, then, if the page defined its own
+  `window.__atakBridge.emit` and it isn't marked `_takxShim: true`, calls it with `("<name>", data)`, with
+  `window.__takxDelivering` set to the event's name (`"<name>"`) for the duration of that call only; the name and the
+  JSON pass as JS string literals. The channel needs no page code: a listener added before the first injection or after
+  `takxready` both receive. Events reach a page only once the runtime has injected the bridge into it (BHV-TX-06);
+  before that (before the first load completes, between loads) they are dropped and the first such drop of a panel's
+  own events is logged once per panel, naming the event (not the visibility event, and not during the same-origin
+  navigation window, where the outgoing page still holds the bridge and gets the event). Events emitted from one thread
+  reach the page in order. Delivery is fire-and-forget. While the panel is paused, events are queued and delivered on
+  resume (BHV-TX-07, #186).
+- **TAKX:** atak-reactive spliced raw JSON into the script; TAKX parses (#9). atak-reactive and TAKX 0.1 delivered only
+  through `window.__atakBridge.emit`, which only the SDK defined, so a page without the SDK lost every event silently
+  (#146); the channel is #185's.
+- **Verify:** Emit `a` then `b` from one thread: the listener sees `a` then `b`. Invalid JSON is logged and dropped. A
+  page with no SDK and no `__atakBridge` receives an emit; a page with its own `__atakBridge` gets each event once there
+  and once on the channel (`EventChannelFxTest`).
 - **Refs:** EV-dropDownVisible
 
 ### BHV-HO-05 — Payloads are encoder-built and JS-safe
@@ -65,17 +79,28 @@ says how it differs from atak-reactive and why (an issue, or "as atak-reactive")
 - **Verify:** Two listeners → one subscribe; remove both → one unsubscribe. `on()` before injection → subscribe on `takxready`.
 - **Refs:** JM-subscribe, JM-unsubscribe
 
-### BHV-HO-08 — `window.__atakBridge` is created once per page
-- **Rule:** The SDK installs `window.__atakBridge = { emit }` when its events module loads, and keeps an existing one.
-- **TAKX:** as atak-reactive (same global, #9).
-- **Verify:** `typeof window.__atakBridge.emit === 'function'` after the SDK loads.
+### BHV-HO-08 — `window.__atakBridge` is a shim, created once per page
+- **Rule:** The SDK listens on the runtime's channel (BHV-HO-04), one `takx:<name>` window listener per name with SDK
+  listeners. When its events module loads it installs `window.__atakBridge = { _takxShim: true, emit }` unless the page
+  already has one; the shim's `emit(name, data)` dispatches `takx:<name>` on the channel, for code that calls it
+  directly; it does nothing for a call whose `name` equals `window.__takxDelivering` (the runtime calling a page object
+  that wraps the shim and forwards the same event to it), and dispatches a call for any other name as usual (a wrapper
+  that maps `a` to `b`). A forward made after the runtime's call returns (`setTimeout`) is dispatched again. The runtime skips a shim so marked, so nothing is delivered twice. A page-defined
+  `__atakBridge` is kept.
+- **TAKX:** atak-reactive's `__atakBridge` was the delivery path itself; on TAKX it is not load-bearing (#185).
+- **Verify:** after the SDK loads, `window.__atakBridge._takxShim === true`; `__atakBridge.emit('e', 1)` reaches an
+  `on('e')` listener once; a runtime emit reaches it once. A wrapper over the shim that forwards each event and also
+  emits `b` when `a` arrives: a runtime emit of `a` reaches `on('a')` once and `on('b')` once (`EventChannelFxTest`,
+  `events.test.ts`).
 - **Refs:** EV-dropDownVisible
 
 ### BHV-HO-09 — Events while the panel is off screen
-- **Rule:** See BHV-TX-07: dropped, never queued, never replayed into a new page.
-- **TAKX:** atak-reactive held them in the view's queue and replayed them (BHV-HI-31). TAKX picks drop and re-sync
-  (#8).
-- **Verify:** Pause the panel, emit from Java, resume: the page doesn't get the event.
+- **Rule:** See BHV-TX-07: queued (bounded, with per-event "latest only"), delivered once on resume after
+  `dropDownVisible true`, never replayed into a new page.
+- **TAKX:** atak-reactive held them in the view's queue without limit and replayed them (BHV-HI-31). TAKX 0.1 dropped
+  them and relied on a re-sync (#8); 0.2 queues them, bounded (#186), because a page that didn't re-read showed stale
+  state (#146).
+- **Verify:** Pause the panel, emit from Java, resume: the page gets `dropDownVisible true`, then the event, once.
 - **Refs:** EV-dropDownVisible
 
 ### BHV-HO-10 — TAKX listeners exist only while something needs them

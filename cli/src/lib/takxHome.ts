@@ -51,12 +51,24 @@ function checkTestGuard(path: string, what: string, env: NodeJS.ProcessEnv): voi
 }
 
 /**
+ * The argv[0] file name of a TAKX JVM that `scripts/takx-session.sh --isolated` runs from its
+ * own copy of the install (#150): `<copy>/jre/bin/java-takx-isolated`, renamed so that classic
+ * sessions never count it as the owner's TAKX.
+ */
+export const ISOLATED_JAVA = 'java-takx-isolated';
+
+/**
  * Internal: whether a command line (`/proc/<pid>/cmdline`, NULs joined with spaces) is a
- * TAKX JVM started from `home` (argv[0] is `<home>/jre/bin/java`, running TAKX's main
- * class), honouring {@link FAKE_TAKX_MARKER}. Exported for tests; use {@link findTakxJvms}.
+ * TAKX JVM started from `home` (argv[0] is `<home>/jre/bin/java`, or `<home>/jre/bin/`
+ * {@link ISOLATED_JAVA} for an isolated session's copy, running TAKX's main class),
+ * honouring {@link FAKE_TAKX_MARKER}. Both names are tied to `home`: pointed at a copy, the
+ * CLI never matches the install's TAKX, and pointed at the install, never a copy's.
+ * Exported for tests; use {@link findTakxJvms}.
  */
 export function takxJvmCmdlineMatcher(home: string, env: NodeJS.ProcessEnv = process.env): (cmdline: string) => boolean {
-  const prefixes = [...new Set([resolve(home), real(home)])].map((h) => `${join(h, 'jre', 'bin', 'java')} `);
+  const prefixes = [...new Set([resolve(home), real(home)])].flatMap((h) =>
+    ['java', ISOLATED_JAVA].map((j) => `${join(h, 'jre', 'bin', j)} `),
+  );
   const wantFake = testRoot(env) !== undefined;
   return (cmdline) =>
     prefixes.some((p) => cmdline.startsWith(p)) &&
@@ -64,10 +76,13 @@ export function takxJvmCmdlineMatcher(home: string, env: NodeJS.ProcessEnv = pro
     cmdline.split(' ').includes(FAKE_TAKX_MARKER) === wantFake;
 }
 
-function procUid(pid: string): number | null {
+/** `Uid:` (real uid) and `PPid:` from /proc/<pid>/status; null when the process is gone. */
+function procStatus(pid: string): { uid: number | null; ppid: number | null } | null {
   try {
-    const m = /^Uid:\s+(\d+)/m.exec(readFileSync(`/proc/${pid}/status`, 'utf-8'));
-    return m ? Number(m[1]) : null;
+    const s = readFileSync(`/proc/${pid}/status`, 'utf-8');
+    const uid = /^Uid:\s+(\d+)/m.exec(s);
+    const ppid = /^PPid:\s+(\d+)/m.exec(s);
+    return { uid: uid ? Number(uid[1]) : null, ppid: ppid ? Number(ppid[1]) : null };
   } catch {
     return null;
   }
@@ -80,6 +95,11 @@ function procUid(pid: string): number | null {
  * It doesn't know about scripts/takx-session.sh's lock: a TAKX a session runs for
  * another agent is the same user and install, so callers that stop or start TAKX must
  * check the lock (/tmp/takx-reactive.lock) first.
+ *
+ * A process whose parent also matches is left out: it is the JVM's own child between
+ * fork and exec (a JVM starting a subprocess through posix_spawn, or the test kit's
+ * fake forking `sleep`), which shows its parent's command line until it execs. Counting
+ * it made `build --install` see two TAKX JVMs (#215).
  */
 export function findTakxJvms(
   home: string,
@@ -94,7 +114,7 @@ export function findTakxJvms(
   } catch {
     return [];
   }
-  const pids: number[] = [];
+  const found = new Map<number, number | null>(); // pid -> parent pid
   for (const e of entries) {
     if (!/^\d+$/.test(e)) continue;
     let cmdline: string;
@@ -104,10 +124,14 @@ export function findTakxJvms(
       continue;
     }
     if (!cmdline || !matches(cmdline)) continue;
-    if (uid !== null && procUid(e) !== uid) continue;
-    pids.push(Number(e));
+    const st = procStatus(e);
+    if (!st || (uid !== null && st.uid !== uid)) continue;
+    found.set(Number(e), st.ppid);
   }
-  return pids.sort((a, b) => a - b);
+  return [...found]
+    .filter(([, ppid]) => ppid === null || !found.has(ppid))
+    .map(([pid]) => pid)
+    .sort((a, b) => a - b);
 }
 
 export type TakxHomeSource = 'flag' | 'env' | 'default';

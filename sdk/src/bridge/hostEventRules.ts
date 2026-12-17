@@ -3,7 +3,7 @@
 // checks them first so a mistake fails at the call site, with a message, in a browser too.
 // #30.
 
-/** The event-channel name the runtime delivers host events on (`window.__atakBridge.emit(name, envelope)`). */
+/** The event name the runtime delivers host events on (`takx:__takxHostEvent` on its event channel, #185). */
 export const HOST_EVENT_CHANNEL = '__takxHostEvent';
 
 /** Largest payload, as UTF-8 bytes of its JSON text. */

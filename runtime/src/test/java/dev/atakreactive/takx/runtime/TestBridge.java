@@ -10,12 +10,14 @@ public class TestBridge
     final List<String> events = new CopyOnWriteArrayList<>();
     volatile String readyThread;
 
+    @BridgeMethod
     public void ready(String json)
     {
         readyThread = Thread.currentThread().getName();
         ready.add(json);
     }
 
+    @BridgeMethod
     public void eventReceived(String event, String data)
     {
         events.add(event + " " + data);

@@ -410,6 +410,18 @@
       "decision": "#25"
     },
     {
+      "export": "AsyncBridgeMethod",
+      "category": "takx-only",
+      "reason": "Type of a custom bridge's async method (@BridgeMethod(async = true)): a function returning a Promise of the result. atak-reactive's bridge calls are all synchronous.",
+      "decision": "#189"
+    },
+    {
+      "export": "NoCoreBridgeError",
+      "category": "takx-only",
+      "reason": "Thrown for a call inside TAKX in a panel without a core bridge (no window._takx: the plugin registered only custom bridges).",
+      "decision": "#188"
+    },
+    {
       "export": "BridgeMethodMissingError",
       "category": "takx-only",
       "reason": "Thrown when the injected bridge lacks the method (every feature method before Phase 3, or an old bridge).",
@@ -662,8 +674,8 @@
     {
       "export": "on",
       "category": "behaviour",
-      "reason": "Listeners for dropped AtakEventMap names (backPressed, intentReceived, ...) compile through the custom-name overload but never fire.",
-      "decision": "#25"
+      "reason": "Listeners for dropped AtakEventMap names (backPressed, intentReceived, ...) compile through the custom-name overload but never fire. (#25) Events arrive on the runtime's own channel, a takx:<name> CustomEvent on window that needs no page code, not through window.__atakBridge: the SDK keeps __atakBridge only as a shim (marked _takxShim, which the runtime skips) that re-dispatches on the channel, and leaves a page's own __atakBridge alone; the runtime still calls that one, once, and a wrapper that forwards to the shim doesn't make the shim dispatch that same event again (window.__takxDelivering holds the delivered event's name; another event it emits is dispatched).",
+      "decision": "#185"
     },
     {
       "export": "panTo",

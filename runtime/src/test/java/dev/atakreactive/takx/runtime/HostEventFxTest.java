@@ -116,7 +116,7 @@ class HostEventFxTest
     // --- tests
 
     @Test
-    void anEventFromAReachesBStampedAndAGetsItsOwnEchoAndAPausedBDropsIt() throws Exception
+    void anEventFromAReachesBStampedAndAGetsItsOwnEchoAndAPausedBQueuesIt() throws Exception
     {
         final TestBridge ba = new TestBridge();
         final TestBridge bb = new TestBridge();
@@ -142,7 +142,8 @@ class HostEventFxTest
         assertEquals(true, received(ba).get(0).get("self"));
         assertEquals("he-a", received(ba).get(0).get("from"));
 
-        // B paused: dropped, not queued. A still gets its echo.
+        // B paused: queued, not dropped (#186), and delivered on resume before anything sent after it. A still gets
+        // its echo.
         onEdt(() -> {
             b.pause();
             return null;
@@ -150,14 +151,19 @@ class HostEventFxTest
         final long droppedBefore = b.eventsDroppedWhilePaused();
         assertEquals("true", onFx(() -> a.publishHostEvent("he-a/news", "2")));
         await("A's second echo", () -> received(ba).size() == 2);
-        await("B drops it", () -> b.eventsDroppedWhilePaused() > droppedBefore);
+        await("B queues it", () -> b.pausedQueueSize() == 1);
+        Thread.sleep(200);
+        assertEquals(1, received(bb).size(), "a host event reached the paused page");
         onEdt(() -> {
             b.resume();
             return null;
         });
         assertEquals("true", onFx(() -> a.publishHostEvent("he-a/news", "3")));
-        await("B after resume", () -> received(bb).size() == 2);
-        assertEquals(3.0, received(bb).get(1).get("payload"), "the paused event was never replayed");
+        await("B after resume", () -> received(bb).size() == 3);
+        assertEquals(2.0, received(bb).get(1).get("payload"), "the queued event, first");
+        assertEquals(3.0, received(bb).get(2).get("payload"));
+        assertEquals(droppedBefore, b.eventsDroppedWhilePaused(), "nothing overflowed");
+        assertEquals(0, b.pausedQueueSize());
 
         // Inbox: B may publish into A's inbox, not into A's namespace.
         onFx(() -> {

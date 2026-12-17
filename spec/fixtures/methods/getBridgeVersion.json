@@ -5,13 +5,13 @@
     {
       "name": "release build",
       "args": [],
-      "returns": "0.1.1",
+      "returns": "0.2.0",
       "sdk": {
         "call": "getVersionInfo",
         "args": [],
         "result": {
           "native": true,
-          "bridge": "0.1.1"
+          "bridge": "0.2.0"
         },
         "partial": true
       }

@@ -2,13 +2,13 @@
 // `sendBroadcast`). Everything this module exports is re-exported from the package root; all of it is TAKX-only.
 // Design, rules and the Phase 3 Java plan: #30.
 //
-// Events arrive on the existing event channel (`window.__atakBridge.emit('__takxHostEvent', envelope)`, via `on`),
+// Events arrive on the runtime's event channel (`takx:__takxHostEvent`, via `on`),
 // not a new global. `publishHostEvent` is a plain function and throws bridge errors (callBridge);
 // `subscribeHostEvent`/`unsubscribeHostEvent` are subscriptions like `on`/`off` and never throw bridge errors
 // (#25).
 import type { HostEvent, HostEventListener, HostEventRefusal } from '../types/hostEvents';
 import { on, off } from '../events';
-import { callBridge, callBridgeOr, inTakxHost, onBridgeReady } from './native';
+import { callBridge, callBridgeOr, inTakxHost, noCoreBridge, onBridgeReady } from './native';
 import {
   HOST_EVENT_CHANNEL,
   HOST_NAMESPACE,
@@ -45,7 +45,8 @@ function refusalOf(result: string): HostEventRefusal {
 /**
  * Publishes `payload` (any JSON value; `undefined` sends `null`) on `topic`, a `<namespace>/<name>` string. Every
  * page and Java listener subscribed to the topic gets it, this page included (`event.self`), asynchronously:
- * never before this call returns. A paused panel drops it (not queued).
+ * never before this call returns. A paused panel queues it and gets it when it is shown again, if still subscribed
+ * (TAKX 0.2, #186).
  *
  * A page may publish on its own plugin's namespace (`<own plugin id>/...`), and on another plugin's inbox
  * (`<other plugin id>/inbox/...`). The runtime stamps the sender; the page can't choose it.
@@ -107,8 +108,9 @@ export function unsubscribeHostEvent<T = unknown>(topic: string, fn: HostEventLi
 }
 
 function nativeSubscribe(topic: string, subscribe: boolean): void {
-  // Inside TAKX before injection: nothing to tell yet; replayed on takxready (as `on` does).
-  if (!window._takx && inTakxHost()) return;
+  // Inside TAKX before injection: nothing to tell yet; replayed on takxready (as `on` does). A panel without a core
+  // bridge (#188) goes on, so callBridgeOr warns once that the host event bus needs it.
+  if (!window._takx && inTakxHost() && !noCoreBridge()) return;
   try {
     if (subscribe) callBridgeOr(undefined, 'subscribeHostEvent', topic);
     else callBridgeOr(undefined, 'unsubscribeHostEvent', topic);

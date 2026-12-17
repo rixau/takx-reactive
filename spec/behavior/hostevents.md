@@ -35,10 +35,12 @@ options are in #30; these clauses are its testable rules. #51 builds the Java si
 ### BHV-HE-04 — Delivery is asynchronous, FIFO per publisher, pause-gated
 - **Rule:** `publishHostEvent` returns before any delivery, the publisher's own included. Each recipient page gets
   its own `Platform.runLater`; each Java listener its own `SwingUtilities.invokeLater`. Order is FIFO per publisher
-  and recipient, none across publishers. A paused panel drops the event (BHV-TX-07); there is no replay or sticky
-  value. Delivery uses a package-private path; `ReactivePanel.emit`/`TakxBridge.emit` refuse names starting with
+  and recipient, none across publishers. A paused panel queues the event in order with its other events, under
+  the host events' own budget (count and bytes, so it never evicts the plugin's events, #226), and gets it on
+  resume if it is still subscribed (BHV-TX-07, #186); there is no sticky value. Delivery uses a package-private path; `ReactivePanel.emit`/`TakxBridge.emit` refuse names starting with
   `__takx`. Nothing waits; no lock is held across `runLater`/`invokeLater`.
-- **Verify:** Two-panel FX test: A → B with `from: A`; B paused drops it; A gets `self: true`.
+- **Verify:** Two-panel FX test: A → B with `from: A`; B paused queues it and gets it first on resume; A gets
+  `self: true`.
 - **Refs:** EV-__takxHostEvent
 
 ### BHV-HE-05 — Subscriptions are per page, exact, and end at the next page load

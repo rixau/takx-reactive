@@ -1,5 +1,7 @@
 package dev.atakreactive.takx.example;
 
+import dev.atakreactive.takx.runtime.BridgeMethod;
+
 import dev.atakreactive.takx.bridge.PreferencesStore;
 import dev.atakreactive.takx.example.truth.TakxTruth;
 import gov.takx.api.preferences.IUserPreferenceManager;
@@ -62,12 +64,14 @@ public final class ExampleChecksBridge
     volatile TakxTruth shapeTruth;
 
     /** Before a run: one "<id> <deadline ms>" line per check the page will run. */
+    @BridgeMethod
     public void checksPlanned(String runId, String plan)
     {
         plans.put(runId, plan == null ? "" : plan);
     }
 
     /** One result (all strings: WebKit's JS -> Java conversion is then unambiguous). */
+    @BridgeMethod
     public void reportCheck(String runId, String id, String status, String detail, String ms)
     {
         long millis;
@@ -82,6 +86,7 @@ public final class ExampleChecksBridge
     }
 
     /** The page finished the run {@code runId} after reporting {@code count} checks. */
+    @BridgeMethod
     public void checksDone(String runId, String count)
     {
         try
@@ -104,6 +109,7 @@ public final class ExampleChecksBridge
      * Queued to the EDT (FIFO with the bridge's reads, so a read after it sees it); returns {@code "true"} for a known
      * op, {@code "false"} otherwise. JavaFX thread.
      */
+    @BridgeMethod
     public String writeTypedPreferences(String op)
     {
         final boolean write = "write".equals(op);
@@ -138,6 +144,7 @@ public final class ExampleChecksBridge
      * position to (lat, lng). Queued to the EDT; returns {@code 'true'} if queued, {@code 'false'} outside a headless
      * run or for invalid input.
      */
+    @BridgeMethod
     public String moveSelfLocation(String lat, String lng)
     {
         final BiConsumer<Double, Double> mover = selfMover;
@@ -183,6 +190,7 @@ public final class ExampleChecksBridge
      * on the EDT (the JavaFX thread waits up to 2 s, like a bridge read; the EDT never waits on it). {@code 'null'}
      * outside a headless run, without a globe, or on a timeout.
      */
+    @BridgeMethod
     public String metresPerPixel()
     {
         final DoubleSupplier reader = scaleReader;
@@ -227,6 +235,7 @@ public final class ExampleChecksBridge
      * ({@code TakxTruth.cotTrack}), read on the EDT (the JavaFX thread waits up to 2 s, like a bridge read).
      * {@code 'null'} outside a headless run or on a timeout.
      */
+    @BridgeMethod
     public String cotTrack(String uid)
     {
         final java.util.function.UnaryOperator<String> reader = cotReader;
@@ -268,6 +277,7 @@ public final class ExampleChecksBridge
      * if from the network, through TAKX's commo receive entry ({@link CotInjection}), not the bridge. Nothing is sent.
      * Queued to the EDT; {@code 'true'} if queued, {@code 'false'} outside a headless run or for invalid input.
      */
+    @BridgeMethod
     public String receiveCot(String uid, String type, String lat, String lng)
     {
         final CotInjection injector = cotInjector;
@@ -317,6 +327,7 @@ public final class ExampleChecksBridge
      * read on the EDT (the JavaFX thread waits up to 2 s, like a bridge read; the EDT never waits on it).
      * {@code 'null'} outside a headless run, for no such shape, or on a timeout.
      */
+    @BridgeMethod
     public String shapeTruth(String uid)
     {
         final TakxTruth t = shapeTruth;
@@ -358,6 +369,7 @@ public final class ExampleChecksBridge
      * {@link #OTHER_PLUGIN}'s owner tag, as another takx-reactive plugin would; {@code "delete"} removes it. Queued to the EDT;
      * {@code 'true'} if queued, {@code 'false'} outside a headless run or for another op.
      */
+    @BridgeMethod
     public String foreignShape(String op, String uid)
     {
         final TakxTruth t = shapeTruth;
@@ -405,6 +417,7 @@ public final class ExampleChecksBridge
     volatile java.util.function.BinaryOperator<String> demoReader;
 
     /** {@link #demoReader}, run on the EDT (the JavaFX thread waits up to 2 s). {@code 'null'} outside a headless run. */
+    @BridgeMethod
     public String demoTruth(String what, String arg)
     {
         final java.util.function.BinaryOperator<String> reader = demoReader;
@@ -447,6 +460,7 @@ public final class ExampleChecksBridge
      * Test page helper (#46): selects the map item {@code uid} through TAKX itself ({@link MapItemActions}), as a click
      * in TAKX's UI would, so the page can check {@code itemSelected}. {@code ''} deselects. Queued; returns at once.
      */
+    @BridgeMethod
     public void selectMapItem(String uid)
     {
         MapItemActions.select(uid);

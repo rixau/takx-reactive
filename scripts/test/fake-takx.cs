@@ -8,16 +8,19 @@
 //   partial-fail  writes <id>.json.partial with a failing check, then exits
 //   invalid       writes two JSON documents into <id>.json
 //   ignore-j      ignores -J-Dprojectdata.dir (as a launcher without -J support would): logs the owner's ProjectData
-//                 from the .vmoptions files and writes into it
+//                 from the .vmoptions files and writes into it: its preference file and a project, both in place before
+//                 the script can see anything (#208)
 //   handoff       starts another TAKX.exe through cmd.exe (not its child) and exits, as a launcher handing over
 //   touch-owner   runs on the throw-away ProjectData, passes, and also writes a file into the owner's ProjectData
 // Each check it reports is something it saw: the jars in plugins\, the session environment, the throw-away ProjectData
 // and its auto-start entry.
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 
@@ -76,6 +79,37 @@ static class FakeTakx
         return found;
     }
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool MoveFileEx(string from, string to, int flags);
+    const int MOVEFILE_REPLACE_EXISTING = 1;
+
+    // ignore-j: the script kills this process the moment it sees it on the owner's ProjectData, either from the
+    // "ProjectData directory" log line or from its poll of the owner's ProjectData (length and last write time of every
+    // entry). So that what the test checks (the preference file put back, the project listed) never depends on where
+    // that kill lands (#208), both changes are in place before either can be seen: the preference file is swapped in by
+    // one rename for a file of the same length and last write time (the poll can't see it; the hash the script
+    // restores by can), then the project appears by one rename, and only then the log line is written.
+    static void ChangeOwnerAtOnce(string pd, string project)
+    {
+        var stage = Path.Combine(home, "fake-stage");  // the same volume as the owner's ProjectData, outside it
+        Directory.CreateDirectory(stage);
+        var prefs = Path.Combine(pd, "ProgramProperties.xml");
+        var orig = File.ReadAllBytes(prefs);
+        var changed = new byte[orig.Length];
+        for (int i = 0; i < orig.Length; i++) changed[i] = orig[i] == (byte)'x' ? (byte)'y' : (byte)'x';
+        var tmp = Path.Combine(stage, "ProgramProperties.xml");
+        File.WriteAllBytes(tmp, changed);
+        File.SetLastWriteTimeUtc(tmp, File.GetLastWriteTimeUtc(prefs));
+        if (!MoveFileEx(tmp, prefs, MOVEFILE_REPLACE_EXISTING)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        // Longer than the script's poll interval (1 s), so the test also proves the poll can't see the swap: if it
+        // could, the script would kill this process here and the project would never be listed.
+        Thread.Sleep(2500);
+        var staged = Path.Combine(stage, Path.GetFileName(project));
+        Directory.CreateDirectory(staged);
+        File.WriteAllText(Path.Combine(staged, "takx.log"), "fake project log\r\n");
+        Directory.Move(staged, project);
+    }
+
     static int Main(string[] args)
     {
         home = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
@@ -97,11 +131,14 @@ static class FakeTakx
         }
         Thread.Sleep(1000);
         var pd = Path.Combine(pdParent, "ProjectData");
-        Log("ProjectData directory: " + pd);
         var project = Path.Combine(pd, "Projects", "2026_11_30_12_00_00");
-        Directory.CreateDirectory(project);
-        File.WriteAllText(Path.Combine(project, "takx.log"), "fake project log\r\n");
-        if (scenario == "ignore-j") File.WriteAllText(Path.Combine(pd, "ProgramProperties.xml"), "<changed-by-fake/>");
+        if (scenario == "ignore-j") ChangeOwnerAtOnce(pd, project);
+        Log("ProjectData directory: " + pd);
+        if (scenario != "ignore-j")
+        {
+            Directory.CreateDirectory(project);
+            File.WriteAllText(Path.Combine(project, "takx.log"), "fake project log\r\n");
+        }
         if (scenario == "touch-owner") File.WriteAllText(Path.Combine(OwnerParent(), "ProjectData", "touched-by-fake.txt"), "x");
 
         // Hold the example jar open, as a JVM holds a plugin jar, so the restore must wait for the process to end.

@@ -46,6 +46,15 @@ export function inTakxHost(): boolean {
 }
 
 /**
+ * True inside TAKX when the panel has no core bridge: the runtime injected `window._takxPanel` (and the plugin's own
+ * bridges) but no `window._takx`, because the plugin registered only custom bridges (#188). The runtime sets both
+ * globals in the same injection, so this is never a guess about timing: before the injection neither is there.
+ */
+export function noCoreBridge(): boolean {
+  return !window._takx && typeof window._takxPanel === 'object' && window._takxPanel !== null && inTakxHost();
+}
+
+/**
  * The mock is selected only outside any host (a normal browser for development, jsdom in tests). Inside TAKX the
  * SDK never falls back to it: before `window._takx` is injected, feature calls throw `BridgeNotReadyError`.
  */
@@ -92,7 +101,9 @@ export function peekBridge(): NativeBridge {
  * throws `BridgeNotReadyError` naming `method`.
  */
 export function getBridge(method = 'the bridge'): NativeBridge {
-  if (!window._takx && !usingMock()) throw new BridgeNotReadyError(method);
+  if (!window._takx && !usingMock()) {
+    throw noCoreBridge() ? new NoCoreBridgeError(method) : new BridgeNotReadyError(method);
+  }
   return peekBridge();
 }
 
@@ -143,6 +154,24 @@ export class BridgeNotReadyError extends BridgeUnavailableError {
         `Call it after the takxready event (isNative() is true from then on).`,
     );
     this.name = 'BridgeNotReadyError';
+  }
+}
+
+/**
+ * Thrown by an SDK function called inside TAKX in a panel without a core bridge: the plugin built its panel with only
+ * its own bridges (`ReactivePanel.builder(...).addBridge(...)`, no `.bridge(new TakxBridge(...))`), so the page has no
+ * `window._takx` and no map, marker, CoT, preference or host event API (#188). Hooks and stores return their empty
+ * values instead (one warning per method). Catchable: `e instanceof NoCoreBridgeError`, or as any
+ * `BridgeUnavailableError`. TAKX-only; not in `@atak-reactive/sdk`.
+ */
+export class NoCoreBridgeError extends BridgeUnavailableError {
+  constructor(method: string) {
+    super(
+      method,
+      `[takx-reactive] no core bridge: ${method} needs window._takx, and this panel has none (the plugin registered ` +
+        `only its own bridges). Register new TakxBridge(...) with ReactivePanel.Builder.bridge to use it.`,
+    );
+    this.name = 'NoCoreBridgeError';
   }
 }
 

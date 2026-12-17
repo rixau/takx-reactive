@@ -111,17 +111,32 @@ Every domain relies on them. Terms:
 - **Verify:** Start both streams, reload the page twice, then stop each once from the new page: no more events.
 - **Refs:** JM-subscribe, JM-startMapItemStream, JM-startCotStream, JM-subscribeHostEvent.
 
-### BHV-TX-07 — A paused panel drops events; the page re-syncs on resume
-- **Rule:** While the panel is paused (off screen or paused by the host, #8), the runtime drops
-  every Java → JS event when it reaches the JavaFX thread. Nothing is queued or replayed. Host-side streams and
-  listeners keep running; only delivery stops. When the panel resumes, the page gets `dropDownVisible true` and
-  re-reads what it shows: `mapItemStore` re-seeds from `getMapItemsSnapshot`, `usePreference` and `useSelfLocation`
-  re-read (#26 item 4). Discrete events (`mapClick`, `itemSelected`, `cotReceived`, host
-  events) lost while paused are not recovered.
+### BHV-TX-07 — A paused panel queues events, bounded; they are delivered on resume
+- **Rule:** While the panel is paused (off screen or paused by the host, #8), every gated Java → JS event
+  (`ReactivePanel.emit`, the bridge's `emit`, host events) that reaches the JavaFX thread is queued for that page
+  (#186). It has two budgets, each a count and a byte cap (#226): the plugin's own events (`pausedQueueCapacity`,
+  default 256, `0` = drop as in 0.1; `pausedQueueMaxBytes`, default 8 MiB, 1 KiB–64 MiB) and host events
+  (`pausedHostEventBudget`, default 128 events and 2 MiB). An event's size is the UTF-8 size of its delivery script
+  (name, JSON, about 300 bytes). A new event that doesn't fit its budget drops that budget's oldest entries until it
+  fits, never the other budget's, so host traffic can't evict the plugin's events nor the reverse; an event larger than
+  its byte cap on its own is dropped. Each drop is counted in `eventsDroppedWhilePaused()`, which counts nothing else. An event name given to
+  `latestOnlyWhilePaused` keeps only its last value, at the position of its last emit, counts toward no budget
+  (count or bytes) and is never evicted. When the panel resumes, the page gets `dropDownVisible true`, then the queue in order, each event once,
+  before anything sent after the resume; `deliverIf` / a host event's subscription check is asked then. The queue
+  belongs to the page that held the bridge: a new injection (any page load) or `destroy()` discards it, so nothing
+  reaches the next page. TAKX's double attach on show (resume, pause, resume) delivers it on the first resume, once.
+  The visibility event and theme updates are never queued. **Exception:** the bridge library's coalescing streams
+  (CoT, map items, self location, preferences) still skip delivery while paused and re-sync on resume
+  (`mapItemStore` re-seeds from `getMapItemsSnapshot`, `usePreference` and `useSelfLocation` re-read; #26 item 4):
+  a re-seed is current, a replayed batch would not be.
 - **Why:** atak-reactive queued events without limit while a panel was closed and replayed them in a burst, or lost
-  them into a reloading page (BHV-HO-09, BHV-HI-31, issue rixau/atak-reactive#88).
-- **Verify:** Collapse the panel, change a marker, show the panel: the change is visible after the re-seed, and no
-  queued batch arrives.
+  them into a reloading page (BHV-HO-09, BHV-HI-31, issue rixau/atak-reactive#88). TAKX 0.1 dropped them, and a page
+  that didn't re-read on `dropDownVisible true` showed stale state (#146). The bound and the page keying answer both.
+- **Verify:** `ReactivePanelLifecycleFxTest` (order after visibility, overflow, byte cap, a host-event flood that
+  leaves the plugin's events intact, latest-only, double attach, page reload, destroy); `BridgeInjectorTest` (the two
+  budgets); in TAKX, the Arsenal-shaped fixture's `hidden-event-delivered-on-show` and the example's
+  `lifecycle-collapse-and-show`. Collapse the panel, change a marker, show the panel: the change is visible after the
+  re-seed, and no queued batch arrives.
 - **Refs:** EV-dropDownVisible, EV-mapItemsChanged, EV-cotReceived, EV-preferenceChanged, EV-selfLocationChanged.
 
 ### BHV-TX-08 — Events from before the panel exists are dropped
@@ -282,3 +297,29 @@ Every domain relies on them. Terms:
   TAKX: `getPluginShapes()` lists it and `updateShape`/`removeShape` act on it. Another plugin's `removeShape` on it: `'false'`.
 - **Refs:** JM-addMarker, JM-removeMarker, JM-addShape, JM-updateShape, JM-removeShape, JM-getPluginMarkers, JM-getPluginShapes, JM-createMapGroup, JM-removeMapGroup, JM-sendCot; BHV-MI-10, BHV-MI-34, BHV-GE-11, BHV-GE-13, BHV-GE-14, BHV-GE-36.
 - **Decision:** #43 §4.
+
+### BHV-TX-12 — Async custom bridge methods return a promise (#189)
+- **Rule:** A bridge method marked `@BridgeMethod(async = true)` (any bridge; the core bridge has none) is a page
+  function that returns a `Promise` at once. Its arguments are converted on the JavaFX thread exactly as for a
+  synchronous call; a wrong argument count, a JS object argument, more than 64 calls pending on the page, or a full
+  executor (256 waiting) reject at once, without calling Java. The method runs on the plugin's bridge executor: at most 4
+  daemon threads named `takx-reactive-<plugin id>-bridge-N`, shared by the plugin's panels, shut down (interrupting what
+  runs, never waiting) when its last panel is destroyed; never on the JavaFX thread or the EDT. The promise resolves
+  with the result converted as for a synchronous call (`void`: `undefined`), or rejects with a JS `Error` whose message
+  is the synchronous call's error text (the exception's `toString()`). A call that runs longer than its timeout
+  (`timeoutMillis`, default 30 000 ms, at most 600 000) rejects with `"<bridge>.<method> timed out after N ms"`, is
+  logged with the plugin and the method, and is interrupted; its late result is dropped. Each call settles once. A
+  result reaches only the page that made the call: after a reload or navigation, or `destroy()`, it is dropped and the
+  calls still pending are interrupted. While the panel is paused the result is queued with its events, in order, outside
+  their budgets (BHV-TX-07), and delivered on resume. No Java object reaches the page: the result comes back as a
+  self-contained script that dispatches the runtime's `takx:__takxAsyncResult` event with only JS literals, which the
+  page object's own listener turns into the call's settle; the runtime holds no page object across time. An async
+  method may not take or return a `JSObject`. Marks that disagree on `async` or `timeoutMillis` between a method and
+  what it overrides or implements, and a `timeoutMillis` on a synchronous method, are refused when the bridge is
+  registered.
+- **TAKX:** new; atak-reactive's bridge calls are all synchronous. #147: a synchronous custom bridge method that did
+  network I/O stalled every panel (one JavaFX thread per TAKX), and one that took the AWT lock froze TAKX.
+- **Verify:** `AsyncBridgeFxTest` (promise at once, values, errors, timeout, reload, pause, destroy, the pending cap;
+  a blocked call in one plugin while another plugin's synchronous call and the JavaFX thread answer);
+  `AsyncBridgeSurfaceTest`; the Arsenal-shaped fixture's `long-call-async` and `async-call-keeps-panels-responsive`.
+- **Refs:** none: custom bridges are the plugin's own API, not the contract's

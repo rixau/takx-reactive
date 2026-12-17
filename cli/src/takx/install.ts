@@ -2,8 +2,9 @@ import { accessSync, constants, copyFileSync, readdirSync, realpathSync, renameS
 import { basename, dirname, join } from 'node:path';
 import { CliError } from '../lib/errors';
 import { inspectTakxInstall, type ResolvedTakxHome } from '../lib/takxHome';
-import { moveFile, openBackup, type BackupRecord } from './backup';
-import { checkSessionLock } from './process';
+import type { Logger } from '../lib/log';
+import { moveFile, openBackup, restoreHint, type Backup, type BackupRecord, type MoveFile } from './backup';
+import { checkSessionLock, start as startTakx } from './process';
 import { RUNTIME_JAR } from '../preflight/runtime';
 
 /**
@@ -93,9 +94,23 @@ export interface InstallOptions {
   id: string;
   /** Install under this file name instead of the jar's own (e.g. the runtime from ~/.m2). */
   as?: string;
+  /**
+   * Other files in `plugins/`, by name, to move into the same backup folder before the jar goes in (`install-runtime`:
+   * the runtime under its Maven Central name, #182). Each must be a plain file name in `plugins/`.
+   */
+  alsoMove?: string[];
   env?: NodeJS.ProcessEnv;
+  /** Stand-ins for the file operations, for tests that make a move or the copy fail (#201). */
+  fs?: InstallFs;
   now?: Date;
   platform?: NodeJS.Platform;
+}
+
+export interface InstallFs {
+  /** Moves a jar out of `plugins/` into the backup folder, and back after a failure. */
+  moveFile?: MoveFile;
+  /** Copies the new jar into `plugins/` (under a temporary name). */
+  copyFile?: (from: string, to: string) => void;
 }
 
 export interface InstallResult {
@@ -136,22 +151,119 @@ export function install(jar: string, opts: InstallOptions): InstallResult {
     throw new CliError(`${jar} is already in ${takx.pluginsDir}; install a jar from outside it.`);
   }
 
-  const backup = openBackup({ takxHome: takx.home, pluginsDir: takx.pluginsDir, reason: `installing ${name}`, env, now: opts.now });
+  const fs = { moveFile, copyFile: copyFileSync, ...opts.fs };
+  const pd = takx.pluginsDir;
+  const backup = openBackup({ takxHome: takx.home, pluginsDir: pd, reason: `installing ${name}`, env, now: opts.now, moveFile: fs.moveFile });
   const moved: InstallResult['moved'] = [];
-  for (const old of jarsOf(takx.pluginsDir, opts.id)) moved.push({ name: old, to: backup.move(old) });
-
   // Copy under a hidden temporary name (TAKX only loads plugin.*.jar), then rename into place.
-  const dest = join(takx.pluginsDir, name);
-  const partial = join(takx.pluginsDir, `.${name}.takx-reactive-partial`);
+  const dest = join(pd, name);
+  const partial = join(pd, `.${name}.takx-reactive-partial`);
+  let copying = false;
   try {
-    copyFileSync(jar, partial);
+    for (const old of jarsOf(pd, opts.id)) moved.push({ name: old, to: backup.move(old) });
+    for (const extra of opts.alsoMove ?? []) {
+      if (basename(extra) !== extra || extra === name || moved.some((m) => m.name === extra)) continue;
+      moved.push({ name: extra, to: backup.move(extra) });
+    }
+    copying = true;
+    fs.copyFile(jar, partial);
     renameSync(partial, dest);
   } catch (e) {
-    rmSync(partial, { force: true });
-    const hint = moved.length ? `The jars moved out are in ${backup.dir}; move them back to ${takx.pluginsDir} to undo.` : undefined;
-    throw new CliError(`Can't copy ${jar} to ${dest}: ${(e as Error).message}`, 1, hint);
+    if (copying) rmSync(partial, { force: true });
+    const why = copying ? `Can't copy ${jar} to ${dest}: ${(e as Error).message}` : (e as Error).message;
+    if (backup.moved.length === 0) {
+      if (!copying && e instanceof CliError) throw e;
+      throw new CliError(why);
+    }
+    throw undoMoves(backup, pd, fs.moveFile, why);
   }
-  return { takxHome: takx.home, pluginsDir: takx.pluginsDir, installed: dest, moved, backupDir: backup.dir };
+  return { takxHome: takx.home, pluginsDir: pd, installed: dest, moved, backupDir: backup.dir };
+}
+
+/**
+ * A failed install moves back the jars it already moved out (best effort, #201). Returns the error to throw: it says
+ * whether `plugins/` is as it was, and otherwise gives the exact commands that put back what is still in the backup.
+ */
+function undoMoves(backup: Backup, pd: string, move: MoveFile, why: string): CliError {
+  const dir = backup.dir!;
+  const left: string[] = [];
+  let reason = '';
+  for (const m of [...backup.moved].reverse()) {
+    try {
+      move(join(dir, m), join(pd, m));
+    } catch (e) {
+      left.unshift(m);
+      reason ||= (e as Error).message;
+    }
+  }
+  if (left.length === 0) {
+    rmSync(dir, { recursive: true, force: true });
+    const n = backup.moved.length;
+    return new CliError(`${why}. Nothing was installed: the ${n} jar${n > 1 ? 's' : ''} moved out of ${pd} ${n > 1 ? 'were' : 'was'} moved back.`);
+  }
+  const cmds = restoreHint({ dir, pluginsDir: pd, jars: left });
+  return new CliError(
+    `${why}. Nothing was installed, and moving ${left.length > 1 ? `${left.length} jars` : 'a jar'} back into ${pd} failed too (${reason}).`,
+    1,
+    [`They are kept in ${dir}. To put ${left.length > 1 ? 'them' : 'it'} back, run:`, ...cmds].join('\n  '),
+  );
+}
+
+/** How many jars of `id` `plugins/` holds (for the runtime, any `plugin.takx-reactive-runtime-*.jar`); 0 if it can't be read. */
+export function countJarsOf(pluginsDir: string, id: string): number {
+  try {
+    return jarsOf(pluginsDir, id).length;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * After `install()` (`build --install` and `install-runtime` alike): start TAKX again if it was stopped for the
+ * install or `--start` asked for it, then rethrow the install's failure, if any. A failed install that left fewer jars
+ * of `id` in `plugins/` than were there before it (it moved some out and couldn't put them back) doesn't start TAKX,
+ * which would run without them, and says so (#201). A failed first install (none before) starts TAKX as before.
+ * Returns the started TAKX's pid, or null.
+ */
+export async function restartAfterInstall(opts: {
+  failure: unknown;
+  /** TAKX was stopped for the install. */
+  stopped: boolean;
+  /** --start. */
+  start: boolean;
+  takx: ResolvedTakxHome;
+  id: string;
+  /** Jars of `id` in `plugins/` before the install ({@link countJarsOf}). */
+  before: number;
+  /** What `id` is, for the messages: "runtime", "plugin". */
+  what: string;
+  log: Logger;
+  env: NodeJS.ProcessEnv;
+}): Promise<number | null> {
+  const { failure, takx, log, env } = opts;
+  let started: number | null = null;
+  if (opts.stopped || opts.start) {
+    const pd = inspectTakxInstall(takx, undefined, env).pluginsDir;
+    const now = failure ? countJarsOf(pd, opts.id) : opts.before;
+    if (now < opts.before) {
+      const gone = opts.before - now;
+      log.error(
+        `TAKX was not started again: the failed install moved ${gone} ${opts.what} jar${gone > 1 ? 's' : ''} out of ${pd} and couldn't put ${gone > 1 ? 'them' : 'it'} back` +
+          `${now === 0 ? `, so TAKX would run without the ${opts.what}` : ''}. Put ${gone > 1 ? 'them' : 'it'} back first (the error below gives the commands), then start TAKX.`,
+      );
+    } else {
+      try {
+        started = await startTakx({ takx, log, env });
+      } catch (e) {
+        if (failure) log.error(`Couldn't restart TAKX either: ${(e as Error).message}`);
+        else throw new CliError(`The ${opts.what} was installed, but TAKX didn't start again: ${(e as Error).message}`, 1, (e as CliError).hint);
+      }
+    }
+  } else {
+    log.detail(`TAKX was not running; start it to load the ${opts.what} (or pass --start).`);
+  }
+  if (failure) throw failure;
+  return started;
 }
 
 export interface RestoreResult {

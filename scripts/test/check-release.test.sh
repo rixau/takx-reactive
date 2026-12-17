@@ -69,6 +69,8 @@ build_template() {
   cp "$REPO/version.txt" "$REPO/build.gradle" "$t/"
   [ -f "$REPO/license.txt" ] && cp "$REPO/license.txt" "$t/"
   cp "$REPO/LICENSE" "$t/"
+  # README.md's status line (readme-status): the fixture's says version.txt is in development, as on a release branch.
+  printf '# takx-reactive\n\n> **Status: %s in development; 0.0.1 is released.**\n> - more\n' "$V" > "$t/README.md"
   cp "$REPO/example/version.txt" "$t/example/"
   cp "$REPO/lib/build.gradle" "$t/lib/"
   cp "$REPO/runtime/build.gradle" "$t/runtime/"
@@ -152,6 +154,29 @@ echo "example-version"
 fresh; echo "1.0" > "$FX/example/version.txt"
 expect_fail "example/version.txt not semver" example-version 'example/version.txt is "1.0"'
 
+echo "readme-status (#183)"
+status() { sed -i "s|^> \*\*Status:.*|> **Status: $1**|" "$FX/README.md"; }
+fresh; printf '# takx-reactive\n\n> **Status: 0.1.0, not released yet.**\n> - Nothing is published.\n' > "$FX/README.md"
+expect_fail "the 0.1.0-era status line fails (#148)" readme-status "doesn't name version.txt's $V"
+expect_fail "...and says why" readme-status "says a version isn't released"
+fresh; status "$V, not released yet."; expect_fail "naming version.txt but \"not released\" fails" readme-status "says a version isn't released"
+fresh; status "$V is unreleased."; expect_fail "\"unreleased\" fails" readme-status "says a version isn't released"
+fresh; status "0.0.1, released."; expect_fail "an older released version fails" readme-status "doesn't name version.txt's $V"
+fresh; status "1$V, released."; expect_fail "a longer version (1$V) isn't version.txt" readme-status "doesn't name version.txt's $V"
+fresh; status "$V-rc.1, released."; expect_fail "a pre-release of it isn't version.txt" readme-status "doesn't name version.txt's $V"
+fresh; status "$V.1, released."; expect_fail "$V.1 isn't version.txt" readme-status "doesn't name version.txt's $V"
+fresh; sed -i '/Status:/d' "$FX/README.md"; expect_fail "no status line fails" readme-status "README.md has no status line"
+fresh; rm "$FX/README.md"; expect_fail "no README.md fails" readme-status "README.md has no status line"
+fresh; expect_pass "\"<V> in development; <older> is released\" passes" readme-status
+grep -qF "says $V is in development; a publish run fails (readme-released)" "$OUT" && ok "...with a notice that a publish run fails" \
+  || ko "...with a notice that a publish run fails"
+fresh; status "$V, released."; expect_pass "\"<V>, released.\" passes" readme-status
+fresh; expect_fail "readme-released: \"in development\" fails" readme-released "still says $V is in development"
+fresh; status "$V in progress."; expect_fail "readme-released: \"in progress\" fails" readme-released "still says $V is in development"
+fresh; status "0.1.0, not released yet."; expect_fail "readme-released: the stale line fails" readme-released "doesn't name version.txt's $V"
+fresh; status "$V, released."; expect_pass "readme-released: \"<V>, released.\" passes" readme-released
+cp "$REPO/README.md" "$FX/README.md"; expect_pass "this repo's README.md passes readme-status" readme-status
+
 echo "sdk-dist"
 fresh; sed -i "s/SDK_VERSION = true ? \"$V\"/SDK_VERSION = true ? \"0.0.0\"/" "$FX/sdk/dist/index.cjs"
 expect_fail "CJS SDK_VERSION differs" sdk-dist 'sdk/dist/index.cjs stamps SDK_VERSION 0.0.0'
@@ -169,6 +194,26 @@ fresh; setjson "$FX/cli/package.json" 'j.name = "@takx-reactive/cli-renamed"'
 expect_fail "the CLI's npx hint names another package" cli-dist 'npx @takx-reactive/cli-renamed@latest'
 fresh; rm "$FX/cli/dist/index.cjs"
 expect_fail "CLI not built" cli-dist 'cli/dist/index.cjs is missing'
+
+echo "cli-pin"
+# The pin is what tsup's define inlines (cli/tsup.config.ts, TAKX_REACTIVE_RUNTIME_SHA256); a release build has a hex.
+pin_cli() { sed -i -E "s/^var RUNTIME_SHA256_PIN = .*;/var RUNTIME_SHA256_PIN = $1;/" "$FX/cli/dist/index.cjs"; }
+stage_runtime() { # <content>: a staged takx-runtime-<v>.jar, as publish-maven.sh stage leaves it
+  mkdir -p "$FX/build/staging-deploy/dev/atakreactive/takx-runtime/$V"
+  printf '%s' "$1" > "$FX/build/staging-deploy/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar"
+}
+STAGED_SUM=$(printf 'staged runtime' | sha256sum | cut -d' ' -f1)
+fresh; pin_cli null; stage_runtime 'staged runtime'
+expect_fail "a CLI built without a pin" cli-pin "the built CLI pins no sha256 for takx-runtime-$V.jar"
+fresh; pin_cli "\"$STAGED_SUM\""; stage_runtime 'staged runtime'
+expect_pass "a CLI pinned to the staged runtime's sha256" cli-pin
+fresh; pin_cli "\"$STAGED_SUM\""; stage_runtime 'another runtime'
+expect_fail "a CLI pinned to another jar's sha256" cli-pin "pins takx-runtime-$V.jar to $STAGED_SUM, but build/staging-deploy/"
+fresh; pin_cli "\"$STAGED_SUM\""
+expect_fail "no staged runtime and no CLI_PIN_EXPECTED" cli-pin 'is missing: stage the bundle first'
+fresh; pin_cli "\"$STAGED_SUM\""
+CLI_PIN_EXPECTED=$STAGED_SUM expect_pass "CLI_PIN_EXPECTED (resume-npm: Central's jar) equal to the pin" cli-pin
+CLI_PIN_EXPECTED=$(printf x | sha256sum | cut -d' ' -f1) expect_fail "CLI_PIN_EXPECTED differs from the pin" cli-pin 'but $CLI_PIN_EXPECTED is'
 
 echo "scaffold"
 fresh; G="$FX/cli/dist/templates/plugin/takx-reactive.gradle"; sed -i 's/dev\.atakreactive:takx-bridge:/dev.atakreactive:takx-bridge-x:/' "$G"
@@ -318,6 +363,8 @@ fresh; NO_LICENSE=1 fake_bridge_jar "$FX/example/build/libs/plugin.takx-reactive
 expect_fail "the example jar without META-INF/LICENSE" example-jar "the example jar has no META-INF/LICENSE"
 
 echo "registry checks (npm and curl stubbed)"
+# A publish run also requires README.md to say the version is released (readme-released, #183).
+sed -i "s|^> \*\*Status:.*|> **Status: $V, released.**|" "$TEMPLATE/README.md"
 STUB="$WORK/stub"; mkdir -p "$STUB"
 # stub <`npm view <pkg> time --json` output> <its exit code> <`npm view <pkg>@<v> version` output> <curl HTTP code>
 stub() {
@@ -345,6 +392,9 @@ fresh; pending java
 PATH="$STUB:$PATH" expect_fail "a publish run while java=PENDING" unpublished "license.txt says java=PENDING"
 fresh; sed -i '/^cli=/d' "$FX/license.txt"
 PATH="$STUB:$PATH" expect_fail "a publish run with no cli= line" unpublished "license.txt says cli=PENDING (or has no cli= line)"
+fresh; sed -i "s|^> \*\*Status:.*|> **Status: $V in development; 0.0.1 is released.**|" "$FX/README.md"
+PATH="$STUB:$PATH" expect_fail "a publish run while README.md says $V is in development" unpublished "still says $V is in development"
+PATH="$STUB:$PATH" expect_fail "a resume run while README.md says $V is in development" unpublished-npm "still says $V is in development"
 fresh; setjson "$FX/cli/package.json" 'j.private = true'
 PATH="$STUB:$PATH" expect_fail "a publish run with a private package" unpublished "cli/package.json has \"private\": true"
 fresh

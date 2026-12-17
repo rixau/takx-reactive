@@ -76,6 +76,8 @@ jar {
                    'Implementation-Version': project.version)
     }
 }
+// What fixtures/arsenal-shaped/check-fresh.sh recomputes (#209; root build.gradle's takxSourceHash).
+tasks.named('jar') { rootProject.takxStampSources(it, ['lib/src/main', 'lib/build.gradle', 'build.gradle', 'version.txt']) }
 
 // dev.atakreactive:takx-bridge (#71). App plugins use it with `implementation` and
 // merge it into their own jar. The POM has no dependencies: the runtime and the TAKX jars are compileOnly here, and

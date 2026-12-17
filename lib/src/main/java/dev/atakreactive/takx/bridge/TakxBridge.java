@@ -35,9 +35,11 @@ import java.util.function.Supplier;
  * and wait with a timeout ({@link EdtCall}); writes are validated, then queued to the EDT; nothing here makes the
  * EDT wait on the JavaFX thread. {@link #emit} can be called from any thread and returns at once.
  * <p>
- * Public methods are visible to the page, including the Java-facing ones; none of them can do more than the page
- * could do through {@code subscribe} anyway. Plugin-specific methods go in a custom bridge, a separate object with
- * an explicit JS name ({@code ReactivePanel.Builder.addBridge("myPlugin", obj)}, #10); subclassing still works.
+ * The page sees only the {@code @BridgeMethod} methods of the domain interfaces ({@link CoreBridge}, ...), exactly
+ * the contract in {@code spec/contract/} (#187, checked by ContractTest); the Java-facing methods ({@link #emit},
+ * {@link #isSubscribed}, ...) are not page API. Plugin-specific methods go in a custom bridge, a separate object with
+ * an explicit JS name ({@code ReactivePanel.Builder.addBridge("myPlugin", obj)}, #10); subclassing still works, and a
+ * subclass's own page methods need {@code @BridgeMethod} too.
  */
 public class TakxBridge implements PanelBridge, CoreBridge, LocationBridge, CoordsBridge, MarkersBridge, MapItemsBridge,
         MapGroupsBridge, PreferencesBridge, ShapesBridge, CotBridge, DropdownBridge, HostEventsBridge
@@ -117,16 +119,39 @@ public class TakxBridge implements PanelBridge, CoreBridge, LocationBridge, Coor
     }
 
     /**
-     * The running TAKX's version ({@code IProgramEnvironment.getPlatformVersionString()}), read on the EDT.
-     * {@code "unknown"} if TAKX doesn't say or the EDT doesn't answer in time.
+     * The running TAKX's version ({@code IProgramEnvironment.getPlatformVersionString()}). Read on the EDT when the
+     * panel is attached ({@link #primeTakxVersion}), so the page's call, on the JavaFX thread, normally returns it
+     * without waiting on the EDT (#204: during TAKX's startup the EDT can be busy for longer than the read timeout,
+     * and the page's {@code takxready} versions then said {@code "unknown"}). Otherwise read on the EDT here;
+     * {@code "unknown"} if TAKX doesn't say or the EDT doesn't answer in time, and then the next call reads again.
      */
     @Override
     public String getTakxVersion()
     {
         final String cached = cachedTakxVersion;
         if (cached != null) return cached;
-        final String v = ctx.calls.read("getTakxVersion", takxVersion::get, BridgeInfo.UNKNOWN);
-        if (v.isBlank() || BridgeInfo.UNKNOWN.equals(v)) return BridgeInfo.UNKNOWN;
+        return remember(ctx.calls.read("getTakxVersion", takxVersion::get, BridgeInfo.UNKNOWN));
+    }
+
+    /**
+     * EDT: reads and caches the TAKX version, so {@link #getTakxVersion} never waits on the EDT for it. TAKX's
+     * version is fixed for the process, so one successful read is enough. Never throws.
+     */
+    void primeTakxVersion()
+    {
+        if (cachedTakxVersion != null) return;
+        try
+        {
+            remember(takxVersion.get());
+        } catch (RuntimeException e)
+        {
+            log.warn("[takx-reactive] reading TAKX's version failed; the page will ask again", e);
+        }
+    }
+
+    private String remember(String v)
+    {
+        if (v == null || v.isBlank() || BridgeInfo.UNKNOWN.equals(v)) return BridgeInfo.UNKNOWN;
         cachedTakxVersion = v;
         return v;
     }
@@ -193,6 +218,7 @@ public class TakxBridge implements PanelBridge, CoreBridge, LocationBridge, Coor
             this.panel = panel;
         }
         ctx.attach(panel);
+        primeTakxVersion();
         CdiProbe.once(ctx);
     }
 

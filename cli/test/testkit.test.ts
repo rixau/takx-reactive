@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { FAKE_TAKX_MARKER, findTakxInstall, findTakxJvms, takxJvmCmdlineMatcher, TEST_ROOT_ENV } from '../src/lib/takxHome';
 import { spawnSync } from 'node:child_process';
-import { cleanEnv, cleanupAll, CLI_DIR, makeFakeTakx, runCli, TEMP_ROOT } from './testkit';
+import { cleanEnv, cleanupAll, CLI_DIR, makeFakeTakx, procCmdlines, runCli, TEMP_ROOT, waitFor } from './testkit';
 
 // scripts/takx-session.sh's TAKX_PATTERN, read from the script so a change there is seen here.
 const SESSION_PATTERN = /^readonly TAKX_PATTERN='(.*)'$/m.exec(
@@ -86,6 +86,50 @@ describe('fake TAKX install', () => {
         process.env[TEST_ROOT_ENV] = saved;
       }
       fake.killAll();
+    });
+
+    it('an isolated copy\'s TAKX (renamed argv[0], #150) is TAKX only for that copy, never for /opt/TAKX, and the reverse', async () => {
+      const copy = makeFakeTakx({ isolated: true });
+      const pid = await copy.start();
+      const cmdline = readFileSync(`/proc/${pid}/cmdline`, 'utf-8').replace(/\0+$/, '').split('\0').join(' ');
+      expect(cmdline.startsWith(`${copy.home}/jre/bin/java-takx-isolated `)).toBe(true);
+      const guarded = { [TEST_ROOT_ENV]: TEMP_ROOT };
+      expect(findTakxJvms(copy.home, guarded)).toEqual([pid]);
+      expect(takxJvmCmdlineMatcher(copy.home, guarded)(cmdline)).toBe(true);
+      const other = makeFakeTakx();
+      expect(takxJvmCmdlineMatcher(other.home, guarded)(cmdline)).toBe(false);
+      expect(findTakxJvms(other.home, guarded)).toEqual([]);
+      const ownerJvm = '/opt/TAKX/jre/bin/java -splash:x -ea -classpath /opt/TAKX/load install4j.org.jboss.modules.Main_TAKX';
+      const copyJvm = '/tmp/takx-reactive.slots/1/work/takx/jre/bin/java-takx-isolated -Dtakx.reactive.isolated=/tmp/takx-reactive.slots/1 -classpath x install4j.org.jboss.modules.Main_TAKX';
+      const saved = process.env[TEST_ROOT_ENV];
+      delete process.env[TEST_ROOT_ENV];
+      try {
+        // Pointed at the copy: its own renamed TAKX, never the owner's; pointed at /opt/TAKX: never a copy's.
+        expect(takxJvmCmdlineMatcher('/tmp/takx-reactive.slots/1/work/takx', {})(copyJvm)).toBe(true);
+        expect(takxJvmCmdlineMatcher('/tmp/takx-reactive.slots/1/work/takx', {})(ownerJvm)).toBe(false);
+        expect(takxJvmCmdlineMatcher('/tmp/takx-reactive.slots/2/work/takx', {})(copyJvm)).toBe(false);
+        expect(takxJvmCmdlineMatcher('/opt/TAKX', {})(copyJvm)).toBe(false);
+        expect(takxJvmCmdlineMatcher('/opt/TAKX', {})('/opt/TAKX/jre/bin/java-takx-isolated -cp x install4j.org.jboss.modules.Main_TAKX')).toBe(true);
+        expect(takxJvmCmdlineMatcher('/opt/TAKX', {})('/opt/TAKX/jre/bin/java-takx-isolatedX -cp x install4j.org.jboss.modules.Main_TAKX')).toBe(false);
+      } finally {
+        process.env[TEST_ROOT_ENV] = saved;
+      }
+      copy.killAll();
+    });
+
+    it("a JVM's forked child that hasn't exec'd (same command line) is not a second TAKX (#215)", async () => {
+      const fake = makeFakeTakx();
+      fake.setForkedChild(true);
+      const pid = await fake.start();
+      const line = await fake.waitForEvent(new RegExp(`^forked-child pid=\\d+ parent=${pid}$`));
+      const child = Number(/pid=(\d+)/.exec(line)![1]);
+      // Independently of the code under test: the child is there, with the JVM's command line.
+      const cmd = (p: number) => procCmdlines().find((e) => e.pid === p)?.cmdline;
+      expect(cmd(child)).toBe(cmd(pid));
+      expect(findTakxJvms(fake.home)).toEqual([pid]);
+      expect(fake.jvmPids()).toEqual([pid]);
+      fake.killAll();
+      await waitFor(() => cmd(child) === undefined, 5000, 'the forked child to exit with its JVM');
     });
 
     it("another user's TAKX is never returned (uid filter)", async () => {

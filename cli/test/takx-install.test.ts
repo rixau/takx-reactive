@@ -1,15 +1,15 @@
 // The install model (cli/src/takx): install/backup against the fake TAKX install, and stop/start against the fake
 // TAKX JVM. In process; test/setup.ts keeps every TAKX home inside the temp dir.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CliError } from '../src/lib/errors';
 import { createLogger, type Logger } from '../src/lib/log';
 import { resolveTakxHome, TEST_ROOT_ENV } from '../src/lib/takxHome';
-import { backupId, backupRoot, listBackups, restoreHint, stateDir } from '../src/takx/backup';
-import { install, jarPattern, parseJarName, restoreBackup, RUNTIME_ID } from '../src/takx/install';
-import { checkSessionLock, findRunning, launcherArgs, start, stop } from '../src/takx/process';
+import { backupId, backupRoot, listBackups, moveFile, moveFile as moveFileReal, restoreHint, stateDir } from '../src/takx/backup';
+import { countJarsOf, install, jarPattern, parseJarName, restartAfterInstall, restoreBackup, RUNTIME_ID } from '../src/takx/install';
+import { checkSessionLock, findRunning, launcherArgs, start, stop, systemdRun, SYSTEMD_RUN_ENV, unitEnvNames } from '../src/takx/process';
 import { cleanupAll, makeFakeTakx, tempDir, waitFor } from './testkit';
 
 afterEach(cleanupAll);
@@ -259,6 +259,95 @@ describe('install', () => {
     expect(listBackups(env)).toEqual([]);
   });
 
+  describe('a move or the copy that fails part-way (#201)', () => {
+    const RUNTIMES = {
+      'plugin.takx-reactive-runtime-0.1.0.jar': 'release 0.1.0',
+      'plugin.takx-reactive-runtime-dev-0.1.1.jar': 'dev 0.1.1',
+      'takx-runtime-0.1.2.jar': 'maven-named',
+      'plugin.cotinspector-0.3.0.jar': 'stock',
+    };
+    const enospc = (what: string) => Object.assign(new Error(`ENOSPC: no space left on device, ${what}`), { code: 'ENOSPC' });
+    /** moveFile, except the n-th move out of plugins/ (0-based) fails, and so does every move back if `backFails`. */
+    function failingMove(pluginsDir: string, failAt: number, backFails = false) {
+      let out = 0;
+      return (from: string, to: string) => {
+        const back = to.startsWith(`${pluginsDir}/`);
+        if (back ? backFails : out++ === failAt) throw enospc(`copyfile '${from}'`);
+        moveFile(from, to);
+      };
+    }
+    function before(fake: { pluginsDir: string }) {
+      return Object.fromEntries(readdirSync(fake.pluginsDir).map((n) => [n, readFileSync(join(fake.pluginsDir, n), 'utf-8')]));
+    }
+
+    it('a move that fails on the 2nd jar: the 1st is moved back, plugins/ is as it was, no backup is left', () => {
+      const { fake, env, takx } = setup(RUNTIMES);
+      const was = before(fake);
+      let err: unknown;
+      try {
+        install(newJar('plugin.takx-reactive-runtime-0.2.0.jar'), { takx, id: RUNTIME_ID, alsoMove: ['takx-runtime-0.1.2.jar'], env, fs: { moveFile: failingMove(fake.pluginsDir, 1) } });
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(CliError);
+      expect((err as CliError).message).toMatch(/Can't move .*plugin\.takx-reactive-runtime-dev-0\.1\.1\.jar .*ENOSPC.*Nothing was installed: the 1 jar moved out of .* was moved back\./);
+      expect(before(fake)).toEqual(was);
+      expect(listBackups(env)).toEqual([]);
+    });
+
+    it('a copy that fails after all moves: every jar is moved back', () => {
+      const { fake, env, takx } = setup(RUNTIMES);
+      const was = before(fake);
+      const copyFile = () => {
+        throw enospc('copyfile');
+      };
+      expect(() =>
+        install(newJar('plugin.takx-reactive-runtime-0.2.0.jar'), { takx, id: RUNTIME_ID, alsoMove: ['takx-runtime-0.1.2.jar'], env, fs: { copyFile } }),
+      ).toThrow(/Can't copy .* ENOSPC.*Nothing was installed: the 3 jars moved out of .* were moved back\./);
+      expect(before(fake)).toEqual(was); // no partial file either
+      expect(listBackups(env)).toEqual([]);
+    });
+
+    it('when moving back fails too: the error gives the exact commands that put the jars back, and they work', () => {
+      const { fake, env, takx } = setup(RUNTIMES);
+      const was = before(fake);
+      let err: CliError | undefined;
+      try {
+        install(newJar('plugin.takx-reactive-runtime-0.2.0.jar'), {
+          takx,
+          id: RUNTIME_ID,
+          alsoMove: ['takx-runtime-0.1.2.jar'],
+          env,
+          fs: { moveFile: failingMove(fake.pluginsDir, 2, true) },
+        });
+      } catch (e) {
+        err = e as CliError;
+      }
+      expect(err).toBeInstanceOf(CliError);
+      expect(err!.message).toMatch(/Nothing was installed, and moving 2 jars back into .* failed too \(ENOSPC/);
+      expect(fake.plugins()).toEqual(['plugin.cotinspector-0.3.0.jar', 'takx-runtime-0.1.2.jar']); // no runtime left
+      const [rec] = listBackups(env);
+      expect(rec!.jars).toEqual(['plugin.takx-reactive-runtime-0.1.0.jar', 'plugin.takx-reactive-runtime-dev-0.1.1.jar']);
+      const cmds = restoreHint({ dir: rec!.dir, pluginsDir: fake.pluginsDir, jars: rec!.jars });
+      expect(err!.hint).toBe([`They are kept in ${rec!.dir}. To put them back, run:`, ...cmds].join('\n  '));
+      // Run them (as a shell would: `mv '<from>' '<to>/'`).
+      for (const c of cmds) {
+        const [from, to] = [...c.matchAll(/'([^']*)'|(\S+)/g)].slice(1).map((m) => m[1] ?? m[2]!);
+        renameSync(from!, join(to!, from!.split('/').pop()!));
+      }
+      expect(before(fake)).toEqual(was);
+    });
+
+    it('a plugin install (build --install) gets the same: a failed copy moves the older jars back', () => {
+      const { fake, env, takx } = setup({ 'plugin.com.acme.map-0.0.9.jar': 'old', 'plugin.com.acme.map-0.1.0-SNAPSHOT.jar': 'snap' });
+      const was = before(fake);
+      expect(() =>
+        install(newJar('plugin.com.acme.map-0.1.0.jar'), { takx, id: 'com.acme.map', env, fs: { copyFile: () => { throw enospc('copyfile'); } } }),
+      ).toThrow(/were moved back/);
+      expect(before(fake)).toEqual(was);
+    });
+  });
+
   it('the test guard refuses a TAKX home outside the temp dir', () => {
     expect(process.env[TEST_ROOT_ENV]).toBeTruthy();
     expect(() => install(newJar('plugin.a-0.1.0.jar'), { takx: { home: '/opt/TAKX', source: 'flag' }, id: 'a' })).toThrow(/Test guard/);
@@ -276,6 +365,63 @@ describe('stop and start', () => {
     const startLine = await fake.waitForEvent(new RegExp(`^start pid=${pid} `));
     expect(startLine).toContain('-Dtakx.reactive.devUrl=http://127.0.0.1:5180/');
     expect(fake.events()[0]).toMatch(/^launch /);
+  });
+
+  /** A logger that keeps what it prints. */
+  function capture(): { log: Logger; text: () => string } {
+    const lines: string[] = [];
+    const sink = { write: (s: string) => (lines.push(s), true) };
+    return { log: createLogger(sink, sink, { NO_COLOR: '1' }), text: () => lines.join('') };
+  }
+
+  it('a failed first install (no jar of the id before): TAKX is started again, plugin and runtime alike (#201)', async () => {
+    for (const [id, what] of [['com.acme.map', 'plugin'], [RUNTIME_ID, 'runtime']] as const) {
+      const { fake, env, takx } = setup({ 'plugin.cotinspector-0.3.0.jar': 'stock' });
+      // The install itself fails on its copy, with nothing to move out.
+      const jar = newJar(id === RUNTIME_ID ? 'plugin.takx-reactive-runtime-0.2.0.jar' : 'plugin.com.acme.map-0.1.0.jar');
+      const before = countJarsOf(fake.pluginsDir, id);
+      let failure: unknown;
+      try {
+        install(jar, { takx, id, env, fs: { copyFile: () => { throw new Error('ENOSPC: no space left on device'); } } });
+      } catch (e) {
+        failure = e;
+      }
+      expect(failure).toBeInstanceOf(CliError);
+      const { log, text } = capture();
+      await expect(restartAfterInstall({ failure, stopped: true, start: false, takx, id, before, what, log, env })).rejects.toBe(failure);
+      expect(fake.jvmPids()).toHaveLength(1);
+      expect(text()).not.toContain('not started again');
+      expect(fake.plugins()).toEqual(['plugin.cotinspector-0.3.0.jar']);
+    }
+  });
+
+  it('a failed install that removed the only runtime and could not put it back: TAKX is not started again, and says why (#201)', async () => {
+    const { fake, env, takx } = setup({ 'plugin.takx-reactive-runtime-0.1.0.jar': 'old', 'plugin.cotinspector-0.3.0.jar': 'stock' });
+    const before = countJarsOf(fake.pluginsDir, RUNTIME_ID);
+    const moveFile = (from: string, to: string) => {
+      if (to.startsWith(`${fake.pluginsDir}/`)) throw new Error('ENOSPC: no space left on device');
+      moveFileReal(from, to);
+    };
+    let failure: CliError | undefined;
+    try {
+      install(newJar('plugin.takx-reactive-runtime-0.2.0.jar'), { takx, id: RUNTIME_ID, env, fs: { moveFile, copyFile: () => { throw new Error('ENOSPC: no space left on device'); } } });
+    } catch (e) {
+      failure = e as CliError;
+    }
+    expect(fake.plugins()).toEqual(['plugin.cotinspector-0.3.0.jar']);
+    const { log, text } = capture();
+    await expect(restartAfterInstall({ failure, stopped: true, start: false, takx, id: RUNTIME_ID, before, what: 'runtime', log, env })).rejects.toBe(failure);
+    expect(fake.jvmPids()).toEqual([]);
+    expect(fake.events()).toEqual([]);
+    expect(text()).toContain(`TAKX was not started again: the failed install moved 1 runtime jar out of ${fake.pluginsDir} and couldn't put it back, so TAKX would run without the runtime.`);
+    expect(failure!.hint).toMatch(/To put it back, run:\n {2}mv .*plugin\.takx-reactive-runtime-0\.1\.0\.jar /);
+  });
+
+  it('a failed install whose jars were all moved back: TAKX is started again', async () => {
+    const { fake, env, takx } = setup({ 'plugin.takx-reactive-runtime-0.1.0.jar': 'old' });
+    const failure = new CliError('the install failed');
+    await expect(restartAfterInstall({ failure, stopped: true, start: false, takx, id: RUNTIME_ID, before: 1, what: 'runtime', log: quiet, env })).rejects.toBe(failure);
+    expect(fake.jvmPids()).toHaveLength(1);
   });
 
   it('passes TAKX_PROJECTDATA_DIR as the last -J option (the hand-over contract)', async () => {
@@ -406,3 +552,154 @@ describe('stop and start', () => {
   });
 });
 
+
+// #233: a TAKX the CLI starts (restartAfterInstall for build --install and install-runtime, dev) runs in a systemd
+// user unit of its own, outside the caller's process tree and cgroup, with a warned fallback. A stub systemd-run
+// stands in for the real one: it records its arguments and then runs the command as a unit would, detached, with
+// only the variables named by -E (a unit starts from the user manager's environment, not the caller's).
+// Modes (files in its dir): fail (no bus: exit 1 at once, nothing runs), hang (the start reaches the manager, which runs
+// it 3 s later, while this client hangs past the timeout), fail-late (exit 1 at once, but the unit runs 2 s later).
+const SYSTEMD_RUN_STUB = `#!/usr/bin/env bash
+D="$(cd "$(dirname "$0")" && pwd)"
+printf '%s\\n' "$@" >"$D/argv"
+if [ -f "$D/fail" ]; then echo "Failed to connect to bus: No medium found" >&2; exit 1; fi
+envs=(PATH=/usr/bin:/bin) wd=/
+while [ $# -gt 0 ]; do
+  case $1 in
+    --) shift; break ;;
+    -E) envs+=("$2=$(printenv "$2")"); shift 2 ;;
+    -p) shift 2 ;;
+    --working-directory=*) wd=\${1#*=}; shift ;;
+    *) shift ;;
+  esac
+done
+delay=0; [ -f "$D/hang" ] && delay=3; [ -f "$D/fail-late" ] && delay=2
+setsid bash -c 'sleep "$1"; cd "$2" && shift 2 && exec env -i "$@"' unit "$delay" "$wd" "\${envs[@]}" "$@" </dev/null >/dev/null 2>&1 &
+[ -f "$D/hang" ] && exec sleep 30
+if [ -f "$D/fail-late" ]; then echo "Job failed: connection reset" >&2; exit 1; fi
+exit 0
+`;
+// The stub systemctl, next to it (its dir goes first on the env's PATH): prints <dir>/state (a LoadState), or fails like
+// a missing user bus with <dir>/ctl-rc. Records its calls.
+const SYSTEMCTL_STUB = `#!/usr/bin/env bash
+D="$(cd "$(dirname "$0")" && pwd)"
+echo "$*" >>"$D/ctl-calls"
+[ -f "$D/state" ] && cat "$D/state"
+[ -f "$D/ctl-rc" ] && { echo "Failed to connect to bus: No medium found" >&2; exit "$(cat "$D/ctl-rc")"; }
+exit 0
+`;
+
+describe('TAKX starts in a systemd user unit of its own (#233)', () => {
+  function stub(...modes: string[]): { path: string; dir: string; argv: () => string[]; ctlCalls: () => string } {
+    const dir = tempDir('takx-cli-systemd-run-');
+    const path = join(dir, 'systemd-run');
+    writeFileSync(path, SYSTEMD_RUN_STUB);
+    chmodSync(path, 0o755);
+    writeFileSync(join(dir, 'systemctl'), SYSTEMCTL_STUB);
+    chmodSync(join(dir, 'systemctl'), 0o755);
+    for (const m of modes) {
+      const [f, v = ''] = m.split('=');
+      writeFileSync(join(dir, f!), v);
+    }
+    const read = (f: string) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), 'utf-8') : '');
+    return { path, dir, argv: () => read('argv').split('\n').slice(0, -1), ctlCalls: () => read('ctl-calls') };
+  }
+  function capture(): { log: Logger; text: () => string } {
+    const lines: string[] = [];
+    const sink = { write: (s: string) => (lines.push(s), true) };
+    return { log: createLogger(sink, sink, { NO_COLOR: '1' }), text: () => lines.join('') };
+  }
+  const environOf = (pid: number) => readFileSync(`/proc/${pid}/environ`, 'utf-8').split('\0').filter(Boolean);
+
+  it.runIf(process.platform === 'linux')('restartAfterInstall starts TAKX through systemd-run --user, with only the display and TAKX variables', async () => {
+    const { fake, env, takx } = setup({ 'plugin.takx-reactive-runtime-0.1.0.jar': 'old' });
+    const sr = stub();
+    const pd = tempDir('takx-cli-pd-');
+    const e = { ...env, [SYSTEMD_RUN_ENV]: sr.path, DISPLAY: ':77', XAUTHORITY: '/x/auth', TAKX_PROJECTDATA_DIR: pd, NOT_FOR_TAKX: 'secret' };
+    const { log, text } = capture();
+    const pid = await restartAfterInstall({ failure: undefined, stopped: true, start: false, takx, id: RUNTIME_ID, before: 1, what: 'runtime', log, env: e });
+    expect(pid).not.toBeNull();
+    expect(fake.jvmPids()).toEqual([pid]);
+    const argv = sr.argv();
+    expect(argv.slice(0, 3)).toEqual(['--user', '--collect', '--quiet']);
+    const unit = argv.find((a) => a.startsWith('--unit='))!.slice('--unit='.length);
+    expect(unit).toMatch(/^takx-\d{8}T\d{6}Z-\d+\.service$/);
+    expect(argv).toContain(`--working-directory=${fake.home}`);
+    const names = argv.flatMap((a, i) => (argv[i - 1] === '-E' ? [a] : []));
+    expect(names).toEqual(expect.arrayContaining(['DISPLAY', 'XAUTHORITY', 'TAKX_PROJECTDATA_DIR', 'TAKX_HOME']));
+    expect(names).not.toContain('NOT_FOR_TAKX');
+    // Names only: no value is on systemd-run's command line.
+    expect(argv.join(' ')).not.toContain('/x/auth');
+    expect(argv.slice(argv.indexOf('--') + 1)).toEqual([fake.launcher, `-J-Dprojectdata.dir=${pd}`]);
+    // The JVM got the named variables (the stub, like a unit, passes nothing else) and the hand-over's ProjectData.
+    const environ = environOf(pid!);
+    expect(environ).toEqual(expect.arrayContaining(['DISPLAY=:77', 'XAUTHORITY=/x/auth', `TAKX_PROJECTDATA_DIR=${pd}`]));
+    expect(environ.some((v) => v.startsWith('NOT_FOR_TAKX='))).toBe(false);
+    expect(await fake.waitForEvent(new RegExp(`^start pid=${pid} `))).toContain(`-Dprojectdata.dir=${pd}`);
+    expect(text()).toContain(`TAKX runs in its own systemd user unit ${unit}`);
+    expect(text()).not.toContain("Couldn't start TAKX in a systemd user unit");
+  });
+
+  it.runIf(process.platform === 'linux')('systemd-run failing (no user bus): a warning, then TAKX is started from the command, as before', async () => {
+    const { fake, env, takx } = setup({ 'plugin.takx-reactive-runtime-0.1.0.jar': 'old' });
+    const sr = stub('fail', 'ctl-rc=1');
+    const { log, text } = capture();
+    const e = { ...env, [SYSTEMD_RUN_ENV]: sr.path, PATH: `${sr.dir}:${process.env.PATH}`, NOT_FOR_TAKX: 'kept' };
+    const pid = await restartAfterInstall({ failure: undefined, stopped: true, start: false, takx, id: RUNTIME_ID, before: 1, what: 'runtime', log, env: e });
+    expect(sr.argv()).toContain('--user');
+    expect(fake.jvmPids()).toEqual([pid]);
+    expect(text()).toMatch(/Couldn't start TAKX in a systemd user unit of its own \(.*systemd-run exit 1: Failed to connect to bus: No medium found\); starting it from this command instead/);
+    // The fallback is the old detached child, with the caller's whole environment.
+    expect(environOf(pid!)).toContain('NOT_FOR_TAKX=kept');
+    expect(fake.events().filter((l) => l.startsWith('start pid='))).toHaveLength(1);
+    // The manager was asked about the unit first (no bus: nothing to wait for).
+    expect(sr.ctlCalls()).toMatch(/^--user show -p LoadState --value takx-\d{8}T\d{6}Z-\d+\.service$/m);
+  });
+
+  it.runIf(process.platform === 'linux')('systemd-run hangs past its timeout while the unit starts late: exactly one TAKX, no fallback (#233 review)', async () => {
+    const { fake, env, takx } = setup({ 'plugin.takx-reactive-runtime-0.1.0.jar': 'old' });
+    const sr = stub('hang');
+    const { log, text } = capture();
+    const e = { ...env, [SYSTEMD_RUN_ENV]: sr.path, PATH: `${sr.dir}:${process.env.PATH}`, TAKX_REACTIVE_SYSTEMD_RUN_TIMEOUT: '1' };
+    const pid = await restartAfterInstall({ failure: undefined, stopped: true, start: false, takx, id: RUNTIME_ID, before: 1, what: 'runtime', log, env: e });
+    await new Promise((r) => setTimeout(r, 1500)); // a fallback's second TAKX would be up by now
+    expect(fake.jvmPids()).toEqual([pid]);
+    expect(fake.events().filter((l) => l.startsWith('start pid='))).toHaveLength(1);
+    expect(text()).toMatch(/did not answer within 1 s\. The unit takx-\S+\.service may still start, so TAKX isn't started another way/);
+    expect(text()).not.toContain("Couldn't start TAKX in a systemd user unit");
+    // Started by the "unit": only the named variables.
+    expect(environOf(pid!).some((v) => v.startsWith('TAKX_HOME='))).toBe(true);
+  });
+
+  it.runIf(process.platform === 'linux')('systemd-run fails at once, but the manager has the unit and runs it: no fallback, one TAKX', async () => {
+    const { fake, env, takx } = setup();
+    const sr = stub('fail-late', 'state=loaded');
+    const { log, text } = capture();
+    const pid = await start({ takx, log, env: { ...env, [SYSTEMD_RUN_ENV]: sr.path, PATH: `${sr.dir}:${process.env.PATH}` } });
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(fake.jvmPids()).toEqual([pid]);
+    expect(fake.events().filter((l) => l.startsWith('start pid='))).toHaveLength(1);
+    expect(text()).toMatch(/failed \(exit 1: Job failed: connection reset\), but the unit takx-\S+\.service is loaded; TAKX isn't started another way/);
+    expect(text()).not.toContain("Couldn't start TAKX in a systemd user unit");
+  });
+
+  it.runIf(process.platform === 'linux')('a missing systemd-run: a warning and the fallback', async () => {
+    const { fake, env, takx } = setup();
+    const { log, text } = capture();
+    const pid = await start({ takx, log, env: { ...env, [SYSTEMD_RUN_ENV]: join(tempDir('takx-cli-none-'), 'systemd-run') } });
+    expect(fake.jvmPids()).toEqual([pid]);
+    expect(text()).toMatch(/Couldn't start TAKX in a systemd user unit of its own \(.*ENOENT/);
+  });
+
+  it('which systemd-run: Linux only, can be turned off, and only an explicit one under the test guard', () => {
+    expect(systemdRun({ [SYSTEMD_RUN_ENV]: '/x/systemd-run' }, 'linux')).toBe('/x/systemd-run');
+    expect(systemdRun({ [SYSTEMD_RUN_ENV]: '/x/systemd-run' }, 'win32')).toBeNull();
+    expect(systemdRun({ [SYSTEMD_RUN_ENV]: 'off' }, 'linux')).toBeNull();
+    expect(systemdRun({ [SYSTEMD_RUN_ENV]: '0' }, 'linux')).toBeNull();
+    // test/setup.ts sets the guard for every test: no test ever starts a real unit.
+    expect(systemdRun({}, 'linux')).toBeNull();
+    expect(unitEnvNames({ JAVA_TOOL_OPTIONS: '-agentlib:jdwp', _JAVA_OPTIONS: 'x', JDK_JAVA_OPTIONS: 'y', LD_LIBRARY_PATH: '/l', LANG: 'de_DE.UTF-8', LANGUAGE: 'de', LC_ALL: 'C', LC_TIME: 'C', TZ: 'UTC', LCX: 'n', GDK_SCALE: '2', GDK_BACKEND: 'x11', DISPLAY: ':0', XAUTHORITY: 'a', WAYLAND_DISPLAY: 'w', TAKX_SESSION_DIR: 's', INSTALL4J_NO_DB: 'true', HOME: '/h', PATH: '/p', TAKXY: 'n', GH_TOKEN: 't', TAKX_X: undefined })).toEqual([
+      'DISPLAY', 'GDK_SCALE', 'INSTALL4J_NO_DB', 'JAVA_TOOL_OPTIONS', 'JDK_JAVA_OPTIONS', 'LANG', 'LANGUAGE', 'LC_ALL', 'LC_TIME', 'LD_LIBRARY_PATH', 'TAKX_SESSION_DIR', 'TZ', 'WAYLAND_DISPLAY', 'XAUTHORITY', '_JAVA_OPTIONS',
+    ]);
+  });
+});

@@ -11,6 +11,7 @@ import {
   utf8Length,
 } from '../bridge/hostEventRules';
 import { log } from './util';
+import { dispatchChannelEvent } from '../events';
 
 /** The plugin id and panel name the mock stamps on events (outside TAKX the page has no plugin id). */
 export const MOCK_SENDER = 'mock';
@@ -64,7 +65,7 @@ export const hostEventsMock: HostEventsBridge = {
       // As the runtime builds it: the re-serialised payload first, the stamped fields after it, through JSON.
       const envelope = JSON.stringify({ payload, topic, from: MOCK_SENDER, panel: MOCK_SENDER, self: true });
       setTimeout(() => {
-        if (subscribed.has(topic)) window.__atakBridge?.emit(HOST_EVENT_CHANNEL, JSON.parse(envelope));
+        if (subscribed.has(topic)) dispatchChannelEvent(HOST_EVENT_CHANNEL, JSON.parse(envelope));
       }, 0);
     }
     return 'true';

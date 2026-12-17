@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { CliError } from '../lib/errors';
@@ -42,7 +42,10 @@ export function backupId(now: Date): string {
   return now.toISOString().replace(/\.\d+Z$/, 'Z').replace(/:/g, '-');
 }
 
-/** Move a file, across file systems too (copy, then remove the original only once the copy is complete). */
+/**
+ * Move a file, across file systems too (copy, then remove the original only once the copy is complete).
+ * A cross-file-system copy that fails (e.g. a full disk) removes its partial copy; the original stays.
+ */
 export function moveFile(from: string, to: string): void {
   try {
     renameSync(from, to);
@@ -50,10 +53,19 @@ export function moveFile(from: string, to: string): void {
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'EXDEV') throw e;
   }
-  copyFileSync(from, to);
-  if (statSync(to).size !== statSync(from).size) throw new Error(`copy of ${from} to ${to} is incomplete`);
+  const existed = existsSync(to);
+  try {
+    copyFileSync(from, to);
+    if (statSync(to).size !== statSync(from).size) throw new Error(`copy of ${from} to ${to} is incomplete`);
+  } catch (e) {
+    if (!existed) rmSync(to, { force: true });
+    throw e;
+  }
   unlinkSync(from);
 }
+
+/** How a backup moves a file: {@link moveFile}, or a stand-in that fails on purpose in tests (#201). */
+export type MoveFile = (from: string, to: string) => void;
 
 /** An open backup: created on the first `move`, so an install that replaces nothing leaves no empty folder. */
 export interface Backup {
@@ -70,6 +82,8 @@ export interface BackupOptions {
   reason: string;
   env?: NodeJS.ProcessEnv;
   now?: Date;
+  /** Defaults to {@link moveFile}. */
+  moveFile?: MoveFile;
 }
 
 export function openBackup(opts: BackupOptions): Backup {
@@ -113,7 +127,7 @@ export function openBackup(opts: BackupOptions): Backup {
       }
       const to = join(dir, name);
       try {
-        moveFile(join(opts.pluginsDir, name), to);
+        (opts.moveFile ?? moveFile)(join(opts.pluginsDir, name), to);
       } catch (e) {
         throw new CliError(`Can't move ${join(opts.pluginsDir, name)} to ${to}: ${(e as Error).message}`);
       }

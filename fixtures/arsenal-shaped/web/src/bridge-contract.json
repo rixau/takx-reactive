@@ -1,0 +1,4 @@
+{
+  "_authBridge": ["getAuthState", "signIn", "signOut"],
+  "_apiBridge": ["get", "request", "fetchImage"]
+}

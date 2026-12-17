@@ -48,7 +48,12 @@ Then **delete the repository-level `NPM_TOKEN`**. A repository secret is availab
 
 1. Every component in `license.txt` must have a real licence. Today: `java=GPL-3.0-only` (the jars, text in `LICENSE`), `sdk=MIT` and `cli=MIT` (texts in `sdk/LICENSE`, `cli/LICENSE`); see #109. `scripts/check-license.sh` must pass (CI runs it strictly). To change one: `scripts/set-license.sh <component> <SPDX id>`, then put that licence's text in its file. If any component says `PENDING`, a real run fails at the `gates` job and nothing is built.
 2. `version.txt`, both `package.json` and both lockfiles must agree; `scripts/check-release.sh` checks this, and CI runs it.
-3. Merge to the branch you will publish from (normally `main`).
+3. **README.md's status line** says the version is released: `> **Status: <version>, released.**` in place of
+   `> **Status: <version> in development; <previous> is released.**`, with its bullets saying what is now on npm, Maven
+   Central and the GitHub release (#183). `scripts/check-release.sh` checks the line names `version.txt` on every run
+   (`readme-status`), and a publish run's registry checks fail while it still says "in development" (`readme-released`,
+   so `gates` stops a real run and warns on a dry run).
+4. Merge to the branch you will publish from (normally `main`).
 
 ## Dry run
 
@@ -56,7 +61,7 @@ Then **delete the repository-level `NPM_TOKEN`**. A repository secret is availab
   ```sh
   gh workflow run publish.yml --ref main
   ```
-  Check that `maven-dry-run` lists the bundle (each artifact's POM, jar, sources, javadoc, and for every file its `.asc`, `.md5` and `.sha1`), and that `npm-dry-run` shows both packages.
+  Check that `maven-dry-run` lists the bundle (each artifact's POM, jar, sources, javadoc, and for every file its `.asc`, `.md5`, `.sha1`, `.sha256` and `.sha512`), that `build`'s "The runtime sha256 the CLI pins" step prints the staged runtime's sha256 and `check-release.sh` passes `cli-pin` (#182), that its "Release assets" step lists the five release assets and their `SHA256SUMS` (see "Release assets and checksums"), and that `npm-dry-run` shows both packages.
 - **With the real key (#110's check).** Also tick `release-key`:
   ```sh
   gh workflow run publish.yml --ref main -f release-key=true
@@ -66,8 +71,11 @@ Then **delete the repository-level `NPM_TOKEN`**. A repository secret is availab
   ```sh
   ./gradlew assemble
   (cd sdk && npm ci && npm run build) && (cd cli && npm ci && npm run build)
-  scripts/check-release.sh all
-  scripts/publish-maven.sh stage && scripts/publish-maven.sh sign --throwaway
+  scripts/publish-maven.sh stage
+  # install-runtime's pin (#182): the CLI is built with the staged runtime jar's sha256
+  (cd cli && TAKX_REACTIVE_RUNTIME_SHA256=$(../scripts/publish-release-assets.sh runtime-sha256) npm run build)
+  scripts/check-release.sh all cli-pin
+  scripts/publish-maven.sh sign --throwaway
   scripts/publish-maven.sh upload --commit "$(git rev-parse HEAD)" --dry-run   # lists build/staging-deploy.bundle.zip
   scripts/publish-npm.sh pack && scripts/publish-npm.sh publish --dry-run      # tarballs in build/npm/
   ```
@@ -82,13 +90,34 @@ gh workflow run publish.yml --ref main -f dry-run=false
 Then, in the run:
 1. `plan` → `gates` → `build` run on their own, then `maven-publish` waits. Approve it. It signs with your key, uploads the bundle to the Central Portal (publishing type `AUTOMATIC`), waits until the Portal reports `PUBLISHED`, and then waits until repo1.maven.org serves every POM (up to 60 minutes).
 2. `npm-publish` waits. Approve it. It checks every jar is on Central, then publishes the SDK and then the CLI (dist-tag `latest`, or `next` for a pre-release such as `0.2.0-rc.1`).
-3. `release` tags `v<version>` at the built commit and creates the GitHub release. It attaches the npm tarballs, the three jars and `SHA256SUMS`.
+3. `release` tags `v<version>` at the built commit and creates the GitHub release. It attaches the three jars under the names TAKX needs, the npm tarballs and `SHA256SUMS` (next section).
 
 **To look at the jars in the Portal before they go public**, set `central-release: manual`:
 ```sh
 gh workflow run publish.yml --ref main -f dry-run=false -f central-release=manual
 ```
 `maven-publish` then stops once the deployment is `VALIDATED`, and npm doesn't run. Press **Publish** at central.sonatype.com → Publishing → Deployments. Once the jars show on repo1.maven.org, finish with resume-npm (below).
+
+## Release assets and checksums (#148)
+
+**On Maven Central**, every file of the bundle (POM, jar, sources, javadoc) carries a `.asc` signature and `.md5`, `.sha1`, `.sha256` and `.sha512` checksums (`publish-maven.sh sign` writes them, `verify` checks them, from 0.2.0 on; 0.1.0 has no `.sha256` or `.sha512`). Each checksum file is the bare lowercase hex digest. To pin the runtime by sha256:
+```
+https://repo1.maven.org/maven2/dev/atakreactive/takx-runtime/<v>/takx-runtime-<v>.jar.sha256
+```
+
+**On the GitHub release `v<version>`**, `scripts/publish-release-assets.sh collect` gathers:
+
+| Asset | What |
+|---|---|
+| `plugin.takx-reactive-runtime-<v>.jar` | `dev.atakreactive:takx-runtime:<v>` (release build), the same bytes as on Central, renamed. TAKX resolves an app plugin's `@PluginDependency("plugin.takx-reactive-runtime")` by this file-name prefix, so this is the name to install it under, never `takx-runtime-<v>.jar`. |
+| `plugin.takx-reactive-runtime-<v>-dev.jar` | `dev.atakreactive:takx-runtime-dev:<v>` (dev build), renamed. Installed, it replaces the release runtime under the release runtime's name (`plugin.takx-reactive-runtime-<v>.jar`): two runtime jars make every dependent plugin fail. |
+| `takx-bridge-<v>.jar` | `dev.atakreactive:takx-bridge:<v>` (same name as on Central; app plugins compile it in). |
+| `takx-reactive-sdk-<v>.tgz`, `takx-reactive-cli-<v>.tgz` | The npm tarballs as published. |
+| `SHA256SUMS` | `sha256sum` output for all five, by their release names. `sha256sum -c SHA256SUMS` in a folder holding them checks them. |
+
+The sha256 of a jar is the same under both names: the `plugin.takx-reactive-runtime-<v>.jar` line of `SHA256SUMS` equals Central's `takx-runtime-<v>.jar.sha256`. `scripts/publish-release-assets.sh names` prints the mapping (`<artifactId> <Maven file> <release asset>`).
+
+On a fresh run the jars are the staged bytes `maven-publish` uploaded. On `resume-npm` the run rebuilt them (not byte-identical), so `release` downloads them from repo1.maven.org instead and checks each against Central's `.sha1` and `.sha256`. Every dry run shows the asset list and `SHA256SUMS` in `build`'s "Release assets" step (made from the staged jars, never uploaded).
 
 ## Recovering from a partial publish
 
@@ -100,6 +129,6 @@ gh workflow run publish.yml --ref main -f dry-run=false -f central-release=manua
 | The jars are on Central and `npm-publish` failed, in a run younger than 30 days | **Re-run failed jobs** on that run. That reuses the same commit and the same tarballs. A package that already went out from those tarballs (e.g. the SDK, before the CLI failed) is recognised by its integrity and skipped. A token you fixed in the environment is picked up. |
 | The jars are on Central, npm isn't, and re-running isn't an option (run too old, workflow needed a fix) | Fire `mode: resume-npm`: `gh workflow run publish.yml --ref main -f dry-run=false -f mode=resume-npm`. `plan` reads the commit the jars were built from out of their POMs on Central (`<scm><tag>`) and builds npm **from that commit**, never from the branch's newer HEAD. `gates` checks that every jar is on Central and npm is free (`check-release.sh … published-maven unpublished-npm`). If `version.txt` on the branch has moved on, add `-f version=<the version to finish>`. Only `npm-publish` asks for approval. |
 | Only one npm package is out, and re-running isn't possible | resume-npm refuses this, because `unpublished-npm` needs both packages free. Publish the missing package by hand from the same commit (`scripts/publish-npm.sh pack`, then `npm publish build/npm/<tarball> --access public`), then run `release` by hand (below). |
-| `release` failed | Re-run it. It is idempotent: an existing release at the same commit counts as done. Or by hand: `gh release create v<version> --target <commit> --generate-notes`. |
+| `release` failed | Re-run it. It is idempotent: an existing release at the same commit counts as done. Or by hand, from a checkout of that commit: `scripts/publish-release-assets.sh collect --mode resume-npm --npm <folder with both tarballs> --out <empty folder>`, then `gh release create v<version> --target <commit> --generate-notes <folder>/*`. |
 
 Never unpublish from npm to "redo" a version: npm never lets that version be used again.

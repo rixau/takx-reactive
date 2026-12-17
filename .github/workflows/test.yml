@@ -2,8 +2,8 @@ name: Test
 
 on:
   push:
-    branches: [main, release/0.1.0]
-  # Every pull request, not just those targeting main or release/0.1.0. With a
+    branches: [main, 'release/**']
+  # Every pull request, not just those targeting main or a release branch. With a
   # branch filter a stacked PR (one based on another review branch) reports no
   # checks at all, which reads identically to "checks passed" in the UI.
   pull_request:
@@ -87,6 +87,37 @@ jobs:
         run: scripts/check-license.sh
       - name: License wiring tests (the checkout, and copies switched to PENDING and to other ids)
         run: scripts/test-check-license.sh
+
+  # takx-session.sh --isolated (#150): what needs no TAKX install (usage, slots, disabling TAKX's network defaults, which
+  # processes a classic and an isolated session count as TAKX). The rest runs against a real TAKX in scripts/probe/selftest.sh.
+  takx-session-isolated:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test takx-session.sh's isolated mode (no TAKX needed)
+        run: scripts/test/takx-session-isolated.test.sh
+      # The private display stage (#241): a stub Xvfb that hangs or fails; bounded tries, exit 6, cap, cleanup, no orphans.
+      - name: Test takx-session.sh's private display stage (no TAKX or X server needed)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: scripts/test/takx-session-display.test.sh
+      # The owner's TAKX starts in a systemd user unit of its own (#233): a stub systemd-run and a fake TAKX.
+      - name: Test how takx-session.sh starts the owner's TAKX (no TAKX needed)
+        if: ${{ !cancelled() }}
+        run: scripts/test/takx-session-owner-start.test.sh
+      # A classic session leaves plugins/ as it found it (#244): a fake install, a fake TAKX, every exit path.
+      - name: Test that a classic session puts the owner's plugins back (no TAKX needed)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: scripts/test/takx-session-owner-plugins.test.sh
+      # The TAKX install CI runs on (#150, part 3): pack, verify and fetch on a made-up install and a stub gh.
+      - name: Test takx-ci-install.sh (no TAKX needed)
+        if: ${{ !cancelled() }}
+        run: scripts/test/takx-ci-install.test.sh
+      # The Arsenal-shaped fixture's freshness check (#209): by content, on made-up checkouts and jars.
+      - name: Test check-fresh.sh (no TAKX needed)
+        if: ${{ !cancelled() }}
+        run: scripts/test/check-fresh.test.sh
 
   # The decision log is private (#161): nothing in the tree is, or links into, a decision log.
   decision-log-private:
@@ -582,7 +613,9 @@ jobs:
           npm ci
           npm run typecheck
           npm run build
-          npx vitest run test/windows-scope.test.ts test/args.test.ts test/cli.test.ts test/project.test.ts test/init.test.ts test/init-upgrade.test.ts test/preflight.test.ts test/takx-jars.test.ts test/updateCheck.test.ts
+          # The default 5 s per test is too tight for this runner: a stalled runner has taken 5.4 s over a preflight
+          # test that does ~10 ms of in-process work (#175). Tests with their own timeout keep it.
+          npx vitest run --test-timeout=20000 test/windows-scope.test.ts test/args.test.ts test/cli.test.ts test/project.test.ts test/init.test.ts test/init-upgrade.test.ts test/preflight.test.ts test/takx-jars.test.ts test/updateCheck.test.ts
 
   # Builds the example TAKX plugin jar, web bundle included, so a break in the
   # example shows up on the PR that caused it. atak-reactive went months with
@@ -629,6 +662,120 @@ jobs:
           javap -constants -cp "$JAR" dev.atakreactive.takx.example.ExampleBuildInfo | grep -F "String VERSION = \"${EXPECTED}\"" \
             || { echo "::error::ExampleBuildInfo.VERSION in $JAR is not ${EXPECTED}"; exit 1; }
 
+  # The Arsenal-shaped fixture (#184): a plugin built outside the root build and the `init` scaffold, against the
+  # artifacts `publishToMavenLocal` installs, with a web app in another directory and no SDK. Builds it, runs its bridge
+  # contract test and checks the bundle carries no SDK code (fixtures/arsenal-shaped/build.sh). takx-e2e runs it in TAKX.
+  arsenal-fixture-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: fixtures/arsenal-shaped/web/package-lock.json
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Download the TAKX jars
+        run: ./scripts/download-takx-jar.sh
+        env:
+          GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
+      - name: Publish the bridge and the runtime to Maven local
+        run: ./gradlew publishToMavenLocal
+      # Against ~/.m2 as a third party does; build.sh checks the jars there are this checkout's (check-fresh.sh).
+      - name: Build the fixture (web, plugin, contract test, no-SDK check)
+        run: MAVEN_REPO_LOCAL=$HOME/.m2/repository fixtures/arsenal-shaped/build.sh
+      - name: List the fixture jar
+        run: unzip -l fixtures/arsenal-shaped/plugin/build/libs/plugin.arsenal-shaped-fixture-0.1.0.jar
+
+  # The runtime in a real TAKX (#150, part 3), each suite an isolated session (scripts/takx-session.sh --isolated) on
+  # Xvfb: the example driven only through the dev runtime's panel test hook, the release runtime refusing the hook, and
+  # the example's own checks (`--checks all`). About 6.5 min of sessions on a 4-vCPU runner (scripts/README.md, "TAKX in
+  # CI"). TAKX isn't public: the owner packs an install and uploads it to the private release
+  # (scripts/takx-ci-install.sh pack) and its sha256 is pinned in scripts/takx-ci-install.sh; with no pin this job only
+  # reports that it was skipped, and passes. The install and the sessions' output (TAKX's logs) are TAKX's: never cache them
+  # (a public repo's caches are readable by fork PRs) or upload them as artifacts. Fork PRs never get here (no secret,
+  # and the install must not sit next to unreviewed code), as with the jar jobs.
+  takx-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v7
+      - name: Is a TAKX install pinned for CI?
+        id: install
+        run: |
+          rc=0; scripts/takx-ci-install.sh status || rc=$?
+          case $rc in
+            0) echo "ready=true" >>"$GITHUB_OUTPUT" ;;
+            3) echo "ready=false" >>"$GITHUB_OUTPUT"
+               echo "::notice title=TAKX e2e skipped::No TAKX install is pinned for CI yet (SHA256 in scripts/takx-ci-install.sh is empty), so the runtime was not loaded in a real TAKX. Owner steps: scripts/README.md, \"TAKX in CI\" (#150)." ;;
+            *) exit "$rc" ;;
+          esac
+      - uses: actions/setup-java@v5
+        if: steps.install.outputs.ready == 'true'
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: actions/setup-node@v7
+        if: steps.install.outputs.ready == 'true'
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: |
+            example/web/package-lock.json
+            cli/package-lock.json
+            fixtures/arsenal-shaped/web/package-lock.json
+      - uses: gradle/actions/setup-gradle@v6
+        if: steps.install.outputs.ready == 'true'
+      # The compile jars and the TAKX jar list; takx-ci-e2e.sh hides every console line that names what the list names.
+      - name: Download the TAKX jars
+        if: steps.install.outputs.ready == 'true'
+        run: ./scripts/download-takx-jar.sh
+        env:
+          GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
+      - name: Download the TAKX install
+        if: steps.install.outputs.ready == 'true'
+        run: scripts/takx-ci-install.sh fetch --dest "$RUNNER_TEMP/takx"
+        env:
+          GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
+      # What TAKX's JRE, JavaFX (GTK 3) and the globe (Mesa's software GL) need on top of the runner, and the session's
+      # private display, measured on a bare Ubuntu 24.04 (scripts/README.md, "TAKX in CI"). Installs only what's missing.
+      - name: Install the X server and TAKX's system libraries
+        if: steps.install.outputs.ready == 'true'
+        run: |
+          pkgs="xvfb xauth x11-utils jq libgtk-3-0t64 libasound2t64 libgl1 libglx-mesa0 libgl1-mesa-dri fontconfig fonts-dejavu-core libxtst6 libxi6 libxrender1 libxxf86vm1"
+          missing=$(for p in $pkgs; do dpkg-query -W -f='${Status}\n' "$p" 2>/dev/null | grep -q 'install ok installed' || echo "$p"; done)
+          if [ -n "$missing" ]; then
+            echo "installing: $missing"
+            sudo apt-get update -q && sudo apt-get install -y --no-install-recommends $missing
+          fi
+      - name: Build the runtime (release and dev), the example and the CLI
+        if: steps.install.outputs.ready == 'true'
+        run: |
+          ./gradlew :runtime:jar :runtime:devJar :example:jar
+          (cd cli && npm ci && npm run build)
+      # The Arsenal-shaped fixture (#184), built outside the root build against the artifacts in ~/.m2.
+      - name: Build the Arsenal-shaped fixture
+        if: steps.install.outputs.ready == 'true'
+        run: |
+          ./gradlew publishToMavenLocal
+          MAVEN_REPO_LOCAL=$HOME/.m2/repository fixtures/arsenal-shaped/build.sh
+      - name: The runtime in TAKX (hook, hook-release, example-all, arsenal-fixture)
+        if: steps.install.outputs.ready == 'true'
+        run: scripts/takx-ci-e2e.sh
+        env:
+          TAKX_HOME: ${{ runner.temp }}/takx
+
   # Stand-in for the jar jobs on fork PRs, so a skipped compile is visible on
   # the checks page rather than reading as "nothing to check". Warns when Java
   # code or the build is touched; never fails, since a break there is caught on
@@ -647,8 +794,8 @@ jobs:
         run: |
           FILES=$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" \
             --paginate --jq '.[].filename')
-          if echo "$FILES" | grep -qE '^(lib|runtime|example|cli/src/templates)/|^cli/test/scaffold-build\.sh$|^scripts/check-release\.sh$|^scripts/(windows-smoke\.ps1|test/windows-smoke\.test\.ps1|test/fake-takx\.cs|test/send-ctrl-c\.cs)$|^(build|settings)\.gradle$|^gradle/|^version\.txt$'; then
-            echo "::warning title=TAKX jar jobs deferred::This fork PR changes lib/, runtime/, example/, init's templates or the Gradle build, but lib-compile, runtime-compile, runtime-windows, windows-smoke-kit and example-build did not run (they need the private TAKX jars). Re-push the branch to this repo to verify before merge."
+          if echo "$FILES" | grep -qE '^(lib|runtime|example|fixtures|cli/src/templates)/|^cli/test/scaffold-build\.sh$|^scripts/check-release\.sh$|^scripts/(takx-session|takx-ci-e2e)\.sh$|^scripts/(windows-smoke\.ps1|test/windows-smoke\.test\.ps1|test/fake-takx\.cs|test/send-ctrl-c\.cs)$|^(build|settings)\.gradle$|^gradle/|^version\.txt$'; then
+            echo "::warning title=TAKX jar jobs deferred::This fork PR changes lib/, runtime/, example/, fixtures/, init's templates or the Gradle build, but lib-compile, runtime-compile, runtime-windows, windows-smoke-kit, example-build, arsenal-fixture-build and takx-e2e did not run (they need the private TAKX jars and install). Re-push the branch to this repo to verify before merge."
           else
-            echo "::notice title=TAKX jar jobs skipped::Fork PR does not touch the Java builds; lib-compile, runtime-compile, runtime-windows, windows-smoke-kit and example-build run on the branch after merge."
+            echo "::notice title=TAKX jar jobs skipped::Fork PR does not touch the Java builds; lib-compile, runtime-compile, runtime-windows, windows-smoke-kit, example-build, arsenal-fixture-build and takx-e2e run on the branch after merge."
           fi

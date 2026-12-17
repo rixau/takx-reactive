@@ -17,6 +17,8 @@
 #   cli-dist         the built CLI's --version and banner equal version.txt              needs: CLI built
 #   scaffold         a non-local `init` scaffold references only published coordinates
 #                    at version.txt, and the SDK at exactly version.txt                  needs: CLI built
+#   readme-status    README.md's status line (`> **Status: ...**`, #148) names version.txt and doesn't call it
+#                    "not released"/"unreleased"/"not published" (README.md's status is what npm and GitHub show)
 #   pack             `npm pack --dry-run` of sdk/ and cli/ ships what must ship, and
 #                    nothing that mustn't, TAKX's internals included: no TAKX jar list,
 #                    and (with the private list at hand: $TAKX_JAR_LIST or
@@ -27,6 +29,10 @@
 #   runtime-jars     the runtime release and dev jars' RuntimeBuildInfo.VERSION          needs: ./gradlew :runtime:build
 #   example-jar      the bridge inside the example plugin jar reports version.txt        needs: ./gradlew :example:build
 #                    (all three jars also carry the root LICENSE as META-INF/LICENSE once license.txt's java= is real)
+# Release-build check (opt-in, never in a group: a dev build of the CLI has no pin):
+#   cli-pin          the built CLI pins install-runtime's sha256 (#182) to takx-runtime-<v>.jar's: the staged jar in
+#                    build/staging-deploy, or $CLI_PIN_EXPECTED when set (publish.yml's resume-npm, where the pin
+#                    comes from the jar on Central)               needs: CLI built with TAKX_REACTIVE_RUNTIME_SHA256
 # Registry checks (network; opt-in, for publish.yml: a version can never be published twice, not even after an
 # unpublish, rixau/atak-reactive#42). Per target, so a half-done publish can be finished (docs in scripts/README.md):
 #   unpublished-maven  no published artifactId exists on Maven Central at version.txt
@@ -38,7 +44,10 @@
 #                      package.json has "private": true (#100's guard, per component since #109). Added to every run with a registry check, so a publish run fails while the
 #                      licence is unpicked; other runs only print a notice (see `pack`). scripts/check-license.sh
 #                      stays the full licence gate (POMs, LICENSE, jars).
-# Groups: source = versions example-version sdk-dist cli-dist scaffold pack (no TAKX jars needed);
+#   readme-released    README.md's status line says version.txt is released: readme-status, and not "in development"
+#                      or "in progress" (#183). Added to every run with a registry check, like publishable; other
+#                      runs only print a notice (see readme-status). docs/releasing.md has the edit.
+# Groups: source = versions example-version readme-status sdk-dist cli-dist scaffold pack (no TAKX jars needed);
 #         jars = bridge-jar runtime-jars example-jar; all = source + jars (the default). Registry checks are never
 #         in a group.
 #
@@ -62,7 +71,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-SOURCE_CHECKS=(versions example-version sdk-dist cli-dist scaffold pack)
+SOURCE_CHECKS=(versions example-version readme-status sdk-dist cli-dist scaffold pack)
 JAR_CHECKS=(bridge-jar runtime-jars example-jar)
 [ ${#CHECKS[@]} -eq 0 ] && CHECKS=(all)
 EXPANDED=()
@@ -71,9 +80,10 @@ for c in "${CHECKS[@]}"; do
     source) EXPANDED+=("${SOURCE_CHECKS[@]}") ;;
     jars) EXPANDED+=("${JAR_CHECKS[@]}") ;;
     all) EXPANDED+=("${SOURCE_CHECKS[@]}" "${JAR_CHECKS[@]}") ;;
-    unpublished) EXPANDED+=(publishable unpublished-maven unpublished-npm) ;;
-    unpublished-maven|unpublished-npm|published-maven) EXPANDED+=(publishable "$c") ;;
-    versions|example-version|sdk-dist|cli-dist|scaffold|pack|bridge-jar|runtime-jars|example-jar|publishable)
+    unpublished) EXPANDED+=(publishable readme-released unpublished-maven unpublished-npm) ;;
+    unpublished-maven|unpublished-npm|published-maven) EXPANDED+=(publishable readme-released "$c") ;;
+    readme-status|readme-released) EXPANDED+=("$c") ;;
+    versions|example-version|sdk-dist|cli-dist|scaffold|pack|bridge-jar|runtime-jars|example-jar|publishable|cli-pin)
       EXPANDED+=("$c") ;;
     *) echo "check-release: unknown check \"$c\" (see --help)" >&2; exit 2 ;;
   esac
@@ -162,6 +172,33 @@ check_example_version() {
   local p; p=$(semver_problem "$(tr -d '[:space:]' < "$f")"); [ -n "$p" ] && fail "example/version.txt $p"
 }
 
+# README.md's status line (#148, #183): the first line starting `> **Status:`. While a version is being built it reads
+# `> **Status: <V> in development; <previous> is released.**`; the release edit makes it `> **Status: <V>, released.**`.
+readme_status_line() { [ -f "$ROOT/README.md" ] && grep -m1 -E '^> \*\*Status:' "$ROOT/README.md"; }
+readme_in_development() { grep -qiE 'in development|in progress' <<< "$1"; }
+
+# Both checks fail on a missing or stale line; readme-status only notes "in development", readme-released fails on it.
+readme_status_problems() { # <released: true|false>
+  local line v_re
+  if ! line=$(readme_status_line); then fail "README.md has no status line (\`> **Status: $V ...**\`)"; return; fi
+  v_re=$(printf '%s' "$V" | sed 's/[.]/\\./g')
+  # The version as a whole token: 0.2.0 isn't 10.2.0, 0.2.0.1 or 0.2.0-rc.1.
+  grep -qE "(^|[^0-9A-Za-z.-])$v_re([^0-9A-Za-z.-]|[.]([^0-9A-Za-z]|\$)|\$)" <<< "$line" \
+    || fail "README.md's status line doesn't name version.txt's $V: $line"
+  grep -qiE 'not released|unreleased|not published' <<< "$line" \
+    && fail "README.md's status line says a version isn't released: $line"
+  if readme_in_development "$line"; then
+    if [ "$1" = true ]; then
+      fail "README.md's status line still says $V is in development: make it \`> **Status: $V, released.**\` (docs/releasing.md)"
+    else
+      note "README.md's status line says $V is in development; a publish run fails (readme-released)"
+    fi
+  fi
+  return 0
+}
+check_readme_status() { readme_status_problems false; }
+check_readme_released() { readme_status_problems true; }
+
 check_sdk_dist() {
   local f stamps
   for f in index.js index.cjs; do
@@ -191,6 +228,27 @@ check_cli_dist() {
   name=$(json "$ROOT/cli/package.json" 'j.name')
   TAKX_REACTIVE_NO_UPDATE_CHECK=1 node "$(cli_bin)" --help 2>/dev/null | grep -qF "npx $name@latest" \
     || fail "the built CLI's help doesn't name its own package (\"npx $name@latest\")"
+}
+
+# install-runtime's pin: the line `install-runtime --help` prints (cli/src/commands/install-runtime.ts, pinLine).
+check_cli_pin() {
+  need_cli || return
+  local help pin want src
+  help=$(TAKX_REACTIVE_NO_UPDATE_CHECK=1 node "$(cli_bin)" install-runtime --help 2>/dev/null)
+  pin=$(echo "$help" | sed -nE "s/^.*This CLI pins takx-runtime-$(printf '%s' "$V" | sed 's/[.]/\\./g')\.jar to sha256 ([0-9a-f]{64})\..*$/\1/p" | head -1)
+  if [ -z "$pin" ]; then
+    fail "the built CLI pins no sha256 for takx-runtime-$V.jar (build it with TAKX_REACTIVE_RUNTIME_SHA256 set: publish.yml's build job does)"
+    return
+  fi
+  if [ -n "${CLI_PIN_EXPECTED:-}" ]; then
+    want=$(echo "$CLI_PIN_EXPECTED" | tr 'A-F' 'a-f'); src='$CLI_PIN_EXPECTED'
+  else
+    src="build/staging-deploy/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar"
+    [ -f "$ROOT/$src" ] || { fail "$src is missing: stage the bundle first (scripts/publish-maven.sh stage), or set CLI_PIN_EXPECTED"; return; }
+    want=$(sha256sum "$ROOT/$src" | cut -d' ' -f1)
+  fi
+  [ "$pin" = "$want" ] || { fail "the built CLI pins takx-runtime-$V.jar to $pin, but $src is $want"; return; }
+  note "install-runtime pins takx-runtime-$V.jar to $pin ($src)"
 }
 
 # The artifactIds the Gradle build publishes (what publish.yml publishes): every MavenPublication's artifactId.

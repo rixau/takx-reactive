@@ -3,7 +3,8 @@ package dev.atakreactive.takx.runtime;
 /**
  * Implemented by the takx-reactive bridge ({@code lib/}'s {@code TakxBridge}) so the runtime can check its version
  * and tell it about the panel and its pages. A plain object passed to {@link ReactivePanel.Builder#bridge} still
- * works, but gets no version check and no callbacks.
+ * works, but gets no callbacks; the version check then reads the takx-reactive bridge jar the plugin carries, as for a
+ * panel without a core bridge (#188).
  */
 public interface PanelBridge
 {

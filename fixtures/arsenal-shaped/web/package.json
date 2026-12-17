@@ -1,0 +1,22 @@
+{
+  "name": "arsenal-shaped-fixture-web",
+  "private": true,
+  "version": "0.1.0",
+  "description": "The Arsenal-shaped fixture's page: custom bridges only, without the takx-reactive SDK (#184).",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && vite build"
+  },
+  "dependencies": {
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.4.1",
+    "typescript": "~5.8.3",
+    "vite": "^6.3.5"
+  }
+}
