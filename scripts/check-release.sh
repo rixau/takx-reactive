@@ -29,6 +29,10 @@
 #   runtime-jars     the runtime release and dev jars' RuntimeBuildInfo.VERSION          needs: ./gradlew :runtime:build
 #   example-jar      the bridge inside the example plugin jar reports version.txt        needs: ./gradlew :example:build
 #                    (all three jars also carry the root LICENSE as META-INF/LICENSE once license.txt's java= is real)
+# Release-build check (opt-in, never in a group: a dev build of the CLI has no pin):
+#   cli-pin          the built CLI pins install-runtime's sha256 (#182) to takx-runtime-<v>.jar's: the staged jar in
+#                    build/staging-deploy, or $CLI_PIN_EXPECTED when set (publish.yml's resume-npm, where the pin
+#                    comes from the jar on Central)               needs: CLI built with TAKX_REACTIVE_RUNTIME_SHA256
 # Registry checks (network; opt-in, for publish.yml: a version can never be published twice, not even after an
 # unpublish, rixau/atak-reactive#42). Per target, so a half-done publish can be finished (docs in scripts/README.md):
 #   unpublished-maven  no published artifactId exists on Maven Central at version.txt
@@ -79,7 +83,7 @@ for c in "${CHECKS[@]}"; do
     unpublished) EXPANDED+=(publishable readme-released unpublished-maven unpublished-npm) ;;
     unpublished-maven|unpublished-npm|published-maven) EXPANDED+=(publishable readme-released "$c") ;;
     readme-status|readme-released) EXPANDED+=("$c") ;;
-    versions|example-version|sdk-dist|cli-dist|scaffold|pack|bridge-jar|runtime-jars|example-jar|publishable)
+    versions|example-version|sdk-dist|cli-dist|scaffold|pack|bridge-jar|runtime-jars|example-jar|publishable|cli-pin)
       EXPANDED+=("$c") ;;
     *) echo "check-release: unknown check \"$c\" (see --help)" >&2; exit 2 ;;
   esac
@@ -224,6 +228,27 @@ check_cli_dist() {
   name=$(json "$ROOT/cli/package.json" 'j.name')
   TAKX_REACTIVE_NO_UPDATE_CHECK=1 node "$(cli_bin)" --help 2>/dev/null | grep -qF "npx $name@latest" \
     || fail "the built CLI's help doesn't name its own package (\"npx $name@latest\")"
+}
+
+# install-runtime's pin: the line `install-runtime --help` prints (cli/src/commands/install-runtime.ts, pinLine).
+check_cli_pin() {
+  need_cli || return
+  local help pin want src
+  help=$(TAKX_REACTIVE_NO_UPDATE_CHECK=1 node "$(cli_bin)" install-runtime --help 2>/dev/null)
+  pin=$(echo "$help" | sed -nE "s/^.*This CLI pins takx-runtime-$(printf '%s' "$V" | sed 's/[.]/\\./g')\.jar to sha256 ([0-9a-f]{64})\..*$/\1/p" | head -1)
+  if [ -z "$pin" ]; then
+    fail "the built CLI pins no sha256 for takx-runtime-$V.jar (build it with TAKX_REACTIVE_RUNTIME_SHA256 set: publish.yml's build job does)"
+    return
+  fi
+  if [ -n "${CLI_PIN_EXPECTED:-}" ]; then
+    want=$(echo "$CLI_PIN_EXPECTED" | tr 'A-F' 'a-f'); src='$CLI_PIN_EXPECTED'
+  else
+    src="build/staging-deploy/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar"
+    [ -f "$ROOT/$src" ] || { fail "$src is missing: stage the bundle first (scripts/publish-maven.sh stage), or set CLI_PIN_EXPECTED"; return; }
+    want=$(sha256sum "$ROOT/$src" | cut -d' ' -f1)
+  fi
+  [ "$pin" = "$want" ] || { fail "the built CLI pins takx-runtime-$V.jar to $pin, but $src is $want"; return; }
+  note "install-runtime pins takx-runtime-$V.jar to $pin ($src)"
 }
 
 # The artifactIds the Gradle build publishes (what publish.yml publishes): every MavenPublication's artifactId.

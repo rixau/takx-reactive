@@ -7,7 +7,7 @@ import { cleanupAll, CLI_DIR, REPO_VERSION, runCli } from './testkit';
 afterAll(cleanupAll);
 
 const BANNER = `takx-reactive v${REPO_VERSION}`;
-const COMMANDS = ['init', 'dev', 'build', 'preflight', 'hook'];
+const COMMANDS = ['init', 'dev', 'build', 'install-runtime', 'preflight', 'hook'];
 /** The CLI's line in license.txt (`cli=<SPDX id>`, #109). */
 const componentLicense = () =>
   /^cli=(\S+)\s*$/m.exec(readFileSync(join(CLI_DIR, '..', 'license.txt'), 'utf-8'))?.[1] ?? '<no cli= line>';
@@ -82,7 +82,7 @@ describe('version banner', () => {
       expect(r.status, args.join(' ')).toBe(1);
       expect(r.stderrLines[0]).toBe(BANNER);
       expect(r.stderr).toContain('nope');
-      expect(r.stderr).toContain('init, dev, build, preflight');
+      expect(r.stderr).toContain('init, dev, build, install-runtime, preflight');
     }
   });
 });

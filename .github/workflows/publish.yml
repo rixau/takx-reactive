@@ -204,6 +204,7 @@ jobs:
       contents: read
     env:
       COMMIT: ${{ needs.plan.outputs.commit }}
+      MODE: ${{ needs.plan.outputs.mode }}
     steps:
       # This run's own commit (as trusted as this file) first, to re-check plan's outputs with its scripts.
       - uses: actions/checkout@v7
@@ -245,16 +246,26 @@ jobs:
       # release/dev runtime stamps and the bundled OpenJFX. test.yml ran the tests on this commit's branch.
       - name: Build the jars
         run: ./gradlew assemble :runtime:checkBuildStamps
-      - name: Build the SDK and the CLI
-        run: |
-          (cd sdk && npm ci && npm run build)
-          (cd cli && npm ci && npm run build)
-      - name: Release-readiness check (versions, stamps, scaffold, npm contents)
-        run: scripts/check-release.sh all
+      # Staged before the CLI is built: the CLI pins the staged runtime jar's sha256 (#182).
       - name: Stage the Maven bundle (unsigned) and check it
         run: |
           scripts/publish-maven.sh stage --commit "$COMMIT"
           scripts/publish-maven.sh verify --unsigned --commit "$COMMIT"
+      # install-runtime's pin: the sha256 of takx-runtime-<v>.jar as Central serves it. fresh: the staged jar (the bytes
+      # maven-publish uploads). resume-npm: this run's jars are rebuilt, not byte-identical, so the jar on Central.
+      - name: The runtime sha256 the CLI pins
+        run: |
+          PIN=$(scripts/publish-release-assets.sh runtime-sha256 --mode "$MODE")
+          echo "install-runtime pins takx-runtime-$(tr -d '[:space:]' < version.txt).jar to $PIN ($MODE)"
+          echo "TAKX_REACTIVE_RUNTIME_SHA256=$PIN" >> "$GITHUB_ENV"
+          if [ "$MODE" = resume-npm ]; then echo "CLI_PIN_EXPECTED=$PIN" >> "$GITHUB_ENV"; fi
+      - name: Build the SDK and the CLI
+        run: |
+          (cd sdk && npm ci && npm run build)
+          (cd cli && npm ci && npm run build)
+      # cli-pin: the CLI's pin equals the staged runtime's sha256 (fresh), or Central's (resume-npm, CLI_PIN_EXPECTED).
+      - name: Release-readiness check (versions, stamps, scaffold, npm contents, the CLI's runtime pin)
+        run: scripts/check-release.sh all cli-pin
       - name: Pack the npm tarballs
         run: scripts/publish-npm.sh pack
       # What the release job attaches to the GitHub release (from these same bytes on a fresh run), shown on every run.
