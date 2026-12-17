@@ -23,6 +23,15 @@ interface AssetSource
      */
     byte[] read(String path) throws IOException;
 
+    /**
+     * True if {@link #read} would find {@code path}, without reading it. Only for log lines (#264): the asset
+     * server never answers differently because of it.
+     */
+    default boolean exists(String path) throws IOException
+    {
+        return read(path) != null;
+    }
+
     /** A short description for logs. */
     String describe();
 
@@ -51,6 +60,15 @@ interface AssetSource
                 {
                     return in.readAllBytes();
                 }
+            }
+
+            @Override
+            public boolean exists(String path) throws IOException
+            {
+                final ClassLoader loader = ref.get();
+                if (loader == null) return false;
+                final URL url = loader.getResource(prefix + path);
+                return url != null && !isDirectory(url);
             }
 
             @Override

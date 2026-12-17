@@ -879,7 +879,12 @@ panel.destroy();
 The runtime locks the panel down (#7):
 - **Build the bundle with relative URLs (Vite `base: './'`).** Every request must carry the asset server's per-session
   token as its first path segment, so root-absolute URLs (`/assets/...`, Vite's default) get 403. The scaffold sets it
-  and `preflight` checks it.
+  and `preflight` checks it. **Blank panel?** A bundle built with Vite's default `base: '/'` loads its HTML and then
+  nothing: its scripts and styles are 403. TAKX's log then names the cause, once per plugin (#264):
+  `asset server <id>: GET /assets/index-….js without the session token -> 403 (1 refused so far); root-absolute URL:
+  the page was built with an absolute base; build it with Vite `base: './'` …`. Set `base: './'` in `vite.config` and
+  rebuild. A 403 without that hint is a request that isn't one of the bundle's files (another local process, for
+  example).
 - The asset server listens on 127.0.0.1 only and answers 403 to any request without the token.
 - The page can't navigate, redirect, post forms or open windows outside its own origin. External links are blocked,
   not opened in a browser.
