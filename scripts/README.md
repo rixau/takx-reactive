@@ -310,8 +310,8 @@ Both work (checked in TAKX); the script writes the entries into the session's `P
 ### TAKX in CI (#150)
 
 The `takx-e2e` job in `.github/workflows/test.yml` loads the runtime in a real TAKX on a GitHub-hosted `ubuntu-latest`
-runner, through `--isolated` sessions on Xvfb. **It is inert until the owner uploads an install** (below): until then
-it reports `TAKX e2e skipped` as a notice and passes.
+runner, through `--isolated` sessions on Xvfb, from the install pinned in `scripts/takx-ci-install.sh` (`SHA256`). With
+the pin emptied it reports `TAKX e2e skipped` as a notice and passes.
 
 ```sh
 TAKX_HOME=/path/to/install scripts/takx-ci-e2e.sh [--out DIR] [hook] [hook-release] [example-all]

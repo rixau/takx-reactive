@@ -150,14 +150,18 @@ for p in ./core './core.[0-9]*'; do
 done
 
 # --- status and fetch: the pin
-"$SCRIPT" status >"$W/log" 2>&1; expect_rc "status with nothing pinned (as committed)" $? 3
+"$SCRIPT" status >"$W/log" 2>&1; expect_rc "status as committed (an install is pinned)" $? 0
+check "the committed pin is a sha256" 'grep -q -E "^SHA256=\"[0-9a-f]{64}\"$" "$SCRIPT"'
+# Copies with nothing pinned and with this test's archive pinned (their own ROOT is $W; the baseline comes from
+# TAKX_BASELINE).
+mkdir "$W/scripts" "$W/unpinned" && PINNED=$W/scripts/takx-ci-install.sh UNPINNED=$W/unpinned/takx-ci-install.sh
+sed 's/^SHA256="[^"]*"/SHA256=""/' "$SCRIPT" >"$UNPINNED"
+bash "$UNPINNED" status >"$W/log" 2>&1; expect_rc "status with nothing pinned" $? 3
 check "status says what the owner has to do" 'grep -q "no TAKX install is pinned for CI yet" "$W/log"'
-"$SCRIPT" fetch --dest "$W/f0" >"$W/log" 2>&1; expect_rc "fetch with nothing pinned" $? 3
+bash "$UNPINNED" fetch --dest "$W/f0" >"$W/log" 2>&1; expect_rc "fetch with nothing pinned" $? 3
 check "...downloads and creates nothing" '[ ! -e "$W/f0" ]'
 SHA=$(sha256sum "$W/a.tar.zst" | cut -d' ' -f1)
-# A copy with the sha256 pinned (its own ROOT is $W; the baseline comes from TAKX_BASELINE).
-mkdir "$W/scripts" && PINNED=$W/scripts/takx-ci-install.sh
-sed "s/^SHA256=\"\"/SHA256=\"$SHA\"/" "$SCRIPT" >"$PINNED"
+sed "s/^SHA256=\"[^\"]*\"/SHA256=\"$SHA\"/" "$SCRIPT" >"$PINNED"
 bash "$PINNED" status >"$W/log" 2>&1; expect_rc "status with a sha256 pinned" $? 0
 
 # A stub gh: `auth status` and `release download TAG --repo R --pattern NAME --dir D` (copies $FAKE_ASSET).

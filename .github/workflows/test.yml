@@ -632,8 +632,8 @@ jobs:
   # Xvfb: the example driven only through the dev runtime's panel test hook, the release runtime refusing the hook, and
   # the example's own checks (`--checks all`). About 6.5 min of sessions on a 4-vCPU runner (scripts/README.md, "TAKX in
   # CI"). TAKX isn't public: the owner packs an install and uploads it to the private release
-  # (scripts/takx-ci-install.sh pack); until its sha256 is pinned in scripts/takx-ci-install.sh this job only reports
-  # that it was skipped, and passes. The install and the sessions' output (TAKX's logs) are TAKX's: never cache them
+  # (scripts/takx-ci-install.sh pack) and its sha256 is pinned in scripts/takx-ci-install.sh; with no pin this job only
+  # reports that it was skipped, and passes. The install and the sessions' output (TAKX's logs) are TAKX's: never cache them
   # (a public repo's caches are readable by fork PRs) or upload them as artifacts. Fork PRs never get here (no secret,
   # and the install must not sit next to unreviewed code), as with the jar jobs.
   takx-e2e:
