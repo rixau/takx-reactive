@@ -153,6 +153,8 @@ final class PanelTestHook implements AutoCloseable
      * shorten it.
      */
     static volatile long busyDrainMs = 2_000;
+    /** Tests only: runs on the acceptor just before a busy connection is registered (to race {@link #close()}). */
+    static volatile Runnable beforeBusyRegistered;
     /** How much of a request over {@link #MAX_LINE} is read and dropped so its answer can be delivered. */
     static final long MAX_DISCARD = 64L * 1024 * 1024;
     private static final Set<PosixFilePermission> DIR_MODE = PosixFilePermissions.fromString("rwx------");
@@ -569,7 +571,24 @@ final class PanelTestHook implements AutoCloseable
         }
         final Conn conn = new Conn(ch);
         conn.expect("to send its request after a busy answer", busyDrainMs);
+        final Runnable seam = beforeBusyRegistered;
+        if (seam != null) seam.run();
         conns.add(conn);
+        // Like serve(): registered first, then closed checked, so either close() closes it or it is closed here; after
+        // close() the reaper is gone and nothing else would end a silent client's drain (#222 review).
+        if (closed.get())
+        {
+            conns.remove(conn);
+            busyAnswers.release();
+            try
+            {
+                ch.close();
+            } catch (IOException ignored)
+            {
+                // closed anyway
+            }
+            return;
+        }
         final Thread t = new Thread(() -> {
             try (ch; InputStream in = new java.io.BufferedInputStream(Channels.newInputStream(ch), 64 * 1024);
                  OutputStream out = Channels.newOutputStream(ch))

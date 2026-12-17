@@ -793,6 +793,51 @@ class PanelTestHookFxTest
         ok(r); // the slots came back
     }
 
+    /**
+     * #222 review: the hook closed between accepting a connection it answers {@code busy} and registering it. The
+     * reaper is gone by then, so the connection must be closed at once: no drain thread is left waiting on a silent
+     * client.
+     */
+    @Test
+    void closingTheHookWhileABusyClientIsAcceptedLeavesNoDrainBehind() throws Exception
+    {
+        final long auth = PanelTestHook.authTimeoutMs, drain = PanelTestHook.busyDrainMs;
+        PanelTestHook.authTimeoutMs = 60_000;
+        PanelTestHook.busyDrainMs = 60_000; // only close() can end the drain within the test
+        final PanelTestHook h = hook;
+        PanelTestHook.beforeBusyRegistered = h::close; // close() runs after accept, before the connection is registered
+        final List<SocketChannel> held = new java.util.ArrayList<>();
+        try
+        {
+            for (int i = 0; i < PanelTestHook.MAX_CONNECTIONS; i++) held.add(connectRaw());
+            Thread.sleep(200); // every slot taken
+            try (SocketChannel silent = connectRaw())
+            {
+                final long t0 = System.nanoTime();
+                final Path sock = dir.resolve(PanelTestHook.SOCKET);
+                while (Files.exists(sock) && System.nanoTime() - t0 < TimeUnit.SECONDS.toNanos(5)) Thread.sleep(20);
+                assertFalse(Files.exists(sock), "the hook was closed by the seam");
+                Thread.sleep(300); // the old code started its drain thread just after close() returned
+                awaitThreads("takx-reactive-test-hook-busy", 0); // before reading: a leaked drain would block the read
+                final String line = PanelTestHook.readLine(Channels.newInputStream(silent));
+                assertTrue(line == null || line.contains("\"busy\""), String.valueOf(line));
+                assertEquals(-1, readOrEnd(silent), "closed by the closing hook, not left draining");
+            }
+            for (SocketChannel c : held) assertEquals(-1, readOrEnd(c), "close() closed the held connections");
+            awaitThreads("takx-reactive-test-hook-conn", 0);
+        } finally
+        {
+            PanelTestHook.beforeBusyRegistered = null;
+            PanelTestHook.authTimeoutMs = auth;
+            PanelTestHook.busyDrainMs = drain;
+            for (SocketChannel c : held) c.close();
+            h.close();
+            hook = PanelTestHook.open(dir, "test"); // a fresh hook for the other tests
+            token = (String) ((Map<?, ?>) Json.parse(Files.readString(dir.resolve(PanelTestHook.STATE)))).get("token");
+        }
+        ok(op("ping"));
+    }
+
     /** The next answer on an open connection. */
     private static Map<String, Object> answer(SocketChannel c) throws IOException
     {
