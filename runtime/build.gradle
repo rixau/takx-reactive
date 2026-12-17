@@ -389,8 +389,11 @@ def checkBuildStamps = tasks.register('checkBuildStamps') {
             def hookClasses = new java.util.jar.JarFile(jarFile).withCloseable { j ->
                 j.entries().toList().findAll { it.name.startsWith(testHookEntry) }*.name
             }
-            if (mode == 'dev' && !hookClasses.contains(testHookEntry + '.class')) {
-                throw new GradleException("${jarFile.name} (dev) lacks the panel test hook (${testHookEntry}.class)")
+            // #228: the dialog operations (PanelTestHookDialogs) are hook code too, matched by the same prefix.
+            for (String c : [testHookEntry + '.class', testHookEntry + 'Dialogs.class']) {
+                if (mode == 'dev' && !hookClasses.contains(c)) {
+                    throw new GradleException("${jarFile.name} (dev) lacks the panel test hook (${c})")
+                }
             }
             if (mode == 'release' && hookClasses) {
                 throw new GradleException("${jarFile.name} (release) contains the panel test hook: ${hookClasses}")

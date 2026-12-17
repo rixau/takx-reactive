@@ -65,6 +65,7 @@ class TestHookGateTest
         if (RuntimeBuildInfo.RELEASE)
         {
             assertThrows(ClassNotFoundException.class, () -> Class.forName(TestHookGate.IMPL));
+            assertThrows(ClassNotFoundException.class, () -> Class.forName(TestHookGate.IMPL + "Dialogs")); // #228
             // The same call ReactiveRuntime.ensureInitialized makes, with the property and the variable set.
             final Path dir = tmp.resolve("hook");
             assertEquals(TestHookGate.Outcome.REFUSED, TestHookGate.start(RuntimeBuildInfo.RELEASE,
@@ -74,6 +75,7 @@ class TestHookGateTest
         } else
         {
             assertDoesNotThrow(() -> Class.forName(TestHookGate.IMPL));
+            assertDoesNotThrow(() -> Class.forName(TestHookGate.IMPL + "Dialogs"));
         }
     }
 

@@ -176,6 +176,15 @@ async function driveThroughTheHook() {
     expect(kept === 'HOOK-E2E', `the page lost its state (reloaded?): ${JSON.stringify(kept)}`);
     return `hidden (pauses ${h.pauses}), shown (resumes ${h.resumes} -> ${s.resumes}); page kept its state`;
   });
+  await check('hook-dialogs-none', () => {
+    // #228: no modal dialog is open in a TAKX at rest; answering one that never opens fails in bounded time.
+    const listed = ok(hook(['dialogs']), 'dialogs');
+    expect(Array.isArray(listed) && listed.length === 0, `dialogs: ${JSON.stringify(listed)}`);
+    const r = hook(['answer', 'Yes', '--text', 'Do you want to start these plugin(s)'], 1500);
+    expect(r.status === 1 && r.stderr.includes('no-dialog'), `${r.status} ${r.stderr}`);
+    expect(r.ms < 12_000, `took ${r.ms} ms`);
+    return `[]; answer: no-dialog after ${r.ms} ms`;
+  });
   await check('hook-back-home', () => {
     ok(hook(['click', PANEL, '#nav-home']), 'click Home');
     ok(hook(['wait', PANEL, '--selector', '#home-status'], 15_000), 'Home shown');
