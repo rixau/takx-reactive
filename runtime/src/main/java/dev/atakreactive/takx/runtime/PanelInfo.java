@@ -12,7 +12,8 @@ import java.util.function.BooleanSupplier;
  * }</pre>
  * The value is recorded on the JavaFX thread by the same task that delivers each {@code dropDownVisible} event, so
  * it is always the value of the last event the page could have received. Read it and register the listener in the
- * same synchronous script and nothing is missed. WebKit calls it on the JavaFX thread; it never waits.
+ * same synchronous script and nothing is missed. WebKit calls it on the JavaFX thread; it never waits. Like every
+ * bridge, the page gets a JS object with only its {@link BridgeMethod} methods, never this object (#187).
  */
 public final class PanelInfo
 {
@@ -27,6 +28,7 @@ public final class PanelInfo
      * True while the panel is running and on screen (not paused, not destroyed, and shown at least once): the
      * current value of the {@code dropDownVisible} event.
      */
+    @BridgeMethod
     public boolean isVisible()
     {
         return visible.getAsBoolean();

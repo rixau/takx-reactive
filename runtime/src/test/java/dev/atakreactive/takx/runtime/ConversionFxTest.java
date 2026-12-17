@@ -42,7 +42,10 @@ class ConversionFxTest
             {
                 golden = in == null ? "<no golden>" : new String(in.readAllBytes(), StandardCharsets.UTF_8).strip();
             }
-            assertEquals(golden, pretty.strip(), "page's view differs from 0.1's; actual written to " + out);
+            // The one deliberate difference: 0.1 gave the page a live java.lang.Character for a char result; the
+            // proxy never hands the page a Java object, so it sends the character as a string (#187).
+            final String expected = golden.replace("\"retChar\":\"object\"", "\"retChar\":\"string:A\"");
+            assertEquals(expected, pretty.strip(), "page's view differs from 0.1's; actual written to " + out);
         } finally
         {
             onEdt(() -> {

@@ -13,6 +13,7 @@ public class NamedBridge
         this.who = who;
     }
 
+    @BridgeMethod
     public String who()
     {
         calls.incrementAndGet();
