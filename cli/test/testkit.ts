@@ -125,7 +125,8 @@ export function makeProject(opts: ProjectOptions = {}): string {
     const text =
       typeof opts.config === 'string'
         ? opts.config
-        : `${JSON.stringify({ schemaVersion: 1, pluginId: 'test.plugin', devPort: freePort(), ...opts.config }, null, 2)}\n`;
+        : // freePort only when the caller gave no port: it spawns a Node process, slow on Windows (#175).
+          `${JSON.stringify({ schemaVersion: 1, pluginId: 'test.plugin', devPort: opts.config?.devPort ?? freePort(), ...opts.config }, null, 2)}\n`;
     writeFileSync(join(root, PROJECT_MARKER), text);
   }
   if (opts.files) writeTree(root, opts.files);

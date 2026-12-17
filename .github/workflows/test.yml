@@ -595,7 +595,9 @@ jobs:
           npm ci
           npm run typecheck
           npm run build
-          npx vitest run test/windows-scope.test.ts test/args.test.ts test/cli.test.ts test/project.test.ts test/init.test.ts test/init-upgrade.test.ts test/preflight.test.ts test/takx-jars.test.ts test/updateCheck.test.ts && npx vitest run test/zz-diag-175.test.ts --reporter verbose
+          # The default 5 s per test is too tight for this runner: a stalled runner has taken 5.4 s over a preflight
+          # test that does ~10 ms of in-process work (#175). Tests with their own timeout keep it.
+          npx vitest run --test-timeout=20000 test/windows-scope.test.ts test/args.test.ts test/cli.test.ts test/project.test.ts test/init.test.ts test/init-upgrade.test.ts test/preflight.test.ts test/takx-jars.test.ts test/updateCheck.test.ts
 
   # Builds the example TAKX plugin jar, web bundle included, so a break in the
   # example shows up on the PR that caused it. atak-reactive went months with
