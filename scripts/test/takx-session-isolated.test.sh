@@ -59,6 +59,7 @@ grep -q 'refusing to use it' "$WORK/log" && ok "unsafe slot dir reported" || bad
 # Written with a trailing slash, the symlink is still refused (#167: the path is made canonical only after this check).
 TAKX_SLOTS_DIR=$WORK/slots-link/ "$SESSION" --isolated "${ARGS[@]}" --lock-wait 1 >"$WORK/log" 2>&1
 expect_rc "symlinked slot dir with a trailing slash" $? 5
+grep -q 'refusing to use it' "$WORK/log" && ok "a symlinked slot dir with a trailing slash reported as unsafe" || bad "trailing-slash symlink message"
 
 # --- the script's functions, loaded on their own
 # A one-line function (`f() { ...; }`) ends on its first line.

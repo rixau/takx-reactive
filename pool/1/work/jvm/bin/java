@@ -1,0 +1,2 @@
+#!/bin/bash
+read -r -t 60 _ <"$1"
