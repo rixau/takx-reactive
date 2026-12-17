@@ -34,7 +34,8 @@ class ConversionFxTest
             await(() -> core.events.stream().anyMatch(e -> e.startsWith("conv ")));
             final String json = core.events.stream().filter(e -> e.startsWith("conv ")).findFirst().orElseThrow()
                     .substring("conv ".length());
-            final String pretty = json.replace(",\"", ",\n\"");
+            // Float.toString(2^31) is "2.1474836E9" since JDK 19 (JDK-4511638) and "2.14748365E9" before: the same float.
+            final String pretty = json.replace(",\"", ",\n\"").replace("Float:2.14748365E9", "Float:2.1474836E9");
             final Path out = Path.of("build", "takx-conversion-actual.json").toAbsolutePath();
             Files.writeString(out, pretty, StandardCharsets.UTF_8);
             final String golden;
