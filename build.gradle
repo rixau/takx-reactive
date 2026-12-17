@@ -101,6 +101,35 @@ ext.takxLicense = takxLicense
 ext.takxLicensePending = takxLicense == takxLicensePending
 ext.takxLicenseFile = takxLicenseFile
 
+// The sources a jar was built from, by content (#209): sha256 of the listing `<sha256 of file>  <path>\n`, one line per
+// regular file under `paths` (repo-root-relative files or directories; missing ones add nothing), sorted by path in
+// byte order: exactly `find PATHS -type f | LC_ALL=C sort | xargs sha256sum | sha256sum` from the repo root. The bridge
+// and runtime jars carry it in their manifests (TAKX-Reactive-Source-Hash, with the paths as TAKX-Reactive-Sources), so
+// fixtures/arsenal-shaped/check-fresh.sh can tell whether a jar in a (possibly shared) Maven repository was built from
+// this checkout's sources, whatever the file times say. Keep the path lists in step with
+// fixtures/arsenal-shaped/source-hash.sh, which check-fresh.sh compares against the manifest's list.
+ext.takxSourceHash = { List<String> paths ->
+    def root = rootProject.projectDir.toPath()
+    def files = [] as TreeSet<String>
+    paths.each { p ->
+        def f = rootProject.file(p)
+        if (f.isFile()) files << p
+        else if (f.isDirectory()) f.eachFileRecurse(groovy.io.FileType.FILES) { files << root.relativize(it.toPath()).toString().replace('\\', '/') }
+    }
+    def sha = { byte[] b -> java.security.MessageDigest.getInstance('SHA-256').digest(b).encodeHex().toString() }
+    def listing = new StringBuilder()
+    // TreeSet<String> orders by UTF-16 code unit, which is byte order for the ASCII paths these are.
+    files.each { listing << sha(rootProject.file(it).bytes) << '  ' << it << '\n' }
+    sha(listing.toString().getBytes('UTF-8'))
+}
+// Stamps a jar task with the content hash of `paths` (and makes it an input, so an edit that changes no class, or a
+// deleted source, still rebuilds the jar with a new stamp).
+ext.takxStampSources = { Task jarTask, List<String> paths ->
+    def hash = jarTask.project.providers.provider { rootProject.takxSourceHash(paths) }
+    jarTask.inputs.property('takxSourceHash', hash)
+    jarTask.manifest.attributes('TAKX-Reactive-Source-Hash': hash, 'TAKX-Reactive-Sources': paths.join(' '))
+}
+
 // Maven publishing shared by lib/ and runtime/ (#71). Coordinates are final;
 // nothing is published to a remote repository from Gradle (publish.yml uploads a staged copy, see below). Locally:
 // `./gradlew publishToMavenLocal` installs dev.atakreactive:takx-bridge, :takx-runtime and :takx-runtime-dev.

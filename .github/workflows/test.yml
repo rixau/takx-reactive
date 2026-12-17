@@ -100,6 +100,10 @@ jobs:
       - name: Test takx-ci-install.sh (no TAKX needed)
         if: ${{ !cancelled() }}
         run: scripts/test/takx-ci-install.test.sh
+      # The Arsenal-shaped fixture's freshness check (#209): by content, on made-up checkouts and jars.
+      - name: Test check-fresh.sh (no TAKX needed)
+        if: ${{ !cancelled() }}
+        run: scripts/test/check-fresh.test.sh
 
   # The decision log is private (#161): nothing in the tree is, or links into, a decision log.
   decision-log-private:

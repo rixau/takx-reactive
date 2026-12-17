@@ -8,7 +8,8 @@
 #   --no-build  use the dev runtime jar, the fixture jar and the CLI already built (CI builds them in an earlier step)
 #   (default)   build them: ./gradlew :runtime:devJar, fixtures/arsenal-shaped/build.sh (which publishes this
 #               checkout's bridge and runtime to a scratch Maven repository first, or uses $MAVEN_REPO_LOCAL), the CLI
-# Either way the jars must be newer than this checkout's sources (check-fresh.sh), or it stops and says what to rebuild.
+# Either way the jars must have been built from this checkout's sources as they are now (check-fresh.sh, by content),
+# or it stops and says what to rebuild.
 # --out DIR keeps the session's output there (default: a new temp dir, printed at the end). The install is $TAKX_HOME
 # (default /opt/TAKX), only ever read: the session copies it. Sessions are capped at 10 minutes.
 set -euo pipefail
@@ -37,11 +38,10 @@ JAR=$FIXTURE/plugin/build/libs/plugin.arsenal-shaped-fixture-0.1.0.jar
 for f in "$RT" "$JAR" "$ROOT/cli/dist/index.cjs"; do
   [ -f "$f" ] || { echo "arsenal-shaped e2e: $f is missing$([ "$BUILD" = 0 ] && echo ' (--no-build: build it first)')" >&2; exit 5; }
 done
-# --no-build: the jars must not be older than this checkout's sources (a jar from an older checkout passes the
-# version check: version.txt is the same for the whole release).
-"$FIXTURE/check-fresh.sh" "rebuild: ./gradlew :runtime:devJar" "$RT" "$ROOT/runtime/src" "$ROOT/runtime/build.gradle" "$ROOT/version.txt"
-"$FIXTURE/check-fresh.sh" "rebuild: fixtures/arsenal-shaped/build.sh" "$JAR" "$ROOT/lib/src/main" "$ROOT/runtime/src/main" \
-  "$FIXTURE/plugin/src/main" "$FIXTURE/plugin/build.gradle" "$FIXTURE/web/src" "$FIXTURE/web/index.html" "$FIXTURE/web/package-lock.json"
+# Either way the jars must have been built from this checkout's sources as they are now (a jar from an older build
+# passes the version check: version.txt is the same for the whole release). By content, not file times (#209).
+"$FIXTURE/check-fresh.sh" "rebuild: ./gradlew :runtime:devJar" "$RT" runtime
+"$FIXTURE/check-fresh.sh" "rebuild: fixtures/arsenal-shaped/build.sh" "$JAR" fixture
 STAGE=$(mktemp -d "${TMPDIR:-/tmp}/arsenal-e2e.XXXXXX")
 trap 'rm -rf "$STAGE"' EXIT
 # The dev runtime under the release jar's name (#148): two runtime jars would load JavaFX twice.
