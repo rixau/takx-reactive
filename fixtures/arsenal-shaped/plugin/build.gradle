@@ -113,6 +113,11 @@ jar {
         attributes('Implementation-Title': 'takx-reactive Arsenal-shaped fixture',
                    'Implementation-Version': project.version.toString(),
                    'TAKX-Reactive-Version': takxReactiveVersion)
+        // The content hash of the sources it was built from (#209), computed by ../build.sh (../source-hash.sh) and
+        // recomputed by ../check-fresh.sh before the jar is run. Without it, check-fresh.sh refuses the jar.
+        def srcHash = providers.gradleProperty('takxSourceHash').orNull
+        if (srcHash) attributes('TAKX-Reactive-Source-Hash': srcHash,
+                                'TAKX-Reactive-Sources': providers.gradleProperty('takxSources').get())
     }
     doFirst {
         if (!new File(webDist, 'index.html').isFile()) throw new GradleException("no ${webDist}/index.html: build ../web first (../build.sh)")

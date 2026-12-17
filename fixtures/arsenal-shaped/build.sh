@@ -10,8 +10,9 @@
 # ~/.m2 is never written.
 #
 # Env: MAVEN_REPO_LOCAL  build against this local Maven repository instead (e.g. ~/.m2/repository after your own
-#                        `./gradlew publishToMavenLocal`), without publishing. Its jars must be newer than lib/ and
-#                        runtime/'s sources (check-fresh.sh), or the build stops and says to publish again.
+#                        `./gradlew publishToMavenLocal`), without publishing. Its bridge and runtime jars must have been
+#                        built from this checkout's lib/ and runtime/ sources as they are now (check-fresh.sh compares
+#                        content, #209), or the build stops and says to publish again.
 #      TAKX_PLATFORM_JAR, TAKX_KERNEL_ENGINE_JAR, TAKX_KERNEL_SHARED_JAR, TAKX_HOME  where the TAKX compile jars are
 #      (default: the repo's takx/, then /opt/TAKX, only read)
 # Needs Node 20+ and npm (the web build), Java 17+. Exit 0 with the jar built and checked.
@@ -19,6 +20,9 @@ set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 V=$(tr -d '[:space:]' <"$ROOT/version.txt")
+# The fixture jar's own stamp (#209): hashed before anything is built, so an edit during the build makes it stale.
+FIXTURE_HASH=$("$HERE/source-hash.sh" fixture)
+FIXTURE_SOURCES=$("$HERE/source-hash.sh" --paths fixture | paste -sd' ')
 if [ -n "${MAVEN_REPO_LOCAL:-}" ]; then
   M2=$MAVEN_REPO_LOCAL
   for a in takx-bridge takx-runtime; do
@@ -26,15 +30,19 @@ if [ -n "${MAVEN_REPO_LOCAL:-}" ]; then
       || { echo "build.sh: dev.atakreactive:$a:$V is not in $M2: run ./gradlew -Dmaven.repo.local=$M2 publishToMavenLocal at the repo root first" >&2; exit 1; }
   done
   again="publish again: ./gradlew -Dmaven.repo.local=$M2 publishToMavenLocal (or unset MAVEN_REPO_LOCAL to let build.sh do it)"
-  "$HERE/check-fresh.sh" "$again" "$M2/dev/atakreactive/takx-bridge/$V/takx-bridge-$V.jar" \
-    "$ROOT/lib/src/main" "$ROOT/lib/build.gradle" "$ROOT/build.gradle" "$ROOT/version.txt"
-  "$HERE/check-fresh.sh" "$again" "$M2/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar" \
-    "$ROOT/runtime/src/main" "$ROOT/runtime/build.gradle" "$ROOT/build.gradle" "$ROOT/version.txt"
 else
   M2=$ROOT/build/fixture-m2
+  again="run build.sh again"
   echo "build.sh: publishToMavenLocal from this checkout into $M2"
   (cd "$ROOT" && timeout 900 ./gradlew --no-daemon -q -Dmaven.repo.local="$M2" publishToMavenLocal)
 fi
+# The bridge and runtime there must be this checkout's, by content: checked before the build and again after it, in
+# case another worktree published into the same repository meanwhile.
+check_m2() {
+  "$HERE/check-fresh.sh" "$again" "$M2/dev/atakreactive/takx-bridge/$V/takx-bridge-$V.jar" bridge
+  "$HERE/check-fresh.sh" "$again" "$M2/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar" runtime
+}
+check_m2
 
 echo "build.sh: web app (npm)"
 (cd "$HERE/web" && timeout 600 npm ci --no-audit --no-fund --loglevel=error && timeout 300 npm run --silent build)
@@ -42,11 +50,14 @@ echo "build.sh: web app (npm)"
 
 echo "build.sh: plugin (its own Gradle build, dev.atakreactive:*:$V from $M2)"
 timeout 900 "$ROOT/gradlew" --no-daemon -q -p "$HERE/plugin" -Dmaven.repo.local="$M2" \
-  -PtakxReactiveVersion="$V" -PwebDist="$HERE/web/dist" clean jar test
+  -PtakxReactiveVersion="$V" -PwebDist="$HERE/web/dist" -PtakxSourceHash="$FIXTURE_HASH" -PtakxSources="$FIXTURE_SOURCES" \
+  clean jar test
 
 JAR=$HERE/plugin/build/libs/plugin.arsenal-shaped-fixture-0.1.0.jar
 [ -f "$JAR" ] || { echo "build.sh: no $JAR" >&2; exit 1; }
 "$HERE/check-no-sdk.sh" "$JAR"
 BRIDGE=$(java -cp "$JAR" dev.atakreactive.takx.bridge.BridgeInfo)
 grep -qx "bridge=$V" <<<"$BRIDGE" || { echo "build.sh: the bridge in $JAR reports: $BRIDGE" >&2; exit 1; }
-echo "build.sh: OK $JAR (bridge $V merged in)"
+check_m2
+"$HERE/check-fresh.sh" "run build.sh again (a source changed during the build)" "$JAR" fixture
+echo "build.sh: OK $JAR (bridge $V merged in, built from this checkout's sources)"

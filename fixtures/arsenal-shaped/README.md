@@ -27,7 +27,8 @@ What makes it different from the example:
 | Path | What |
 |---|---|
 | `build.sh` | Builds the web app (npm), then the plugin and its unit test (Gradle), then checks the jar |
-| `check-fresh.sh` | Fails when a built jar is older than its sources (a build from an older checkout) |
+| `check-fresh.sh` | Fails unless a built jar was built from this checkout's sources as they are now, by content (#209) |
+| `source-hash.sh` | The content hash of a set of sources that the jars carry and `check-fresh.sh` recomputes |
 | `check-no-sdk.sh` | No SDK dependency and no SDK code in the bundle (`web/dist`, or a jar's `web/`) |
 | `plugin/` | The plugin: `ArsenalShapedPlugin` (the panel, `FakeApi` on loopback, a worker pool), `AuthBridge`, `ApiBridge`; `BridgeContractTest` |
 | `web/` | The page: React and Vite, no SDK. `src/host.ts` holds the workarounds; `src/bridge-contract.json` is the bridges' contract, which the page and `BridgeContractTest` both read |
@@ -48,9 +49,13 @@ fixtures/arsenal-shaped/e2e/run.sh --no-build [--out DIR]   # with what is alrea
 ```
 
 `version.txt` stays the same for a whole release, so a jar's version can't tell an old build from a current one.
-`check-fresh.sh` compares modification times instead: with `MAVEN_REPO_LOCAL`, `build.sh` stops if the bridge or
-runtime jar there is older than `lib/` or `runtime/`'s sources, and `run.sh --no-build` stops if the dev runtime or
-the fixture jar is older than what it was built from. Each says what to rebuild.
+`check-fresh.sh` compares content instead (#209). The bridge and runtime jars carry the content hash of the sources
+they were built from in their manifests (`TAKX-Reactive-Source-Hash`, over the paths in `TAKX-Reactive-Sources`;
+the root `build.gradle`'s `takxSourceHash`), and `build.sh` stamps the fixture jar the same way.
+`check-fresh.sh` recomputes the hash from the checkout with `source-hash.sh`, so an edit, a deleted source, a branch
+switch or another worktree's publish into a shared `MAVEN_REPO_LOCAL` is caught, whatever the file times or where the
+checkout lives. `build.sh` checks the bridge and runtime jars it builds against, before and after the fixture's build,
+and `run.sh` checks the dev runtime and the fixture jar before the session. Each says what to rebuild.
 
 `run.sh` runs `scripts/takx-session.sh --isolated --checks none` (10 minute cap) beside any TAKX you have open, never
 touching it. It prints one line per check and exits 0 only if every check passed. CI runs it as the `arsenal-fixture`
