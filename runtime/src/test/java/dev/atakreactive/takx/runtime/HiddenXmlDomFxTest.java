@@ -12,6 +12,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The runtime in a class loader that, like TAKX's plugin modules, can't see {@code org.w3c.dom.xpath} (#181).
@@ -63,10 +64,15 @@ class HiddenXmlDomFxTest
         final String err = r.get("stderr");
         // The loader is set up like TAKX, or this test proves nothing.
         assertEquals("false", r.get("xpathVisible"), "org.w3c.dom.xpath is visible to the runtime's loader");
+        final Map<String, String> summary = new java.util.LinkedHashMap<>(r);
+        summary.remove("stderr");
         assertFalse(err.contains("XPathEvaluator") || err.contains("NoClassDefFoundError"),
-                "the runtime made WebKit build the DOM, which can't link without org.w3c.dom.xpath:\n" + err);
-        assertEquals("true", r.get("holdsBridgeAfterLoad"), "the loaded page holds the bridge; the runtime says not: " + r);
-        assertNotEquals("null", r.get("bridgeLocationAfterLoad"), "the bridge location was dropped after the load: " + r);
-        assertEquals("false", r.get("holdsBridgeAfterDestroy"), "a destroyed panel still holds the bridge: " + r);
+                "the runtime made WebKit build the DOM, which can't link without org.w3c.dom.xpath (" + summary + "):\n" + err);
+        assertNotEquals("null", r.get("bridgeLocationAfterLoad"), "no bridge location after the load: " + summary);
+        // pushState then a hash change: the page still holds the bridge, so the location follows the route.
+        assertTrue(r.get("bridgeLocationAfterRoute").endsWith("route-push#/h"),
+                "bridgeLocation() didn't follow the SPA route (stuck or dropped): " + summary);
+        assertEquals("true", r.get("emitAfterRoute"), "an emit after the route change didn't reach the page: " + summary);
+        assertEquals("false", r.get("holdsBridgeAfterDestroy"), "a destroyed panel still holds the bridge: " + summary);
     }
 }

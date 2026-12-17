@@ -43,7 +43,18 @@ public final class HiddenXmlDomScenario
         }
     }
 
-    /** Keys: xpathVisible, holdsBridgeAfterLoad, bridgeLocationAfterLoad, holdsBridgeAfterDestroy, stderr. */
+    /** Runs {@code script} in the panel's page on the FX thread and waits for it. */
+    private static void fxScript(ReactivePanel p, String script) throws Exception
+    {
+        final FutureTask<Object> task = new FutureTask<>(() -> p.webView().getEngine().executeScript(script));
+        javafx.application.Platform.runLater(task);
+        task.get(10, TimeUnit.SECONDS);
+    }
+
+    /**
+     * Keys: xpathVisible, bridgeLocationAfterLoad, bridgeLocationAfterRoute, emitAfterRoute, holdsBridgeAfterDestroy
+     * (the panel's Java reference), stderr.
+     */
     public static Map<String, String> run() throws Exception
     {
         final Map<String, String> out = new LinkedHashMap<>();
@@ -94,8 +105,21 @@ public final class HiddenXmlDomScenario
             await("page ready", () -> !b.ready.isEmpty());
             await("bridge location", () -> p.bridgeLocation() != null);
             Thread.sleep(500); // late load events (a document published after SUCCEEDED) re-check the bridge
-            out.put("holdsBridgeAfterLoad", String.valueOf(p.holdsBridge()));
             out.put("bridgeLocationAfterLoad", String.valueOf(p.bridgeLocation()));
+
+            // SPA route changes after the load: each one makes the runtime re-check, on the page, that it still holds
+            // the bridge (BridgeInjector.recheck). With the old getDocument() check that threw NoClassDefFoundError
+            // into WebKit's load dispatch and left bridgeLocation() on the pre-route URL.
+            fxScript(p, "history.pushState(null, '', 'route-push')");
+            fxScript(p, "location.hash = '/h'");
+            final long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (System.nanoTime() < until && !String.valueOf(p.bridgeLocation()).endsWith("route-push#/h")) Thread.sleep(20);
+            out.put("bridgeLocationAfterRoute", String.valueOf(p.bridgeLocation()));
+            final String ping = "route-ping {\"n\":1}";
+            p.emit("route-ping", "{\"n\":1}");
+            final long until2 = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (System.nanoTime() < until2 && !b.events.contains(ping)) Thread.sleep(20);
+            out.put("emitAfterRoute", String.valueOf(b.events.contains(ping)));
 
             // TAKX's exit: the plugin's stop() destroys the panel, which blanks the page (a load of about:blank).
             onEdt(() -> {
