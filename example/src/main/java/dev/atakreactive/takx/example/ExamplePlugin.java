@@ -133,7 +133,7 @@ public class ExamplePlugin extends AAppPlugin
         if (perf != null) b.addBridge(PerfBridge.NAME, new PerfBridge(perf));
         panel = b.build();
         if (perf != null) perf.attach(panel);
-        final URL icon = ExamplePlugin.class.getClassLoader().getResource("icons/example.png");
+        final URL icon = ExamplePlugin.class.getClassLoader().getResource("icons/example_tab.png");
         // Where the panel goes when it is popped out (also what IUISpaceManager.showExternalizedComponent needs).
         ReactiveDocking.dock(uiSpaceManager, ReactiveDocking.descriptor(panel, TITLE, icon)
                 .setExternalizedRect(new Rectangle(120, 120, 480, 720)).build(), panel);

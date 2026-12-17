@@ -3,18 +3,22 @@
 
 Usage: ./scripts/generate-icons.py
 
-Writes the two icons the repo ships, both the colour icon on its plate:
+Writes the colour icon on its plate, in two sizes, for the example plugin
+(example/src/main/resources/icons/example*.png) and for what `init` scaffolds
+(cli/src/templates/plugin/src/main/resources/icons/plugin*.png):
 
-    example/src/main/resources/icons/example.png              the example plugin
-    cli/src/templates/plugin/src/main/resources/icons/plugin.png  what `init` scaffolds
+    <name>.png      128px, @PluginSpecification(iconPath). TAKX scales it down
+                    for its plugin list (stock GPS ships 160px), and Arsenal C2
+                    shows it at 44-56px, 88-112 device px on a HiDPI screen:
+                    the 32px it once was looked blurry there.
+    <name>_tab.png  32px, the docked panel's tab icon: the size it always had,
+                    so the tab doesn't change (TAKX's own plugins pair a 32px
+                    *_Button.png with their large icon the same way).
 
 The drawing (two elliptical orbits inside four corner targeting brackets, on a
 dark plate) is copied from atak-reactive's scripts/generate-icons.py so the two
 projects look the same; change it there first and copy it here. As there: two
 orbits and phosphor green, never React's three orbits at 60 degrees or its cyan.
-
-TAKX reads the icon from @PluginSpecification(iconPath) and the docking
-descriptor at 32px, the size the placeholder had.
 
 Requires Pillow (pip install Pillow). Committed output is what ships; rerun this
 only when the art changes.
@@ -32,7 +36,7 @@ ORBIT = (0x3D, 0xF5, 0x7E, 255)  # phosphor green, the accent
 BRACKET = (0xE8, 0xF5, 0xE9, 255)  # brackets on the colour plate
 PLATE = (0x12, 0x18, 0x26, 255)  # plate behind the colour icon
 
-SIZE = 32  # px; what TAKX draws a plugin icon at
+SIZES = {"": 128, "_tab": 32}  # file suffix -> px; see the docstring
 
 
 def blank():
@@ -98,11 +102,13 @@ def launcher():
 
 def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    icon = launcher().resize((SIZE, SIZE), Image.LANCZOS)
-    for rel in ("example/src/main/resources/icons/example.png",
-                "cli/src/templates/plugin/src/main/resources/icons/plugin.png"):
-        icon.save(os.path.join(root, rel))
-        print(f"  {SIZE}px -> {rel}")
+    art = launcher()
+    for stem in ("example/src/main/resources/icons/example",
+                 "cli/src/templates/plugin/src/main/resources/icons/plugin"):
+        for suffix, px in SIZES.items():
+            rel = f"{stem}{suffix}.png"
+            art.resize((px, px), Image.LANCZOS).save(os.path.join(root, rel))
+            print(f"  {px}px -> {rel}")
 
 
 if __name__ == "__main__":

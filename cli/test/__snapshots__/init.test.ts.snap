@@ -80,6 +80,11 @@ web/dist/
       "owner": "author",
       "sha256": "<sha256>"
     },
+    "src/main/resources/icons/plugin_tab.png": {
+      "template": "plugin/src/main/resources/icons/plugin_tab.png",
+      "owner": "author",
+      "sha256": "<sha256>"
+    },
     "takx-reactive.gradle": {
       "template": "plugin/takx-reactive.gradle",
       "owner": "cli",
@@ -605,7 +610,7 @@ public class AcmeMapPlugin extends AAppPlugin
         final ReactivePanel.Builder builder = ReactivePanel.builder(PLUGIN_ID, AcmeMapPlugin.class)
                 .bridge(new TakxBridge(programEnvironment));
         panel = builder.build();
-        final URL icon = AcmeMapPlugin.class.getClassLoader().getResource("icons/plugin.png");
+        final URL icon = AcmeMapPlugin.class.getClassLoader().getResource("icons/plugin_tab.png");
         // Pinned, docked on the right (the runtime's default; flap mode collapses around clicks in the WebView).
         ReactiveDocking.dock(uiSpaceManager, panel, TITLE, icon);
     }
@@ -634,7 +639,8 @@ public class AcmeMapPlugin extends AAppPlugin
     }
 }
 ",
-  "src/main/resources/icons/plugin.png": "<binary 1931 bytes, sha256 db969c68c9e57d34>",
+  "src/main/resources/icons/plugin.png": "<binary 9303 bytes, sha256 b17f566b3e6efaa3>",
+  "src/main/resources/icons/plugin_tab.png": "<binary 1931 bytes, sha256 db969c68c9e57d34>",
   "takx-reactive.gradle": "// takx-reactive.gradle: the takx-reactive build logic for this plugin.
 //
 // OWNED BY THE takx-reactive CLI. \`takx-reactive init\` wrote it and upgrades it in place, so don't edit it: your
