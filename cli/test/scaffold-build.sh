@@ -98,7 +98,7 @@ gradle jar > "$OUT/build1.log" 2>&1 || { show "$OUT/build1.log" 40; fail "./grad
 [ -f "$JAR" ] || fail "no $JAR"
 LIST=$(unzip -Z1 "$JAR")
 for f in web/index.html web/takxready-counter.js dev/scaffoldcheck/app/ScaffoldCheckPlugin.class \
-  dev/scaffoldcheck/app/TakxReactiveBuildInfo.class icons/plugin.png dev/atakreactive/takx/bridge/TakxBridge.class; do
+  dev/scaffoldcheck/app/TakxReactiveBuildInfo.class icons/plugin.png icons/plugin_tab.png dev/atakreactive/takx/bridge/TakxBridge.class; do
   grep -qx "$f" <<<"$LIST" || fail "$JAR has no $f"
 done
 grep -q '^web/assets/.*\.js$' <<<"$LIST" || fail "$JAR has no web/assets/*.js"
