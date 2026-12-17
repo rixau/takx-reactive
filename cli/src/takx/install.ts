@@ -93,6 +93,11 @@ export interface InstallOptions {
   id: string;
   /** Install under this file name instead of the jar's own (e.g. the runtime from ~/.m2). */
   as?: string;
+  /**
+   * Other files in `plugins/`, by name, to move into the same backup folder before the jar goes in (`install-runtime`:
+   * the runtime under its Maven Central name, #182). Each must be a plain file name in `plugins/`.
+   */
+  alsoMove?: string[];
   env?: NodeJS.ProcessEnv;
   now?: Date;
   platform?: NodeJS.Platform;
@@ -139,6 +144,10 @@ export function install(jar: string, opts: InstallOptions): InstallResult {
   const backup = openBackup({ takxHome: takx.home, pluginsDir: takx.pluginsDir, reason: `installing ${name}`, env, now: opts.now });
   const moved: InstallResult['moved'] = [];
   for (const old of jarsOf(takx.pluginsDir, opts.id)) moved.push({ name: old, to: backup.move(old) });
+  for (const extra of opts.alsoMove ?? []) {
+    if (basename(extra) !== extra || extra === name || moved.some((m) => m.name === extra)) continue;
+    moved.push({ name: extra, to: backup.move(extra) });
+  }
 
   // Copy under a hidden temporary name (TAKX only loads plugin.*.jar), then rename into place.
   const dest = join(takx.pluginsDir, name);

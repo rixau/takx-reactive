@@ -187,14 +187,14 @@ export async function runPreflight(opts: PreflightOptions = {}): Promise<Preflig
     const mavenNote = maven.length ? ` (${maven.join(', ')} is there under its Maven Central name, which TAKX can't resolve)` : '';
     if (jars.length === 0) {
       if (dev) add('runtime.present', 'Runtime plugin', 'warn', `No plugin.takx-reactive-runtime-*.jar in ${pluginsDir}${mavenNote}.`, '`takx-reactive dev` installs the dev runtime.');
-      else add('runtime.present', 'Runtime plugin', 'fail', `No plugin.takx-reactive-runtime-*.jar in ${pluginsDir}${mavenNote}; plugins that need it fail to deploy.`, `Install plugin.takx-reactive-runtime-${bridgeVersion ?? CLI_VERSION}.jar (dev.atakreactive:takx-runtime) into ${pluginsDir}.`);
+      else add('runtime.present', 'Runtime plugin', 'fail', `No plugin.takx-reactive-runtime-*.jar in ${pluginsDir}${mavenNote}; plugins that need it fail to deploy.`, `Install plugin.takx-reactive-runtime-${bridgeVersion ?? CLI_VERSION}.jar (dev.atakreactive:takx-runtime) into ${pluginsDir}: \`takx-reactive install-runtime\`${bridgeVersion && bridgeVersion !== CLI_VERSION ? ` --version ${bridgeVersion}` : ''} downloads, checks and installs it.`);
     } else if (jars.length > 1) {
       add(
         'runtime.present',
         'Runtime plugin',
         'fail',
         `${jars.length} runtime jars in ${pluginsDir}: ${jars.join(', ')}. TAKX resolves ${dependency} by file-name prefix and treats more than one match as ambiguous, so every plugin that depends on the runtime fails to deploy.`,
-        `Replace a runtime, never add one beside it: keep exactly one and move the others out of ${pluginsDir}.`,
+        `Replace a runtime, never add one beside it: keep exactly one and move the others out of ${pluginsDir} (or run \`takx-reactive install-runtime\`, which leaves exactly one).`,
       );
     } else {
       const file = join(pluginsDir, jars[0]!);
@@ -216,13 +216,13 @@ export async function runPreflight(opts: PreflightOptions = {}): Promise<Preflig
           t,
           'warn',
           `${names} in ${pluginsDir} is the runtime under its Maven Central file name. TAKX deploys it as a separate module nothing depends on, and unpacks it (~86 MB) into its temp folder on every start.`,
-          `Remove ${names} from ${pluginsDir}; don't rename it while ${jars.join(', ')} is there (two runtimes make every dependent plugin fail).`,
+          `Remove ${names} from ${pluginsDir}; don't rename it while ${jars.join(', ')} is there (two runtimes make every dependent plugin fail). \`takx-reactive install-runtime\` moves it out for you.`,
         );
       } else {
         const target = takxRuntimeName(maven[0]!)!;
         const rename = maven.length === 1
-          ? `Rename ${maven[0]} to ${target} (move it, don't copy it).`
-          : `Rename one of them to plugin.takx-reactive-runtime-<version>.jar (e.g. ${maven[0]} to ${target}) and remove the others: TAKX needs exactly one runtime.`;
+          ? `Rename ${maven[0]} to ${target} (move it, don't copy it), or run \`takx-reactive install-runtime\`, which installs the runtime under that name and moves ${maven[0]} out.`
+          : `Rename one of them to plugin.takx-reactive-runtime-<version>.jar (e.g. ${maven[0]} to ${target}) and remove the others: TAKX needs exactly one runtime. Or run \`takx-reactive install-runtime\`, which does that.`;
         add(
           'runtime.mavenName',
           t,

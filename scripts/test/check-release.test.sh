@@ -170,6 +170,26 @@ expect_fail "the CLI's npx hint names another package" cli-dist 'npx @takx-react
 fresh; rm "$FX/cli/dist/index.cjs"
 expect_fail "CLI not built" cli-dist 'cli/dist/index.cjs is missing'
 
+echo "cli-pin"
+# The pin is what tsup's define inlines (cli/tsup.config.ts, TAKX_REACTIVE_RUNTIME_SHA256); a release build has a hex.
+pin_cli() { sed -i -E "s/^var RUNTIME_SHA256_PIN = .*;/var RUNTIME_SHA256_PIN = $1;/" "$FX/cli/dist/index.cjs"; }
+stage_runtime() { # <content>: a staged takx-runtime-<v>.jar, as publish-maven.sh stage leaves it
+  mkdir -p "$FX/build/staging-deploy/dev/atakreactive/takx-runtime/$V"
+  printf '%s' "$1" > "$FX/build/staging-deploy/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar"
+}
+STAGED_SUM=$(printf 'staged runtime' | sha256sum | cut -d' ' -f1)
+fresh; pin_cli null; stage_runtime 'staged runtime'
+expect_fail "a CLI built without a pin" cli-pin "the built CLI pins no sha256 for takx-runtime-$V.jar"
+fresh; pin_cli "\"$STAGED_SUM\""; stage_runtime 'staged runtime'
+expect_pass "a CLI pinned to the staged runtime's sha256" cli-pin
+fresh; pin_cli "\"$STAGED_SUM\""; stage_runtime 'another runtime'
+expect_fail "a CLI pinned to another jar's sha256" cli-pin "pins takx-runtime-$V.jar to $STAGED_SUM, but build/staging-deploy/"
+fresh; pin_cli "\"$STAGED_SUM\""
+expect_fail "no staged runtime and no CLI_PIN_EXPECTED" cli-pin 'is missing: stage the bundle first'
+fresh; pin_cli "\"$STAGED_SUM\""
+CLI_PIN_EXPECTED=$STAGED_SUM expect_pass "CLI_PIN_EXPECTED (resume-npm: Central's jar) equal to the pin" cli-pin
+CLI_PIN_EXPECTED=$(printf x | sha256sum | cut -d' ' -f1) expect_fail "CLI_PIN_EXPECTED differs from the pin" cli-pin 'but $CLI_PIN_EXPECTED is'
+
 echo "scaffold"
 fresh; G="$FX/cli/dist/templates/plugin/takx-reactive.gradle"; sed -i 's/dev\.atakreactive:takx-bridge:/dev.atakreactive:takx-bridge-x:/' "$G"
 expect_fail "the scaffold depends on an unpublished artifact" scaffold "references dev.atakreactive:takx-bridge-x, which the build doesn't publish"

@@ -21,6 +21,10 @@
 #       $CENTRAL_REPO_URL (default https://repo1.maven.org/maven2; file:// works) and checked against Central's .sha1,
 #       and its .sha256 when Central serves one (versions published before 0.2.0 have none).
 #       Every artifactId the build publishes (*/build.gradle) must have a mapping, so a new jar can't be left out.
+#   scripts/publish-release-assets.sh runtime-sha256 [--mode fresh|resume-npm] [--staging DIR] [--version V]
+#       Prints the sha256 of takx-runtime-<v>.jar, the bytes on Maven Central, for the CLI's install-runtime pin
+#       (TAKX_REACTIVE_RUNTIME_SHA256, #182): fresh from the staged bundle, resume-npm from $CENTRAL_REPO_URL (checked
+#       as collect checks it). Never from a rebuild. Only the hex goes to stdout.
 #
 # The sha256 of a runtime jar is the same under both names: Central's takx-runtime-<v>.jar.sha256 equals the
 # SHA256SUMS line for plugin.takx-reactive-runtime-<v>.jar.
@@ -84,31 +88,63 @@ check_sum() {
   [ "$got" = "$want" ] || die "$4: $2 is $got, expected ${want:-nothing}"
 }
 
+# fetch_central <artifactId> <dest>: downloads <a>-<v>.jar from Central into <dest>, checked against Central's .sha1 and,
+# when served, its .sha256.
+fetch_central() {
+  local a=$1 dest=$2 src sum
+  src="$CENTRAL_REPO_URL/$GROUP_PATH/$a/$V/$a-$V.jar"
+  curl -sfSL --max-time 600 --retry 3 -o "$dest" "$src" 2>/dev/null || die "$a: couldn't download $src"
+  sum=$(curl -sfSL --max-time 60 --retry 3 "$src.sha1" 2>/dev/null) || die "$a: couldn't download $src.sha1"
+  check_sum "$dest" sha1 "$sum" "$src"
+  if sum=$(curl -sfSL --max-time 60 --retry 3 "$src.sha256" 2>/dev/null); then
+    check_sum "$dest" sha256 "$sum" "$src"
+  else
+    say "$a: Central serves no .sha256 for $a-$V.jar (none before 0.2.0, #148); checked its .sha1 only"
+  fi
+}
+
+# staged_jar <artifactId>: sets STAGED_JAR to the staged jar's path, after checking any .sha256/.sha1 beside it. (Not
+# printed: die inside a command substitution would lose its ::error annotation.)
+STAGED_JAR=''
+staged_jar() {
+  local src="$STAGING/$GROUP_PATH/$1/$V/$1-$V.jar" sum
+  [ -s "$src" ] || die "$1: no staged jar at $src"
+  for sum in sha256 sha1; do
+    if [ -f "$src.$sum" ]; then check_sum "$src" "$sum" "$(cat "$src.$sum")" "staged $1-$V.jar"; fi
+  done
+  STAGED_JAR=$src
+}
+
+cmd_runtime_sha256() {
+  local jar tmp
+  if [ "$MODE" = fresh ]; then
+    staged_jar takx-runtime
+    jar=$STAGED_JAR
+    say "takx-runtime-$V.jar <- $jar" >&2
+  else
+    tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+    jar="$tmp/takx-runtime-$V.jar"
+    fetch_central takx-runtime "$jar" >&2
+    say "takx-runtime-$V.jar <- $CENTRAL_REPO_URL" >&2
+  fi
+  sha256sum "$jar" | cut -d' ' -f1
+}
+
 cmd_collect() {
   [ -n "$OUT" ] || die "collect needs --out DIR"
   if [ -e "$OUT" ] && [ -n "$(ls -A "$OUT" 2>/dev/null)" ]; then die "$OUT is not empty"; fi
   mkdir -p "$OUT"
-  local a src name sum tmp
+  local a src name tmp
   for a in $ARTIFACTS; do
     name=$(asset_name "$a")
     if [ "$MODE" = fresh ]; then
-      src="$STAGING/$GROUP_PATH/$a/$V/$a-$V.jar"
-      [ -s "$src" ] || die "$a: no staged jar at $src"
-      for sum in sha256 sha1; do
-        [ -f "$src.$sum" ] && check_sum "$src" "$sum" "$(cat "$src.$sum")" "staged $a-$V.jar"
-      done
+      staged_jar "$a"
+      src=$STAGED_JAR
       cp "$src" "$OUT/$name"
     else
       src="$CENTRAL_REPO_URL/$GROUP_PATH/$a/$V/$a-$V.jar"
       tmp="$OUT/.$name.part"
-      curl -sfSL --max-time 600 --retry 3 -o "$tmp" "$src" 2>/dev/null || die "$a: couldn't download $src"
-      sum=$(curl -sfSL --max-time 60 --retry 3 "$src.sha1" 2>/dev/null) || die "$a: couldn't download $src.sha1"
-      check_sum "$tmp" sha1 "$sum" "$src"
-      if sum=$(curl -sfSL --max-time 60 --retry 3 "$src.sha256" 2>/dev/null); then
-        check_sum "$tmp" sha256 "$sum" "$src"
-      else
-        say "$a: Central serves no .sha256 for $a-$V.jar (none before 0.2.0, #148); checked its .sha1 only"
-      fi
+      fetch_central "$a" "$tmp"
       mv "$tmp" "$OUT/$name"
     fi
     say "$name <- $src"
@@ -129,5 +165,6 @@ cmd_collect() {
 case "$CMD" in
   names) cmd_names ;;
   collect) cmd_collect ;;
-  *) die "unknown command $CMD (names, collect)" ;;
+  runtime-sha256) cmd_runtime_sha256 ;;
+  *) die "unknown command $CMD (names, collect, runtime-sha256)" ;;
 esac

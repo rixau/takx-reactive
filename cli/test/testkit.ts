@@ -429,6 +429,8 @@ export interface RunOptions {
   /** Text for the CLI's stdin. */
   input?: string;
   timeoutMs?: number;
+  /** Another build of the CLI to run (default {@link CLI_ENTRY}), e.g. one built with a runtime sha256 pin. */
+  entry?: string;
 }
 
 export interface RunResult {
@@ -480,7 +482,7 @@ function result(status: number | null, signal: string | null, stdout: string, st
 /** Run the built CLI synchronously. Don't use it while the test process must serve something (use `runCliAsync`). */
 export function runCli(args: string[], opts: RunOptions = {}): RunResult {
   ensureBuilt();
-  const r = spawnSync(process.execPath, [CLI_ENTRY, ...args], {
+  const r = spawnSync(process.execPath, [opts.entry ?? CLI_ENTRY, ...args], {
     cwd: opts.cwd ?? tempDir('takx-cli-cwd-'),
     env: cleanEnv(opts),
     input: opts.input,
@@ -494,7 +496,7 @@ export function runCli(args: string[], opts: RunOptions = {}): RunResult {
 export function runCliAsync(args: string[], opts: RunOptions = {}): Promise<RunResult> {
   ensureBuilt();
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [CLI_ENTRY, ...args], {
+    const child = spawn(process.execPath, [opts.entry ?? CLI_ENTRY, ...args], {
       cwd: opts.cwd ?? tempDir('takx-cli-cwd-'),
       env: cleanEnv(opts),
       stdio: ['pipe', 'pipe', 'pipe'],

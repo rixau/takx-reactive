@@ -263,6 +263,17 @@ expect fail "collect refuses a missing npm tarball" "no npm tarball at .*takx-re
   "$REL" collect --out "$OUTD" --staging "$STAGE" --npm "$NPMD"
 echo "tarball cli" > "$NPMD/takx-reactive-cli-$V.tgz"
 
+# runtime-sha256: the CLI's install-runtime pin (#182). fresh: the staged runtime jar; stdout carries only the hex.
+RT_JAR="dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar"
+want=$(sha256sum "$STAGE/$RT_JAR" | cut -d' ' -f1)
+if [ "$("$REL" runtime-sha256 --staging "$STAGE" 2>/dev/null)" = "$want" ]; then ok "runtime-sha256 (fresh) prints the staged takx-runtime jar's sha256, alone on stdout"
+else bad "runtime-sha256 (fresh) doesn't print the staged jar's sha256"; fi
+echo 0000 > "$STAGE/$RT_JAR.sha256"
+expect fail "runtime-sha256 (fresh) refuses a staged jar that doesn't match its .sha256" 'staged takx-runtime-[^ ]*: sha256 is' \
+  "$REL" runtime-sha256 --staging "$STAGE"
+signed_bundle
+expect fail "runtime-sha256 (fresh) without a staged runtime fails" 'takx-runtime: no staged jar' "$REL" runtime-sha256 --staging "$WORK/nothing-staged"
+
 # resume-npm: the jars come from Central (a file:// directory here), never from the rebuilt staging.
 RC="$WORK/central-rel"; make_bundle "$RC" MIT "$COMMIT"; "$MVN" sign --dir "$RC" --throwaway > /dev/null 2>&1
 rm -rf "$OUTD"; make_bundle "$STAGE" MIT "$COMMIT"; echo rebuilt > "$STAGE/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar"
@@ -280,6 +291,15 @@ rm -rf "$OUTD"; sha1sum "$RC/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.ja
 echo 0000 > "$RC/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar.sha256"
 expect fail "... or Central's .sha256" 'takx-runtime-[^ ]*\.jar: sha256 is' \
   env CENTRAL_REPO_URL="file://$RC" "$REL" collect --mode resume-npm --out "$OUTD" --npm "$NPMD"
+# runtime-sha256 (resume-npm): Central's bytes, checked, never the rebuilt staging.
+rm -f "$RC/$RT_JAR.sha256"
+want=$(sha256sum "$RC/$RT_JAR" | cut -d' ' -f1)
+if [ "$(CENTRAL_REPO_URL="file://$RC" "$REL" runtime-sha256 --mode resume-npm --staging "$STAGE" 2>/dev/null)" = "$want" ] \
+  && ! cmp -s "$RC/$RT_JAR" "$STAGE/$RT_JAR"; then ok "runtime-sha256 (resume-npm) prints the sha256 of Central's jar, not the rebuild's"
+else bad "runtime-sha256 (resume-npm) doesn't print Central's sha256"; fi
+echo 0000 > "$RC/$RT_JAR.sha256"
+expect fail "runtime-sha256 (resume-npm) refuses a jar that doesn't match Central's .sha256" 'takx-runtime-[^ ]*\.jar: sha256 is' \
+  env CENTRAL_REPO_URL="file://$RC" "$REL" runtime-sha256 --mode resume-npm
 rm -rf "$OUTD" "$RC/dev/atakreactive/takx-runtime-dev" "$RC/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar.sha256"
 expect fail "collect (resume-npm) fails when a jar isn't on Central" "takx-runtime-dev: couldn.t download" \
   env CENTRAL_REPO_URL="file://$RC" "$REL" collect --mode resume-npm --out "$OUTD" --npm "$NPMD"

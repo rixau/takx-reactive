@@ -331,7 +331,7 @@ describe('runtime under its Maven Central name (#148)', () => {
     expect(c.message).toContain('takx-runtime-0.1.0.jar');
     expect(c.message).toContain(`can't resolve @PluginDependency("plugin.takx-reactive-runtime")`);
     expect(c.message).toContain('every plugin that depends on the runtime fails to deploy');
-    expect(c.fix).toBe("Rename takx-runtime-0.1.0.jar to plugin.takx-reactive-runtime-0.1.0.jar (move it, don't copy it).");
+    expect(c.fix).toBe("Rename takx-runtime-0.1.0.jar to plugin.takx-reactive-runtime-0.1.0.jar (move it, don't copy it), or run `takx-reactive install-runtime`, which installs the runtime under that name and moves takx-runtime-0.1.0.jar out.");
     // runtime.present still fails, and points at the Maven-named file.
     expect(check(r, 'runtime.present')).toMatchObject({ status: 'fail', message: expect.stringContaining('takx-runtime-0.1.0.jar is there under its Maven Central name') });
     expect(r.ok).toBe(false);
@@ -389,7 +389,7 @@ describe('runtime under its Maven Central name (#148)', () => {
     // Beside them, the real one is still found alone.
     writeRuntimeJar(m.takx.pluginsDir, { name: 'takx-runtime-0.2.0.jar' });
     expect(listMavenRuntimeJars(m.takx.pluginsDir)).toEqual(['takx-runtime-0.2.0.jar']);
-    expect(check(await pf(m), 'runtime.mavenName').fix).toBe("Rename takx-runtime-0.2.0.jar to plugin.takx-reactive-runtime-0.2.0.jar (move it, don't copy it).");
+    expect(check(await pf(m), 'runtime.mavenName').fix).toMatch(/^Rename takx-runtime-0\.2\.0\.jar to plugin\.takx-reactive-runtime-0\.2\.0\.jar \(move it, don't copy it\), or run `takx-reactive install-runtime`/);
   });
 
   it('not reported when there is none, nor for look-alikes', async () => {

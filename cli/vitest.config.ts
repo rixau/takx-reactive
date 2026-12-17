@@ -7,6 +7,8 @@ const repoVersion = readFileSync(new URL('../version.txt', import.meta.url), 'ut
 export default defineConfig({
   define: {
     __CLI_VERSION__: JSON.stringify(repoVersion),
+    // No pin, like a dev build; install-runtime's unit tests pass one explicitly.
+    __RUNTIME_SHA256__: 'null',
   },
   test: {
     environment: 'node',
