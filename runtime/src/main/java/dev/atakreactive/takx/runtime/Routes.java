@@ -302,7 +302,7 @@ final class Routes
         if (!"GET".equals(method) && !"HEAD".equals(method)) return AssetRouter.Response.text(405, "method not allowed");
         final String below = m.below();
         if (!below.isEmpty() && !AssetRouter.safeRelative(below)) return AssetRouter.Response.text(400, "bad path");
-        final Call call = new Call(server, ex, method, path, m.route(), new RouteRequest(method, below, rawQuery));
+        final Call call = new Call(this, server, ex, method, path, m.route(), new RouteRequest(method, below, rawQuery));
         synchronized (this)
         {
             final ThreadPoolExecutor x = executor;
@@ -340,9 +340,13 @@ final class Routes
         }
     }
 
-    /** One request handed to a route thread. Answered exactly once: by the handler, its timeout, or removal. */
-    private final class Call implements Runnable
+    /**
+     * One request handed to a route thread. Answered exactly once: by the handler, its timeout, or removal. Static, not
+     * an inner class: TAKX's Jandex 2.4.3 can't write an index with this inner class and refuses the runtime jar.
+     */
+    private static final class Call implements Runnable
     {
+        private final Routes routes;
         private final AssetServer server;
         private final HttpExchange ex;
         private final String method;
@@ -353,8 +357,9 @@ final class Routes
         volatile Future<?> future;
         volatile ScheduledFuture<?> timeout;
 
-        Call(AssetServer server, HttpExchange ex, String method, String path, Route route, RouteRequest request)
+        Call(Routes routes, AssetServer server, HttpExchange ex, String method, String path, Route route, RouteRequest request)
         {
+            this.routes = routes;
             this.server = server;
             this.ex = ex;
             this.method = method;
@@ -387,7 +392,7 @@ final class Routes
             }
             if (failure != null)
             {
-                ReactiveRuntime.log.warn("[takx-reactive] asset server {}: route {} failed for {} {} -> 500", owner,
+                ReactiveRuntime.log.warn("[takx-reactive] asset server {}: route {} failed for {} {} -> 500", routes.owner,
                         route.prefix(), method, NavigationLock.forLog(path), redact(failure));
             }
             Thread.interrupted(); // a flag the handler left set would make the socket write fail (an NIO channel)
@@ -405,7 +410,7 @@ final class Routes
         void timedOut()
         {
             if (done.get()) return;
-            warn("route {} didn't answer {} {} within {} ms -> 504", route.prefix(), method,
+            routes.warn("route {} didn't answer {} {} within {} ms -> 504", route.prefix(), method,
                     NavigationLock.forLog(path), route.timeoutMillis());
             finish(RouteResponse.text(504, "route timed out"));
             final Future<?> f = future;
@@ -418,9 +423,9 @@ final class Routes
             if (!done.compareAndSet(false, true)) return;
             final ScheduledFuture<?> to = timeout;
             if (to != null) to.cancel(false);
-            synchronized (Routes.this)
+            synchronized (routes)
             {
-                inFlight.remove(this);
+                routes.inFlight.remove(this);
             }
             server.sendRoute(ex, method, path, route.prefix(), r);
         }
