@@ -10,12 +10,12 @@ import java.util.function.Consumer;
 
 /**
  * TAKX's coordinate display format: the implementation behind {@link CoordsBridge} (spec/contract/coords.yaml,
- * BHV-GE-29), owned by #45. Conversions are pure TypeScript (docs/decisions/28-coordinates-in-typescript.md).
+ * BHV-GE-29), owned by #45. Conversions are pure TypeScript (#28).
  * <p>
  * {@link #getCoordinateFormat} is a read: on the EDT it opens a monitor on TAKX's coordinate system preference
  * ({@code IUserPreferenceManager.newCoordinateSystemMonitor}), takes its current value and disposes it, so the bridge
  * keeps no preference listener. TAKX 5.8's {@code CoordinateSystem} has no UTM, so {@code 'utm'} never occurs on 5.8;
- * anything unknown, unset or unreadable is {@code 'dd'} (docs/decisions/45-location-camera-coords.md).
+ * anything unknown, unset or unreadable is {@code 'dd'} (#45).
  */
 final class CoordsDomain
 {

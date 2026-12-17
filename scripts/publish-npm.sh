@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# publish-npm.sh: the npm half of publish.yml (#104, docs/decisions/104-publish-workflow.md). Runs only after the jars
+# publish-npm.sh: the npm half of publish.yml (#104). Runs only after the jars
 # are on Maven Central (rixau/atak-reactive PR #42): npm must never advertise coordinates that aren't published.
 #
 #   scripts/publish-npm.sh pack [--out DIR]
@@ -7,7 +7,7 @@
 #       checks the package's own LICENSE). Needs `npm ci` in both first. These tarballs are what gets published, byte for byte.
 #   scripts/publish-npm.sh publish (--dry-run | --publish) [--out DIR]
 #       Publishes DIR's two tarballs, the SDK first (the CLI's scaffold pins it). For each: the tarball's package.json
-#       must have version.txt, its license.txt line (sdk= or cli=, docs/decisions/109-licenses.md) and no
+#       must have version.txt, its license.txt line (sdk= or cli=, #109) and no
 #       "private" (#100), and carry LICENSE; a pre-release goes to dist-tag
 #       `next`, anything else to `latest` (#101). A version npm already has (or had) fails, unless it is this very
 #       tarball (same integrity): that is a re-run of a half-done npm job, and the package is skipped.
@@ -41,7 +41,7 @@ while [ $# -gt 0 ]; do
 done
 
 V=$(tr -d '[:space:]' < "$ROOT/version.txt")
-# license.txt's id for sdk or cli (docs/decisions/109-licenses.md); PENDING when the line is missing.
+# license.txt's id for sdk or cli (#109); PENDING when the line is missing.
 license_of() { local v; v=$(sed -n "s/^$1=//p" "$ROOT/license.txt" | head -1 | tr -d '[:space:]'); echo "${v:-PENDING}"; }
 PKGS=(sdk cli)
 

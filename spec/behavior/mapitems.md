@@ -10,7 +10,7 @@ Clause ids and titles are atak-reactive's (`behavior/mapitems.md` at 3fb707b); e
   `iconColor` → 0; no `iconUri` → TAKX's icon for the type. JSON `null` counts as absent. The result is the uid
   used. `'null'` for invalid JSON, missing or invalid `lat`/`lng` (non-finite, out of range), or a uid already on
   the map.
-- **TAKX:** atak-reactive accepted NaN coordinates and duplicate uids (`docs/decisions/43-takx-spec.md`).
+- **TAKX:** atak-reactive accepted NaN coordinates and duplicate uids (#43).
 - **Verify:** `spec/fixtures/methods/addMarker.json`.
 - **Refs:** JM-addMarker, TY-MarkerOptions
 
@@ -19,7 +19,7 @@ Clause ids and titles are atak-reactive's (`behavior/mapitems.md` at 3fb707b); e
   for user markers (#46 names it). An unknown name never fails the call and never creates a group.
 - **TAKX:** groups are TAKX's (`IMapObject.getGroupName()`), and TAKX 5.8 sets an item's group from its type's plugin
   definition with no setter, so `options.group` is validated and has no effect: the marker is in TAKX's group for
-  its CoT type (#46, `docs/decisions/46-markers-and-map-items.md` §2).
+  its CoT type (§2).
 - **Verify:** `addMarker({…, group:'NoSuchGroup'})` returns a uid; the item's `group` is the default.
 - **Refs:** JM-addMarker
 
@@ -73,7 +73,7 @@ Clause ids and titles are atak-reactive's (`behavior/mapitems.md` at 3fb707b); e
 ### BHV-MI-09 — setMarkerIcon requires iconUri
 - **Rule:** No `iconUri` → `'false'`, nothing changes. A URI TAKX can't load → `'false'`. Otherwise the icon is set
   with `IMapObject.setIconImage(URI)` and the item's `iconUri` is what `getIconImageURI()` reports.
-- **TAKX:** **a difference, decided by #46** (`docs/decisions/46-markers-and-map-items.md` §3). TAKX loads icons from
+- **TAKX:** **a difference, decided by #46** (§3). TAKX loads icons from
   `shell:`, `vfs:`, `file:` and `jar:` URIs (`IIconMapObject.PROTOCOL_SCHEME_*`), not ATAK's `asset://`, and has no
   tint API. `asset://<path>` is the plugin jar's resource `<path>`: the bridge sets the `jar:file:…!/<path>` URI, which
   is also what `iconUri` then reports; only an entry of the plugin's own jar counts (never a parent loader's), and
@@ -91,7 +91,7 @@ Clause ids and titles are atak-reactive's (`behavior/mapitems.md` at 3fb707b); e
   nothing. Ownership is the tag only, never "a uid this plugin once sent".
 - **TAKX:** **changed**: atak-reactive removed any map item by uid; it was the SDK's only generic delete. TAKX
   follows the ownership rule #27 set for `removeShape` (BHV-GE-13) and #46's ticket. The cost: 0.1.0 has no way for a
-  page to delete another plugin's items, TAKX user items or network CoT (`docs/decisions/43-takx-spec.md`; #46 adds
+  page to delete another plugin's items, TAKX user items or network CoT (#43; #46 adds
   the parity `behaviour` entry). The CoT half keeps #49's Test page `cleanup` possible.
 - **Verify:** `removeMarker(<TAKX user marker>)` → `'false'`, the marker stays; `sendCot(e,'internal')` then
   `removeMarker(e.uid)` → `'true'`, the track goes.
@@ -124,7 +124,7 @@ Clause ids and titles are atak-reactive's (`behavior/mapitems.md` at 3fb707b); e
   `lat`/`lng`.** Routes drawn in TAKX, if #46 serializes them, add `points`, `closed` and the route fields. Fields
   for other kinds are omitted.
 - **TAKX:** atak-reactive gave circles and ellipses no centre and rectangles no corners (its open question);
-  `docs/decisions/43-takx-spec.md`. #48 records anything TAKX can't express.
+  #43. #48 records anything TAKX can't express.
 - **Verify:** `spec/fixtures/types/MapItemData.json` circle and rectangle cases.
 - **Refs:** TY-MapItemData
 
@@ -175,7 +175,7 @@ Clause ids and titles are atak-reactive's (`behavior/mapitems.md` at 3fb707b); e
 - **Rule:** `startMapItemStream` increments the page's count and attaches TAKX listeners on 0 → 1;
   `stopMapItemStream` decrements, never below 0, and detaches at 0. Extra stops are harmless. `pageLoading` and
   `destroy()` force the count to 0 (BHV-TX-06).
-- **TAKX:** the `pageLoading` reset answers atak-reactive's open question (`26-core-mapitems-port.md`).
+- **TAKX:** the `pageLoading` reset answers atak-reactive's open question (#26).
 - **Verify:** start, start, stop → events flow; stop → none; stop → no error.
 - **Refs:** JM-startMapItemStream, JM-stopMapItemStream
 
@@ -184,7 +184,7 @@ Clause ids and titles are atak-reactive's (`behavior/mapitems.md` at 3fb707b); e
   then reads the snapshot; the start's EDT work runs before the snapshot read (FIFO), so a change after the start is
   in the stream, and its event reaches the page after the seed.
 - **TAKX:** atak-reactive read the snapshot first, so a change in between was lost (its open question,
-  `26-core-mapitems-port.md` item 5).
+  #26 item 5).
 - **Verify:** With items on the map, start and change nothing: no event within 1 s.
 - **Refs:** JM-startMapItemStream, JM-getMapItemsSnapshot
 
@@ -284,14 +284,14 @@ Clause ids and titles are atak-reactive's (`behavior/mapitems.md` at 3fb707b); e
 ### BHV-MI-31 — The store re-seeds by replacing
 - **Rule:** On every 0 → 1 subscriber transition, on every `takxready` and on `dropDownVisible true`, `mapItemStore`
   replaces (not merges) its cache with a fresh snapshot. Re-seeds coalesce within one task.
-- **TAKX:** `26-core-mapitems-port.md` items 1 and 4 add the `takxready` and resume re-seeds.
+- **TAKX:** #26 items 1 and 4 add the `takxready` and resume re-seeds.
 - **Verify:** `__tests__/MapItemStore.test.ts`, `__tests__/resync26.test.tsx`.
 - **Refs:** JM-getMapItemsSnapshot
 
 ### BHV-MI-32 — One native stream per store
 - **Rule:** The store starts the stream once while it has any subscriber and stops it once when the last leaves;
   it starts it again on every `takxready` while it has subscribers (the host count was reset by `pageLoading`).
-- **TAKX:** `26-core-mapitems-port.md` item 1.
+- **TAKX:** #26 item 1.
 - **Verify:** `__tests__/MapItemStore.test.ts`.
 - **Refs:** JM-startMapItemStream, JM-stopMapItemStream
 
@@ -320,7 +320,7 @@ Clause ids and titles are atak-reactive's (`behavior/mapitems.md` at 3fb707b); e
 ### BHV-MI-37 — Structural subscribers fire only on add/remove
 - **Rule:** Structural callbacks fire after a batch that removed a known uid or added anything, and on a re-seed;
   never for update-only batches.
-- **TAKX:** the re-seed call is `26-core-mapitems-port.md`'s.
+- **TAKX:** the re-seed call is #26's.
 - **Verify:** `__tests__/MapItemStore.test.ts`.
 - **Refs:** EV-mapItemsChanged
 
@@ -352,4 +352,4 @@ Clause ids and titles are atak-reactive's (`behavior/mapitems.md` at 3fb707b); e
 
 | Clause | Title | Status |
 |---|---|---|
-| BHV-MI-33 | Store needs a real bridge | Replaced by `25-missing-bridge-methods.md` rule 4 (`callBridgeOr`; the mock outside TAKX) |
+| BHV-MI-33 | Store needs a real bridge | Replaced by #25 rule 4 (`callBridgeOr`; the mock outside TAKX) |

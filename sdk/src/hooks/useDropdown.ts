@@ -1,11 +1,11 @@
 // useDropdownVisible, seeded from window._takxPanel.isVisible() (#29). useDropdownSize (deferred), useNavVisible
-// and useBackHandler (Android-only) are not ported (docs/decisions/25-sdk-port-scope.md).
+// and useBackHandler (Android-only) are not ported (#25).
 import { useEffect, useState } from 'react';
 import { on, off } from '../events';
 import { onBridgeReady } from '../bridge/native';
 
 /**
- * The panel's visibility from the runtime's `window._takxPanel` (docs/decisions/8-panel-lifecycle.md), or
+ * The panel's visibility from the runtime's `window._takxPanel` (#8), or
  * `undefined` when there is none: outside TAKX, or inside it before the runtime injects it with `window._takx`.
  */
 function readPanelVisible(): boolean | undefined {
@@ -14,7 +14,7 @@ function readPanelVisible(): boolean | undefined {
   try {
     return Boolean(panel.isVisible());
   } catch (e) {
-    // Never throw from render or an effect: that would unmount the whole panel (docs/decisions/25-missing-bridge-methods.md).
+    // Never throw from render or an effect: that would unmount the whole panel (#25).
     console.warn('[takx-reactive] window._takxPanel.isVisible() failed:', e);
     return undefined;
   }
@@ -26,7 +26,7 @@ function readPanelVisible(): boolean | undefined {
  *
  * TAKX difference: the initial value is the panel's real state, `window._takxPanel.isVisible()`, not always
  * `true`; it is re-read after subscribing to `dropDownVisible` and on every `takxready`, so a panel that loads while
- * hidden reports `false`. Without `window._takxPanel` (a browser, tests) it is `true` (docs/decisions/29-panel-hooks.md).
+ * hidden reports `false`. Without `window._takxPanel` (a browser, tests) it is `true` (#29).
  */
 export function useDropdownVisible(): boolean {
   const [visible, setVisible] = useState(() => readPanelVisible() ?? true);

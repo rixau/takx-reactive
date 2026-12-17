@@ -24,7 +24,7 @@ import java.util.function.LongSupplier;
  * runtime installs it once and looks up the owner of each message's WebView here. App plugins never install their
  * own; a second {@code setDefaultListener} would silently replace this one for every plugin.
  * <p>
- * One page can't affect another's logging (#10, docs/decisions/10-custom-bridge-names.md):
+ * One page can't affect another's logging (#10):
  * <ul>
  *   <li>the tag comes from the WebView the message came from, never from the message;</li>
  *   <li>line breaks and other control characters in the message and source are escaped, so a page can't start a

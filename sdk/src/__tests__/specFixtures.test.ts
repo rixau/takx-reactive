@@ -1,4 +1,4 @@
-// Decodes every golden fixture in spec/fixtures through the real SDK functions (docs/decisions/43-takx-spec.md):
+// Decodes every golden fixture in spec/fixtures through the real SDK functions (#43):
 // - methods: the SDK call in the case's `sdk` sends exactly the case's wire `args` to `window._takx.<method>`, and
 //   turns the case's wire `returns` into the case's `result` (or throws what `throws` says);
 // - events: the payload, encoded by the bridge's JSON rule (BHV-TX-03) and parsed as the runtime does
@@ -127,7 +127,7 @@ describe.each(eventFixtures().map((f) => [f.event, f] as const))('event fixture 
     } else {
       (sdk.on as (event: string, fn: (d: unknown) => void) => void)(event, listener);
     }
-    // What the runtime does: the bridge's JSON text, parsed in the page (docs/decisions/9-event-global-name.md).
+    // What the runtime does: the bridge's JSON text, parsed in the page (#9).
     const text = encodeJson(c.payload);
     expect(text).not.toMatch(/[\u2028\u2029<>]/);
     window.__atakBridge!.emit(event, JSON.parse(text));

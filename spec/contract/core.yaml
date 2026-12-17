@@ -2,10 +2,10 @@ domain: core
 interface: CoreBridge
 summary: >-
   The bridge core and the Java-to-page event transport. The runtime injects one bridge object per panel as
-  window._takx after the page's load event, then dispatches `takxready` (docs/decisions/25-missing-bridge-methods.md).
+  window._takx after the page's load event, then dispatches `takxready` (#25).
   Every method runs on the JavaFX thread and is synchronous. Arguments and results cross as strings, numbers and
   booleans, with JSON text for structure (BHV-TX-01). Java pushes events with
-  window.__atakBridge.emit(name, JSON.parse("<json>")) on the JavaFX thread (docs/decisions/9-event-global-name.md),
+  window.__atakBridge.emit(name, JSON.parse("<json>")) on the JavaFX thread (#9),
   and drops them while the panel is paused (BHV-TX-07). This domain also owns the version handshake and the panel
   visibility event.
 ticket: "#9 (done)"
@@ -35,7 +35,7 @@ methods:
     sdk: [getVersionInfo]
     behaviors: [BHV-HO-13, BHV-HO-14]
     fixture: methods/getBridgeTakxVersion.json
-    atak: "replaces JM-getBridgeAtakVersion (docs/decisions/9-bridge-host-versions.md)"
+    atak: "replaces JM-getBridgeAtakVersion (#9)"
 
   - id: JM-getRuntimeVersion
     signature: "getRuntimeVersion(): string"
@@ -48,7 +48,7 @@ methods:
     sdk: [getVersionInfo]
     behaviors: [BHV-HO-12]
     fixture: methods/getRuntimeVersion.json
-    atak: "TAKX-only (docs/decisions/9-bridge-host-versions.md)"
+    atak: "TAKX-only (#9)"
 
   - id: JM-getTakxVersion
     signature: "getTakxVersion(): string"
@@ -61,7 +61,7 @@ methods:
     sdk: [getVersionInfo]
     behaviors: [BHV-HO-12]
     fixture: methods/getTakxVersion.json
-    atak: "TAKX-only (docs/decisions/9-bridge-host-versions.md)"
+    atak: "TAKX-only (#9)"
 
   - id: JM-subscribe
     signature: "subscribe(eventName: string): void"
@@ -99,11 +99,11 @@ events:
   - id: EV-dropDownVisible
     payload: "bare JSON boolean"
     schema: "AtakEventMap['dropDownVisible']"
-    trigger: "the panel went on screen (true) or off screen / paused by the host (false); only changes are reported (docs/decisions/8-panel-lifecycle.md)"
+    trigger: "the panel went on screen (true) or off screen / paused by the host (false); only changes are reported (#8)"
     gating: "none (not subscription-gated); always delivered, including the transition into pause"
     delivery: "on the JavaFX thread in the same task that records window._takxPanel.isVisible()"
     takx_api: "java.awt.event.HierarchyEvent.SHOWING_CHANGED on the ReactivePanel; ReactivePanel.pause()/resume()"
     sdk: [useDropdownVisible]
     behaviors: [BHV-HO-19, BHV-TX-07]
     fixture: events/dropDownVisible.json
-    atak: "EV-dropDownVisible; the hook seeds from window._takxPanel.isVisible() (docs/decisions/29-panel-hooks.md)"
+    atak: "EV-dropDownVisible; the hook seeds from window._takxPanel.isVisible() (#29)"

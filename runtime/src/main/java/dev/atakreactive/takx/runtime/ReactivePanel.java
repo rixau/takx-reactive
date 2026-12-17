@@ -42,7 +42,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * panel.destroy();
  * }</pre>
  *
- * <b>Lifecycle: detaching pauses, only the host destroys</b> (spec BHV-HI-24; docs/decisions/8-panel-lifecycle.md).
+ * <b>Lifecycle: detaching pauses, only the host destroys</b> (spec BHV-HI-24; #8).
  * When TAKX takes the panel off screen (an auto-hide flap collapses, the panel is reparented into a pop-out window,
  * the dock is rearranged), it <i>pauses</i>: {@link #emit} drops events and the page gets
  * {@code dropDownVisible false}. The WebView, the page and its JS state are kept; nothing reloads. When it is shown
@@ -55,7 +55,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * <b>Threading.</b> Construction, {@link #pause()}, {@link #resume()} and {@link #destroy()} run on the EDT;
  * {@link #emit} runs on any thread. None of
  * them ever waits on the JavaFX thread: everything JavaFX-side is queued with {@code Platform.runLater}
- * (docs/decisions/0000-write-contract-sync.md). Bridge methods are called by WebKit on the JavaFX thread.
+ * (BHV-TX-04). Bridge methods are called by WebKit on the JavaFX thread.
  */
 public final class ReactivePanel extends JPanel
 {
@@ -85,7 +85,7 @@ public final class ReactivePanel extends JPanel
     private volatile int pauses;
     private volatile int resumes;
     private final PanelHostEvents hostEvents;
-    // UI scale (#155, docs/decisions/155-hidpi-zoom.md): read on the EDT, applied to the WebView on the FX thread.
+    // UI scale (#155): read on the EDT, applied to the WebView on the FX thread.
     private volatile double zoom = 1;
     private volatile String zoomSource = "not read yet";
     private final int cssWidth;  // Builder.preferredSize, in CSS px: Swing px = CSS px x zoom (#155)
@@ -162,7 +162,7 @@ public final class ReactivePanel extends JPanel
         {
             throw new UncheckedIOException("could not start the asset server for " + owner, e);
         }
-        // Release builds never take a dev-server override (docs/decisions/7-release-build.md).
+        // Release builds never take a dev-server override (#7).
         final String devUrl = DevMode.devUrl(owner, DevMode.releaseBuild(), System::getProperty, System::getenv);
         pageUrl = devUrl != null ? devUrl : assets.server().indexUrl();
         // Null in a release build (devUrl is always null there, and create() refuses anyway).
@@ -214,7 +214,7 @@ public final class ReactivePanel extends JPanel
         ConsoleRouter.instance().register(v, owner, panelName, consoleSink);
         eng.setOnError(ev -> ReactiveRuntime.log.warn("[takx-reactive] {}: WebEngine error: {}", owner,
                 SessionToken.redact(ev.getMessage())));
-        // Before the first load: the page may only navigate within its own origin (docs/decisions/7-navigation-lock.md).
+        // Before the first load: the page may only navigate within its own origin (#7).
         navigationLock = NavigationLock.install(eng, navigationPolicy, owner, pageUrl, true, devWait);
         injector.attach(eng, navigationPolicy);
         if (devWait != null)
@@ -249,7 +249,7 @@ public final class ReactivePanel extends JPanel
 
     /**
      * The token the runtime appends to the WebView's user agent: {@code TakxReactive/<runtime version>}. The SDK reads
-     * it to know it runs inside TAKX (sdk/src/bridge/native.ts, docs/decisions/25-missing-bridge-methods.md).
+     * it to know it runs inside TAKX (sdk/src/bridge/native.ts, #25).
      */
     public static final String USER_AGENT_TOKEN = "TakxReactive";
 
@@ -260,7 +260,7 @@ public final class ReactivePanel extends JPanel
         return base == null || base.isEmpty() ? token : base + " " + token;
     }
 
-    /** EDT. The bridge/runtime version handshake (docs/decisions/9-runtime-compatibility-rule.md). */
+    /** EDT. The bridge/runtime version handshake (#9). */
     private static RuntimeCompatibility.Result checkCompatibility(String owner, Object bridge)
     {
         if (!(bridge instanceof PanelBridge pb))
@@ -418,7 +418,7 @@ public final class ReactivePanel extends JPanel
     }
 
     /**
-     * The host event bus's delivery to this panel's page (docs/decisions/30-host-event-bus.md, Phase 3 step 2):
+     * The host event bus's delivery to this panel's page (#30, Phase 3 step 2):
      * package-private, so only the runtime's bus reaches {@code __takxHostEvent}. Pause-gated, queued with
      * {@code runLater}; any thread, never waits.
      */
@@ -480,7 +480,7 @@ public final class ReactivePanel extends JPanel
 
     /**
      * Runs {@code task} on the JavaFX thread later, where WebKit calls the bridge, and returns at once: it never
-     * waits, so it is safe on the EDT (docs/decisions/0000-write-contract-sync.md). For a bridge's state that only the
+     * waits, so it is safe on the EDT (BHV-TX-04). For a bridge's state that only the
      * JavaFX thread touches, such as #44's "accepted, not yet applied" create uids, which an EDT task releases this
      * way. Exceptions are logged. Any thread.
      */
@@ -575,7 +575,7 @@ public final class ReactivePanel extends JPanel
      * {@code Platform.exit()}: the FX runtime is shared by every plugin and can't be restarted in this JVM.
      * <p>
      * State the page saves in its last second may not reach disk (WebKit writes {@code localStorage} on a ~1 s
-     * timer; docs/decisions/6-asset-server-per-plugin.md).
+     * timer; #6).
      */
     public void destroy()
     {
@@ -632,7 +632,7 @@ public final class ReactivePanel extends JPanel
     /**
      * The zoom of this panel's WebView: how many Swing px one CSS px of its page takes. TAKX's UI scale (FlatLaf's user
      * scale factor; 1 for another look and feel), or {@code -Dtakx.reactive.zoom.<plugin id>} if set
-     * (docs/decisions/155-hidpi-zoom.md). A Java2D scale is not in it: the {@code JFXPanel} renders at that by itself.
+     * (#155). A Java2D scale is not in it: the {@code JFXPanel} renders at that by itself.
      * Any thread.
      */
     public double uiZoom()
@@ -648,7 +648,7 @@ public final class ReactivePanel extends JPanel
 
     /**
      * EDT: reads TAKX's UI scale (or the plugin's override) and, if it changed, hands it to the WebView on the FX
-     * thread and to the theme's font size. Never waits on the FX thread (docs/decisions/0000-write-contract-sync.md).
+     * thread and to the theme's font size. Never waits on the FX thread (BHV-TX-04).
      */
     private void refreshZoom()
     {
@@ -802,7 +802,7 @@ public final class ReactivePanel extends JPanel
             if (HostEventRules.RESERVED_IDS.contains(owner))
             {
                 // A panel must never be stamped from: "takx" on the host event bus, nor share the console's
-                // fallback tag (docs/decisions/30-host-event-bus.md, reserved plugin ids).
+                // fallback tag (#30, reserved plugin ids).
                 throw new IllegalArgumentException("owner " + owner + " is reserved by the runtime "
                         + HostEventRules.RESERVED_IDS);
             }
@@ -835,8 +835,8 @@ public final class ReactivePanel extends JPanel
         /**
          * Adds a custom bridge: {@code bridge} is exposed to this panel's page as {@code window.<name>}, next to
          * {@code window._takx}. The name is explicit and used as given, never derived from the class name, so
-         * minification and package names can't change it (rixau/atak-reactive#81; docs/decisions/
-         * 10-custom-bridge-names.md).
+         * minification and package names can't change it (rixau/atak-reactive#81;
+         * #10).
          * <ul>
          *   <li>{@code name} must be an ASCII JS identifier ({@code [A-Za-z_$][A-Za-z0-9_$]*}, at most 64
          *   characters) and not reserved: not {@code _takx}, {@code _takxPanel}, {@code __atakBridge} or

@@ -11,7 +11,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.prefs.Preferences;
 
 /**
- * Where a plugin's page preferences live (#50, docs/decisions/50-plugin-preference-store.md): a node of its own in
+ * Where a plugin's page preferences live (#50): a node of its own in
  * TAKX's <b>user</b> preferences ({@code IUserPreferenceManager}), at {@code takx-reactive/<plugin id>/preferences}
  * under TAKX's user root ({@code /rx/user}), so TAKX saves it with the rest of the user's preferences and it survives
  * a TAKX restart. The page's {@code getPreference}/{@code setPreference}/{@code removePreference} see only this node:

@@ -1,5 +1,5 @@
 // The SDK API parity check (#31): compares two bundled `.d.ts` files export by export, and checks the differences
-// against the allowlist. Design and the normalisation rules: docs/decisions/31-sdk-parity-check.md.
+// against the allowlist. Design and the normalisation rules: #31.
 //
 // Each export is reduced to a canonical text (kind plus signature) built from its declarations' type syntax, so
 // formatting, comments, parameter names and the order of union members and object members don't matter, while
@@ -8,8 +8,6 @@
 // difference names the member (`AtakEventMap.intentReceived`).
 
 import ts from 'typescript';
-import fs from 'node:fs';
-import path from 'node:path';
 
 export type Description =
   | { kind: string; text: string; members?: undefined }
@@ -28,7 +26,7 @@ export interface AllowlistEntry {
   export: string;
   category: Category;
   reason: string;
-  /** Repo-relative path of the decision file that made the difference. */
+  /** The issue or PR that made the difference, as `#<number>`. */
   decision: string;
   /**
    * `signature` entries only: both sides' canonical texts, as the check prints them. Both must match, so a change
@@ -469,7 +467,7 @@ export function check(
   allowlist: unknown,
   // takxExports: every key this SDK has, export names and `Export.member` paths (keysOf); a behaviour entry must
   // name one exactly.
-  opts: { repoRoot: string; takxExports: Set<string>; atakExports: Set<string> },
+  opts: { takxExports: Set<string>; atakExports: Set<string> },
 ): CheckResult {
   const result: CheckResult = { unexplained: [], stale: [], invalid: [], explained: new Map(), behaviour: 0 };
   const entries: AllowlistEntry[] = [];
@@ -488,10 +486,8 @@ export function check(
     if (!CATEGORIES.includes(e.category as Category))
       problems.push(`"category" must be one of ${CATEGORIES.join(', ')}`);
     if (typeof e.reason !== 'string' || !e.reason.trim()) problems.push('"reason" must be a non-empty string');
-    if (typeof e.decision !== 'string' || !/^docs\/decisions\/[^/]+\.md$/.test(e.decision)) {
-      problems.push('"decision" must be a path like docs/decisions/<ticket>-<slug>.md');
-    } else if (!fs.existsSync(path.join(opts.repoRoot, e.decision))) {
-      problems.push(`decision file ${e.decision} does not exist`);
+    if (typeof e.decision !== 'string' || !/^#[1-9][0-9]*$/.test(e.decision)) {
+      problems.push('"decision" must be the issue or PR that made the difference, like #25');
     }
     if (e.category === 'signature' && (typeof e.atak !== 'string' || typeof e.takx !== 'string')) {
       problems.push('a "signature" entry needs "atak" and "takx": both sides\' texts, as the check prints them');
@@ -500,14 +496,14 @@ export function check(
       problems.push('only "signature" entries take "atak" and "takx"');
     }
     // One entry per (export, category), behaviour included (#79): a second note on the same export is merged into
-    // the first (both reasons kept, the other decision file cited in reason), not listed again.
+    // the first (both reasons kept, the other issue cited in reason), not listed again.
     // Compared normalised (whitespace dropped, empty dot segments removed), so `cotStore.` or `cotStore. ` collides
     // with `cotStore` here even before the exact-key rule below rejects it.
     const pair = `${typeof e.export === 'string' ? normaliseKey(e.export) : e.export}\u0000${e.category}`;
     if (typeof e.export === 'string' && pairs.has(pair)) {
       problems.push(
         `duplicate entry: ${e.export} (${e.category}) is already listed; merge the two into one entry, ` +
-          `keeping both reasons and citing the other decision file in "reason"`,
+          `keeping both reasons and citing the other issue in "reason"`,
       );
     } else if (e.category && e.category !== 'behaviour') {
       const id = `${e.export}`;
@@ -569,7 +565,7 @@ export function check(
 
 export function report(result: CheckResult, ref: string, allowlistPath: string): string[] {
   const lines: string[] = [];
-  const hint = `Fix: port it, or add an entry to ${allowlistPath} with a decision file (docs/decisions/<ticket>-<slug>.md).`;
+  const hint = `Fix: port it, or add an entry to ${allowlistPath} citing the issue that decided it ("decision": "#<number>").`;
   for (const d of result.unexplained) {
     if (d.type === 'missing') {
       lines.push(`MISSING  ${d.key}: ${ref} has it, @takx-reactive/sdk doesn't.`);
@@ -579,13 +575,13 @@ export function report(result: CheckResult, ref: string, allowlistPath: string):
       lines.push(`EXTRA    ${d.key}: @takx-reactive/sdk has it, ${ref} doesn't.`);
       lines.push(`         takx: ${d.takx}`);
       lines.push(
-        `         Fix: remove it, or allowlist it as "takx-only" with a decision file (docs/decisions/<ticket>-<slug>.md).`,
+        `         Fix: remove it, or allowlist it as "takx-only" citing the issue that decided it ("decision": "#<number>").`,
       );
     } else {
       lines.push(`CHANGED  ${d.key}: the signatures differ.`);
       lines.push(`         ${ref}: ${d.atak}`);
       lines.push(`         takx: ${d.takx}`);
-      lines.push(`         Fix: match ${ref}, or allowlist it as "signature" with a decision file and`);
+      lines.push(`         Fix: match ${ref}, or allowlist it as "signature" with its issue ("decision") and`);
       lines.push(`         "atak": ${JSON.stringify(d.atak)},`);
       lines.push(`         "takx": ${JSON.stringify(d.takx)}`);
     }

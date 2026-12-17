@@ -25,7 +25,7 @@ import { gradleBuild } from './build';
 
 /**
  * `takx-reactive dev`: the plugin's React UI from Vite inside TAKX, with hot reload over
- * long-polling (the WebView has no WebSockets). See docs/decisions/76-*.md.
+ * long-polling (the WebView has no WebSockets). See #76.
  *
  *   dev           preflight, hold the port, build + install what changed, start Vite, (re)start TAKX
  *                 with the dev URL if needed; Ctrl-C stops Vite and leaves TAKX running

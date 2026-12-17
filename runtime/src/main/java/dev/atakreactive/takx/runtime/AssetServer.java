@@ -21,9 +21,9 @@ import java.util.concurrent.atomic.AtomicInteger;
  * so {@code localStorage} and {@code crypto.randomUUID} work, and ES module bundles load (they don't from
  * {@code jar:} URLs). One server per app plugin, so each plugin has its own origin. The port is kept in the
  * plugin's data folder and reused on the next start, so the origin (and with it the page's localStorage) stays the
- * same across TAKX restarts while the port is free (docs/decisions/6-asset-server-per-plugin.md).
+ * same across TAKX restarts while the port is free (#6).
  * <p>
- * Hardening (#7, docs/decisions/7-session-token-and-port.md, 7-csp.md):
+ * Hardening (#7):
  * <ul>
  *   <li>Bound to {@code 127.0.0.1} only ({@link #BIND_ADDRESS}), never {@code 0.0.0.0} or {@code localhost}.</li>
  *   <li>Every request must start with the server's {@link SessionToken} ({@code /<token>/...}); anything else is
@@ -46,7 +46,7 @@ final class AssetServer implements AutoCloseable
      * doesn't apply to, so it needs no inline-script exception. Inline styles are allowed (React {@code style}
      * attributes and CSS-in-JS libraries insert them); they can't load anything from elsewhere. Workers may also come
      * from {@code blob:} (inline workers); they inherit this policy. Known gap: OpenJFX 21.0.5 doesn't apply
-     * connect-src to {@code <link rel=preload as=fetch>} (docs/decisions/7-csp.md).
+     * connect-src to {@code <link rel=preload as=fetch>} (#7).
      */
     static final String CONTENT_SECURITY_POLICY = String.join("; ",
             "default-src 'none'",

@@ -2,7 +2,7 @@
 
 Clause ids and titles are atak-reactive's (`behavior/geometry.md` at 3fb707b); each **Rule** is the TAKX rule. In
 0.1.0: shapes, map groups and the coordinate display preference. Routes, navigation and geofences are deferred;
-coordinate conversion and distance moved to the SDK (`28-coordinates-in-typescript.md`).
+coordinate conversion and distance moved to the SDK (#28).
 
 ## Common
 
@@ -26,7 +26,7 @@ coordinate conversion and distance moved to the SDK (`28-coordinates-in-typescri
   other length, or non-hex digits, is invalid: a create returns `'null'`, `updateShape` returns `'false'` and applies
   nothing. Serialized colours are `'#AARRGGBB'` upper case.
 - **TAKX:** atak-reactive decoded other lengths to transparent black and silently dropped an invalid key, and every key
-  after it, in an update (`docs/decisions/43-takx-spec.md`).
+  after it, in an update (#43).
 - **Verify:** `addCircle({…, strokeColor:'#80FF0000'})` reads back `'#80FF0000'`; `strokeColor:'red'` → `'null'`.
 - **Refs:** TY-ShapeOptions, TY-ShapeUpdateOptions
 
@@ -89,7 +89,7 @@ coordinate conversion and distance moved to the SDK (`28-coordinates-in-typescri
 - **Rule:** `updateShape(uid, opts)` returns `'false'` unless `uid` is a shape this plugin owns (BHV-TX-11) and every present
   key is valid; otherwise `'true'`, before anything applies. After applying, the item is refreshed so the stream sees it.
 - **TAKX:** **changed**: atak-reactive matched any shape on the map. TAKX limits it to the plugin's own shapes (any of its panels, also after a restart, BHV-TX-11), as
-  #48's ticket and `27-shapes-and-cot-port.md` do for `removeShape` (`docs/decisions/43-takx-spec.md`).
+  #48's ticket and #27 do for `removeShape` (#43).
 - **Verify:** `updateShape('nope', {})` → `'false'`; on a TAKX user shape → `'false'`.
 - **Refs:** JM-updateShape, EV-mapItemsChanged
 
@@ -100,7 +100,7 @@ coordinate conversion and distance moved to the SDK (`28-coordinates-in-typescri
   the call is `'false'`). All present keys are validated before anything applies; one invalid key → `'false'`,
   nothing applied.
 - **TAKX:** atak-reactive applied keys in order and silently stopped at the first that threw, and ignored a wrong
-  corner count (`docs/decisions/43-takx-spec.md`).
+  corner count (#43).
 - **Verify:** `updateShape(circle, {radius:900, width:5})` → `'true'`, radius 900; `updateShape(rect, {points:[a,b]})` → `'false'`.
 - **Refs:** JM-updateShape, TY-ShapeUpdateOptions
 
@@ -108,7 +108,7 @@ coordinate conversion and distance moved to the SDK (`28-coordinates-in-typescri
 - **Rule:** `removeShape(uid)` removes a shape this plugin owns (BHV-TX-11) and returns `'true'`; for a marker, route, another
   plugin's or TAKX's shape, or an unknown uid it returns `'false'` and removes nothing. The SDK calls the host first,
   then drops the uid from its own set whatever the answer.
-- **TAKX:** atak-reactive defect (removed any item). Fixed by `27-shapes-and-cot-port.md`; #48 implements.
+- **TAKX:** atak-reactive defect (removed any item). Fixed by #27; #48 implements.
 - **Verify:** `removeShape(markerUid)` → `'false'`, the marker stays.
 - **Refs:** JM-removeShape
 
@@ -124,7 +124,7 @@ coordinate conversion and distance moved to the SDK (`28-coordinates-in-typescri
 ### BHV-GE-15 — SDK managed shape uids are a local cache
 - **Rule:** The SDK's `getManagedShapeUids()` holds the uids `add*` returned on this page, minus those passed to
   `removeShape` once the host answered. It isn't synced with the host and a reload empties it. It is the live set.
-- **TAKX:** `27-shapes-and-cot-port.md` item 3 (host first).
+- **TAKX:** #27 item 3 (host first).
 - **Verify:** `__tests__/shapes.test.ts`.
 - **Refs:** JM-addShape, JM-removeShape
 
@@ -134,21 +134,21 @@ coordinate conversion and distance moved to the SDK (`28-coordinates-in-typescri
 - **Rule:** `getCoordinateFormat()` returns TAKX's coordinate display preference as `'dd'`, `'dm'`, `'dms'` or
   `'mgrs'` (TAKX 5.8 has no UTM), and `'dd'` for anything else, unset or unreadable.
 - **TAKX:** atak-reactive returned the raw preference unvalidated; the SDK maps unknown values to `'dd'` as well
-  (`28-coordinates-in-typescript.md` item 5). Never `'utm'` on 5.8 needs a parity `behaviour` entry (#45).
+  (#28 item 5). Never `'utm'` on 5.8 needs a parity `behaviour` entry (#45).
 - **Verify:** Set TAKX to MGRS: `'mgrs'`.
 - **Refs:** JM-getCoordinateFormat
 
 ### BHV-GE-32 — useCoordinateFormat reads on mount and on takxready
 - **Rule:** Returns `'dd'` until read; reads once on mount and again on `takxready`; doesn't follow later preference
   changes. Falls back to `'dd'` with one warning when the bridge can't answer.
-- **TAKX:** `28-coordinates-in-typescript.md` item 5.
+- **TAKX:** #28 item 5.
 - **Verify:** `__tests__/coords.test.ts`.
 - **Refs:** JM-getCoordinateFormat
 
 ## Map groups
 
 #47 maps them onto TAKX's Explorer only partially (the owner's choice over deferring them,
-`docs/decisions/47-map-groups-spike.md`): TAKX user groups are flat and have no visibility. Each clause's **TAKX**
+#47): TAKX user groups are flat and have no visibility. Each clause's **TAKX**
 line records the difference. `MapItemData.group` is unrelated: it is the item's CoT type (#46).
 
 ### BHV-GE-33 — getMapGroups tree
@@ -157,7 +157,7 @@ line records the difference. `MapItemData.group` is unrelated: it is the item's 
 - **TAKX:** the roots are the Explorer's top-level groups (`Markers`, `Shapes`, `Groups`, `Apps`, ...), user groups
   sit under `Groups`. Every level is sorted by name ignoring case, then name, then TAKX key (TAKX's own order changes
   between runs). `itemCount` counts map items directly in the group, which answers atak-reactive's open question.
-  `TakxTruth.mapGroups` reads the root names from TAKX's Explorer API (`32-test-page-port.md`).
+  `TakxTruth.mapGroups` reads the root names from TAKX's Explorer API (#32).
 - **Verify:** `spec/fixtures/types/MapGroupData.json`.
 - **Refs:** JM-getMapGroups
 
@@ -165,7 +165,7 @@ line records the difference. `MapItemData.group` is unrelated: it is the item's 
 - **Rule:** `[]` until read; reads on mount, then on every structural item change, on `takxready` and on
   `dropDownVisible true`. Group writes emit no event, so the tree isn't refreshed after `createMapGroup` until one of
   those happens.
-- **TAKX:** as atak-reactive plus `26-core-mapitems-port.md`'s re-seeds.
+- **TAKX:** as atak-reactive plus #26's re-seeds.
 - **Verify:** `__tests__/mapGroups.test.ts`.
 - **Refs:** JM-getMapGroups, EV-mapItemsChanged
 
@@ -213,7 +213,7 @@ line records the difference. `MapItemData.group` is unrelated: it is the item's 
 
 | Clause | Title | Status |
 |---|---|---|
-| BHV-GE-16 | addRoute defaults and validation | Deferred: routes and navigation (`25-sdk-port-scope.md`) |
+| BHV-GE-16 | addRoute defaults and validation | Deferred: routes and navigation (#25) |
 | BHV-GE-17 | updateRoute | Deferred: routes |
 | BHV-GE-18 | addWaypoint | Deferred: routes |
 | BHV-GE-19 | removeWaypoint | Deferred: routes |
@@ -224,13 +224,13 @@ line records the difference. `MapItemData.group` is unrelated: it is the item's 
 | BHV-GE-24 | navigationStateChanged | Deferred: navigation |
 | BHV-GE-25 | Navigation relay teardown | Deferred: navigation |
 | BHV-GE-26 | useNavigationState | Deferred: navigation |
-| BHV-GE-27 | toMGRS and toUTM | Moved to the SDK, pure TypeScript (`28-coordinates-in-typescript.md`) |
-| BHV-GE-28 | fromMGRS and fromUTM | Moved to the SDK (`28-coordinates-in-typescript.md`) |
-| BHV-GE-30 | formatCoordinate | Moved to the SDK (`28-coordinates-in-typescript.md`) |
-| BHV-GE-31 | distanceTo | Moved to the SDK, Karney geodesic (`28-coordinates-in-typescript.md`) |
+| BHV-GE-27 | toMGRS and toUTM | Moved to the SDK, pure TypeScript (#28) |
+| BHV-GE-28 | fromMGRS and fromUTM | Moved to the SDK (#28) |
+| BHV-GE-30 | formatCoordinate | Moved to the SDK (#28) |
+| BHV-GE-31 | distanceTo | Moved to the SDK, Karney geodesic (#28) |
 | BHV-GE-39 | createGeofence | Deferred: geofences |
 | BHV-GE-40 | removeGeofence and dismissGeofenceAlert | Deferred: geofences |
 | BHV-GE-41 | geofenceAlert payload | Deferred: geofences (its NaN-altitude defect is not ported) |
 | BHV-GE-42 | geofenceAlert is never emitted | Deferred: geofences (its defect is not ported) |
 | BHV-GE-43 | useGeofenceAlerts accumulates without bound | Deferred: geofences |
-| BHV-GE-44 | Mock bridge geometry values | Replaced by the SDK mock, used outside TAKX only (`25-missing-bridge-methods.md`) |
+| BHV-GE-44 | Mock bridge geometry values | Replaced by the SDK mock, used outside TAKX only (#25) |

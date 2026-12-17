@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # takx-list-tokens.sh: prints what the private TAKX jar list names, one fixed string per line, in every form code or
 # docs would carry it, for `grep -F -f` (scripts/check-release.sh pack, scripts/check-takx-leaks.sh; #140,
-# docs/decisions/112-takx-jar-list-private.md). Never print its output anywhere public: it is the list.
+# #112). Never print its output anywhere public: it is the list.
 #
 # Usage: scripts/takx-list-tokens.sh <TAKX jar list> [build.gradle]
 set -euo pipefail

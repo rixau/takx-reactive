@@ -38,7 +38,7 @@ interface ShapesHost
         double lng;
         double radius;
         int rings = 1;
-        /** Ellipse: full extents in metres and the rotation in degrees (docs/decisions/48-shapes-on-takx.md §3). */
+        /** Ellipse: full extents in metres and the rotation in degrees (#48 §3). */
         double width;
         double length;
         double angle;

@@ -8,7 +8,7 @@ import java.util.Map;
 /**
  * Reading what a page passes, on the JavaFX thread, for {@link BridgeCalls}' validation step. Everything invalid
  * throws {@link BridgeCalls.InvalidInput}, which the call turns into the method's failure value (BHV-TX-01/05).
- * Rules from spec/behavior/takx.md and docs/decisions/43-takx-spec.md: a JSON {@code null} option counts as absent;
+ * Rules from spec/behavior/takx.md and #43: a JSON {@code null} option counts as absent;
  * a present option of the wrong type is invalid; numbers must be finite; coordinates must be in range; a missing JS
  * argument arrives as {@code null} and is invalid where a value is required.
  */

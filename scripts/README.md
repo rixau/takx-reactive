@@ -4,7 +4,7 @@
 |---|---|
 | `takx-session.sh` | The only way agents touch TAKX on this machine (runbook #2, "TAKX lock"). `--isolated` runs on a copy of the install beside the owner's TAKX, several at once (#150). Every session gives the dev runtime's panel test hook a private directory (`TAKX_REACTIVE_TEST_HOOK`, #150). |
 | `takx-baseline.txt` | The stock plugins in `/opt/TAKX/plugins` (`sha256sum` format). Every session resets `plugins/` to exactly this set. |
-| `generate-takx-jar-manifest.sh` | Writes the private TAKX jar list the scaffold's jar guard reads without a TAKX install (#88, #140) from a real install, read-only, into the gitignored `takx/` (or `--out FILE`). `--check` compares instead of writing, without printing the list. Run it after a TAKX upgrade, then upload the file to the `takx-<version>` release of the private `rixau/tak-ci-resources` and update its sha256 in `download-takx-jar.sh`. Never commit it ([decisions/112](../docs/decisions/112-takx-jar-list-private.md)). |
+| `generate-takx-jar-manifest.sh` | Writes the private TAKX jar list the scaffold's jar guard reads without a TAKX install (#88, #140) from a real install, read-only, into the gitignored `takx/` (or `--out FILE`). `--check` compares instead of writing, without printing the list. Run it after a TAKX upgrade, then upload the file to the `takx-<version>` release of the private `rixau/tak-ci-resources` and update its sha256 in `download-takx-jar.sh`. Never commit it (#112). |
 | `check-takx-leaks.sh [list]` | Fails if any tracked file names what the private TAKX jar list names (jars with or without version, package directories in slash or dotted form), apart from the compile jars, their packages and `build.gradle`'s Maven dependencies (#140). Prints files and counts only. CI runs it in `release-check` with the downloaded list. |
 | `takx-list-tokens.sh <list> [build.gradle]` | Prints those forms of the list, one fixed string per line, for `grep -F -f` (used by the leak check and `check-release.sh pack`). Its output is the list: never print it anywhere public. |
 | `build-example.sh <dir>` | Builds the example jar and the release runtime jar from the checkout, stages them with `SHA256SUMS` in `<dir>` and checks it (#105). `EXAMPLE_VERSION_SUFFIX` (e.g. `-pr12+0fd87e3`) goes into the example jar's manifest version. Used by `publish-example.yml`. |
@@ -439,7 +439,7 @@ scripts/takx-session.sh --jar runtime/build/libs/plugin.takx-reactive-runtime-0.
 ### HiDPI sessions (`--checks ui-scale`, #155)
 
 The Test page's `ui-scale` check (also a set of its own) requires the page's CSS px to be TAKX's UI scale in Swing px
-([`155-hidpi-zoom.md`](../docs/decisions/155-hidpi-zoom.md)). A session's private display has no XSETTINGS, so its
+(#155). A session's private display has no XSETTINGS, so its
 TAKX is at 1x whatever the desktop says. To run it as on GNOME/X11 at 200%, hand TAKX to a command that publishes
 GNOME's settings on the session's display with `x-settings.py` (`--dpi 192 --window-scale 2`, the default; `--dpi 96
 --window-scale 1` for 100%) and starts TAKX itself. For FlatLaf or Java2D scaling alone, pass
@@ -550,7 +550,7 @@ Each problem is one line (an `::error::` annotation in GitHub Actions), and the 
 
 ### How publish.yml (#104) calls it
 
-Maven Central goes first, npm only after it (rixau/atak-reactive PR #42: npm must never advertise coordinates that aren't published). The owner's steps are in `docs/releasing.md`; the reasoning in `docs/decisions/104-publish-workflow.md`.
+Maven Central goes first, npm only after it (rixau/atak-reactive PR #42: npm must never advertise coordinates that aren't published). The owner's steps are in `docs/releasing.md`; the reasoning in #104.
 
 - **Fresh release:** the `gates` job runs `scripts/check-release.sh versions example-version unpublished` before anything is built, and `build` runs `scripts/check-release.sh all` on what it built; `npm-publish` runs `published-maven` again right before npm.
 - **Finishing a half-done release** (the jars reached Central and the npm half failed): don't run the Maven job again. Dispatch `mode: resume-npm`: it checks out **the commit the jars were built from** (read from their POMs' `<scm><tag>` on Central by `publish-maven.sh published-commit`), `gates` runs `versions example-version published-maven unpublished-npm` and `build` runs `all` on that commit, then npm only is published. `published-maven` makes sure every jar really is on Central first. If only some jars reached Central, Central needs a new version: there is no partial-Maven resume. Within 30 days, "Re-run failed jobs" on the original run is simpler: same commit, same tarballs.

@@ -22,7 +22,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * <b>Dev builds only</b> (#77, docs/decisions/77-dev-server-reconnect.md): a panel whose dev server
+ * <b>Dev builds only</b> (#77): a panel whose dev server
  * ({@link DevMode}) doesn't answer shows a small waiting page instead of WebKit's load error, and moves to the dev
  * server once it answers.
  * <ul>
@@ -42,7 +42,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  *   <li><b>Navigation lock.</b> The panel stays locked to its dev server's origin. {@link #exception} adds exactly two
  *   moves: the runtime's own load of this waiting page, and from the waiting page to exactly the configured dev
  *   URL. The waiting page never gets the bridge (it is on another origin).</li>
- *   <li><b>Lifecycle.</b> While the panel is paused (8-panel-lifecycle.md) the status route doesn't probe and says
+ *   <li><b>Lifecycle.</b> While the panel is paused (#8) the status route doesn't probe and says
  *   {@code paused}. On resume the runtime re-arms: the backoff restarts and the waiting page is loaded again, which
  *   checks at once.</li>
  * </ul>
@@ -87,7 +87,7 @@ final class DevServerWait
     /** Mirror of {@link #waitPageUp} for other threads (tests). */
     private volatile boolean waiting;
     // JavaFX thread only (eng is dropped on close(), so a destroyed panel that is still referenced can't keep its
-    // WebView: 8-panel-lifecycle.md).
+    // WebView: #8).
     private volatile WebEngine eng;
     private boolean waitPageUp;
     private boolean loadingWaitPage;

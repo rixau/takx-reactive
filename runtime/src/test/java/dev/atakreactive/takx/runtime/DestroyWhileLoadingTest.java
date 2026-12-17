@@ -26,7 +26,7 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
  * before the deferred open of {@code destroy()}'s {@code load(null)} has run. OpenJFX 21's {@code WebPage.open} posts
  * that open to the FX queue while the page is loading, and the posted call doesn't check whether the page was
  * disposed in between; if the WebEngine is collected first and WebKit's Disposer runs before it, the JVM dies with a
- * SIGSEGV in {@code WebPage.twkOpen} (docs/decisions/119-webkit-deferred-open-crash.md).
+ * SIGSEGV in {@code WebPage.twkOpen} (#119).
  * <p>
  * The child JVM forces the one ordering that crashes: the Disposer's FX task is queued behind {@code destroy()}'s FX
  * task (so ahead of the deferred open), and held in its first record until the test has tried to collect the

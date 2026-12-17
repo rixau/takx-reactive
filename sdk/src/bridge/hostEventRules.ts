@@ -1,7 +1,7 @@
 // Internal: the host event bus's wire rules, shared by bridge/hostEvents.ts and the mock. Not re-exported (the
 // barrel doesn't list this module). The runtime (Phase 3) enforces the same rules and is the authority; the SDK
 // checks them first so a mistake fails at the call site, with a message, in a browser too.
-// docs/decisions/30-host-event-bus.md.
+// #30.
 
 /** The event-channel name the runtime delivers host events on (`window.__atakBridge.emit(name, envelope)`). */
 export const HOST_EVENT_CHANNEL = '__takxHostEvent';

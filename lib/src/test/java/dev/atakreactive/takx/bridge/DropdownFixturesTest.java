@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@code closeDropdown} (#52, BHV-HO-21, docs/decisions/29-panel-hooks.md item 2) against a fake TAKX UI space: one
+ * {@code closeDropdown} (#52, BHV-HO-21, #29 item 2) against a fake TAKX UI space: one
  * EDT task per call, checked when it runs; hides only a live, showing panel; idempotent; never throws; never waits.
  */
 class DropdownFixturesTest

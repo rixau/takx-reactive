@@ -1,6 +1,6 @@
 // @takx-reactive/sdk, ported from @atak-reactive/sdk@0.5.1 with the same export names and signatures wherever TAKX
-// supports the feature (docs/decisions/0000-sdk-lives-in-takx-reactive.md). What 0.1.0 ports, drops and defers:
-// docs/decisions/25-sdk-port-scope.md.
+// supports the feature (#1). What 0.1.0 ports, drops and defers:
+// #25.
 //
 // Each domain lives in its own module under bridge/, stores/ and hooks/, re-exported through `export *`, so the
 // tickets that fill them never edit this file or the barrels. The parity check (#31) catches stray exports.

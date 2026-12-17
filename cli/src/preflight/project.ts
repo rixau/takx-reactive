@@ -63,7 +63,7 @@ export function resolveViteBase(webDir: string): ViteBase {
   return { kind: 'default', from: config };
 }
 
-/** `src`/`href` attributes in built HTML that start with `/` (403 behind the session token: 7-session-token-and-port.md). */
+/** `src`/`href` attributes in built HTML that start with `/` (403 behind the session token: #7). */
 export function rootAbsoluteUrls(html: string): string[] {
   return [...html.matchAll(/\b(?:src|href)\s*=\s*(["']?)(\/[^"'\s>]*)\1/gi)].map((m) => m[2]!);
 }

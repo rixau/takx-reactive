@@ -17,7 +17,7 @@ export interface LocalCheckout {
 }
 
 /**
- * A takx-reactive checkout to build against before anything is published (docs/decisions/71-local-publishing.md):
+ * A takx-reactive checkout to build against before anything is published (#71):
  * jars from ~/.m2 (`./gradlew publishToMavenLocal` there) and the SDK as an `npm pack` tarball.
  */
 export function readLocalCheckout(root: string): LocalCheckout {
@@ -57,7 +57,7 @@ export async function packSdk(checkout: LocalCheckout, env: NodeJS.ProcessEnv): 
   const sdkDir = join(checkout.root, 'sdk');
   const tmp = mkdtempSync(join(tmpdir(), 'takx-reactive-sdk-pack-'));
   try {
-    // npm is npm.cmd on Windows, which runs only through cmd.exe (docs/decisions/107-windows-cli-scope.md).
+    // npm is npm.cmd on Windows, which runs only through cmd.exe (#107).
     const win = process.platform === 'win32';
     const r = await exec('npm', ['pack', '--silent', '--pack-destination', win ? `"${tmp}"` : tmp], { cwd: sdkDir, env, check: false, shell: win });
     const name = r.stdout.trim().split('\n').pop() ?? '';

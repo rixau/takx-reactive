@@ -3,7 +3,7 @@ package dev.atakreactive.takx.runtime;
 import java.util.Objects;
 
 /**
- * One accepted publish, ready for fan-out (docs/decisions/30-host-event-bus.md, Phase 3 step 2). The payload is
+ * One accepted publish, ready for fan-out (#30, Phase 3 step 2). The payload is
  * already the codec's canonical text of a strict parse ({@link Json#canonical}): exactly one value, so it can't add
  * keys. The wire text puts it <b>first</b> and the runtime-stamped fields after it:
  * {@code {"payload":<canonical>,"topic":…,"from":…,"panel":…|null,"self":…}}. Only {@code self} differs per

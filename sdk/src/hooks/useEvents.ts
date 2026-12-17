@@ -1,5 +1,5 @@
 // useSelfLocation, useMapEvent, useAtakEvent (#26), ported from @atak-reactive/sdk@0.5.1.
-// Rule (docs/decisions/25-missing-bridge-methods.md): never throw a bridge error from render or an effect; reads go
+// Rule (#25): never throw a bridge error from render or an effect; reads go
 // through callBridgeOr and are repeated on takxready and dropDownVisible true (hooks/resync.ts).
 import { useEffect, useState, useRef } from 'react';
 import type { AtakEventMap, AtakEventName, SelfLocation } from '../types';

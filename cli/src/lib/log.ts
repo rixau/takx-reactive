@@ -1,7 +1,7 @@
 /**
  * Output helpers. Human-facing progress (banner, step/done/warn/error) goes to stderr;
  * stdout carries only what a command is asked for (help text, `--version`, `--json`
- * results, a jar path), so it stays pipeable. See docs/decisions/70-cli-conventions.md.
+ * results, a jar path), so it stays pipeable. See #70.
  */
 export interface Writer {
   write(chunk: string): unknown;

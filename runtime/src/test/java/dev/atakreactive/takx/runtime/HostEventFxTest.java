@@ -25,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The host event bus with real panels, WebViews, the JavaFX thread and the EDT (#51; docs/decisions/30-host-event-bus.md
+ * The host event bus with real panels, WebViews, the JavaFX thread and the EDT (#51; #30
  * Phase 3 step 5; spec BHV-HE-04/05): an event from plugin A's page reaches plugin B's page stamped {@code from: A}
  * and A's own page with {@code self: true}, never before the publish returns; a paused B drops it; a page load drops
  * the page's topics; plugin Java publishes with {@code panel: null} and listens on the EDT; the public emit can't

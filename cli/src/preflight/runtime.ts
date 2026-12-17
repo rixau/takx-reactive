@@ -20,7 +20,7 @@ export interface RuntimeJarInfo {
   /** From the manifest's `Implementation-Version`, else `RuntimeBuildInfo.VERSION`, else `unknown`. */
   version: string;
   versionFrom: 'manifest' | 'RuntimeBuildInfo' | 'none';
-  /** The manifest's `TAKX-Reactive-Build` (docs/decisions/7-release-build.md). */
+  /** The manifest's `TAKX-Reactive-Build` (#7). */
   build: RuntimeBuild;
 }
 
@@ -66,7 +66,7 @@ export type Compatibility =
   | { status: 'incompatible'; bridge: string; runtime: string; problem: string; bridgeLine: string | null };
 
 /**
- * The runtime's own rule (`RuntimeCompatibility.check`, docs/decisions/9-runtime-compatibility-rule.md):
+ * The runtime's own rule (`RuntimeCompatibility.check`, #9):
  * same major.minor; `unknown` on either side skips; an unreadable version is incompatible.
  */
 export function checkCompatibility(bridgeVersion: string | null | undefined, runtimeVersion: string | null | undefined): Compatibility {

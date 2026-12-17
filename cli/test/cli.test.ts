@@ -8,7 +8,7 @@ afterAll(cleanupAll);
 
 const BANNER = `takx-reactive v${REPO_VERSION}`;
 const COMMANDS = ['init', 'dev', 'build', 'preflight', 'hook'];
-/** The CLI's line in license.txt (`cli=<SPDX id>`, docs/decisions/109-licenses.md). */
+/** The CLI's line in license.txt (`cli=<SPDX id>`, #109). */
 const componentLicense = () =>
   /^cli=(\S+)\s*$/m.exec(readFileSync(join(CLI_DIR, '..', 'license.txt'), 'utf-8'))?.[1] ?? '<no cli= line>';
 
@@ -24,7 +24,7 @@ describe('takx-reactive CLI', () => {
     expect(pkg.version, 'update cli/package.json to match version.txt').toBe(REPO_VERSION);
   });
 
-  // license.txt holds each component's licence (docs/decisions/109-licenses.md); npm needs cli's in package.json.
+  // license.txt holds each component's licence (#109); npm needs cli's in package.json.
   it('package.json license matches license.txt (cli=)', () => {
     const license = componentLicense();
     const pkg = JSON.parse(readFileSync(join(CLI_DIR, 'package.json'), 'utf-8'));
@@ -113,7 +113,7 @@ describe('flags', () => {
     expect(runCli(['dev', '--port']).stderr).toContain('--port needs a value <n>.');
   });
 
-  // On Windows, dev refuses before anything else (docs/decisions/107-windows-cli-scope.md).
+  // On Windows, dev refuses before anything else (#107).
   const WIN = process.platform === 'win32';
   const WINDOWS_REFUSAL = "takx-reactive dev isn't supported on Windows in takx-reactive 0.1.0";
 

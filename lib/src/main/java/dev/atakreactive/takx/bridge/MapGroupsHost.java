@@ -44,7 +44,7 @@ interface MapGroupsHost
 
     /**
      * The groups {@code owner} created through the bridge, key to the name it was created with, from the plugin's own {@code bridge}
-     * preference node (docs/decisions/50-plugin-preference-store.md), so it survives a TAKX restart.
+     * preference node (#50), so it survives a TAKX restart.
      */
     Map<String, String> owned(String owner);
 

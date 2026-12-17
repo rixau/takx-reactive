@@ -23,7 +23,7 @@ const JAVAFX_OR_RUNTIME =
 /**
  * The three TAKX jars plugins compile against: their names are public (build.gradle names them). Every other TAKX jar
  * is recognised from the install or the private TAKX jar list, never from names written here
- * (docs/decisions/112-takx-jar-list-private.md).
+ * (#112).
  */
 const TAKX_JAR_NAME = /(?:^|\/)(?:platform-[0-9.]+|takkernel-(?:engine|shared)-[0-9.]+)\.jar$/;
 

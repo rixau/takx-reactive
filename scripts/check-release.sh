@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# check-release.sh: release-readiness check (#101, docs/decisions/101-release-check.md).
+# check-release.sh: release-readiness check (#101).
 #
 # Fails on anything that would make a release inconsistent across the SDK, the CLI, the bridge and the runtime:
 # versions that disagree, a built artifact stamped with another version (atak-reactive's bridge reported a hard-coded
@@ -120,7 +120,7 @@ json() { # <file> <js expression on `j`> -> prints the value ('' when undefined)
     "$1" "$2"
 }
 
-# license.txt's id for one component (java, sdk or cli; docs/decisions/109-licenses.md). PENDING when the file or the
+# license.txt's id for one component (java, sdk or cli; #109). PENDING when the file or the
 # line is missing.
 license_of() { # <component>
   local v=''; [ -f "$ROOT/license.txt" ] && v=$(sed -n "s/^$1=//p" "$ROOT/license.txt" | head -1 | tr -d '[:space:]')
@@ -306,7 +306,7 @@ check_pack() {
 
   local pkg list name must f rel msg
   for pkg in sdk cli; do
-    # Each package's licence (docs/decisions/109-licenses.md): package.json says its license.txt line, and once that is
+    # Each package's licence (#109): package.json says its license.txt line, and once that is
     # real, the package ships its own LICENSE (sdk/LICENSE, cli/LICENSE) with that licence's text.
     license=$(license_of "$pkg")
     [ "$(json "$ROOT/$pkg/package.json" 'j.license')" = "$license" ] \
@@ -328,7 +328,7 @@ check_pack() {
     case "$pkg" in
       sdk) must+=(dist/index.js dist/index.cjs dist/index.d.ts dist/index.d.cts) ;;
       cli)
-        # THIRD-PARTY-NOTICES: the Gradle wrapper's Apache-2.0 licence (docs/decisions/109-licenses.md).
+        # THIRD-PARTY-NOTICES: the Gradle wrapper's Apache-2.0 licence (#109).
         must+=(THIRD-PARTY-NOTICES dist/index.cjs
           dist/templates/wrapper/gradlew dist/templates/wrapper/gradlew.bat
           dist/templates/wrapper/gradle/wrapper/gradle-wrapper.jar dist/templates/wrapper/gradle/wrapper/gradle-wrapper.properties)
@@ -341,7 +341,7 @@ check_pack() {
     for f in "${must[@]}"; do grep -qxF "$f" "$list" || fail "$pkg's npm package is missing $f"; done
 
     # Never: tests, sources, env files, the TAKX folder, dependencies, tarballs, and any jar but the Gradle wrapper's
-    # (TAKX jars are proprietary, docs/decisions/0000-ci-takx-jar.md).
+    # (TAKX jars are proprietary, #1).
     while IFS= read -r f; do
       case "$f" in
         dist/templates/wrapper/gradle/wrapper/gradle-wrapper.jar) continue ;;
@@ -360,7 +360,7 @@ check_pack() {
   rm -rf "$tmp"
 }
 
-# The TAKX jar list describes TAKX's internals and is private (#140, docs/decisions/112-takx-jar-list-private.md):
+# The TAKX jar list describes TAKX's internals and is private (#140, #112):
 # no package may ship it, or any of what it names. Without the list (fork PRs), only the first part can be checked.
 # Messages name the file, never the match: this output may be a public CI log.
 check_takx_internals() { # <pkg> <file list> <tmp dir>
@@ -424,7 +424,7 @@ check_runtime_jars() {
   for what in release dev; do
     jar="$ROOT/runtime/build/libs/plugin.takx-reactive-runtime-$V$([ $what = dev ] && echo -dev).jar"
     [ -f "$jar" ] || { fail "${jar#"$ROOT"/} is missing: build it first (./gradlew :runtime:build)"; continue; }
-    # The runtime half of the bridge/runtime compatibility check (docs/decisions/9-runtime-compatibility-rule.md).
+    # The runtime half of the bridge/runtime compatibility check (#9).
     out=$(javap -cp "$jar" -constants dev.atakreactive.takx.runtime.RuntimeBuildInfo 2>&1 | grep -E '\bVERSION\b')
     note "${jar#"$ROOT"/}: ${out## }"
     echo "$out" | grep -qF "VERSION = \"$V\";" || fail "the $what runtime jar's RuntimeBuildInfo has \"${out## }\", version.txt is \"$V\""

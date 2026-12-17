@@ -15,7 +15,7 @@ const line = (v: string) => v.split('.').slice(0, 2).join('.');
 
 /**
  * What the page should show about versions. The SDK's own SDK/bridge check (`mismatch`), plus the runtime's rule
- * (docs/decisions/9-runtime-compatibility-rule.md: the bridge must be on the runtime's major.minor). The runtime
+ * (#9: the bridge must be on the runtime's major.minor). The runtime
  * refuses such a page before it loads, so the second one only shows if that check was bypassed.
  */
 export function versionProblems(info: VersionInfo): string[] {

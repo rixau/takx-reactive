@@ -9,7 +9,7 @@ import java.util.concurrent.TimeoutException;
 
 /**
  * Runs a bridge read on TAKX's UI thread (the EDT) and waits for it with a timeout, per the write contract
- * (docs/decisions/0000-write-contract-sync.md). Bridge methods run on the JavaFX thread, so this is the one
+ * (BHV-TX-04). Bridge methods run on the JavaFX thread, so this is the one
  * permitted direction of waiting: the JavaFX thread waits on the EDT, never the other way round. Called on the EDT
  * itself, it runs the read inline and never waits.
  */

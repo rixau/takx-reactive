@@ -2,11 +2,11 @@ package dev.atakreactive.takx.bridge;
 
 /**
  * The page-facing methods of {@code bridge.ts}'s {@code MapGroupsBridge} (map groups on TAKX's Explorer;
- * spec/contract/mapgroups.yaml), implemented by #47 (docs/decisions/47-map-groups-spike.md: a partial mapping with
+ * spec/contract/mapgroups.yaml), implemented by #47 (a partial mapping with
  * recorded differences). Each method is a default method delegating to {@link MapGroupsDomain}.
  * <p>
  * Public only because WebKit calls methods declared in public types; only {@link TakxBridge} implements it
- * (docs/decisions/44-bridge-split.md).
+ * (#44).
  */
 public interface MapGroupsBridge
 {

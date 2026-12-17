@@ -1,6 +1,6 @@
 // useCotStream, useCotEvent (#27), ported from @atak-reactive/sdk@0.5.1 with the same signatures. They go through
 // cotStore, which never throws a bridge error and starts the stream on takxready
-// (docs/decisions/25-missing-bridge-methods.md). Phase 3 bridge methods: startCotStream, stopCotStream, `cotReceived`.
+// (#25). Phase 3 bridge methods: startCotStream, stopCotStream, `cotReceived`.
 import { useEffect, useRef, useState } from 'react';
 import type { CotEventData } from '../types';
 import { cotStore } from '../stores/CotStore';

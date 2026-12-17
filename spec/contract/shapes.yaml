@@ -1,7 +1,7 @@
 domain: shapes
 interface: ShapesBridge
 summary: >-
-  Polylines/polygons, circles, ellipses and rectangles the plugin draws, per docs/decisions/27-shapes-and-cot-port.md's
+  Polylines/polygons, circles, ellipses and rectangles the plugin draws, per #27's
   host contract. Each add validates its JSON on the JavaFX thread and returns the new uid synchronously; the shape is
   created on the EDT through TAKX's shape service. updateShape and removeShape act only on shapes this plugin owns (BHV-TX-11).
   Shapes appear in the item stream and snapshot with MapItemData's shape fields.
@@ -97,7 +97,7 @@ methods:
     sdk: [removeShape]
     behaviors: [BHV-GE-13, BHV-GE-15, BHV-TX-11]
     fixture: methods/removeShape.json
-    atak: "JM-removeShape removed ANY item (defect BHV-GE-13); fixed by docs/decisions/27-shapes-and-cot-port.md"
+    atak: "JM-removeShape removed ANY item (defect BHV-GE-13); fixed by #27"
 
   - id: JM-getPluginShapes
     signature: "getPluginShapes(): string"

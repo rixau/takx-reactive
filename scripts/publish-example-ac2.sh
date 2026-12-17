@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Publishes the example plugin jar (or, once Arsenal C2 hosts library jars, the runtime jar) to Arsenal C2 (#156,
-# docs/decisions/156-example-on-ac2.md). Modelled on rixau/atak-reactive's scripts/publish-example.sh: the HTTP call
+# #156). Modelled on rixau/atak-reactive's scripts/publish-example.sh: the HTTP call
 # `arsenal push` makes, without the CLI.
 #
 # Usage: scripts/publish-example-ac2.sh <jar> --version <x.y.z> --channel <alpha|beta|rc|release>

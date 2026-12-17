@@ -6,7 +6,7 @@ package dev.atakreactive.takx.bridge;
  * {@link PreferencesDomain}. Where the store lives: {@link PreferencesStore}.
  * <p>
  * Public only because WebKit calls methods declared in public types; only {@link TakxBridge} implements it
- * (docs/decisions/44-bridge-split.md).
+ * (#44).
  */
 public interface PreferencesBridge
 {

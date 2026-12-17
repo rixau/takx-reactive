@@ -1,6 +1,9 @@
 # TAKX jars: proprietary, never committed (scripts/download-takx-jar.sh fills this)
 /takx/
 
+# The decision log is private, cloned here for local work, never committed (#161)
+/.decisions/
+
 # Gradle
 .gradle/
 build/

@@ -3,7 +3,7 @@ package dev.atakreactive.takx.bridge;
 import java.util.List;
 
 /**
- * The host event bus (docs/decisions/30-host-event-bus.md): the implementation behind {@link HostEventsBridge}
+ * The host event bus (#30): the implementation behind {@link HostEventsBridge}
  * (spec/contract/hostevents.yaml), owned by #51. WebKit calls it on the JavaFX thread. The bus, its rules, limits and
  * delivery live in the runtime ({@code HostEventBus}), so every plugin's pages share one bus and the checks can't
  * differ between bridge versions; this class only hands the page's calls to its panel
