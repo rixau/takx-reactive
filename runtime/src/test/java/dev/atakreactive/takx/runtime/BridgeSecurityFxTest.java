@@ -1,5 +1,6 @@
 package dev.atakreactive.takx.runtime;
 
+import dev.atakreactive.takx.runtime.inherited.InheritedBridge;
 import org.junit.jupiter.api.Test;
 
 import javax.swing.SwingUtilities;
@@ -31,6 +32,7 @@ class BridgeSecurityFxTest
     {
         final TestBridge core = new TestBridge();
         final SecurityBridge sec = new SecurityBridge();
+        final InheritedBridge inh = new InheritedBridge();
         final List<String> calls = new CopyOnWriteArrayList<>();
         final java.io.PrintStream err = System.err;
         final java.io.ByteArrayOutputStream log = new java.io.ByteArrayOutputStream();
@@ -47,7 +49,8 @@ class BridgeSecurityFxTest
         try
         {
             p = onEdt(() -> ReactivePanel.builder("sec-test", BridgeSecurityFxTest.class)
-                    .webRoot("secweb").bridge(core).addBridge("sec", sec).build());
+                    .webRoot("secweb").bridge(core).addBridge("sec", sec).addBridge("inh", inh)
+                    .build());
         } catch (Exception e)
         {
             System.setErr(err);
@@ -84,6 +87,8 @@ class BridgeSecurityFxTest
                     "overridden", "twelve"), r.get("secNames"));
             assertEquals(List.of("eventReceived", "ready"), r.get("takxNames"));
             assertEquals(List.of("isVisible"), r.get("panelNames"));
+            // #235: marked methods inherited through javac's synthetic copies are the page's; nothing else is.
+            assertEquals(List.of("echo", "hi", "overridden", "own"), r.get("inhNames"));
             assertEquals(true, r.get("frozen"));
             assertEquals(true, r.get("protoIsObject"));
             assertEquals(true, r.get("toStringIsJs"));
@@ -113,6 +118,13 @@ class BridgeSecurityFxTest
             assertEquals("string:ok:z", c.get("viaCall"));
             assertTrue(String.valueOf(c.get("visible")).startsWith("boolean:"), json);
             assertEquals(0, sec.forbidden.get(), "an unmarked method of the bridge ran");
+            assertEquals("string:hi from InheritedBridge", c.get("inhHi"));
+            assertEquals("string:echo:e", c.get("inhEcho"));
+            assertEquals("string:sub", c.get("inhOverridden"));
+            assertEquals("string:own", c.get("inhOwn"));
+            assertEquals(2, inh.calls.get(), "the real inherited methods ran once each");
+            assertEquals(0, inh.forbidden.get(), "an unmarked method of the inherited bridge ran");
+            assertTrue(calls.contains("sec-test/inh.hi"), calls.toString());
             assertTrue(calls.contains("sec-test/sec.ok"), calls.toString());
             assertTrue(calls.contains("sec-test/_takx.eventReceived"), calls.toString());
             assertTrue(calls.contains("sec-test/_takxPanel.isVisible"), calls.toString());
