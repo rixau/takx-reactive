@@ -716,6 +716,60 @@ const plugins = JSON.parse(await window._store!.listPlugins('maps'));
 0.1's idiom (start a worker thread, return at once, answer with `ReactivePanel.emit`) still works, and is still right
 for state other views listen to; for a request and its answer, an async method is simpler.
 
+### Synchronous methods: short, no AWT, no blocking I/O
+
+A synchronous bridge method holds the one JavaFX thread of all of TAKX: every plugin's panel stops rendering and taking
+input until it returns. Keep it to work that takes microseconds (read a field, build a small JSON string). Anything that
+can wait (network, files of unknown size, a lock another thread holds, a process) goes in an async method (above).
+
+**Never call AWT from a synchronous bridge method**: not `java.awt.Desktop`, `Toolkit` or `JOptionPane`, and nothing
+else that takes the AWT lock or waits for the EDT. On Linux, `Desktop.browse` holds the global AWT lock around a native
+call that can hang; TAKX's EDT then parks on that lock and all of TAKX freezes, not just your panel (#147). To open a URL
+in the system browser, start the platform's opener as a process, off the JavaFX thread (an async method, or your own
+thread), with the URL as one argument and never through a shell:
+
+```java
+@BridgeMethod(async = true)
+public boolean openUrl(String url) throws Exception
+{
+    final URI uri = URI.create(url);                  // check it: http(s) only, your own hosts
+    if (!uri.getScheme().matches("https?")) throw new IllegalArgumentException("not http(s): " + url);
+    final String os = System.getProperty("os.name").toLowerCase(Locale.ROOT);
+    final List<List<String>> openers = os.contains("win") ? List.of(List.of("rundll32", "url.dll,FileProtocolHandler"))
+            : os.contains("mac") ? List.of(List.of("open"))
+            : Stream.of(System.getenv("BROWSER"), "xdg-open", "gio open").filter(Objects::nonNull)
+                    .map(c -> List.of(c.split(" "))).toList();
+    for (List<String> opener : openers)                // next opener on a quick nonzero exit (xdg-open: 3 or 4)
+    {
+        final List<String> cmd = new ArrayList<>(opener);
+        cmd.add(uri.toString());
+        final Process p = new ProcessBuilder(cmd).redirectErrorStream(true)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+        if (!p.waitFor(2, TimeUnit.SECONDS) || p.exitValue() == 0) return true;
+    }
+    return false;
+}
+```
+
+(`rundll32 url.dll,FileProtocolHandler`, not `cmd /c start`, whose shell splits the URL at `&`.)
+
+**The slow-call watchdog** (#190) shows in TAKX's log when a synchronous call held the JavaFX thread too long:
+
+- A call that took **250 ms** or more logs a warning when it returns, naming your plugin, the bridge, the method and
+  the duration (`[takx-reactive] my-plugin: slow synchronous bridge call _api.load took 412 ms on JavaFX Application
+  Thread ...`). At most one warning per method per minute; the next one says how many slow calls it left out.
+- A call still running after **3 s** is reported while it runs, once, from the watchdog's own thread, with the stacks
+  of the JavaFX thread and the EDT, so a call that never returns still leaves a trace of where it is stuck. Its end is
+  logged too, if it comes.
+- The log never holds arguments or results: names and durations only. The timing costs a fast call about 40 ns
+  (a page-to-Java call costs about 5 µs); the watchdog never waits on the JavaFX thread or the EDT.
+- The core bridge (`window._takx`) is timed too. Its reads (the SDK's `useSelfLocation`, `usePreference`, ...) run on
+  the EDT and wait for it up to 2 s on the JavaFX thread, so a slow `_takx.getSelfLocation` means TAKX's EDT was busy
+  or blocked, not your page.
+- Thresholds are JVM system properties (milliseconds; `0` turns that part off): `takx.reactive.slowCall.warnMillis`
+  (250), `takx.reactive.slowCall.hangMillis` (3000) and `takx.reactive.slowCall.logIntervalMillis` (60000). They are read
+  once, when the first panel's bridges are created.
+
 ## Embedded views
 
 0.1.0 has no counterpart of atak-reactive's `ReactiveWebView` example: the example plugin has no `Embedded` page. The

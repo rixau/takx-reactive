@@ -58,7 +58,7 @@ mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
 
 # fixture-e2e.mjs's checks plus this script's two (takx-log-no-error-at-exit, owner-side-unchanged).
-EXPECTED_CHECKS=23
+EXPECTED_CHECKS=24
 SRC_HOME=${TAKX_HOME:-/opt/TAKX}
 # owner_side DIR: the install's plugins/ listing, the owner's TAKX JVMs (the install's own java; an isolated copy runs
 # its own copy of it) with their start times, and /tmp/jcommoncommo's hashes.

@@ -281,6 +281,29 @@ async function drive() {
     return `page shows ${shown}; a direct call round trip ${Date.now() - t0} ms`;
   });
 
+  await check('slow-sync-call-logged', async () => {
+    // #190: a deliberately slow synchronous method (400 ms on the JavaFX thread). The runtime's slow-call watchdog
+    // logs a warning naming the plugin, the bridge, the method and the duration, and never the argument.
+    const note = `fixture-note-${process.pid}-${Date.now()}`;
+    const r = evalJs(`return JSON.parse(window._apiBridge.slowSync(${JSON.stringify(note)}))`, 'a slow sync call');
+    expect(r?.slept === 400, JSON.stringify(r));
+    const logFile = join(process.env.TAKX_HOME ?? '/nonexistent', 'takx.log');
+    const want = /\[takx-reactive\] arsenal-shaped: slow synchronous bridge call _apiBridge\.slowSync took (\d+) ms on /;
+    let line;
+    let log = '';
+    for (let i = 0; i < 50 && !line; i++) {
+      if (i > 0) await sleep(200);
+      log = readFileSync(logFile, 'utf-8');
+      line = log.split('\n').find((l) => want.test(l));
+    }
+    expect(line, "takx.log has no slow-call warning naming arsenal-shaped's _apiBridge.slowSync");
+    const ms = Number(want.exec(line)[1]);
+    expect(ms >= 400 && ms < 10_000, `the warning says ${ms} ms: ${line}`);
+    expect(/\bWARN(ING)?\b/.test(line), `not at WARN: ${line}`);
+    expect(!log.includes(note), 'the argument is in takx.log');
+    return `takx.log: ${line.replace(/^.*\[takx-reactive\] /, '').slice(0, 160)}`;
+  });
+
   await check('long-call-async', () => {
     ok(hook(['click', PANEL, '#btn-slow']), 'click Slow request');
     // #189: the 1.5 s request is an async bridge method: the page got a promise at once, the request runs on the
