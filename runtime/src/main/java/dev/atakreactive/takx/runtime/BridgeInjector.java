@@ -121,6 +121,13 @@ final class BridgeInjector
     /** The global {@link #pageAnchor} was set as, or null before an injection. FX thread. */
     private volatile String anchorGlobal;
     private final AtomicInteger injections = new AtomicInteger();
+    /**
+     * The page async calls belong to (#189): set to the coming injection's number at the start of each injection,
+     * before any page object is installed, so a call the page makes during the injection (a setter on its bridge's
+     * name, a takxready handler) belongs to the new page and its result is delivered. {@link #injections} counts only
+     * finished injections. FX thread writes.
+     */
+    private final AtomicInteger asyncPage = new AtomicInteger();
     private final AtomicLong dropped = new AtomicLong(); // overflow drops of the paused queue only (#186)
     /** Set once an event was dropped because no page held the channel; that is logged once per panel (#185). */
     private final java.util.concurrent.atomic.AtomicBoolean noChannelLogged = new java.util.concurrent.atomic.AtomicBoolean();
@@ -155,7 +162,7 @@ final class BridgeInjector
         this.owner = owner;
         this.bridge = bridge;
         this.hasCore = bridge != null;
-        this.asyncCalls = new AsyncCalls(owner, injections::get, this::deliverResult);
+        this.asyncCalls = new AsyncCalls(owner, asyncPage::get, this::deliverResult);
         this.custom = java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(Objects.requireNonNull(custom, "custom")));
         for (String name : this.custom.keySet())
         {
@@ -283,6 +290,10 @@ final class BridgeInjector
             return;
         }
         asyncCalls.pageChanged(); // the previous page's async calls can only be dropped now (#189)
+        asyncPage.set(injections.get() + 1); // calls from here on belong to the page being injected (#189)
+        // Events queued for the previous page never reach this one (#186). Cleared before any page object exists, so an
+        // async result of a call made during this injection, queued while paused, isn't lost with them (#189).
+        queue.clear();
         final Runnable hook = pageLoadingHook;
         if (hook != null)
         {
@@ -336,7 +347,6 @@ final class BridgeInjector
         {
             injectCustom(eng, window, name, dispatchers.get(name));
         }
-        queue.clear(); // events queued for the previous page never reach this one (#186)
         injectedLocation = location; // opens the event channel to this page (#185), before takxready
         applyThemeNow(eng); // before takxready, so the page's ready handler sees the tokens
         if (injections.get() == 0) logExposed(core, dispatchers.values());
@@ -526,10 +536,13 @@ final class BridgeInjector
     {
         Objects.requireNonNull(result, "result");
         Platform.runLater(() -> {
-            if (detached || engine == null || injectedLocation == null || injections.get() != page)
+            // Not injectedLocation: the page that made the call may hold it or not (mid-injection, or it replaced the
+            // anchor global); while no new injection has started, its document is the one to settle in. A result is
+            // discarded only when that page is gone (a new injection started) or the panel is destroyed.
+            if (detached || engine == null || asyncPage.get() != page)
             {
                 ReactiveRuntime.log.debug("[takx-reactive] {}: an async result for page {} is dropped: the page is gone "
-                        + "(now page {}{})", owner, page, injections.get(), detached ? ", panel destroyed" : "");
+                        + "(now page {}{})", owner, page, asyncPage.get(), detached ? ", panel destroyed" : "");
                 result.discard();
                 return;
             }
@@ -582,17 +595,22 @@ final class BridgeInjector
         if (items.isEmpty()) return;
         final WebEngine eng = engine;
         final int page = injections.get();
+        final int resultPage = asyncPage.get();
         int discarded = 0;
         for (Queued q : items)
         {
-            if (detached || eng == null || injectedLocation == null || q.page() != page)
+            if (q.result() != null) // an async result (#189): same rule as deliverResult
             {
-                if (q.result() != null) q.result().discard();
-                else discarded++;
+                if (detached || eng == null || q.page() != resultPage) q.result().discard();
+                else settle(eng, q.result());
                 continue;
             }
-            if (q.result() != null) settle(eng, q.result());
-            else deliver(eng, q.event(), q.script(), q.deliverIf());
+            if (detached || eng == null || injectedLocation == null || q.page() != page)
+            {
+                discarded++;
+                continue;
+            }
+            deliver(eng, q.event(), q.script(), q.deliverIf());
         }
         if (discarded > 0)
         {

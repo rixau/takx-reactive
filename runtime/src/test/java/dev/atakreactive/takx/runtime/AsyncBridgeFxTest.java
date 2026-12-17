@@ -249,6 +249,28 @@ class AsyncBridgeFxTest
         assertFalse(settled(core, "old"), "the old call's result reached a page");
     }
 
+    /**
+     * Review round 1: a call the page makes while the runtime is still injecting (here from a setter on the bridge's
+     * name, before takxready) belongs to the page being injected, so its result is delivered, and a reload after it
+     * still works. Before the fix it was tagged with the old page number and its promise never settled.
+     */
+    @Test
+    void aCallMadeDuringInjectionSettles() throws Exception
+    {
+        final TestBridge core = new TestBridge();
+        final AsyncTestBridge api = new AsyncTestBridge();
+        final ReactivePanel p = onEdt(() -> ReactivePanel.builder("async-setter", AsyncBridgeFxTest.class)
+                .webRoot("asyncsetterweb").bridge(core).addBridge("api", api).consoleSink((o, pn, m, s, l) -> { })
+                .build());
+        panels.add(p);
+        assertEquals(true, awaitReport(core, "returned", "during").get("isPromise"));
+        final Map<String, Object> r = awaitReport(core, "resolved", "during");
+        assertEquals("number", r.get("type"));
+        assertEquals(42L, ((Number) r.get("value")).longValue());
+        assertEquals(0, p.asyncCalls().discarded());
+        await("nothing pending", () -> p.asyncCalls().pending() == 0);
+    }
+
     /** While the panel is hidden its result waits with its events (#186) and arrives when it is shown again. */
     @Test
     void aPausedPanelGetsItsResultOnResumeAfterTheEventsBeforeIt() throws Exception
