@@ -52,7 +52,8 @@ class HostApiSignatureTest
      * plugins already built call exactly these signatures. Add one entry per new level, nothing else.
      */
     static final Map<Integer, String> PUBLISHED_SEALS = Map.of(
-            1, "sha256:6c539a471984bb0df2d8fedcf29e7bf1535d41bf7bc1da464a572e97fa237415");
+            1, "sha256:6c539a471984bb0df2d8fedcf29e7bf1535d41bf7bc1da464a572e97fa237415",
+            2, "sha256:e4eeb37f36b89600784d1812edd19ba10818116fee7764a9777bed4a968ff758");
 
     @Test
     void apiMatchesTheSignatureFile() throws Exception
@@ -82,6 +83,62 @@ class HostApiSignatureTest
             }
         }
         assertEquals(List.of(), constants, "public constants are inlined into callers; expose a method instead");
+    }
+
+    /**
+     * Runtime copies implement the host's interfaces (#302), so an abstract method added to one in a later level
+     * would break every runtime built against the earlier one: later levels may add only default methods.
+     */
+    @Test
+    void interfacesGainNoAbstractMethodsAfterTheirLevel() throws Exception
+    {
+        final Path file = Path.of(System.getProperty("takxReactive.hostApiFile", "api/host-api.txt"));
+        assertEquals(List.of(), interfaceProblems(Files.readAllLines(file, StandardCharsets.UTF_8)));
+    }
+
+    @Test
+    void interfaceCheckerFailsALaterAbstractMethod()
+    {
+        final List<String> lines = file(List.of("a.I: public interface", "a.I: public abstract void one()"),
+                List.of("a.I: public abstract void two()", "a.I: public void three()"));
+        final List<String> p = interfaceProblems(lines);
+        assertEquals(1, p.size(), p.toString());
+        assertTrue(p.get(0).contains("two()") && p.get(0).contains("level 2"), p.toString());
+    }
+
+    /** Abstract methods of an interface recorded in a later level than the interface itself. */
+    static List<String> interfaceProblems(List<String> lines)
+    {
+        final Map<String, Integer> interfaceLevel = new TreeMap<>();
+        final List<String[]> abstracts = new ArrayList<>(); // {owner, entry, level}
+        int level = 0;
+        for (String raw : lines)
+        {
+            final String line = raw.strip();
+            if (line.isEmpty() || line.startsWith("#")) continue;
+            if (line.startsWith("level "))
+            {
+                level = Integer.parseInt(line.split(" ")[1]);
+                continue;
+            }
+            final int colon = line.indexOf(": ");
+            if (colon < 0) continue;
+            final String owner = line.substring(0, colon);
+            final String rest = line.substring(colon + 2);
+            if (rest.matches("public (static )?interface.*")) interfaceLevel.put(owner, level);
+            else if (rest.startsWith("public abstract ")) abstracts.add(new String[]{owner, line, String.valueOf(level)});
+        }
+        final List<String> problems = new ArrayList<>();
+        for (String[] a : abstracts)
+        {
+            final Integer added = interfaceLevel.get(a[0]);
+            if (added != null && Integer.parseInt(a[2]) != added)
+            {
+                problems.add("level " + a[2] + " adds an abstract method to interface " + a[0] + " (level " + added
+                        + "): runtimes implement it, so a later level may add only default methods: " + a[1]);
+            }
+        }
+        return problems;
     }
 
     // The checker itself, on made-up files: each way of breaking the rule fails, and a proper addition passes.

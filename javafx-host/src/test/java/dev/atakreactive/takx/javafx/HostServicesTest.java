@@ -1,0 +1,252 @@
+package dev.atakreactive.takx.javafx;
+
+import org.junit.jupiter.api.Test;
+
+import java.lang.ref.WeakReference;
+import java.util.List;
+
+import static dev.atakreactive.takx.javafx.CopyLoaders.assertDifferentCopies;
+import static dev.atakreactive.takx.javafx.CopyLoaders.awaitCollected;
+import static dev.atakreactive.takx.javafx.CopyLoaders.loaderOf;
+import static dev.atakreactive.takx.javafx.CopyLoaders.newCopy;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * The host's shared services that need no JavaFX toolkit (#302): the host event routing table, plugin-id claims and
+ * cross-copy panel counts, used by two runtime copies in two class loaders over the one host loader. The console and
+ * navigation services are in {@link HostServicesFxTest}. Each test uses its own ids and topics (the host is one per
+ * JVM, and this class's tests share a JVM).
+ */
+class HostServicesTest
+{
+    @Test
+    void apiLevelIsTwo()
+    {
+        assertEquals(2, TakxJavaFx.apiLevel());
+    }
+
+    // --- host event routing table
+
+    @Test
+    void eventsCrossCopiesWithTheirFieldsAndSelf()
+    {
+        final CopyProbe a = newCopy("a");
+        final CopyProbe b = newCopy("b");
+        assertDifferentCopies(a, b);
+        a.claim("ev-a");
+        b.claim("ev-b");
+        a.subscribe("ev-b/inbox/x");
+        b.subscribe("ev-b/inbox/x");
+        assertEquals(2, TakxJavaFx.hostEventSubscribers("ev-b/inbox/x"));
+
+        assertEquals(2, a.publish("ev-b/inbox/x", "{\"n\":1}"));
+        assertEquals(List.of("ev-b/inbox/x|{\"n\":1}|ev-a|p|self=true"), a.received());
+        assertEquals(List.of("ev-b/inbox/x|{\"n\":1}|ev-a|p|self=false"), b.received());
+
+        // Exact topics only, no wildcards.
+        assertEquals(0, a.publish("ev-b/inbox", "1"));
+        assertEquals(0, a.publish("ev-b/inbox/x/y", "1"));
+        assertEquals(1, a.received().size());
+    }
+
+    @Test
+    void subscribeIsIdempotentAndUnsubscribeReleases()
+    {
+        final CopyProbe a = newCopy("a");
+        a.claim("idem-a");
+        a.subscribe("idem-a/t");
+        a.subscribe("idem-a/t");
+        assertEquals(1, TakxJavaFx.hostEventSubscribers("idem-a/t"));
+        assertEquals(1, a.publish("idem-a/t", "1"));
+        a.unsubscribe("idem-a/t");
+        assertEquals(0, TakxJavaFx.hostEventSubscribers("idem-a/t"));
+        assertEquals(0, a.publish("idem-a/t", "2"));
+        assertEquals(1, a.received().size());
+    }
+
+    @Test
+    void aFailingSubscriberDoesNotStopTheOthers()
+    {
+        final HostRegistration bad = TakxJavaFx.subscribeHostEvent("fail/t", (t, p, f, pn, s) -> {
+            throw new IllegalStateException("boom");
+        });
+        final CopyProbe a = newCopy("a");
+        a.claim("fail-a");
+        a.subscribe("fail/t");
+        assertEquals(1, a.publish("fail/t", "1"));
+        assertEquals(1, a.received().size());
+        bad.close();
+        assertFalse(bad.isOpen());
+    }
+
+    @Test
+    void aSubscriptionClosedDuringFanOutGetsNothingMore()
+    {
+        final CopyProbe a = newCopy("a");
+        a.claim("race-a");
+        final HostRegistration[] second = new HostRegistration[1];
+        final int[] secondGot = {0};
+        final HostRegistration first = TakxJavaFx.subscribeHostEvent("race/t", (t, p, f, pn, s) -> second[0].close());
+        second[0] = TakxJavaFx.subscribeHostEvent("race/t", (t, p, f, pn, s) -> secondGot[0]++);
+        assertEquals(1, a.publish("race/t", "1"));
+        assertEquals(0, secondGot[0]);
+        first.close();
+    }
+
+    @Test
+    void publishRefusesMissingFields()
+    {
+        final Object src = new Object();
+        assertThrows(NullPointerException.class, () -> TakxJavaFx.publishHostEvent(null, "1", "x", null, src));
+        assertThrows(NullPointerException.class, () -> TakxJavaFx.publishHostEvent("x/t", null, "x", null, src));
+        assertThrows(NullPointerException.class, () -> TakxJavaFx.publishHostEvent("x/t", "1", null, null, src));
+        assertThrows(NullPointerException.class, () -> TakxJavaFx.publishHostEvent("x/t", "1", "x", null, null));
+        assertEquals(0, TakxJavaFx.publishHostEvent("x/t", "1", "x", null, src)); // panel may be null (Java)
+    }
+
+    /** A registration the copy no longer holds is dropped by the host: weak, so nothing pins the copy. */
+    @Test
+    void anUnreachableRegistrationEndsByItself() throws Exception
+    {
+        WeakReference<HostRegistration> ref = new WeakReference<>(
+                TakxJavaFx.subscribeHostEvent("gone/t", (t, p, f, pn, s) -> { }));
+        awaitCollected(ref, "a dropped registration");
+        assertEquals(0, TakxJavaFx.hostEventSubscribers("gone/t"));
+    }
+
+    // --- the console fallback (the real listener and WebViews: HostServicesFxTest)
+
+    @Test
+    void theFallbackLineIsEscapedCutRedactedAndRateLimited()
+    {
+        final List<String> out = new java.util.ArrayList<>();
+        final long[] now = {0};
+        final ConsoleRouting r = new ConsoleRouting(out::add, () -> now[0]);
+        final String token = "Zz9_" + "-".repeat(39);
+        r.dispatch(null, "a\nb\u0007 /" + token + "/x\r\n", 7, "http://h/" + token + "/s.js");
+        assertEquals("[console:unknown/unknown] a\\nb\\u0007 /Zz9_…/x (http://h/Zz9_…/s.js:7)", out.get(0));
+        r.dispatch(null, "y".repeat(ConsoleRouting.MAX_MESSAGE + 5), 0, null);
+        assertTrue(out.get(1).endsWith("y... (5 more characters) (:0)"), out.get(1));
+        // A longer run of token characters isn't a token: left alone.
+        r.dispatch(null, "k".repeat(44), 0, "");
+        assertTrue(out.get(2).contains("k".repeat(44)), out.get(2));
+
+        out.clear();
+        now[0] = 10_000_000_000L; // a new second
+        for (int i = 0; i < ConsoleRouting.FALLBACK_LINES_PER_SECOND + 50; i++) r.dispatch(null, "flood", 0, "");
+        assertEquals(ConsoleRouting.FALLBACK_LINES_PER_SECOND, out.size());
+        now[0] += 1_000_000_000L;
+        r.dispatch(null, "next", 0, "");
+        assertTrue(out.get(out.size() - 2).contains("50 console line(s) of unrouted WebViews dropped"), out.toString());
+        assertTrue(out.get(out.size() - 1).contains("] next ("), out.toString());
+    }
+
+    // --- plugin-id claims and panel counts
+
+    @Test
+    void oneCopyPerPluginIdAndOneIdPerCopy()
+    {
+        final CopyProbe a = newCopy("a");
+        final CopyProbe b = newCopy("b");
+        assertEquals("claim-x", a.claim("claim-x"));
+        final IllegalStateException taken = assertThrows(IllegalStateException.class, () -> b.claim("claim-x"));
+        assertTrue(taken.getMessage().contains("already claimed by another"), taken.getMessage());
+        final IllegalStateException second = assertThrows(IllegalStateException.class, () -> a.claim("claim-y"));
+        assertTrue(second.getMessage().contains("already claimed plugin id 'claim-x'"), second.getMessage());
+        assertEquals("claim-x", a.claim("claim-x")); // the same copy again: its own claim
+        assertTrue(TakxJavaFx.claimedPlugins().contains("claim-x"));
+
+        a.releaseClaim();
+        assertFalse(TakxJavaFx.claimedPlugins().contains("claim-x"));
+        assertEquals("claim-x", b.claim("claim-x")); // free again after release
+        b.releaseClaim();
+    }
+
+    @Test
+    void claimArguments()
+    {
+        assertThrows(NullPointerException.class, () -> TakxJavaFx.claimPlugin(null, new Object()));
+        assertThrows(NullPointerException.class, () -> TakxJavaFx.claimPlugin("args", null));
+        assertThrows(IllegalArgumentException.class, () -> TakxJavaFx.claimPlugin("", new Object()));
+    }
+
+    @Test
+    void panelCountsAddUpAcrossCopies()
+    {
+        final int before = TakxJavaFx.openPanels();
+        final CopyProbe a = newCopy("a");
+        final CopyProbe b = newCopy("b");
+        a.claim("count-a");
+        b.claim("count-b");
+        a.openPanel();
+        a.openPanel();
+        b.openPanel();
+        assertEquals(before + 3, TakxJavaFx.openPanels());
+        a.closePanel();
+        assertEquals(before + 2, TakxJavaFx.openPanels());
+        b.closePanel();
+        b.closePanel(); // never below 0
+        assertEquals(before + 1, TakxJavaFx.openPanels());
+        a.releaseClaim(); // a released copy's panels no longer count
+        assertEquals(before, TakxJavaFx.openPanels());
+        b.releaseClaim();
+    }
+
+    @Test
+    void aClaimObjectReportsItsState()
+    {
+        final Object key = new Object();
+        final PluginClaim c = TakxJavaFx.claimPlugin("state-x", key);
+        assertSame(c, TakxJavaFx.claimPlugin("state-x", key));
+        assertTrue(c.isOpen());
+        c.panelOpened();
+        assertEquals(1, c.openPanels());
+        c.close();
+        c.close(); // idempotent
+        assertFalse(c.isOpen());
+        final PluginClaim again = TakxJavaFx.claimPlugin("state-x", key);
+        assertTrue(again.isOpen());
+        assertEquals(0, again.openPanels());
+        again.close();
+    }
+
+    // --- a copy whose class loader is dropped leaves nothing behind
+
+    @Test
+    void aCollectedCopyReleasesItsClaimPanelsAndSubscriptions() throws Exception
+    {
+        final int before = TakxJavaFx.openPanels();
+        final CopyProbe b = newCopy("b");
+        b.claim("gc-b");
+        b.subscribe("gc/t");
+        final WeakReference<ClassLoader> loader = startCopyThatIsThenDropped();
+        assertEquals(before + 1, TakxJavaFx.openPanels());
+        assertEquals(2, TakxJavaFx.hostEventSubscribers("gc/t"));
+        assertTrue(TakxJavaFx.claimedPlugins().contains("gc-a"));
+
+        awaitCollected(loader, "the dropped copy's class loader");
+
+        assertEquals(before, TakxJavaFx.openPanels());
+        assertEquals(1, TakxJavaFx.hostEventSubscribers("gc/t"));
+        assertFalse(TakxJavaFx.claimedPlugins().contains("gc-a"));
+        assertEquals(1, b.publish("gc/t", "1")); // only the live copy is left
+        final CopyProbe a2 = newCopy("a2");
+        assertEquals("gc-a", a2.claim("gc-a")); // the id is free for the plugin's next copy
+        a2.releaseClaim();
+        b.releaseClaim();
+    }
+
+    /** A copy that claims, opens a panel and subscribes, and is then dropped without releasing anything. */
+    private static WeakReference<ClassLoader> startCopyThatIsThenDropped()
+    {
+        final CopyProbe a = newCopy("a");
+        a.claim("gc-a");
+        a.openPanel();
+        a.subscribe("gc/t");
+        return loaderOf(a);
+    }
+}

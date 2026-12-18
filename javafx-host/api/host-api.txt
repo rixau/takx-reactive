@@ -9,6 +9,9 @@
 # To add API: put the new signatures under a new `level N+1 sha256:<seal>` line, add the seal to PUBLISHED_SEALS (the
 # test prints both) and make TakxJavaFx.apiLevel() return N+1. A runtime that calls level N+1 API checks apiLevel() >= N+1 first.
 # No public constants (the test refuses them): javac would copy their values into every runtime.
+# Interfaces a runtime implements (ConsoleSink, HostEventSubscriber, NavigationDecider) get abstract methods only in
+# the level that added them; a later level may add default methods only (the test refuses anything else), or every
+# runtime built against the earlier level would fail to link.
 
 level 1 sha256:6c539a471984bb0df2d8fedcf29e7bf1535d41bf7bc1da464a572e97fa237415
 dev.atakreactive.takx.javafx.TakxJavaFx$Diagnostics: public boolean implicitExit()
@@ -30,3 +33,37 @@ dev.atakreactive.takx.javafx.TakxJavaFx: public static java.lang.String hostVers
 dev.atakreactive.takx.javafx.TakxJavaFx: public static java.lang.String openJfxVersion()
 dev.atakreactive.takx.javafx.TakxJavaFx: public static javafx.embed.swing.JFXPanel newJfxPanel()
 dev.atakreactive.takx.javafx.TakxJavaFx: public static void ensureInitialized()
+
+level 2 sha256:e4eeb37f36b89600784d1812edd19ba10818116fee7764a9777bed4a968ff758
+dev.atakreactive.takx.javafx.ConsoleSink: public abstract void message(javafx.scene.web.WebView, java.lang.String, int, java.lang.String)
+dev.atakreactive.takx.javafx.ConsoleSink: public interface
+dev.atakreactive.takx.javafx.HostEventSubscriber: public abstract void deliver(java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.Object)
+dev.atakreactive.takx.javafx.HostEventSubscriber: public interface
+dev.atakreactive.takx.javafx.HostRegistration: public boolean isOpen()
+dev.atakreactive.takx.javafx.HostRegistration: public final class extends java.lang.Object implements java.lang.AutoCloseable
+dev.atakreactive.takx.javafx.HostRegistration: public void close()
+dev.atakreactive.takx.javafx.NavigationAction: public final enum extends java.lang.Enum
+dev.atakreactive.takx.javafx.NavigationAction: public static dev.atakreactive.takx.javafx.NavigationAction valueOf(java.lang.String)
+dev.atakreactive.takx.javafx.NavigationAction: public static dev.atakreactive.takx.javafx.NavigationAction[] values()
+dev.atakreactive.takx.javafx.NavigationAction: public static final dev.atakreactive.takx.javafx.NavigationAction NAVIGATE
+dev.atakreactive.takx.javafx.NavigationAction: public static final dev.atakreactive.takx.javafx.NavigationAction NEW_WINDOW
+dev.atakreactive.takx.javafx.NavigationAction: public static final dev.atakreactive.takx.javafx.NavigationAction REDIRECT
+dev.atakreactive.takx.javafx.NavigationAction: public static final dev.atakreactive.takx.javafx.NavigationAction SUBMIT
+dev.atakreactive.takx.javafx.NavigationDecider: public abstract boolean permit(dev.atakreactive.takx.javafx.NavigationAction, java.lang.String, boolean)
+dev.atakreactive.takx.javafx.NavigationDecider: public interface
+dev.atakreactive.takx.javafx.PluginClaim: public boolean isOpen()
+dev.atakreactive.takx.javafx.PluginClaim: public final class extends java.lang.Object implements java.lang.AutoCloseable
+dev.atakreactive.takx.javafx.PluginClaim: public int openPanels()
+dev.atakreactive.takx.javafx.PluginClaim: public java.lang.String pluginId()
+dev.atakreactive.takx.javafx.PluginClaim: public void close()
+dev.atakreactive.takx.javafx.PluginClaim: public void panelClosed()
+dev.atakreactive.takx.javafx.PluginClaim: public void panelOpened()
+dev.atakreactive.takx.javafx.TakxJavaFx: public static boolean installNavigationPolicy(javafx.scene.web.WebEngine, dev.atakreactive.takx.javafx.NavigationDecider)
+dev.atakreactive.takx.javafx.TakxJavaFx: public static dev.atakreactive.takx.javafx.HostRegistration routeConsole(javafx.scene.web.WebView, dev.atakreactive.takx.javafx.ConsoleSink)
+dev.atakreactive.takx.javafx.TakxJavaFx: public static dev.atakreactive.takx.javafx.HostRegistration subscribeHostEvent(java.lang.String, dev.atakreactive.takx.javafx.HostEventSubscriber)
+dev.atakreactive.takx.javafx.TakxJavaFx: public static dev.atakreactive.takx.javafx.PluginClaim claimPlugin(java.lang.String, java.lang.Object)
+dev.atakreactive.takx.javafx.TakxJavaFx: public static int hostEventSubscribers(java.lang.String)
+dev.atakreactive.takx.javafx.TakxJavaFx: public static int liveWebViews()
+dev.atakreactive.takx.javafx.TakxJavaFx: public static int openPanels()
+dev.atakreactive.takx.javafx.TakxJavaFx: public static int publishHostEvent(java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.Object)
+dev.atakreactive.takx.javafx.TakxJavaFx: public static java.util.List claimedPlugins()
