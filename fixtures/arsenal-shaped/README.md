@@ -119,14 +119,29 @@ Plus `BridgeContractTest` in `plugin/` (Gradle `test`, run by `build.sh`): each 
 
 ## The workarounds
 
-Each was marked `WORKAROUND(#finding, removed by #ticket)` in the source; none is left.
+The fixture landed with the 0.1 workarounds of #157 that a plugin of its shape needs, each marked
+`WORKAROUND(#finding, removed by #ticket)` in the source. None is left. The migration guide maps every #157 workaround,
+including those the fixture never carried, to its 0.2 replacement: [The 0.1 workarounds and what replaces
+them](../../docs/migrating-0.1-to-0.2.md#the-01-workarounds-and-what-replaces-them). This table agrees with it.
 
-| Workaround | Where | Finding | Replaced by |
-|---|---|---|---|
-| An image that needs the plugin's session is fetched in Java and handed over as a base64 `data:` URI | `ApiBridge.fetchImage` (removed) | #149 | Replaced by #227/#230 |
-| The scaffold template's build logic reimplemented in the plugin's own `build.gradle` | `plugin/build.gradle` (removed) | #152 | Replaced by #262/#266 |
+| Workaround (0.1) | Where it was | Finding | Replaced by | Now | Guide |
+|---|---|---|---|---|---|
+| The page defines `window.__atakBridge` itself, or every `emit` is dropped | `web/src/host.ts` `installEventChannel` | #146 | #185 | Removed: `runtime-event-channel` | [Events](../../docs/migrating-0.1-to-0.2.md#events-come-on-the-runtimes-own-channel-not-window__atakbridge-185) |
+| The page waits for `takxready` before its first bridge call | `web/src/host.ts` `whenHostReady` | #146 | #185 | Kept: still the supported pattern (bridges still arrive after the load event). The page also knows it is in TAKX from its first script: `in-takx-from-first-script`, `waited-for-takxready` | [Events](../../docs/migrating-0.1-to-0.2.md#events-come-on-the-runtimes-own-channel-not-window__atakbridge-185) |
+| The page re-reads its state on `dropDownVisible: true`, since events emitted while hidden are dropped | `web/src/App.tsx` | #146 | #186 | Removed: `hidden-event-delivered-on-show` | [Hidden panels](../../docs/migrating-0.1-to-0.2.md#events-emitted-while-the-panel-is-hidden-are-queued-not-dropped-186) |
+| Only the page's contract is public on a bridge; everything else is package-private, and `BridgeContractTest` reflects over each bridge's public methods | `plugin/` bridges, `BridgeContractTest` | #151 | #187 | Removed: `@BridgeMethod`, `BridgeMethods.exposedBy`; `unmarked-method-unreachable` | [`@BridgeMethod`](../../docs/migrating-0.1-to-0.2.md#the-page-can-call-only-methods-marked-bridgemethod-187) |
+| A full `TakxBridge` is registered (map, CoT, preference API) because `bridge(...)` is required | `ArsenalShapedPlugin.showPanel` | #151 | #188 | Removed: `core-bridge-absent` | [Core bridge](../../docs/migrating-0.1-to-0.2.md#the-core-bridge-is-optional-a-page-can-get-only-your-own-bridges-188) |
+| Long work runs on worker threads and answers through `ReactivePanel.emit` | `AuthBridge.signIn`, `ApiBridge.request`/`fetchImage` | #147 | #189 | Removed: `long-call-async`, `async-call-keeps-panels-responsive` | [Async bridge methods](../../docs/migrating-0.1-to-0.2.md#async-bridge-methods-blocking-work-off-the-javafx-thread-189) |
+| An image that needs the plugin's session is fetched in Java and handed over as a base64 `data:` URI | `ApiBridge.fetchImage` | #149 | #227, #230 | Removed: `image-route`, `image-route-signed-out`, `route-needs-session-token` | [Serving resources](../../docs/migrating-0.1-to-0.2.md#serving-resources-the-plugin-fetches-149) |
+| `window._fixtureDock` hides and shows the panel, since the hook can't | `DockBridge` | #150 | #205 | Removed: `hook hide`/`show` | [Testing](../../docs/migrating-0.1-to-0.2.md#testing-a-plugin-end-to-end-the-panel-test-hook-and-isolated-sessions-150) |
+| The scaffold template's build logic reimplemented in the plugin's own `build.gradle` | `plugin/build.gradle` | #152 | #262, #266 | Removed: the Gradle plugin; `check-jar-guard.sh` | [Build](../../docs/migrating-0.1-to-0.2.md#build-the-takx-reactive-gradle-plugin-replaces-takx-reactivegradle-152) |
 
-Replaced so far:
+Never in the fixture, because it was built on the 0.2 API from the start or has no such part: #148's runtime served
+under its TAKX name (the session installs the runtime it built), #150's `-javaagent` and quarantine (the fixture was
+driven through the hook in isolated sessions from the start), #153's reflection (the store uses `TakxPlugins`), #147's
+browser opener (no browser), and #152's forked download script.
+
+How each was replaced:
 
 - **#152, build logic outside the scaffold (#262, #266).** 0.1's build logic lived only in the scaffold's
   `takx-reactive.gradle`, so a plugin with its own layout copied it: `plugin/build.gradle` had its own TAKX jar lookup,
