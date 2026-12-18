@@ -185,16 +185,29 @@ final class AsyncCalls
     {
         for (Pending p : live)
         {
-            live.remove(p);
-            if (p.settled.compareAndSet(false, true))
-            {
-                discarded.incrementAndGet();
-                p.stop();
-            }
+            if (!end(p, true)) continue; // delivered or dropped meanwhile
+            if (p.settled.compareAndSet(false, true)) p.stop(); // still running: no result will come
         }
     }
 
-    /** Calls started and not yet delivered or dropped. Any thread. */
+    /**
+     * Ends call {@code p} exactly once, whoever gets there first: its delivery ({@code dropped} false), or its drop by
+     * a new page, destroy() or a delivery to a page that is gone. A dropped call is counted in {@link #discarded} before
+     * it leaves {@link #pending}, so a reader that sees a call no longer pending also sees it counted (#288). Any
+     * thread; false if {@code p} had already ended.
+     */
+    private boolean end(Pending p, boolean dropped)
+    {
+        if (!p.done.compareAndSet(false, true)) return false;
+        if (dropped) discarded.incrementAndGet();
+        live.remove(p);
+        return true;
+    }
+
+    /**
+     * Calls started and not yet delivered or dropped. Any thread. Once a call leaves this count, a drop of it is
+     * already in {@link #discarded()} (#288).
+     */
     int pending()
     {
         return live.size();
@@ -226,6 +239,7 @@ final class AsyncCalls
         final String tag; // the bridge's JS name, which its page object's listener knows
         final int k; // the call's number in the page's list
         final AtomicBoolean settled = new AtomicBoolean();
+        final AtomicBoolean done = new AtomicBoolean(); // delivered or dropped (AsyncCalls#end)
         volatile Future<?> future;
         volatile ScheduledFuture<?> timeout;
         private volatile boolean ok;
@@ -305,9 +319,8 @@ final class AsyncCalls
         @Override
         public boolean claim()
         {
-            if (calls.live.remove(this)) return true;
-            calls.discarded.incrementAndGet(); // cancelled by a new page or destroy() after it settled
-            return false;
+            // False if a new page or destroy() dropped it after it settled; that drop counted it.
+            return calls.end(this, false);
         }
 
         @Override
@@ -320,7 +333,9 @@ final class AsyncCalls
         @Override
         public void discard()
         {
-            if (calls.live.remove(this)) calls.discarded.incrementAndGet();
+            // Counted once, here or by the drop that came first: before #288 a call a new page dropped after it
+            // settled, whose delivery then found its page gone, was counted by neither.
+            calls.end(this, true);
         }
     }
 }
