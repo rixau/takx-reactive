@@ -88,10 +88,14 @@ on:
 # Nothing by default; each job asks for what it needs.
 permissions: {}
 
-# One publish at a time; never cancel one half-way (a cancelled upload is a half-done release). Dispatches and pushes
-# to main (the two that can publish) share one group.
+# Never cancel a run half-way (a cancelled upload is a half-done release). A group keeps only one PENDING run, so the
+# runs that can publish (dispatches, pushes to main) get a group of their own (the run id) and are never cancelled
+# by a later run: a queued real run cancelled by a third push would never start again, since the next push's base
+# already has the bump. One publish at a time is enforced on the jobs that publish instead (maven-publish,
+# npm-publish, release share `publish-release`); dry runs skip them, so they never hold or wait on it. Other refs
+# (PRs, release/*) are dry runs, one at a time per ref.
 concurrency:
-  group: publish-${{ (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main') && 'release' || github.ref }}
+  group: publish-${{ (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main') && format('run-{0}', github.run_id) || github.ref }}
   cancel-in-progress: false
 
 # What scripts/publish-plan.sh reads: the run's context and the dispatch inputs, as environment variables only (never
@@ -389,6 +393,9 @@ jobs:
       (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && needs.plan.outputs.dry-run == 'false')
     runs-on: ubuntu-latest
     environment: release
+    concurrency:
+      group: publish-release
+      cancel-in-progress: false
     permissions:
       contents: read
     env:
@@ -496,6 +503,9 @@ jobs:
        (needs.maven-publish.result == 'skipped' && inputs.mode == 'resume-npm'))
     runs-on: ubuntu-latest
     environment: release
+    concurrency:
+      group: publish-release
+      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write  # npm provenance, or trusted publishing instead of NPM_TOKEN
@@ -540,6 +550,9 @@ jobs:
 
   release:
     needs: [plan, build, npm-publish]
+    concurrency:
+      group: publish-release
+      cancel-in-progress: false
     if: >-
       !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.dry-run == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && needs.plan.outputs.dry-run == 'false')) &&
       needs.npm-publish.result == 'success'

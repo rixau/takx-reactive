@@ -105,6 +105,8 @@ Either way, in the run:
 2. `npm-publish` waits. Approve it. It checks every jar is on Central, then publishes the SDK and then the CLI (dist-tag `latest`, or `next` for a pre-release such as `0.2.0-rc.1`).
 3. `release` tags `v<version>` at the built commit and creates the GitHub release. It attaches the three jars under the names TAKX needs, the npm tarballs and `SHA256SUMS` (next section).
 
+**If the bump's run was cancelled, failed before `plan`, or never started** (e.g. a push whose base couldn't be read, or a bump pushed by someone else), nothing publishes by itself later: the next push to `main` compares with a base that already has the bump and plans a dry run. Dispatch it by hand (`gh workflow run publish.yml --ref main -f dry-run=false`). Two real runs never publish at once: `maven-publish`, `npm-publish` and `release` share one concurrency group, so a second real run waits there.
+
 **A version bump that landed on `main` by mistake:** reject the pending `maven-publish` deployment (the run's "Review deployments" → **Reject**, or just let it wait and cancel the run). Nothing is uploaded before that approval. Then revert or fix `version.txt` on `main`; a later push that changes `version.txt` again (also the revert) starts another real run, whose approval you reject the same way, or which stops in `gates` if that version is already out. If you approved `maven-publish` but not `npm-publish`, the jars are on Central: see "Recovering from a partial publish".
 
 **To look at the jars in the Portal before they go public**, set `central-release: manual` (dispatch only; the automatic run always uses `automatic`):

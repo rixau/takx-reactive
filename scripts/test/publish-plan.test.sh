@@ -83,7 +83,8 @@ g checkout -q -b release/x; echo "$V" > "$FIX/version.txt"; g commit -am R1
 g checkout -q main; g merge --no-ff -m M release/x; M=$(git -C "$FIX" rev-parse HEAD)
 g reset -q --hard "$A"; echo "$V" > "$FIX/version.txt"; g commit -am B; B=$(git -C "$FIX" rev-parse HEAD)
 echo x > "$FIX/other"; g add other; g commit -m C; C=$(git -C "$FIX" rev-parse HEAD)
-[ -n "$A" ] && [ -n "$B" ] && [ -n "$C" ] && [ -n "$M" ] && [ "$(git -C "$FIX" rev-parse "$M^1")" = "$A" ] \
+printf '  %s \n\n' "$V" > "$FIX/version.txt"; g commit -am D; D=$(git -C "$FIX" rev-parse HEAD)
+[ -n "$A" ] && [ -n "$B" ] && [ -n "$C" ] && [ -n "$D" ] && [ -n "$M" ] && [ "$(git -C "$FIX" rev-parse "$M^1")" = "$A" ] \
   || { echo "FAIL could not build the git fixture"; exit 1; }
 PUSH=(EVENT=push PLAN_GIT_DIR="$FIX")
 real_push() { # <name> VAR=value...: plan is a real run of SHA
@@ -102,6 +103,7 @@ real_push "... also when the bump comes with a follow-up commit (compared with t
 real_push "... and for a release branch merged with a merge commit" BEFORE=$A SHA=$M
 dry_push "a push to main that doesn't change version.txt is a dry run" "" BEFORE=$B SHA=$C
 dry_push "... even with dispatch inputs set" "" BEFORE=$B SHA=$C IN_DRY_RUN=false
+dry_push "a push that only changes whitespace in version.txt is a dry run" "" BEFORE=$C SHA=$D
 dry_push "a push to release/* that bumps version.txt is a dry run" "" BEFORE=$A SHA=$B REF=refs/heads/release/0.3.0
 dry_push "a push to another branch that bumps version.txt is a dry run" "" BEFORE=$A SHA=$B REF=refs/heads/loop/x
 dry_push "a pull_request that bumps version.txt is a dry run" "" BEFORE=$A SHA=$B EVENT=pull_request
