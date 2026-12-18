@@ -12,7 +12,7 @@
 #   --no-build  use the dev runtime jar, the example jar, the fixture jar and the CLI already built (CI builds them in
 #               an earlier step)
 #   (default)   build them: ./gradlew :runtime:devJar :example:jar, fixtures/arsenal-shaped/build.sh (which publishes this
-#               checkout's bridge and runtime to a scratch Maven repository first, or uses $MAVEN_REPO_LOCAL), the CLI
+#               checkout's Gradle plugin, bridge and runtime to a scratch Maven repository first, or uses $MAVEN_REPO_LOCAL), the CLI
 # Either way the jars must have been built from this checkout's sources as they are now (check-fresh.sh, by content),
 # or it stops and says what to rebuild.
 # --out DIR keeps the session's output there (default: a new temp dir, printed at the end). The install is $TAKX_HOME
@@ -34,7 +34,7 @@ done
 
 if [ "$BUILD" = 1 ]; then
   (cd "$ROOT" && timeout 900 ./gradlew --no-daemon -q :runtime:devJar :example:jar)
-  timeout 1500 "$FIXTURE/build.sh"   # publishes this checkout's bridge and runtime first (or checks $MAVEN_REPO_LOCAL's)
+  timeout 1500 "$FIXTURE/build.sh"   # publishes this checkout's Gradle plugin, bridge and runtime first (or checks $MAVEN_REPO_LOCAL's)
   [ -d "$ROOT/cli/node_modules" ] || (cd "$ROOT/cli" && timeout 600 npm ci --no-audit --no-fund --loglevel=error)
   [ -f "$ROOT/cli/dist/index.cjs" ] || (cd "$ROOT/cli" && timeout 600 npm run build --silent)
 fi

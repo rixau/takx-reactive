@@ -44,7 +44,7 @@ import java.net.URL;
         spec = @PluginSpecification(
                 family = ArsenalShapedPlugin.FAMILY,
                 type = ArsenalShapedPlugin.TYPE,
-                version = FixtureBuildInfo.VERSION,
+                version = TakxReactiveBuildInfo.VERSION,
                 iconPath = "icons/fixture.png",
                 minimumSupportedVersion = SupportedPlatformVersion.V5_8),
         descriptor = @PluginDescriptor(
@@ -106,7 +106,7 @@ public class ArsenalShapedPlugin extends AAppPlugin
                 return;
             }
         }
-        log.info("[arsenal-shaped] {} start(), fake API at {}", FixtureBuildInfo.VERSION, api.baseUrl());
+        log.info("[arsenal-shaped] {} start(), fake API at {}", TakxReactiveBuildInfo.VERSION, api.baseUrl());
         SwingUtilities.invokeLater(this::showPanel);
     }
 

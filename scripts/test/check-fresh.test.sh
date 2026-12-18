@@ -24,8 +24,9 @@ check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 checkout() {
   local c=$1 f=$1/fixtures/arsenal-shaped
   mkdir -p "$f/e2e" "$f/plugin/src/main/java" "$f/web/src" "$c/lib/src/main/java/b" "$c/runtime/src/main/java/r" \
-    "$c/runtime/src/devOnly/java" "$c/runtime/src/legal" "$c/runtime/build/libs" "$c/cli/dist" "$c/scripts"
-  cp "$REPO/fixtures/arsenal-shaped/"{check-fresh.sh,source-hash.sh,build.sh} "$f/"
+    "$c/runtime/src/devOnly/java" "$c/runtime/src/legal" "$c/runtime/build/libs" "$c/cli/dist" "$c/scripts" \
+    "$c/gradle-plugin/src/main/java/g"
+  cp "$REPO/fixtures/arsenal-shaped/"{check-fresh.sh,source-hash.sh,build.sh,check-jar-guard.sh} "$f/"
   cp "$REPO/fixtures/arsenal-shaped/e2e/run.sh" "$f/e2e/"
   echo $V >"$c/version.txt"
   # run.sh installs the example alongside (#189): it only needs its jar to exist.
@@ -36,6 +37,8 @@ checkout() {
   echo 'class A {}' >"$c/lib/src/main/java/b/A.java"
   echo 'class Gone {}' >"$c/lib/src/main/java/b/Gone.java"
   echo 'class R {}' >"$c/runtime/src/main/java/r/R.java"
+  echo 'gradle plugin build' >"$c/gradle-plugin/build.gradle"
+  echo 'class G {}' >"$c/gradle-plugin/src/main/java/g/G.java"
   echo 'class Hook {}' >"$c/runtime/src/devOnly/java/Hook.java"
   echo 'notices' >"$c/runtime/src/legal/NOTICES"
   echo 'class P {}' >"$f/plugin/src/main/java/P.java"
@@ -137,10 +140,29 @@ stamp "$O" bridge "$M2/takx-bridge/$V/takx-bridge-$V.jar"; stamp "$O" runtime "$
 check "  (the other worktree's jar is newer than this one's sources)" '[ "$M2/takx-bridge/$V/takx-bridge-$V.jar" -nt "$A/lib/src/main/java/b/A.java" ]'
 fresh "$A" "$M2/takx-bridge/$V/takx-bridge-$V.jar" bridge; expect_rc "shared repo: another worktree's bridge" $? 1
 fresh "$A" "$M2/takx-runtime/$V/takx-runtime-$V.jar" runtime; expect_rc "shared repo: another worktree's runtime" $? 1
-# ... and through build.sh, which must stop before building anything (no npm, no Gradle).
+# ... and through build.sh, which must stop before building anything (no npm, no Gradle). The Gradle plugin there is
+# this worktree's, so the bridge is what it refuses.
+GP=$M2/takx-gradle-plugin/$V/takx-gradle-plugin-$V.jar
+MARKER=$M2/takx-reactive/dev.atakreactive.takx-reactive.gradle.plugin/$V/dev.atakreactive.takx-reactive.gradle.plugin-$V.pom
+stamp "$A" gradle-plugin "$GP"; mkdir -p "$(dirname "$MARKER")"; echo '<project/>' >"$MARKER"
 (cd "$A" && MAVEN_REPO_LOCAL="$W/shared-m2" PATH="$W/nobin:$PATH" timeout 60 fixtures/arsenal-shaped/build.sh) >"$W/log" 2>&1
 expect_rc "build.sh MAVEN_REPO_LOCAL=<shared repo with another worktree's jars>" $? 1
 check "  says to publish again" 'grep -q "publish again" "$W/log" && ! grep -q "web app (npm)" "$W/log"'
+
+# --- the Gradle plugin (#266): the fixture is built with it, so a stale one is refused like the bridge and runtime
+stamp "$A" bridge "$M2/takx-bridge/$V/takx-bridge-$V.jar"; stamp "$A" runtime "$M2/takx-runtime/$V/takx-runtime-$V.jar"
+fresh "$A" "$GP" gradle-plugin; expect_rc "shared repo: this worktree's Gradle plugin" $? 0
+echo 'class G { /* edited */ }' >"$A/gradle-plugin/src/main/java/g/G.java"
+fresh "$A" "$GP" gradle-plugin; expect_rc "Gradle plugin jar older than a gradle-plugin/ edit" $? 1
+(cd "$A" && MAVEN_REPO_LOCAL="$W/shared-m2" PATH="$W/nobin:$PATH" timeout 60 fixtures/arsenal-shaped/build.sh) >"$W/log" 2>&1
+expect_rc "build.sh MAVEN_REPO_LOCAL=<repo with a stale Gradle plugin>" $? 1
+check "  names the Gradle plugin, says to publish again, builds nothing" \
+  'grep -q "takx-gradle-plugin" "$W/log" && grep -q "publish again" "$W/log" && ! grep -q "web app (npm)" "$W/log"'
+stamp "$A" gradle-plugin "$GP"
+rm "$MARKER"
+(cd "$A" && MAVEN_REPO_LOCAL="$W/shared-m2" PATH="$W/nobin:$PATH" timeout 60 fixtures/arsenal-shaped/build.sh) >"$W/log" 2>&1
+expect_rc "build.sh MAVEN_REPO_LOCAL=<repo without the Gradle plugin's marker>" $? 1
+check "  says to publish first, builds nothing" 'grep -q "publishToMavenLocal at the repo root first" "$W/log" && ! grep -q "web app (npm)" "$W/log"'
 
 # --- run.sh --no-build refuses a stale dev runtime or fixture jar before starting a session
 RT=$A/runtime/build/libs/plugin.takx-reactive-runtime-$V-dev.jar
@@ -158,6 +180,9 @@ echo 'class Lib {}' >"$A/lib/src/main/java/b/Lib.java"; stamp "$A" fixture "$FJ"
 fresh "$A" "$FJ" fixture; expect_rc "fixture jar after rebuilding" $? 0
 rm "$A/lib/src/main/java/b/Lib.java"
 fresh "$A" "$FJ" fixture; expect_rc "fixture jar: a bridge source deleted (the bridge is merged in)" $? 1
+echo 'class Lib {}' >"$A/lib/src/main/java/b/Lib.java"
+echo 'class G { /* again */ }' >"$A/gradle-plugin/src/main/java/g/G.java"
+fresh "$A" "$FJ" fixture; expect_rc "fixture jar: a Gradle plugin source edited (it builds the jar)" $? 1
 
 # --- jars that can't be checked
 fresh "$A" "$W/none.jar" bridge; expect_rc "no such jar" $? 5
