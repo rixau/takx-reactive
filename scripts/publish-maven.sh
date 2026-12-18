@@ -20,9 +20,10 @@
 #       marker, which is POM-only; a valid .asc from DIR.pubkey.asc and matching .md5/.sha1/.sha256/.sha512 for every
 #       file (not with --unsigned); POM coordinates, name, description, url, license, developer, scm; no dependencies,
 #       except a marker's exactly one, on its plugin's artifact at the same version; every group under dev.atakreactive
-#       (Central's verified namespace); no TAKX jars and no TAKX jar list in any jar (with the private list at hand,
-#       $TAKX_JAR_LIST or takx/takx-jars-<TAKX>.txt, none of the jars it names either); no JavaFX in the Gradle plugin;
-#       takx-runtime is a release build and takx-runtime-dev a dev build.
+#       (Central's verified namespace); in every jar, no nested TAKX compile jar (platform-*, takkernel-engine-*,
+#       takkernel-shared-*, by name) and no TAKX jar list (an entry named takx-jars-*.txt, or any non-class entry with a
+#       `takx-version <n>` line); the private list itself is not read. In the Gradle plugin, no nested jar at all and
+#       no JavaFX classes. takx-runtime is a release build and takx-runtime-dev a dev build.
 #       Without --strict, a PENDING license or a missing/other scm tag is a warning; with it, an error.
 #   scripts/publish-maven.sh upload  [--dir DIR] --commit SHA (--dry-run | --publish) [--manual]
 #       Verifies (--strict when publishing), zips the bundle and, with --publish, uploads it to the Central Portal

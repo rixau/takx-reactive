@@ -217,6 +217,9 @@ expect fail "a marker without a dependency fails" 'exactly one dependency, .*, b
 make_bundle "$STAGE" MIT "$COMMIT"; set_marker_deps "dev.atakreactive:$PLUGIN:$V"
 sed -i 's|</version></dependency>|</version><scope>test</scope></dependency>|' "$(marker_pom)"
 expect fail "a marker whose dependency is test-scoped fails" 'must be a plain jar dependency' "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
+make_bundle "$STAGE" MIT "$COMMIT"; sed -i 's|<packaging>pom</packaging>|<packaging>jar</packaging>|' "$(marker_pom)"
+expect fail "a marker POM with <packaging>jar fails" "$MARKER: a plugin marker's <packaging> must be pom, not \"jar\"" \
+  "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
 make_bundle "$STAGE" MIT "$COMMIT"; echo x > "$(marker_dir)/$MARKER-$V.jar"
 expect fail "a marker with a jar fails (POM-only)" "a plugin marker is POM-only, but the bundle has $MARKER-$V.jar" \
   "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
@@ -246,6 +249,22 @@ expect fail "a plugin without its javadoc jar fails" "$PLUGIN: $PLUGIN-$V-javado
 make_bundle "$STAGE" MIT "$COMMIT"; d="$STAGE/dev/atakreactive/takx-reactive"; mkdir -p "$d/stray/$V"; cp "$(marker_pom)" "$d/stray/$V/stray-$V.pom"
 expect fail "an artifact the build doesn't publish, beside the marker, fails" 'unexpected file in the bundle: dev/atakreactive/takx-reactive/stray/' \
   "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
+
+# A Gradle plugin whose id (so its marker's group) is outside dev.atakreactive: a fixture root, since the coordinates
+# come from */build.gradle. Its bundle is otherwise complete.
+OR="$WORK/outside-root"; mkdir -p "$OR/scripts" "$OR/p"
+cp "$REPO/scripts/publish-maven.sh" "$REPO/scripts/publish-coords.sh" "$OR/scripts/"; echo "$V" > "$OR/version.txt"
+printf "gradlePlugin { plugins { x {\n  id = 'org.example.takx'\n} } }\nartifactId = '$PLUGIN'\n" > "$OR/p/build.gradle"
+OS="$WORK/outside-staging"; rm -rf "$OS"
+d="$OS/dev/atakreactive/$PLUGIN/$V"; mkdir -p "$d"
+for f in "$PLUGIN-$V.jar" "$PLUGIN-$V-sources.jar" "$PLUGIN-$V-javadoc.jar"; do jar cf "$d/$f" -C "$WORK/c" .; done
+pom dev.atakreactive "$PLUGIN" MIT "$COMMIT" > "$d/$PLUGIN-$V.pom"
+d="$OS/org/example/takx/org.example.takx.gradle.plugin/$V"; mkdir -p "$d"
+pom org.example.takx org.example.takx.gradle.plugin MIT "$COMMIT" "$(marker_deps "dev.atakreactive:$PLUGIN:$V")" > "$d/org.example.takx.gradle.plugin-$V.pom"
+expect fail "a marker whose group is outside dev.atakreactive fails" 'org.example.takx:org.example.takx.gradle.plugin: the group is outside dev.atakreactive' \
+  "$OR/scripts/publish-maven.sh" verify --dir "$OS" --unsigned --commit "$COMMIT"
+grep -c 'FAIL' "$WORK/last.log" | grep -qx 1 && ok "... and that is its only problem (the fixture is otherwise valid)" \
+  || bad "... the outside-group fixture has other problems" "$WORK/last.log"
 
 echo "# publish-coords.sh"
 CR="$WORK/coords-root"; mkdir -p "$CR/a" "$CR/p"
