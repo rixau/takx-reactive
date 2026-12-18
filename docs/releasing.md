@@ -53,9 +53,9 @@ Then **delete the repository-level `NPM_TOKEN`**. A repository secret is availab
    Central and the GitHub release (#183). `scripts/check-release.sh` checks the line names `version.txt` on every run
    (`readme-status`), and a publish run's registry checks fail while it still says "in development" (`readme-released`,
    so `gates` stops a real run and warns on a dry run).
-4. **The Gradle plugin's channel is decided** (#267, first time only). `publish.yml` stages the plugin into the Central
-   bundle (see "The Gradle plugin"). If the choice is the Gradle Plugin Portal instead, that path has to change before
-   a real run, or the plugin goes to Central anyway.
+4. **The Gradle plugin goes to Maven Central** (#267, decided 2026-12-18). `publish.yml` stages the plugin and its
+   marker into the Central bundle (see "The Gradle plugin"); there is no Gradle Plugin Portal step. Nothing to do
+   unless that changes.
 5. Merge to the branch you will publish from (normally `main`).
 
 ## Dry run
@@ -114,7 +114,7 @@ The bundle carries the Gradle plugin `dev.atakreactive.takx-reactive` the same w
 
 From Maven Central, a consumer's `settings.gradle` needs `mavenCentral()` in `pluginManagement { repositories { ... } }`: Gradle looks for plugins only in the Gradle Plugin Portal unless told otherwise.
 
-**The channel is your decision (#267).** This is the recommended channel, and only its dry run is wired (#268): nothing has been published. The alternative is the **Gradle Plugin Portal** (plugins.gradle.org), which Gradle searches by default, so consumers would need no `pluginManagement` repository. Switching would change:
+**The channel is Maven Central (#267, the owner's decision of 2026-12-18).** The plugin and its marker are published under `dev.atakreactive` with the other jars, from 0.2.0 on; there is no Gradle Plugin Portal publish. For the record, the alternative considered was the **Gradle Plugin Portal** (plugins.gradle.org), which Gradle searches by default, so consumers would need no `pluginManagement` repository. Switching to it later (the plugin id would stay the same) would change:
 - the build: apply `com.gradle.plugin-publish` in `gradle-plugin/build.gradle` (with `website`, `vcsUrl` and `tags`), and publish with its `publishPlugins` task instead of staging the plugin into the Central bundle (`publish-coords.sh` would then leave it out);
 - publishing: a Portal account and its API key and secret (`GRADLE_PUBLISH_KEY`, `GRADLE_PUBLISH_SECRET`), owner-only secrets in the `release` environment like the Central token; the Portal reviews a new plugin id before it goes public;
 - the Portal doesn't require a GPG signature, and serves the plugin from its own repository, not repo1.maven.org, so `wait-central` and `published-commit` would no longer cover it.

@@ -281,9 +281,9 @@ and copied the parts it needed by hand (#152). In 0.2 the same build logic is a 
 `dev.atakreactive.takx-reactive` (artifact `dev.atakreactive:takx-gradle-plugin`, #262), published with the bridge and
 the runtime at the same version. A scaffold applies it by id; any other build can too. The script is gone from the
 template, and a 0.2 build that applies both fails (they register the same tasks).
-0.2.0 isn't published yet, and the Gradle plugin's channel (Maven Central with a plugin marker, or the Gradle
-Plugin Portal) is the owner's open decision ([#267](https://github.com/rixau/takx-reactive/issues/267)); until then,
-build against a checkout ([docs/building.md](building.md#using-the-artifacts-from-a-plugin-outside-this-repo)).
+The plugin is on Maven Central with its plugin marker, not the Gradle Plugin Portal
+([#267](https://github.com/rixau/takx-reactive/issues/267)), so `settings.gradle` needs `mavenCentral()` under
+`pluginManagement` (the 0.2 scaffold has it).
 
 **What `init` does to a 0.1 project.** Run the 0.2 CLI's `init` in the project (`--dry-run` first shows the same
 report without writing anything). It:
@@ -293,8 +293,8 @@ report without writing anything). It:
   `takxReactive { }` block sets the plugin id, web folder and bundle) and delete it.
 - **replaces `settings.gradle`** with the 0.2 template if it is still the one line 0.1 wrote
   (`rootProject.name = '<id>'`). The new one resolves the plugin, from Maven Central (or, for an `init --local`
-  project, `~/.m2` for `dev.atakreactive` only), at `takxReactive.version` from `gradle.properties` (Maven Central is
-  the recommended channel; #267 is still open). An **edited**
+  project, `~/.m2` for `dev.atakreactive` only), at `takxReactive.version` from `gradle.properties` (the plugin is
+  published on Maven Central, #267). An **edited**
   `settings.gradle` is left alone, and `init` prints the `pluginManagement { }` block to paste at its top.
 - **never rewrites `build.gradle`**, which is yours. It prints the change to make:
 
@@ -316,9 +316,9 @@ Everything else is unchanged: `gradle.properties` keeps `takxReactive.version`, 
 still builds a dev jar; `takx-reactive build` and `dev` work as before; the jar is still
 `build/libs/plugin.<id>-<version>.jar` with the same contents. Then `./gradlew jar`.
 
-**A plugin built outside the scaffold.** Apply the plugin and set what the scaffold's files would have said. (Until
-0.2.0 is published, and depending on #267's channel, `pluginManagement` takes the plugin from your local Maven
-repository instead, as the Arsenal-shaped fixture's `settings.gradle` does.)
+**A plugin built outside the scaffold.** Apply the plugin and set what the scaffold's files would have said. The
+plugin comes from Maven Central through its marker (#267); to build against a checkout instead, `pluginManagement`
+takes it from your local Maven repository, as the Arsenal-shaped fixture's `settings.gradle` does.
 
 ```groovy
 // settings.gradle
