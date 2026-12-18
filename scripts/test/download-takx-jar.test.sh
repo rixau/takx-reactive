@@ -179,6 +179,62 @@ for args in "--repo" "--tag" "--token-env" "--bogus" "extra"; do
   if [ "$rc" = 64 ] && no_gh; then ok "usage error: $args"; else bad "usage error $args: exit $rc"; fi
 done
 
+echo "# an empty --token-env is an error, never the default token (#283)"
+# GH_TOKEN/GITHUB_TOKEN are set and gh is logged in, so a fall-back would succeed: only a refusal passes.
+for form in "--token-env=" "--token-env ''" "TAKX_RESOURCES_TOKEN_ENV=''" "TAKX_RESOURCES_TOKEN_ENV='' --token-env ''"; do
+  case $form in
+    --token-env=) run GH_TOKEN="$SECRET" GITHUB_TOKEN="$SECRET" STUB_GH_LOGGED_IN=1 "$S" --token-env= ;;
+    "--token-env ''") run GH_TOKEN="$SECRET" GITHUB_TOKEN="$SECRET" STUB_GH_LOGGED_IN=1 "$S" --token-env "" ;;
+    "TAKX_RESOURCES_TOKEN_ENV=''") run GH_TOKEN="$SECRET" GITHUB_TOKEN="$SECRET" STUB_GH_LOGGED_IN=1 TAKX_RESOURCES_TOKEN_ENV= "$S" ;;
+    *) run GH_TOKEN="$SECRET" GITHUB_TOKEN="$SECRET" STUB_GH_LOGGED_IN=1 TAKX_RESOURCES_TOKEN_ENV= "$S" --token-env "" ;;
+  esac
+  rc=$?
+  if [ "$rc" = 64 ] && no_gh && grep -q -- "--token-env (or TAKX_RESOURCES_TOKEN_ENV) is empty" "$W/out" && no_secret && [ ! -e "$C/takx" ]; then
+    ok "refuses an empty token variable: $form"
+  else bad "empty token variable $form: exit $rc"; fi
+done
+# --token-env "$NAME" with NAME unset, the case the ticket names.
+unset NAME
+run GH_TOKEN="$SECRET" "$S" --repo acme/takx-copy --tag takx-5.8.0-acme --token-env "${NAME:-}"
+expect_rc '--token-env "$NAME" with NAME unset, against another repo' $? 64
+check "...no gh call, so the default token never reaches that repo" 'no_gh && no_secret'
+# Even with every file present, an empty name is a usage error (as any other bad value).
+run GH_TOKEN="$SECRET" "$S" && : >"$STUB_GH_LOG" && env -u GH_TOKEN TAKX_RESOURCES_TOKEN_ENV= "$S" >"$W/out" 2>&1
+expect_rc "an empty TAKX_RESOURCES_TOKEN_ENV with every file already present" $? 64
+check "...no gh call" 'no_gh'
+# An option still wins over an empty variable, and an empty option over a set one.
+run ACME_CI_TOKEN="$SECRET" TAKX_RESOURCES_TOKEN_ENV= "$S" --repo acme/takx-copy --tag takx-5.8.0-acme --token-env ACME_CI_TOKEN
+expect_rc "an empty TAKX_RESOURCES_TOKEN_ENV overridden by --token-env VAR" $? 0
+check "...the named variable is handed to gh" 'grep -q "^env: GH_TOKEN=$SECRET " "$STUB_GH_LOG" && all_present && no_secret'
+run GH_TOKEN="$SECRET" TAKX_RESOURCES_TOKEN_ENV=ACME_CI_TOKEN ACME_CI_TOKEN="$SECRET" "$S" --token-env ""
+expect_rc '--token-env "" over a set TAKX_RESOURCES_TOKEN_ENV' $? 64
+check "...no gh call" 'no_gh'
+
+echo "# validation is ASCII-only whatever the locale (#283)"
+# Under en_US.UTF-8, bash's [A-Za-z] matches é; the script must refuse it anyway. Prefer a locale where the bug shows.
+UTF=
+for l in en_US.UTF-8 en_US.utf8 en_GB.UTF-8 de_DE.UTF-8 C.UTF-8; do
+  if LC_ALL=$l bash -c '[[ "é" =~ ^[A-Za-z]$ ]]' 2>/dev/null; then UTF=$l; break; fi
+done
+if [ -z "$UTF" ]; then
+  UTF=C.UTF-8
+  echo "note: no installed locale where bash's [A-Za-z] matches é; the cases below run under $UTF and only show no regression"
+else
+  ok "$UTF exhibits the non-ASCII range match the script must guard against"
+fi
+for case_ in "--tag aé" "--tag takx-5.8.0é" "--repo acmé/takx-copy" "--repo acme/tåkx" "--token-env TOKÉN"; do
+  read -r opt val <<<"$case_"
+  run GH_TOKEN="$SECRET" STUB_GH_LOGGED_IN=1 TOKÉN="$SECRET" LC_ALL="$UTF" "$S" "$opt" "$val" 2>/dev/null
+  rc=$?
+  if [ "$rc" = 64 ] && no_gh && grep -q "^error: $opt " "$W/out"; then ok "refuses $opt $val under LC_ALL=$UTF"; else bad "$opt $val under LC_ALL=$UTF: exit $rc"; fi
+done
+run GH_TOKEN="$SECRET" LC_ALL="$UTF" TAKX_RESOURCES_TAG=takx-5.8.0é "$S"
+expect_rc "a non-ASCII TAKX_RESOURCES_TAG under LC_ALL=$UTF" $? 64
+check "...no gh call" 'no_gh'
+run GH_TOKEN="$SECRET" LC_ALL="$UTF" "$S" --repo acme/takx-copy --tag takx-5.8.0-acme
+expect_rc "ASCII repo and tag under LC_ALL=$UTF still download" $? 0
+check "...all present" 'all_present'
+
 echo "# help"
 run "$S" --help
 expect_rc "--help" $? 0
