@@ -6,9 +6,11 @@
 #
 #   scripts/set-license.sh java GPL-3.0-only    # takx-bridge, takx-runtime, takx-runtime-dev, the example plugin
 #   scripts/set-license.sh sdk MIT              # @takx-reactive/sdk
-#   scripts/set-license.sh cli PENDING          # back to the placeholder: no publishing
+#   scripts/set-license.sh cli PENDING          # @takx-reactive/cli and the Gradle plugin
+#                                               # (dev.atakreactive:takx-gradle-plugin, #262); back to the placeholder
 #
-# It does not write the licence text: java's is the root LICENSE, sdk's and cli's are sdk/LICENSE and cli/LICENSE.
+# It does not write the licence text: java's is the root LICENSE, sdk's and cli's are sdk/LICENSE and cli/LICENSE
+# (cli/LICENSE also goes into the Gradle plugin's jars, and its POM names the cli= licence: changing cli changes both).
 # Put the text there yourself, then run scripts/check-license.sh.
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)

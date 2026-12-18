@@ -256,6 +256,27 @@ class TakxReactivePluginFunctionalTest
     }
 
     @Test
+    void nestedJavaFxJarFails() throws Exception
+    {
+        Fixture f = new Fixture(tmp).scaffold("dev.test.fxjar");
+        Fixture.jar(f.project.resolve("src/main/resources/lib/javafx-base-17.jar"), "x/Y.class");
+        contains(f.fail("jar"), "plugin.dev.test.fxjar-0.1.0.jar: it bundles JavaFX, the runtime or TAKX jars or classes "
+            + "(1 entries): [lib/javafx-base-17.jar]");
+        assertFalse(f.jarFile("dev.test.fxjar").exists(), "the bad jar is removed");
+    }
+
+    @Test
+    void bridgeNotMergedInFails() throws Exception
+    {
+        Fixture f = new Fixture(tmp).scaffold("dev.test.nobridge");
+        // A made-up bridge artifact without TakxBridge.class.
+        Fixture.jar(f.m2.resolve("dev/atakreactive/takx-bridge/" + Fixture.VERSION + "/takx-bridge-" + Fixture.VERSION + ".jar"),
+            "dev/atakreactive/takx/bridge/SomethingElse.class");
+        contains(f.fail("jar"), "plugin.dev.test.nobridge-0.1.0.jar: the bridge is not merged in");
+        assertFalse(f.jarFile("dev.test.nobridge").exists(), "the bad jar is removed");
+    }
+
+    @Test
     void runtimeAsImplementationFails() throws Exception
     {
         Fixture f = new Fixture(tmp).scaffold("dev.test.runtime");
