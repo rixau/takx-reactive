@@ -12,11 +12,17 @@ Why it works this way is in #104.
 
 ## What can publish
 
-Only one thing publishes: **a `workflow_dispatch` of Publish with `dry-run` unticked, fired by you (`rixau`) from `main` or a `release/*` branch.** A re-run of a real run must also be started by you (`github.triggering_actor`). The jobs that hold a secret (`maven-publish`, `npm-publish`) also run in the `release` environment. Each one waits for your approval, so a real run asks you twice: once before the upload to Central, and once before npm.
+Two things start a real run, and only when you (`rixau`) do them:
+- **A push to `main` that changes `version.txt`** (#320), as in atak-reactive. Normally that is merging the PR (or the `release/*` branch) that bumps the version. "Changes" means `version.txt` differs from the push's base (`github.event.before`, which for a merge is `main`'s previous head), so a bump followed by other commits in the same push still counts, and a merge whose `version.txt` matches `main`'s is a dry run. The pusher must be you: whoever merges the PR, or pushes, is the run's `github.actor`. Anyone else's push is a dry run.
+- **A `workflow_dispatch` of Publish with `dry-run` unticked**, fired by you from `main` or a `release/*` branch.
+
+A re-run of a real run must also be started by you (`github.triggering_actor`), or it is refused. The jobs that hold a secret (`maven-publish`, `npm-publish`) run in the `release` environment, and each one waits for your approval, so **a real run still asks you twice**, whichever way it started: once before the upload to Central, and once before npm. Nothing is uploaded until you approve.
 
 Everything else is a dry run, and a dry run can't publish:
-- every pull request and push that touches the publishing files;
+- every pull request (forks included) and every other push that touches the publishing files, including pushes to `release/*` that change `version.txt`;
 - any dispatch left on `dry-run`.
+
+A real run of a version that is already on Maven Central or npm, or whose `v<version>` tag exists, stops in the `gates` job before anything is built (`check-release.sh unpublished`, the tag check). So does one with a `PENDING` licence. That is a failed run, and nothing was published.
 
 A dry run builds, stages, signs (with a throwaway key generated in the job) and checks everything. It stops before the upload and runs `npm publish --dry-run`. Where a real run would stop (a licence in `license.txt` set back to `PENDING`, `"private": true`, a version already on Central or npm, an existing tag), it warns and carries on.
 
@@ -56,7 +62,8 @@ Then **delete the repository-level `NPM_TOKEN`**. A repository secret is availab
 4. **The Gradle plugin goes to Maven Central** (#267, decided 2026-12-18). `publish.yml` stages the plugin and its
    marker into the Central bundle (see "The Gradle plugin"); there is no Gradle Plugin Portal step. Nothing to do
    unless that changes.
-5. Merge to the branch you will publish from (normally `main`).
+5. Do a dry run first (next section) on the branch you'll merge, e.g. `gh workflow run publish.yml --ref release/0.3.0`. The PR's own CI also runs one whenever it touches `version.txt` or the publishing files.
+6. Merge the version bump into `main`. That starts the real run (see "The real publish"). To publish from a `release/*` branch instead, dispatch by hand; merging that branch into `main` afterwards then starts a run that stops in `gates`, because the version is already out (see "Recovering").
 
 ## Dry run
 
@@ -84,18 +91,23 @@ Then **delete the repository-level `NPM_TOKEN`**. A repository secret is availab
   ```
   `scripts/test/publish.test.sh` runs every publishing guard against fixtures, and the real upload and publish paths against a local fake Central and npm.
 
-## The real publish (#115)
+## The real publish (#115, #320)
 
+**Automatic:** merge (or push) the commit that changes `version.txt` into `main`. Publish starts on that push and plans a real run; its summary says `REAL PUBLISH`.
+
+**By hand** (from `main` or a `release/*` branch, or when the automatic run didn't start, e.g. a push whose base commit couldn't be read, which plans a dry run with a warning):
 ```sh
 gh workflow run publish.yml --ref main -f dry-run=false
 ```
 
-Then, in the run:
+Either way, in the run:
 1. `plan` → `gates` → `build` run on their own, then `maven-publish` waits. Approve it. It signs with your key, uploads the bundle to the Central Portal (publishing type `AUTOMATIC`), waits until the Portal reports `PUBLISHED`, and then waits until repo1.maven.org serves every POM (up to 60 minutes).
 2. `npm-publish` waits. Approve it. It checks every jar is on Central, then publishes the SDK and then the CLI (dist-tag `latest`, or `next` for a pre-release such as `0.2.0-rc.1`).
 3. `release` tags `v<version>` at the built commit and creates the GitHub release. It attaches the three jars under the names TAKX needs, the npm tarballs and `SHA256SUMS` (next section).
 
-**To look at the jars in the Portal before they go public**, set `central-release: manual`:
+**A version bump that landed on `main` by mistake:** reject the pending `maven-publish` deployment (the run's "Review deployments" → **Reject**, or just let it wait and cancel the run). Nothing is uploaded before that approval. Then revert or fix `version.txt` on `main`; a later push that changes `version.txt` again (also the revert) starts another real run, whose approval you reject the same way, or which stops in `gates` if that version is already out. If you approved `maven-publish` but not `npm-publish`, the jars are on Central: see "Recovering from a partial publish".
+
+**To look at the jars in the Portal before they go public**, set `central-release: manual` (dispatch only; the automatic run always uses `automatic`):
 ```sh
 gh workflow run publish.yml --ref main -f dry-run=false -f central-release=manual
 ```
@@ -145,6 +157,7 @@ On a fresh run the jars are the staged bytes `maven-publish` uploaded. On `resum
 | What happened | What to do |
 |---|---|
 | A real run failed in `gates` or `build` | Nothing was published. Fix the problem and fire again. |
+| The automatic run after merging into `main` failed in `gates` with "already on Central/npm" or "Tag v<version> already exists" | Expected when the version was published from a `release/*` branch before the merge. Nothing to do. |
 | `maven-publish` failed before the upload, or Central reported `FAILED` | Nothing went public. Check the Portal (Publishing → Deployments) and drop any deployment left there. Fix the problem and fire again with the same version. |
 | Only some of the jars are on Central | The Portal publishes a bundle as a whole, so this shouldn't happen. If it does, it can't be resumed (#101): bump `version.txt` and publish fresh. |
 | The jars are on Central and `npm-publish` failed, in a run younger than 30 days | **Re-run failed jobs** on that run. That reuses the same commit and the same tarballs. A package that already went out from those tarballs (e.g. the SDK, before the CLI failed) is recognised by its integrity and skipped. A token you fixed in the environment is picked up. |

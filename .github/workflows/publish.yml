@@ -3,11 +3,15 @@ name: Publish
 # Publishes a release: the jars to Maven Central, then the SDK and CLI to npm, then the v<version> tag and GitHub
 # release (#104; the owner's steps are in docs/releasing.md).
 #
-# Only a workflow_dispatch with dry-run unticked, fired by the repository owner from main or a release/* branch, can
-# publish, and every job that holds a publishing secret runs in the `release` environment, which needs the owner's
-# approval. Everything else (pull requests, pushes, dispatches left on dry-run) is a dry run: the same jobs and scripts
-# up to the upload, with the jars signed by a throwaway key made in the job, `npm publish --dry-run`, and no
-# credentials. A dry run warns where a real run would stop (a licence PENDING, version already used) and carries on.
+# Two things can publish, both only by the repository owner:
+#   - a push to main that changes version.txt (compared with the push's base, github.event.before), like
+#     rixau/atak-reactive (#320): merging a version bump into main starts the release;
+#   - a workflow_dispatch with dry-run unticked, from main or a release/* branch.
+# Every job that holds a publishing secret runs in the `release` environment, which needs the owner's approval: that
+# is the safety stop for both. Everything else (pull requests, other pushes, pushes by anyone else, dispatches left on
+# dry-run) is a dry run: the same jobs and scripts up to the upload, with the jars signed by a throwaway key made in
+# the job, `npm publish --dry-run`, and no credentials. A dry run warns where a real run would stop (a licence
+# PENDING, version already used) and carries on. A real run of a version already on Central or npm stops in `gates`.
 
 on:
   workflow_dispatch:
@@ -34,7 +38,8 @@ on:
         description: 'resume-npm only: the version to finish, if version.txt on this branch has moved on. Default: version.txt.'
         type: string
         default: ''
-  # A dry run on every PR and push that touches publishing. pull_request (never pull_request_target): a PR runs its
+  # A dry run on every PR and push that touches publishing (a real run for the owner's push to main that changes
+  # version.txt, see above). pull_request (never pull_request_target): a PR runs its
   # own copy of this file without secrets beyond what the gated jobs below get.
   pull_request:
     paths:
@@ -83,15 +88,18 @@ on:
 # Nothing by default; each job asks for what it needs.
 permissions: {}
 
-# One publish at a time; never cancel one half-way (a cancelled upload is a half-done release).
+# One publish at a time; never cancel one half-way (a cancelled upload is a half-done release). Dispatches and pushes
+# to main (the two that can publish) share one group.
 concurrency:
-  group: publish-${{ github.event_name == 'workflow_dispatch' && 'dispatch' || github.ref }}
+  group: publish-${{ (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main') && 'release' || github.ref }}
   cancel-in-progress: false
 
 # What scripts/publish-plan.sh reads: the run's context and the dispatch inputs, as environment variables only (never
 # interpolated into a script). `plan` validates them; every later job re-derives the plan from them and the trusted
 # checkout of this run's own commit (`publish-plan.sh check`) instead of trusting `plan`'s outputs. Job conditions
-# that decide whether anything publishes use the typed inputs directly, never `plan`'s outputs.
+# that decide whether anything publishes use the typed inputs and github context directly; the one exception is a
+# push to main, where whether version.txt changed is only known to `plan` (dry-run output), so the condition also
+# requires the event, ref, actor and triggering actor itself and `check` re-derives the bump in every job.
 env:
   EVENT: ${{ github.event_name }}
   ACTOR: ${{ github.actor }}
@@ -99,6 +107,7 @@ env:
   OWNER: ${{ github.repository_owner }}
   REF: ${{ github.ref }}
   SHA: ${{ github.sha }}
+  BEFORE: ${{ github.event.before }}
   IN_DRY_RUN: ${{ inputs.dry-run }}
   IN_MODE: ${{ inputs.mode }}
   IN_RELEASE_KEY: ${{ inputs.release-key }}
@@ -106,9 +115,10 @@ env:
   IN_VERSION: ${{ inputs.version }}
 
 jobs:
-  # What this run is: dry or real, fresh or resume, and the commit everything is built from. A real run must be a
-  # dispatch by the owner (github.actor and github.triggering_actor) from main or release/*; anything else is refused
-  # here, before any job with a secret, and again by `publish-plan.sh check` in every later job.
+  # What this run is: dry or real, fresh or resume, and the commit everything is built from. A real run must be the
+  # owner's (github.actor and github.triggering_actor): a dispatch from main or release/*, or a push to main that
+  # changes version.txt. A real dispatch from anyone else or elsewhere is refused here, before any job with a secret;
+  # anyone else's push is a dry run. `publish-plan.sh check` re-derives the same in every later job.
   plan:
     runs-on: ubuntu-latest
     # Fork PRs get nothing: the build needs the private TAKX jars (same gate as test.yml).
@@ -140,7 +150,7 @@ jobs:
     permissions:
       contents: read
     env:
-      DRY: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry-run == false) && 'false' || 'true' }}
+      DRY: ${{ ((github.event_name == 'workflow_dispatch' && inputs.dry-run == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && needs.plan.outputs.dry-run == 'false')) && 'false' || 'true' }}
       MODE: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode == 'resume-npm') && 'resume-npm' || 'fresh' }}
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
@@ -282,7 +292,7 @@ jobs:
             build/staging-deploy/
             build/npm/*.tgz
           if-no-files-found: error
-          retention-days: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry-run == false) && 30 || 3 }}
+          retention-days: ${{ ((github.event_name == 'workflow_dispatch' && inputs.dry-run == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && needs.plan.outputs.dry-run == 'false')) && 30 || 3 }}
 
   # The publishing scripts' own tests: every guard made to fail on a fixture, and the real upload/publish paths run
   # against a local fake Central Portal and npm registry. No TAKX jar, no secret.
@@ -331,7 +341,8 @@ jobs:
   maven-dry-run:
     needs: [plan, build]
     if: >-
-      !(github.event_name == 'workflow_dispatch' && inputs.dry-run == false) && !(github.event_name == 'workflow_dispatch' && inputs.release-key == true) &&
+      !((github.event_name == 'workflow_dispatch' && inputs.dry-run == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && needs.plan.outputs.dry-run == 'false')) &&
+      !(github.event_name == 'workflow_dispatch' && inputs.release-key == true) &&
       !(github.event_name == 'workflow_dispatch' && inputs.mode == 'resume-npm')
     runs-on: ubuntu-latest
     permissions:
@@ -370,17 +381,19 @@ jobs:
 
   maven-publish:
     needs: [plan, build]
-    # Real fresh runs, and dry runs asked to sign with the real key (which then stop before the upload too).
+    # Real fresh runs (the owner's dispatch, or the owner's push to main that changes version.txt), and dry runs asked
+    # to sign with the real key (which then stop before the upload too).
     if: >-
-      github.event_name == 'workflow_dispatch' && inputs.mode != 'resume-npm' &&
-      (inputs.dry-run == false || inputs.release-key == true)
+      (github.event_name == 'workflow_dispatch' && inputs.mode != 'resume-npm' &&
+       (inputs.dry-run == false || inputs.release-key == true)) ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && needs.plan.outputs.dry-run == 'false')
     runs-on: ubuntu-latest
     environment: release
     permissions:
       contents: read
     env:
       COMMIT: ${{ needs.plan.outputs.commit }}
-      DRY: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry-run == false) && 'false' || 'true' }}
+      DRY: ${{ ((github.event_name == 'workflow_dispatch' && inputs.dry-run == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && needs.plan.outputs.dry-run == 'false')) && 'false' || 'true' }}
       MANUAL: ${{ inputs.central-release == 'manual' && 'true' || '' }}
     steps:
       # This run's own commit (as trusted as this file) first, to re-check plan's outputs with its scripts.
@@ -421,7 +434,7 @@ jobs:
       # npm must not start before the jars resolve from repo1.maven.org. With central-release: manual the bundle waits
       # in the Portal for the owner and npm-publish doesn't run: finish with resume-npm after pressing Publish.
       - name: Wait until the jars are on Maven Central
-        if: github.event_name == 'workflow_dispatch' && inputs.dry-run == false && inputs.central-release != 'manual'
+        if: ((github.event_name == 'workflow_dispatch' && inputs.dry-run == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && needs.plan.outputs.dry-run == 'false')) && inputs.central-release != 'manual'
         run: scripts/publish-maven.sh wait-central --timeout 60
 
   # ------------------------------------------------------------------------------------------------------------ npm
@@ -429,7 +442,8 @@ jobs:
   npm-dry-run:
     needs: [plan, build, maven-dry-run, maven-publish]
     if: >-
-      !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.dry-run == false) && needs.build.result == 'success' &&
+      !cancelled() && !((github.event_name == 'workflow_dispatch' && inputs.dry-run == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && needs.plan.outputs.dry-run == 'false')) &&
+      needs.build.result == 'success' &&
       !contains(needs.*.result, 'failure')
     runs-on: ubuntu-latest
     permissions:
@@ -476,7 +490,7 @@ jobs:
     # After the jars are on Central (fresh, automatic release), or straight away when resuming npm (maven-publish
     # skipped). Never after a manual Central release: the jars aren't released until the owner presses Publish.
     if: >-
-      !cancelled() && github.event_name == 'workflow_dispatch' && inputs.dry-run == false &&
+      !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.dry-run == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && needs.plan.outputs.dry-run == 'false')) &&
       needs.build.result == 'success' &&
       ((needs.maven-publish.result == 'success' && inputs.central-release != 'manual') ||
        (needs.maven-publish.result == 'skipped' && inputs.mode == 'resume-npm'))
@@ -527,7 +541,7 @@ jobs:
   release:
     needs: [plan, build, npm-publish]
     if: >-
-      !cancelled() && github.event_name == 'workflow_dispatch' && inputs.dry-run == false &&
+      !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.dry-run == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && needs.plan.outputs.dry-run == 'false')) &&
       needs.npm-publish.result == 'success'
     runs-on: ubuntu-latest
     permissions:
