@@ -46,14 +46,17 @@ Then **delete the repository-level `NPM_TOKEN`**. A repository secret is availab
 
 ## Before a release
 
-1. Every component in `license.txt` must have a real licence. Today: `java=GPL-3.0-only` (the jars, text in `LICENSE`), `sdk=MIT` and `cli=MIT` (texts in `sdk/LICENSE`, `cli/LICENSE`); see #109. `scripts/check-license.sh` must pass (CI runs it strictly). To change one: `scripts/set-license.sh <component> <SPDX id>`, then put that licence's text in its file. If any component says `PENDING`, a real run fails at the `gates` job and nothing is built.
+1. Every component in `license.txt` must have a real licence. Today: `java=GPL-3.0-only` (the bridge and runtime jars, text in `LICENSE`), `sdk=MIT` and `cli=MIT` (texts in `sdk/LICENSE`, `cli/LICENSE`; `cli=` also covers the Gradle plugin); see #109. `scripts/check-license.sh` must pass (CI runs it strictly). To change one: `scripts/set-license.sh <component> <SPDX id>`, then put that licence's text in its file. If any component says `PENDING`, a real run fails at the `gates` job and nothing is built.
 2. `version.txt`, both `package.json` and both lockfiles must agree; `scripts/check-release.sh` checks this, and CI runs it.
 3. **README.md's status line** says the version is released: `> **Status: <version>, released.**` in place of
    `> **Status: <version> in development; <previous> is released.**`, with its bullets saying what is now on npm, Maven
    Central and the GitHub release (#183). `scripts/check-release.sh` checks the line names `version.txt` on every run
    (`readme-status`), and a publish run's registry checks fail while it still says "in development" (`readme-released`,
    so `gates` stops a real run and warns on a dry run).
-4. Merge to the branch you will publish from (normally `main`).
+4. **The Gradle plugin's channel is decided** (#267, first time only). `publish.yml` stages the plugin into the Central
+   bundle (see "The Gradle plugin"). If the choice is the Gradle Plugin Portal instead, that path has to change before
+   a real run, or the plugin goes to Central anyway.
+5. Merge to the branch you will publish from (normally `main`).
 
 ## Dry run
 
@@ -118,7 +121,7 @@ From Maven Central, a consumer's `settings.gradle` needs `mavenCentral()` in `pl
 
 ## Release assets and checksums (#148)
 
-**On Maven Central**, every file of the bundle (POM, jar, sources, javadoc) carries a `.asc` signature and `.md5`, `.sha1`, `.sha256` and `.sha512` checksums (`publish-maven.sh sign` writes them, `verify` checks them, from 0.2.0 on; 0.1.0 has no `.sha256` or `.sha512`). Each checksum file is the bare lowercase hex digest. To pin the runtime by sha256:
+**On Maven Central**, every file of the bundle (POM, jar, sources, javadoc) carries a `.asc` signature and `.md5`, `.sha1`, `.sha256` and `.sha512` checksums (`publish-maven.sh sign` writes them, `verify` checks them, from 0.2.0 on; 0.1.0 and 0.1.1 have no `.sha256` or `.sha512`). Each checksum file is the bare lowercase hex digest. To pin the runtime by sha256:
 ```
 https://repo1.maven.org/maven2/dev/atakreactive/takx-runtime/<v>/takx-runtime-<v>.jar.sha256
 ```

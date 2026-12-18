@@ -1,13 +1,13 @@
 # Comms behaviour (BHV-CO)
 
 Clause ids and titles are atak-reactive's (`behavior/comms.md` at 3fb707b); each **Rule** is the TAKX rule. In
-0.1.0: CoT send and receive. Contacts and chat are deferred; intents are Android-only and replaced by the host event
+0.2.0: CoT send and receive. Contacts and chat are deferred; intents are Android-only and replaced by the host event
 bus (`behavior/hostevents.md`).
 
 ### BHV-CO-01 — Every method lives on `window._takx`
 - **Rule:** The CoT methods (`startCotStream`, `stopCotStream`, `sendCot`, `sendCotToContacts`) are on the one bridge
   object, `window._takx`. No other global.
-- **TAKX:** as atak-reactive, for the methods in 0.1.0.
+- **TAKX:** as atak-reactive, for the methods in 0.2.0.
 - **Verify:** `typeof window._takx.sendCot === 'function'`.
 - **Refs:** JM-sendCot, JM-sendCotToContacts, JM-startCotStream, JM-stopCotStream
 
@@ -150,7 +150,7 @@ bus (`behavior/hostevents.md`).
 - **Verify:** Start the stream, reload twice, stop once from the new page: no more events.
 - **Refs:** JM-startCotStream
 
-## Not in 0.1.0
+## Not in 0.2.0
 
 | Clause | Title | Status |
 |---|---|---|

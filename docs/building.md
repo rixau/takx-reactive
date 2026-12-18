@@ -65,7 +65,7 @@ copy's repo private and never upload the list anywhere public. A job that builds
 Then:
 
 ```sh
-./gradlew build                  # lib, runtime and example jars (example runs npm ci + the web build)
+./gradlew build                  # lib, runtime, gradle-plugin and example jars (example runs npm ci + the web build)
 ./gradlew :lib:build             # one project
 (cd sdk && npm ci && npm run typecheck && npm run build && npm test)
 (cd cli && npm ci && npm run typecheck && npm test)
@@ -74,9 +74,10 @@ Then:
 
 `./gradlew :runtime:build` runs the runtime's tests, which start real JavaFX and need a display (`$DISPLAY`, or `xvfb-run -a ./gradlew :runtime:build`).
 
-Jars land in `lib/build/libs/`, `runtime/build/libs/` and `example/build/libs/`. The TAKX jars are compile-only and never bundled; the build fails if one ends up in a jar.
+Jars land in `lib/build/libs/`, `runtime/build/libs/`, `gradle-plugin/build/libs/` and `example/build/libs/`
+(`./gradlew :gradle-plugin:check` runs the Gradle plugin's TestKit tests, which need no TAKX install). The TAKX jars are compile-only and never bundled; the build fails if one ends up in a jar.
 
-**Licences** (#109): `license.txt` has one line per component: `java=GPL-3.0-only` for every jar, and `sdk=MIT`, `cli=MIT` for the npm packages. Every jar the build makes (including sources, javadoc and the example plugin) carries the root `LICENSE` as `META-INF/LICENSE`; the runtime jars also carry `META-INF/THIRD-PARTY-NOTICES` for the bundled OpenJFX. The npm packages ship their own `sdk/LICENSE` and `cli/LICENSE`. After a build, `scripts/check-license.sh` checks all of it.
+**Licences** (#109): `license.txt` has one line per component: `java=GPL-3.0-only` for the bridge, runtime and example jars, and `sdk=MIT`, `cli=MIT` for the npm packages and the Gradle plugin (build tooling, like the CLI; #268). Every bridge, runtime and example jar (including sources and javadoc) carries the root `LICENSE` as `META-INF/LICENSE`, and the Gradle plugin's jars carry `cli/LICENSE`; the runtime jars also carry `META-INF/THIRD-PARTY-NOTICES` for the bundled OpenJFX. The npm packages ship their own `sdk/LICENSE` and `cli/LICENSE`. After a build, `scripts/check-license.sh` checks all of it.
 
 ### Testing in TAKX
 
@@ -106,7 +107,10 @@ installed or running, which is how CI runs them: `TAKX_HOME=/path/to/install scr
 
 ## Using the artifacts from a plugin outside this repo
 
-Nothing is on Maven Central or npm yet. Until then, install them from a checkout (#71):
+0.1.0 and 0.1.1 are on Maven Central and npm; 0.2.0 isn't published yet, and the Gradle plugin's channel (Maven Central
+with a plugin marker, or the Gradle Plugin Portal) is the owner's open decision
+([#267](https://github.com/rixau/takx-reactive/issues/267)). To build against 0.2.0 (or any unreleased branch),
+install the artifacts from a checkout (#71):
 
 | Artifact | Coordinates | Use in an app plugin |
 |---|---|---|
@@ -205,7 +209,10 @@ Gradle properties only: `-PtakxReactiveDevJar=true` builds a dev jar (no web bui
 Maven Central, and `takxReactive.repositories=false` adds no repository at all (the build declares its own).
 
 A scaffold keeps its settings in `gradle.properties`, and its `settings.gradle` resolves the plugin at
-`takxReactive.version`, so one line sets the plugin's version, the bridge's and the runtime's:
+`takxReactive.version`, so one line sets the plugin's version, the bridge's and the runtime's. It resolves it from
+Maven Central (`init --local`: from `~/.m2`), the recommended channel; if the owner picks the Gradle Plugin Portal
+instead (#267), the `mavenCentral()` line there is no longer needed for the plugin, which Gradle finds in the Portal
+by default:
 
 ```groovy
 // settings.gradle (init)
@@ -238,5 +245,9 @@ takxReactive {
 ## CI
 
 `.github/workflows/test.yml` runs on every pull request and on pushes to `main` and every `release/**` branch. The SDK, CLI and example web jobs need nothing private. `runtime-compile` runs the runtime's JavaFX tests under `xvfb-run`. `lib-compile`, `runtime-compile` and `example-build` download the TAKX jars with the `CI_SDK_TOKEN` secret, so they skip on fork PRs; `jar-jobs-deferred` reports the skip there. `takx-e2e` loads the runtime in a real TAKX (the panel test hook end to end and the example's own checks, in isolated sessions on Xvfb, [#150](https://github.com/rixau/takx-reactive/issues/150)); it needs a TAKX install the owner uploads to the same private release, and until one is pinned in `scripts/takx-ci-install.sh` it is skipped with a notice ([`scripts/README.md`](../scripts/README.md), "TAKX in CI").
+
+`gradle-plugin` runs the Gradle plugin's TestKit tests (no TAKX jars needed) and checks that it and its marker install
+into a scratch Maven repository; `runtime-compile` also builds a scaffold against them (`cli/test/scaffold-build.sh`),
+and `arsenal-fixture-build` builds the Arsenal-shaped fixture with the plugin, outside the scaffold (#266).
 
 `sdk-tests` also runs the **SDK API parity check** (`cd sdk && npm run build && npm run parity`). It compares the built `sdk/dist/index.d.ts` with the `dist/index.d.ts` of `@atak-reactive/sdk`, pinned to an exact version in `sdk/package.json` (its tarball's integrity is in `sdk/package-lock.json`): every export's name, kind and signature, and the members of interfaces, object types and stores. It fails on any difference that `sdk/parity-allowlist.json` doesn't explain, and on any allowlist entry that no longer matches a difference. Each entry names a category (`android-only`, `deferred`, `takx-only`, `signature`, `behaviour`), a reason and the issue that decided it (`"decision": "#<number>"`); `npm run parity -- --list` prints every difference. To bump the reference, `npm install --save-dev --save-exact @atak-reactive/sdk@<version>` in `sdk/`, run the check, then port or allowlist each new difference and remove the stale entries (#31).

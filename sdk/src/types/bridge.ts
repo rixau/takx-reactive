@@ -139,7 +139,7 @@ export interface HostEventsBridge {
   unsubscribeHostEvent(topic: string): void;
 }
 
-/** Every method the SDK calls on `window._takx` in 0.1.0. */
+/** Every method the SDK calls on `window._takx` (the core bridge; a panel may have none, #188). */
 export interface NativeBridge
   extends CoreBridge,
     LocationBridge,

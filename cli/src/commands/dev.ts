@@ -69,7 +69,7 @@ export const dev = defineCommand({
     'The dev port is devPort in takx-reactive.json (--port for one run). It is held from the start and Vite runs with',
     'strictPort, so a taken port fails at once. Ctrl-C stops Vite; TAKX keeps running.',
     '',
-    'Linux only in 0.1.0: on Windows, dev refuses before touching anything.',
+    'Linux only: on Windows, dev refuses before touching anything.',
   ],
   flags: {
     ...pick('port', 'takx', 'yes'),

@@ -16,8 +16,8 @@ export interface ItemSelectedEvent {
 }
 
 /**
- * Events Java sends to the page in 0.1.0, by name. Keeps `@atak-reactive/sdk`'s name (`AtakEventMap`) so code that
- * imports it ports unchanged (#25). atak-reactive's Android-only events
+ * Events Java sends to the page, by name, on the runtime's `takx:<name>` channel (#185). Keeps `@atak-reactive/sdk`'s
+ * name (`AtakEventMap`) so code that imports it ports unchanged (#25). atak-reactive's Android-only events
  * (`intentReceived`, `backPressed`, `navVisible`, `dropDownClose`) and the deferred features' events
  * (`navigationStateChanged`, `contactsChanged`, `chatMessage`, `geofenceAlert`, `radialMenuChanged`,
  * `dropDownSizeChanged`) are not in it. `on`/`off` also take names outside the map (a plugin's own events), typed by the caller.

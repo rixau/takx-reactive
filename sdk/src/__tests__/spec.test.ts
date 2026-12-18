@@ -151,7 +151,7 @@ const behaviour = behaviourText();
 const clauseHeaders = [...behaviour.matchAll(/^### (BHV-[A-Z]{2}-\d{2}) — /gm)].map((m) => m[1]!);
 const clauseRows = [...behaviour.matchAll(/^\| (BHV-[A-Z]{2}-\d{2}) \|/gm)].map((m) => m[1]!);
 
-describe('spec coverage of the 0.1.0 bridge', () => {
+describe('spec coverage of the bridge', () => {
   it('reads a plausible surface (guards the parsers)', () => {
     expect(methods.size).toBeGreaterThanOrEqual(40);
     expect(methods.get('panTo')?.signature).toBe('panTo(lat: number, lng: number, zoom: number): void');
@@ -215,7 +215,7 @@ describe('spec coverage of the 0.1.0 bridge', () => {
     const rows = new Set(clauseRows);
     const missing = [...referenced].filter((c) => !defined.has(c) && !rows.has(c)).sort();
     expect(missing).toEqual([]);
-    // A contract entry may only cite clauses that are in 0.1.0 (headers), not ones listed as out of scope.
+    // A contract entry may only cite clauses that are in scope (headers), not ones listed as out of scope.
     const cited = new Set(spec.entries.flatMap((e) => listOf(e.fields.get('behaviors'))));
     expect([...cited].filter((c) => !defined.has(c)).sort()).toEqual([]);
   });
@@ -236,7 +236,7 @@ describe('spec coverage of the 0.1.0 bridge', () => {
       for (let i = 1; i <= n; i++) {
         const id = `BHV-${prefix}-${String(i).padStart(2, '0')}`;
         const count = seen.filter((c) => c === id).length;
-        if (count !== 1) problems.push(`${id}: accounted for ${count} times (want 1, as a clause or a "Not in 0.1.0" row)`);
+        if (count !== 1) problems.push(`${id}: accounted for ${count} times (want 1, as a clause or a "Not in 0.2.0" row)`);
       }
       const extra = seen.filter((c) => c.startsWith(`BHV-${prefix}-`) && Number(c.slice(-2)) > n);
       for (const c of extra) problems.push(`${c}: atak-reactive has no such clause`);

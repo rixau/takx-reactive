@@ -144,7 +144,7 @@ likely to get wrong. Each **Rule** is the TAKX rule; where a domain clause alrea
 - **Verify:** CI's version-stamp checks.
 - **Refs:** JM-getBridgeVersion, JM-getBridgeTakxVersion
 
-## Not in 0.1.0
+## Not in 0.2.0
 
 | Clause | Title | Status |
 |---|---|---|
