@@ -181,5 +181,27 @@ class AssetRouterTest
                 org.junit.jupiter.api.Assertions.assertFalse(source.exists("missing.js"), where);
             }
         }
+        // Lookups keep no handle on the jar once its class loader is closed (Windows would keep it locked).
+        assertEquals(0, openHandlesTo(jar), "open handles on the jar");
+    }
+
+    /** Linux: how many of this process's file descriptors point at {@code file}; elsewhere 0 (not checked here). */
+    private static long openHandlesTo(java.nio.file.Path file) throws IOException
+    {
+        final java.nio.file.Path fds = java.nio.file.Path.of("/proc/self/fd");
+        if (!java.nio.file.Files.isDirectory(fds)) return 0;
+        final java.nio.file.Path real = file.toRealPath();
+        try (var list = java.nio.file.Files.list(fds))
+        {
+            return list.filter(fd -> {
+                try
+                {
+                    return java.nio.file.Files.readSymbolicLink(fd).equals(real);
+                } catch (IOException | UnsupportedOperationException e)
+                {
+                    return false;
+                }
+            }).count();
+        }
     }
 }

@@ -97,9 +97,16 @@ interface AssetSource
                 final URLConnection c = url.openConnection();
                 if (c instanceof JarURLConnection jc)
                 {
+                    // Uncached, so the connection opens its own JarFile: close it, or every lookup keeps a handle
+                    // on the plugin's jar (on Windows, the jar stays locked).
                     jc.setUseCaches(false);
-                    final JarEntry e = jc.getJarEntry();
-                    return e != null && e.isDirectory();
+                    final String entry = jc.getEntryName();
+                    if (entry == null) return true; // the jar's root
+                    try (java.util.jar.JarFile jar = jc.getJarFile())
+                    {
+                        final JarEntry e = jar.getJarEntry(entry);
+                        return e != null && e.isDirectory();
+                    }
                 }
                 return false;
             default:
