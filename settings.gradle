@@ -6,3 +6,4 @@ include 'lib'      // bridge jar
 include 'runtime'  // shared TAKX plugin that owns OpenJFX
 include 'example'  // example TAKX plugin
 include 'gradle-plugin'  // the takx-reactive Gradle plugin (dev.atakreactive.takx-reactive, #262)
+include 'javafx-host'  // plugin.takx-reactive-javafx: the one OpenJFX per TAKX and its once-per-process setup (#301)

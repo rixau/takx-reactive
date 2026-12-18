@@ -423,6 +423,48 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
+  # The JavaFX host (#301): plugin.takx-reactive-javafx, the one OpenJFX per TAKX with its once-per-process setup. Its
+  # tests run real JavaFX (xvfb), the API signature test (api/host-api.txt) and checkHostJar run in `build`, and the jar
+  # must be reproducible: a second clean build gives the same bytes.
+  javafx-host:
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Download the TAKX jars
+        run: ./scripts/download-takx-jar.sh
+        env:
+          GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
+      - name: Install xvfb
+        run: command -v xvfb-run || (sudo apt-get update && sudo apt-get install -y xvfb)
+      - name: Build and test the JavaFX host jar
+        run: xvfb-run -a ./gradlew :javafx-host:build
+      - name: The host jar is reproducible
+        run: |
+          HV=$(tr -d '[:space:]' < javafx-host/version.txt)
+          ls javafx-host/build/libs/
+          sha256sum javafx-host/build/libs/plugin.takx-reactive-javafx-$HV*.jar | tee /tmp/first.sha
+          ./gradlew :javafx-host:clean :javafx-host:jar :javafx-host:sourcesJar :javafx-host:javadocJar
+          sha256sum javafx-host/build/libs/plugin.takx-reactive-javafx-$HV*.jar | tee /tmp/second.sha
+          diff /tmp/first.sha /tmp/second.sha || { echo "::error::two builds of the host jar differ"; exit 1; }
+      - name: Keep JVM crash logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: hs_err-javafx-host-${{ github.run_attempt }}
+          path: |
+            **/hs_err_pid*.log
+            **/replay_pid*.log
+          if-no-files-found: ignore
+          retention-days: 30
+
   # The runtime's tests on Windows (#102). The test
   # classpath is the jar's own lib/ set (the linux jars plus the Windows overlays), so this is the Windows half of
   # "one runtime jar for both": JavaFX must pick Windows glass, a Windows pipeline and WebKit's DLL from the overlay
@@ -453,12 +495,15 @@ jobs:
         run: cp -r runtime/build/test-results/test runtime/build/test-results-dev
       - name: Build and test the runtime plugin jar on Windows (release build)
         run: ./gradlew :runtime:build
+      # The JavaFX host's tests on Windows (#301): the same one-jar-for-both lib/ set, started through the host.
+      - name: Test the JavaFX host on Windows
+        run: ./gradlew :javafx-host:test
       - name: Windows OpenJFX was used, and every skip has a reason
         run: |
           python - <<'PY'
           import glob, sys, xml.etree.ElementTree as ET
           bad, ran, skipped = [], 0, []
-          for d in ("runtime/build/test-results-dev", "runtime/build/test-results/test"):
+          for d in ("runtime/build/test-results-dev", "runtime/build/test-results/test", "javafx-host/build/test-results/test"):
               files = glob.glob(d + "/*.xml")
               if not files: bad.append(f"no test reports in {d}")
               for f in files:
@@ -475,6 +520,8 @@ jobs:
           print(f"{ran} test cases, {len(skipped)} skipped:")
           for s in skipped: print("  " + s)
           plat = [s for s in skipped if "OpenJfxPlatformFxTest" in s]
+          ran_host = any(True for f in glob.glob("javafx-host/build/test-results/test/*OpenJfxPlatformFxTest*.xml"))
+          if not ran_host: bad.append("the JavaFX host's OpenJfxPlatformFxTest did not run on Windows")
           if plat: bad.append(f"OpenJfxPlatformFxTest skipped on Windows: {plat}")
           for b in bad: print(f"::error::{b}")
           sys.exit(1 if bad else 0)
@@ -834,8 +881,8 @@ jobs:
         run: |
           FILES=$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" \
             --paginate --jq '.[].filename')
-          if echo "$FILES" | grep -qE '^(lib|runtime|example|fixtures|cli/src/templates)/|^cli/test/scaffold-build\.sh$|^scripts/check-release\.sh$|^scripts/(takx-session|takx-ci-e2e)\.sh$|^scripts/(windows-smoke\.ps1|test/windows-smoke\.test\.ps1|test/fake-takx\.cs|test/send-ctrl-c\.cs)$|^(build|settings)\.gradle$|^gradle/|^version\.txt$'; then
-            echo "::warning title=TAKX jar jobs deferred::This fork PR changes lib/, runtime/, example/, fixtures/, init's templates or the Gradle build, but lib-compile, runtime-compile, runtime-windows, windows-smoke-kit, example-build, arsenal-fixture-build and takx-e2e did not run (they need the private TAKX jars and install). Re-push the branch to this repo to verify before merge."
+          if echo "$FILES" | grep -qE '^(lib|runtime|javafx-host|example|fixtures|cli/src/templates)/|^cli/test/scaffold-build\.sh$|^scripts/check-release\.sh$|^scripts/(takx-session|takx-ci-e2e)\.sh$|^scripts/(windows-smoke\.ps1|test/windows-smoke\.test\.ps1|test/fake-takx\.cs|test/send-ctrl-c\.cs)$|^(build|settings)\.gradle$|^gradle/|^version\.txt$'; then
+            echo "::warning title=TAKX jar jobs deferred::This fork PR changes lib/, runtime/, javafx-host/, example/, fixtures/, init's templates or the Gradle build, but lib-compile, runtime-compile, javafx-host, runtime-windows, windows-smoke-kit, example-build, arsenal-fixture-build and takx-e2e did not run (they need the private TAKX jars and install). Re-push the branch to this repo to verify before merge."
           else
-            echo "::notice title=TAKX jar jobs skipped::Fork PR does not touch the Java builds; lib-compile, runtime-compile, runtime-windows, windows-smoke-kit, example-build, arsenal-fixture-build and takx-e2e run on the branch after merge."
+            echo "::notice title=TAKX jar jobs skipped::Fork PR does not touch the Java builds; lib-compile, runtime-compile, javafx-host, runtime-windows, windows-smoke-kit, example-build, arsenal-fixture-build and takx-e2e run on the branch after merge."
           fi

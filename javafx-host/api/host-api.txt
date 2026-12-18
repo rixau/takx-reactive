@@ -1,0 +1,32 @@
+# The JavaFX host's public API (plugin.takx-reactive-javafx, dev.atakreactive:takx-javafx; #298, #301).
+#
+# The API only grows. Every runtime bundled in every plugin calls the one host installed in TAKX, so a signature here
+# is never removed or changed, and HostApiSignatureTest fails if one is. Each line is a public signature as the JVM
+# links it (erased types, binary class names), under the level that added it. Each level is sealed with the sha256 of
+# its sorted entries (one per line, each ending in a newline), and the same seal is recorded in
+# HostApiSignatureTest.PUBLISHED_SEALS, apart from this file: a published level is never edited.
+#
+# To add API: put the new signatures under a new `level N+1 sha256:<seal>` line, add the seal to PUBLISHED_SEALS (the
+# test prints both) and make TakxJavaFx.apiLevel() return N+1. A runtime that calls level N+1 API checks apiLevel() >= N+1 first.
+# No public constants (the test refuses them): javac would copy their values into every runtime.
+
+level 1 sha256:6c539a471984bb0df2d8fedcf29e7bf1535d41bf7bc1da464a572e97fa237415
+dev.atakreactive.takx.javafx.TakxJavaFx$Diagnostics: public boolean implicitExit()
+dev.atakreactive.takx.javafx.TakxJavaFx$Diagnostics: public boolean sceneGraphInitialized()
+dev.atakreactive.takx.javafx.TakxJavaFx$Diagnostics: public int initCount()
+dev.atakreactive.takx.javafx.TakxJavaFx$Diagnostics: public int jfxPanels()
+dev.atakreactive.takx.javafx.TakxJavaFx$Diagnostics: public int jfxPanelsAtSceneGraphInit()
+dev.atakreactive.takx.javafx.TakxJavaFx$Diagnostics: public java.lang.String glassGtkUiScale()
+dev.atakreactive.takx.javafx.TakxJavaFx$Diagnostics: public java.lang.String http2LoaderFlag()
+dev.atakreactive.takx.javafx.TakxJavaFx$Diagnostics: public java.lang.String refusal()
+dev.atakreactive.takx.javafx.TakxJavaFx$Diagnostics: public java.lang.String toString()
+dev.atakreactive.takx.javafx.TakxJavaFx$Diagnostics: public long firstJfxPanelMillis()
+dev.atakreactive.takx.javafx.TakxJavaFx$Diagnostics: public long lastJfxPanelMillis()
+dev.atakreactive.takx.javafx.TakxJavaFx$Diagnostics: public static final class extends java.lang.Object
+dev.atakreactive.takx.javafx.TakxJavaFx: public final class extends java.lang.Object
+dev.atakreactive.takx.javafx.TakxJavaFx: public static dev.atakreactive.takx.javafx.TakxJavaFx$Diagnostics diagnostics()
+dev.atakreactive.takx.javafx.TakxJavaFx: public static int apiLevel()
+dev.atakreactive.takx.javafx.TakxJavaFx: public static java.lang.String hostVersion()
+dev.atakreactive.takx.javafx.TakxJavaFx: public static java.lang.String openJfxVersion()
+dev.atakreactive.takx.javafx.TakxJavaFx: public static javafx.embed.swing.JFXPanel newJfxPanel()
+dev.atakreactive.takx.javafx.TakxJavaFx: public static void ensureInitialized()
