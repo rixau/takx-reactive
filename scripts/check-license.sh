@@ -6,9 +6,10 @@
 #   scripts/check-license.sh           strict: the gate a publish runs first
 #   scripts/check-license.sh --warn    prints the same problems but exits 0
 #
-# Needs Java (it generates the three POMs with Gradle; no TAKX jars needed) and Node/npm (npm pack --dry-run).
-# The jars (bridge, runtime, example) are checked when ./gradlew build has built them, and skipped with a notice
-# otherwise.
+# Needs Java (it generates the five POMs with Gradle: bridge, runtime, runtime-dev, the Gradle plugin and its marker;
+# no TAKX jars needed) and Node/npm (npm pack --dry-run). The jars (bridge, runtime, example, Gradle plugin) are
+# checked when ./gradlew build has built them, and skipped with a notice otherwise. The Gradle plugin's POMs and jar
+# carry the CLI's licence (cli=, cli/LICENSE; #262), the others java=.
 set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 WARN=0
@@ -71,20 +72,26 @@ for d in sdk cli; do
 done
 
 # --- POMs ----------------------------------------------------------------------------------------------------------
-POMS=(lib/build/publications/takxBridge/pom-default.xml
-      runtime/build/publications/takxRuntime/pom-default.xml
-      runtime/build/publications/takxRuntimeDev/pom-default.xml)
+# Each POM with the component whose licence it names.
+declare -A POM_COMPONENT=([lib/build/publications/takxBridge/pom-default.xml]=java
+  [runtime/build/publications/takxRuntime/pom-default.xml]=java
+  [runtime/build/publications/takxRuntimeDev/pom-default.xml]=java
+  [gradle-plugin/build/publications/pluginMaven/pom-default.xml]=cli
+  [gradle-plugin/build/publications/takxReactivePluginMarkerMaven/pom-default.xml]=cli)
+POMS=("${!POM_COMPONENT[@]}")
 rm -f "${POMS[@]/#/$ROOT/}"
 if out=$(cd "$ROOT" && ./gradlew -q generatePomFileForTakxBridgePublication generatePomFileForTakxRuntimePublication \
-    generatePomFileForTakxRuntimeDevPublication 2>&1); then
-  want_url=''
-  [ -n "$JAVA" ] && [ "$JAVA" != "$PENDING" ] && want_url=$(node -p "require('$ROOT/scripts/license-ids.json')['$JAVA']?.url ?? ''")
-  for pom in "${POMS[@]}"; do
+    generatePomFileForTakxRuntimeDevPublication :gradle-plugin:generatePomFileForPluginMavenPublication \
+    :gradle-plugin:generatePomFileForTakxReactivePluginMarkerMavenPublication 2>&1); then
+  for pom in $(printf '%s\n' "${POMS[@]}" | sort); do
+    c=${POM_COMPONENT[$pom]} v=${VALUE[${POM_COMPONENT[$pom]}]}
+    want_url=''
+    [ -n "$v" ] && [ "$v" != "$PENDING" ] && want_url=$(node -p "require('$ROOT/scripts/license-ids.json')['$v']?.url ?? ''")
     lic=$(sed -n '/<license>/,/<\/license>/p' "$ROOT/$pom")
     name=$(sed -n 's:.*<name>\(.*\)</name>.*:\1:p' <<<"$lic")
     url=$(sed -n 's:.*<url>\(.*\)</url>.*:\1:p' <<<"$lic")
-    want=$JAVA; [ "$JAVA" = "$PENDING" ] && want=$PLACEHOLDER
-    [ "$name" = "$want" ] || problem "$pom: <license><name> is '${name}', expected '${want}' (license.txt's java=)"
+    want=$v; [ "$v" = "$PENDING" ] && want=$PLACEHOLDER
+    [ "$name" = "$want" ] || problem "$pom: <license><name> is '${name}', expected '${want}' (license.txt's $c=)"
     [ -n "$url" ] || problem "$pom: <license> has no <url>"
     [ -z "$want_url" ] || [ "$url" = "$want_url" ] || problem "$pom: <license><url> is '$url', expected '$want_url'"
     note "$pom: license '${name}' ${url}"
@@ -107,6 +114,7 @@ for d in sdk cli; do
 done
 
 # --- jars: META-INF/LICENSE is the root LICENSE (once java= is real) ------------------------------------------------
+# (the Gradle plugin's jar: cli/LICENSE once cli= is real, below)
 if [ "$JAVA" = "$PENDING" ] || [ -z "$JAVA" ]; then
   note "license.txt says java=${JAVA:-<none>}: the jars' META-INF/LICENSE isn't checked"
 elif [ -s "$ROOT/LICENSE" ]; then
@@ -125,6 +133,21 @@ elif [ -s "$ROOT/LICENSE" ]; then
       problem "${jar#"$ROOT"/}: META-INF/LICENSE is missing or differs from LICENSE (rebuild with ./gradlew build)"
     fi
   done
+fi
+
+# The Gradle plugin's jar carries the CLI's licence text (#262).
+if [ "${VALUE[cli]}" = "$PENDING" ] || [ -z "${VALUE[cli]}" ]; then
+  note "license.txt says cli=${VALUE[cli]:-<none>}: the Gradle plugin jar's META-INF/LICENSE isn't checked"
+elif [ -s "$ROOT/cli/LICENSE" ]; then
+  V=$(tr -d '[:space:]' < "$ROOT/version.txt")
+  jar="$ROOT/gradle-plugin/build/libs/gradle-plugin-$V.jar"
+  if [ ! -f "$jar" ]; then
+    note "no gradle-plugin/build/libs/gradle-plugin-$V.jar: its META-INF/LICENSE not checked (run ./gradlew build first)"
+  elif unzip -p "$jar" META-INF/LICENSE 2>/dev/null | cmp -s - "$ROOT/cli/LICENSE"; then
+    note "${jar#"$ROOT"/}: META-INF/LICENSE matches cli/LICENSE"
+  else
+    problem "${jar#"$ROOT"/}: META-INF/LICENSE is missing or differs from cli/LICENSE (rebuild with ./gradlew build)"
+  fi
 fi
 
 # --- verdict -------------------------------------------------------------------------------------------------------

@@ -17,7 +17,12 @@ unset GITHUB_ACTIONS ACTIONS_ID_TOKEN_REQUEST_URL SIGNING_KEY SIGNING_PASSWORD S
 export https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 no_proxy=127.0.0.1,localhost NO_PROXY=127.0.0.1,localhost
 
 V=$(tr -d '[:space:]' < "$REPO/version.txt")
-ARTIFACTS=$(grep -hoE "^\s*artifactId\s*=\s*'[^']+'" "$REPO"/*/build.gradle | sed -E "s/.*'([^']+)'/\1/" | sort -u)
+# What the build publishes (#268): `<kind> <groupId> <artifactId> [<plugin artifactId>]`, the Gradle plugin and its
+# marker included.
+COORDS=$("$REPO/scripts/publish-coords.sh")
+PLUGIN=$(awk '$1 == "gradle-plugin" { print $3 }' <<< "$COORDS")
+read -r _ MARKER_GROUP MARKER _ < <(awk '$1 == "marker"' <<< "$COORDS")
+[ -n "$PLUGIN" ] && [ -n "$MARKER" ] || { echo "publish.test: publish-coords.sh lists no Gradle plugin and marker" >&2; exit 2; }
 COMMIT=0123456789abcdef0123456789abcdef01234567
 WORK=$(mktemp -d)
 FAKE_PID=''
@@ -44,41 +49,75 @@ expect() {
 MVN="$REPO/scripts/publish-maven.sh"
 STAGE="$WORK/staging"
 
-# make_bundle <dir> <license name> <scm tag>: what `stage` leaves, with stand-in jars.
+# pom <groupId> <artifactId> <license name> <scm tag> [<packaging and dependencies XML>]: a POM as Gradle writes it.
+pom() {
+  cat <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>$1</groupId>
+  <artifactId>$2</artifactId>
+  <version>$V</version>
+  <name>$2</name>
+  <description>fixture</description>
+  <url>https://github.com/rixau/takx-reactive</url>
+  <licenses><license><name>$3</name><url>https://example.invalid/license</url></license></licenses>
+  <developers><developer><id>rixau</id></developer></developers>
+  <scm>
+    <connection>scm:git:https://github.com/rixau/takx-reactive.git</connection>
+    <url>https://github.com/rixau/takx-reactive</url>
+    <tag>$4</tag>
+  </scm>${5:-}
+</project>
+EOF
+}
+# marker_deps <dependency lines...>: the marker's <packaging> and <dependencies>, one "<g>:<a>:<v>" per dependency.
+marker_deps() {
+  local dep
+  printf '\n  <packaging>pom</packaging>\n  <dependencies>'
+  for dep in "$@"; do
+    IFS=: read -r g a v <<< "$dep"
+    printf '<dependency><groupId>%s</groupId><artifactId>%s</artifactId><version>%s</version></dependency>' "$g" "$a" "$v"
+  done
+  printf '</dependencies>'
+}
+
+# make_bundle <dir> <license name> <scm tag>: what `stage` leaves, with stand-in jars: every jar artifact and the
+# Gradle plugin with a POM, jar, sources and javadoc, and the plugin marker as a POM depending on the plugin.
 make_bundle() {
-  local dir=$1 license=$2 tag=$3 a d stamp
+  local dir=$1 license=$2 tag=$3 kind g a target d stamp
   rm -rf "$dir" "$dir.pubkey.asc"
-  for a in $ARTIFACTS; do
-    d="$dir/dev/atakreactive/$a/$V"; mkdir -p "$d" "$WORK/m"
+  while read -r kind g a target; do
+    d="$dir/${g//.//}/$a/$V"; mkdir -p "$d" "$WORK/m"
+    if [ "$kind" = marker ]; then
+      pom "$g" "$a" "$license" "$tag" "$(marker_deps "dev.atakreactive:$target:$V")" > "$d/$a-$V.pom"
+      continue
+    fi
     stamp=release; [ "$a" = takx-runtime-dev ] && stamp=dev
     printf 'Manifest-Version: 1.0\nTAKX-Reactive-Build: %s\n' "$stamp" > "$WORK/m/MANIFEST.MF"
     mkdir -p "$WORK/c/dev"; echo "class $a" > "$WORK/c/dev/A.class"
     jar cfm "$d/$a-$V.jar" "$WORK/m/MANIFEST.MF" -C "$WORK/c" .
     jar cf "$d/$a-$V-sources.jar" -C "$WORK/c" .
     jar cf "$d/$a-$V-javadoc.jar" -C "$WORK/c" .
-    cat > "$d/$a-$V.pom" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<project xmlns="http://maven.apache.org/POM/4.0.0">
-  <modelVersion>4.0.0</modelVersion>
-  <groupId>dev.atakreactive</groupId>
-  <artifactId>$a</artifactId>
-  <version>$V</version>
-  <name>$a</name>
-  <description>fixture</description>
-  <url>https://github.com/rixau/takx-reactive</url>
-  <licenses><license><name>$license</name><url>https://example.invalid/license</url></license></licenses>
-  <developers><developer><id>rixau</id></developer></developers>
-  <scm>
-    <connection>scm:git:https://github.com/rixau/takx-reactive.git</connection>
-    <url>https://github.com/rixau/takx-reactive</url>
-    <tag>$tag</tag>
-  </scm>
-</project>
-EOF
-  done
+    pom "$g" "$a" "$license" "$tag" > "$d/$a-$V.pom"
+  done <<< "$COORDS"
 }
 signed_bundle() { make_bundle "$STAGE" "${1:-MIT}" "${2:-$COMMIT}" && "$MVN" sign --dir "$STAGE" --throwaway > /dev/null 2>&1; }
 bridge_dir() { echo "$STAGE/dev/atakreactive/takx-bridge/$V"; }
+plugin_dir() { echo "$STAGE/dev/atakreactive/$PLUGIN/$V"; }
+marker_dir() { echo "$STAGE/${MARKER_GROUP//.//}/$MARKER/$V"; }
+marker_pom() { echo "$(marker_dir)/$MARKER-$V.pom"; }
+# set_marker_deps <dependency...>: rewrites the staged marker POM's dependencies ("<g>:<a>:<v>" each; none for none).
+set_marker_deps() {
+  pom "$MARKER_GROUP" "$MARKER" MIT "$COMMIT" "$(marker_deps "$@")" > "$(marker_pom)"
+}
+# plugin_jar_with <path in the jar> <content> [<which jar: '' (the jar), sources, javadoc>]: the plugin's stand-in jar
+# with one more entry.
+plugin_jar_with() {
+  local t; t=$(mktemp -d "$WORK/pj.XXXX"); mkdir -p "$t/$(dirname "$1")"; printf '%s\n' "$2" > "$t/$1"
+  echo "class x" > "$t/A.class"
+  jar cf "$(plugin_dir)/$PLUGIN-$V${3:+-$3}.jar" -C "$t" .
+}
 
 echo "# publish-maven.sh verify"
 signed_bundle
@@ -148,6 +187,79 @@ make_bundle "$STAGE" MIT "$COMMIT"; mkdir -p "$WORK/t/lib"; echo x > "$WORK/t/li
 jar cf "$(bridge_dir)/takx-bridge-$V.jar" -C "$WORK/t" .
 expect fail "a nested TAKX jar fails" 'bundles a TAKX jar' "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
 
+echo "# publish-maven.sh verify: the Gradle plugin and its marker (#268)"
+signed_bundle
+expect pass "the bundle carries the plugin and its marker and verifies (strict)" 'is ok \(strict\)' \
+  "$MVN" verify --dir "$STAGE" --strict --commit "$COMMIT"
+for f in "$(marker_pom)" "$(plugin_dir)/$PLUGIN-$V.jar" "$(plugin_dir)/$PLUGIN-$V-sources.jar" "$(plugin_dir)/$PLUGIN-$V-javadoc.jar"; do
+  for x in asc md5 sha1 sha256 sha512; do [ -s "$f.$x" ] || { bad "sign left no ${f##*/}.$x"; f=''; break 2; }; done
+done
+[ -n "$f" ] && ok "sign covers the plugin's files and the marker POM (.asc, .md5, .sha1, .sha256, .sha512)"
+signed_bundle; rm -r "$(marker_dir)"
+expect fail "a missing marker fails" "staged artifacts are .*, the build publishes .*$MARKER" "$MVN" verify --dir "$STAGE" --commit "$COMMIT"
+signed_bundle; rm -r "$(plugin_dir)"
+expect fail "a missing plugin artifact fails" "$PLUGIN: no dev/atakreactive/$PLUGIN/$V/" "$MVN" verify --dir "$STAGE" --commit "$COMMIT"
+make_bundle "$STAGE" MIT "$COMMIT"; set_marker_deps "dev.atakreactive:takx-bridge:$V"
+expect fail "a marker depending on another artifact fails" "exactly one dependency, dev.atakreactive:$PLUGIN:$V, but declares dev.atakreactive:takx-bridge:$V" \
+  "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
+make_bundle "$STAGE" MIT "$COMMIT"; set_marker_deps "dev.atakreactive:$PLUGIN:0.0.1"
+expect fail "a marker depending on the plugin at another version fails" "but declares dev.atakreactive:$PLUGIN:0.0.1" \
+  "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
+make_bundle "$STAGE" MIT "$COMMIT"; set_marker_deps "org.example:$PLUGIN:$V"
+expect fail "a marker depending on the plugin's name in another group fails" "but declares org.example:$PLUGIN:$V" \
+  "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
+make_bundle "$STAGE" MIT "$COMMIT"; set_marker_deps "dev.atakreactive:$PLUGIN:$V" "org.openjfx:javafx-web:21"
+expect fail "a marker with an extra dependency fails" "but declares dev.atakreactive:$PLUGIN:$V, org.openjfx:javafx-web:21" \
+  "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
+make_bundle "$STAGE" MIT "$COMMIT"; set_marker_deps
+expect fail "a marker without a dependency fails" 'exactly one dependency, .*, but declares none' \
+  "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
+make_bundle "$STAGE" MIT "$COMMIT"; set_marker_deps "dev.atakreactive:$PLUGIN:$V"
+sed -i 's|</version></dependency>|</version><scope>test</scope></dependency>|' "$(marker_pom)"
+expect fail "a marker whose dependency is test-scoped fails" 'must be a plain jar dependency' "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
+make_bundle "$STAGE" MIT "$COMMIT"; echo x > "$(marker_dir)/$MARKER-$V.jar"
+expect fail "a marker with a jar fails (POM-only)" "a plugin marker is POM-only, but the bundle has $MARKER-$V.jar" \
+  "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
+make_bundle "$STAGE" MIT "$COMMIT"; sed -i 's|<description>fixture</description>||' "$(marker_pom)"
+expect fail "a marker POM without a description fails" "$MARKER: POM has no <description>" "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
+make_bundle "$STAGE" MIT "$COMMIT"; sed -i "s|<tag>$COMMIT</tag>|<tag>ffffffffffffffffffffffffffffffffffffffff</tag>|" "$(marker_pom)"
+expect fail "a marker built from another commit fails --strict" "$MARKER: POM <scm><tag> is \"ffff" "$MVN" verify --dir "$STAGE" --unsigned --strict --commit "$COMMIT"
+make_bundle "$STAGE" MIT "$COMMIT"; plugin_jar_with lib/platform-5.8.0.jar x
+expect fail "a plugin jar carrying a TAKX jar fails" "$PLUGIN: $PLUGIN-$V.jar bundles a TAKX jar \(lib/platform-5.8.0.jar\)" \
+  "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
+make_bundle "$STAGE" MIT "$COMMIT"; plugin_jar_with dev/atakreactive/takx/gradle/takx-jars-5.8.0.txt 'jar fake.jar'
+expect fail "a plugin jar carrying the TAKX jar list fails" "$PLUGIN-$V.jar carries the TAKX jar list" \
+  "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
+make_bundle "$STAGE" MIT "$COMMIT"; plugin_jar_with jars.txt "$(printf 'takx-version 5.8.0\njar fake.jar')" sources
+expect fail "a plugin sources jar carrying a renamed TAKX jar list fails" "$PLUGIN-$V-sources.jar carries a TAKX jar list \(jars.txt has a takx-version line\)" \
+  "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
+make_bundle "$STAGE" MIT "$COMMIT"; plugin_jar_with lib/some-library-1.0.jar x
+expect fail "a plugin jar carrying any nested jar fails" "bundles a jar \(lib/some-library-1.0.jar\): the Gradle plugin carries none" \
+  "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
+make_bundle "$STAGE" MIT "$COMMIT"; plugin_jar_with javafx/scene/Node.class x
+expect fail "a plugin jar carrying JavaFX fails" "$PLUGIN-$V.jar bundles JavaFX classes" "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
+make_bundle "$STAGE" MIT "$COMMIT"
+sed -i 's|</scm>|</scm><dependencies><dependency><groupId>dev.atakreactive</groupId><artifactId>takx-bridge</artifactId></dependency></dependencies>|' "$(plugin_dir)/$PLUGIN-$V.pom"
+expect fail "a plugin POM with a dependency fails" "$PLUGIN: POM declares dependencies" "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
+make_bundle "$STAGE" MIT "$COMMIT"; rm "$(plugin_dir)/$PLUGIN-$V-javadoc.jar"
+expect fail "a plugin without its javadoc jar fails" "$PLUGIN: $PLUGIN-$V-javadoc.jar is missing" "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
+make_bundle "$STAGE" MIT "$COMMIT"; d="$STAGE/dev/atakreactive/takx-reactive"; mkdir -p "$d/stray/$V"; cp "$(marker_pom)" "$d/stray/$V/stray-$V.pom"
+expect fail "an artifact the build doesn't publish, beside the marker, fails" 'unexpected file in the bundle: dev/atakreactive/takx-reactive/stray/' \
+  "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
+
+echo "# publish-coords.sh"
+CR="$WORK/coords-root"; mkdir -p "$CR/a" "$CR/p"
+printf "artifactId = 'takx-a'\n" > "$CR/a/build.gradle"
+printf "gradlePlugin { plugins { x {\n  id = 'dev.atakreactive.x'\n} } }\nartifactId = 'takx-x-plugin'\n" > "$CR/p/build.gradle"
+expect pass "lists a jar, a Gradle plugin and its marker" "^marker dev\.atakreactive\.x dev\.atakreactive\.x\.gradle\.plugin takx-x-plugin\$" \
+  "$REPO/scripts/publish-coords.sh" --root "$CR"
+grep -qx 'gradle-plugin dev.atakreactive takx-x-plugin' "$WORK/last.log" && grep -qx 'jar dev.atakreactive takx-a' "$WORK/last.log" \
+  && ok "... and the plugin jar and the plain jar by kind" || bad "... kinds are wrong" "$WORK/last.log"
+printf "artifactId = 'takx-x-other'\n" >> "$CR/p/build.gradle"
+expect fail "refuses a Gradle plugin project with two artifactIds" 'more than one artifactId' "$REPO/scripts/publish-coords.sh" --root "$CR"
+printf "gradlePlugin { plugins { x {\n  id = 'dev.atakreactive.x'\n} } }\n" > "$CR/p/build.gradle"
+expect fail "refuses plugin ids without a literal artifactId" "declares Gradle plugin ids but no artifactId" "$REPO/scripts/publish-coords.sh" --root "$CR"
+
 echo "# publish-maven.sh sign"
 make_bundle "$STAGE" MIT "$COMMIT"
 expect fail "sign without a key or --throwaway refuses" 'no signing key' "$MVN" sign --dir "$STAGE"
@@ -181,10 +293,12 @@ signed_bundle PENDING
 expect pass "upload --dry-run with a PENDING license warns and uploads nothing" 'DRY RUN: would POST' \
   "$MVN" upload --dir "$STAGE" --commit "$COMMIT" --dry-run
 for f in "takx-runtime/$V/takx-runtime-$V.jar.sha256" "takx-runtime/$V/takx-runtime-$V.jar.sha512" \
-         "takx-runtime-dev/$V/takx-runtime-dev-$V.jar.sha256" "takx-bridge/$V/takx-bridge-$V.pom.sha256"; do
+         "takx-runtime-dev/$V/takx-runtime-dev-$V.jar.sha256" "takx-bridge/$V/takx-bridge-$V.pom.sha256" \
+         "$PLUGIN/$V/$PLUGIN-$V.jar.asc" "$PLUGIN/$V/$PLUGIN-$V-javadoc.jar" \
+         "${MARKER_GROUP#dev.atakreactive.}/$MARKER/$V/$MARKER-$V.pom" "${MARKER_GROUP#dev.atakreactive.}/$MARKER/$V/$MARKER-$V.pom.asc"; do
   grep -qx "  dev/atakreactive/$f" "$WORK/last.log" || { bad "... the dry run's bundle listing has no $f" "$WORK/last.log"; f=''; break; }
 done
-[ -n "$f" ] && ok "... and its bundle zip carries the .sha256 and .sha512 files"
+[ -n "$f" ] && ok "... and its bundle zip carries the .sha256 and .sha512 files, the Gradle plugin and its marker"
 expect fail "upload --publish with a PENDING license stops before any request" 'license is "PENDING' \
   env SONATYPE_USERNAME=u SONATYPE_PASSWORD=p CENTRAL_PORTAL_URL=http://127.0.0.1:9 "$MVN" upload --dir "$STAGE" --commit "$COMMIT" --publish
 expect fail "upload without --dry-run or --publish refuses" 'needs --dry-run or --publish' "$MVN" upload --dir "$STAGE" --commit "$COMMIT"
@@ -215,8 +329,18 @@ make_bundle "$CENTRAL" MIT "$COMMIT"
 expect pass "every artifact on Central from one commit: prints it" "^$COMMIT\$" env CENTRAL_REPO_URL="file://$CENTRAL" "$MVN" published-commit
 sed -i "s|<tag>$COMMIT</tag>|<tag>ffffffffffffffffffffffffffffffffffffffff</tag>|" "$CENTRAL/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.pom"
 expect fail "artifacts from different commits can't be resumed" 'different commits' env CENTRAL_REPO_URL="file://$CENTRAL" "$MVN" published-commit
+make_bundle "$CENTRAL" MIT "$COMMIT"
+sed -i "s|<tag>$COMMIT</tag>|<tag>ffffffffffffffffffffffffffffffffffffffff</tag>|" "$CENTRAL/${MARKER_GROUP//.//}/$MARKER/$V/$MARKER-$V.pom"
+expect fail "... nor a marker from another commit than the jars" 'different commits' env CENTRAL_REPO_URL="file://$CENTRAL" "$MVN" published-commit
+make_bundle "$CENTRAL" MIT "$COMMIT"; rm -r "$CENTRAL/${MARKER_GROUP//.//}"
+expect fail "the marker not on Central: nothing to resume" "$MARKER_GROUP:$MARKER:$V is not on" env CENTRAL_REPO_URL="file://$CENTRAL" "$MVN" published-commit
+start_fake "{\"central\":{\"present\":[\"takx-bridge\",\"takx-runtime\",\"takx-runtime-dev\",\"$PLUGIN\",\"$MARKER\"]}}"
+expect pass "wait-central returns once every POM is served (the plugin and its marker too)" 'every artifact is on' env CENTRAL_REPO_URL="$FAKE_URL/maven2" "$MVN" wait-central --timeout 1
+grep -q "^GET /maven2/${MARKER_GROUP//.//}/$MARKER/$V/$MARKER-$V.pom" "$WORK/fake.log" && grep -q "^GET /maven2/dev/atakreactive/$PLUGIN/$V/" "$WORK/fake.log" \
+  && ok "... after asking for the marker's and the plugin's POMs" || bad "... it never asked for the marker or the plugin" "$WORK/fake.log"
 start_fake '{"central":{"present":["takx-bridge","takx-runtime","takx-runtime-dev"]}}'
-expect pass "wait-central returns once every POM is served" 'every artifact is on' env CENTRAL_REPO_URL="$FAKE_URL/maven2" "$MVN" wait-central --timeout 1
+expect fail "wait-central times out naming a missing plugin and marker" "$MARKER \(404\).*$PLUGIN \(404\)|$PLUGIN \(404\).*$MARKER \(404\)" \
+  env CENTRAL_REPO_URL="$FAKE_URL/maven2" "$MVN" wait-central --timeout 0
 start_fake '{"central":{"present":["takx-bridge"]}}'
 expect fail "wait-central times out naming what's missing" 'takx-runtime \(404\)' env CENTRAL_REPO_URL="$FAKE_URL/maven2" "$MVN" wait-central --timeout 0
 
