@@ -56,10 +56,11 @@ class TakxReactivePluginFunctionalTest
         File jar = f.jarFile("dev.test.scaffold");
         List<String> entries = Fixture.entries(jar);
         for (String e : List.of("com/example/app/App.class", "com/example/app/TakxReactiveBuildInfo.class",
-            Fixture.BRIDGE_CLASS, "web/index.html", "web/assets/index.js")) {
+            Fixture.relocated("dev.test.scaffold", Fixture.BRIDGE_CLASS), Fixture.relocated("dev.test.scaffold", Fixture.RUNTIME_CLASS),
+            "web/index.html", "web/assets/index.js")) {
             assertTrue(entries.contains(e), () -> jar.getName() + " has no " + e + ": " + entries);
         }
-        assertFalse(entries.contains(Fixture.RUNTIME_CLASS), "the runtime is compileOnly, never bundled");
+        assertFalse(entries.stream().anyMatch(e -> e.startsWith("dev/atakreactive/takx/")), () -> "unrelocated: " + entries);
         assertFalse(entries.contains(Fixture.PLATFORM_CLASS), "TAKX's compile jars are never bundled");
         Attributes a = Fixture.manifest(jar).getMainAttributes();
         assertEquals("dev.test.scaffold", a.getValue("Implementation-Title"));
@@ -121,7 +122,7 @@ class TakxReactivePluginFunctionalTest
         List<String> entries = Fixture.entries(jar);
         assertTrue(entries.contains("web/index.html"), () -> "no web/index.html: " + entries);
         assertTrue(entries.contains("web/assets/main.js"));
-        assertTrue(entries.contains(Fixture.BRIDGE_CLASS));
+        assertTrue(entries.contains(Fixture.relocated("dev.test.mono", Fixture.BRIDGE_CLASS)));
         assertFalse(entries.stream().anyMatch(e -> e.endsWith("TakxReactiveBuildInfo.class")), "no javaPackage: no build info");
         assertEquals(TaskOutcome.SKIPPED, outcome(r, ":webBuild"));
 
@@ -250,7 +251,7 @@ class TakxReactivePluginFunctionalTest
         Fixture f = new Fixture(tmp).scaffold("dev.test.javafx");
         f.write("src/main/resources/javafx/scene/Node.class", "made up");
         BuildResult r = f.fail("jar");
-        contains(r, "plugin.dev.test.javafx-0.1.0.jar: it bundles JavaFX, the runtime or TAKX jars or classes (1 entries): "
+        contains(r, "plugin.dev.test.javafx-0.1.0.jar: it bundles JavaFX, the JavaFX host, an unrelocated runtime or TAKX jars or classes (1 entries): "
             + "[javafx/scene/Node.class]");
         assertFalse(f.jarFile("dev.test.javafx").exists(), "the bad jar is removed");
     }
@@ -260,7 +261,7 @@ class TakxReactivePluginFunctionalTest
     {
         Fixture f = new Fixture(tmp).scaffold("dev.test.fxjar");
         Fixture.jar(f.project.resolve("src/main/resources/lib/javafx-base-17.jar"), "x/Y.class");
-        contains(f.fail("jar"), "plugin.dev.test.fxjar-0.1.0.jar: it bundles JavaFX, the runtime or TAKX jars or classes "
+        contains(f.fail("jar"), "plugin.dev.test.fxjar-0.1.0.jar: it bundles JavaFX, the JavaFX host, an unrelocated runtime or TAKX jars or classes "
             + "(1 entries): [lib/javafx-base-17.jar]");
         assertFalse(f.jarFile("dev.test.fxjar").exists(), "the bad jar is removed");
     }
@@ -269,10 +270,12 @@ class TakxReactivePluginFunctionalTest
     void bridgeNotMergedInFails() throws Exception
     {
         Fixture f = new Fixture(tmp).scaffold("dev.test.nobridge");
-        // A made-up bridge artifact without TakxBridge.class.
-        Fixture.jar(f.m2.resolve("dev/atakreactive/takx-bridge/" + Fixture.VERSION + "/takx-bridge-" + Fixture.VERSION + ".jar"),
-            "dev/atakreactive/takx/bridge/SomethingElse.class");
-        contains(f.fail("jar"), "plugin.dev.test.nobridge-0.1.0.jar: the bridge is not merged in");
+        // A bridge artifact without TakxBridge.class.
+        java.util.Map<String, String> sources = new java.util.LinkedHashMap<>(Stubs.bridgeSources(Fixture.VERSION));
+        sources.remove("dev/atakreactive/takx/bridge/TakxBridge.java");
+        f.publish("takx-bridge", Stubs.build("bridge-without-takxbridge", sources, java.util.Map.of(), List.of(), null));
+        contains(f.fail("jar"), "plugin.dev.test.nobridge-0.1.0.jar: the bridge is not bundled (no "
+            + "takxr/dev_test_nobridge/bridge/TakxBridge.class)");
         assertFalse(f.jarFile("dev.test.nobridge").exists(), "the bad jar is removed");
     }
 
@@ -281,9 +284,15 @@ class TakxReactivePluginFunctionalTest
     {
         Fixture f = new Fixture(tmp).scaffold("dev.test.runtime");
         f.buildGradle("dependencies { implementation \"dev.atakreactive:takx-runtime:" + Fixture.VERSION + "\" }\n");
-        contains(f.fail("jar"), "it bundles JavaFX, the runtime or TAKX jars or classes (1 entries): ["
-            + Fixture.RUNTIME_CLASS + "]");
+        contains(f.fail("jar"), "[dev.atakreactive:takx-runtime] on the runtime classpath (an implementation or runtimeOnly "
+            + "dependency): the takx-reactive Gradle plugin bundles the runtime and the bridge itself");
         assertFalse(f.jarFile("dev.test.runtime").exists());
+
+        // The bridge, as 0.2 plugins declared it, and the JavaFX host.
+        f.publish("takx-javafx", "1.0.0", Stubs.bridge(Fixture.VERSION));
+        f.buildGradle("dependencies { implementation \"dev.atakreactive:takx-bridge:" + Fixture.VERSION + "\"\n"
+            + "    runtimeOnly 'dev.atakreactive:takx-javafx:1.0.0' }\n");
+        contains(f.fail("jar"), "[dev.atakreactive:takx-bridge, dev.atakreactive:takx-javafx] on the runtime classpath");
     }
 
     @Test
@@ -297,7 +306,10 @@ class TakxReactivePluginFunctionalTest
         // Renamed, only its entries give it away.
         Files.copy(f.takx.resolve("platform-5.8.0.jar"), f.project.resolve("renamed.jar"));
         f.buildGradle("dependencies { implementation files('renamed.jar') }\n");
-        contains(f.fail("jar"), "it bundles JavaFX, the runtime or TAKX jars or classes (1 entries): [" + Fixture.PLATFORM_CLASS + "]");
+        // Its entries: the three plugin annotations and the made-up class.
+        BuildResult renamed = f.fail("jar");
+        contains(renamed, "it bundles JavaFX, the JavaFX host, an unrelocated runtime or TAKX jars or classes (4 entries): [");
+        contains(renamed, Fixture.PLATFORM_CLASS + "]");
     }
 
     /** A made-up TAKX jar list (#112: no real names): two jars, one of which this machine lacks. */
@@ -322,7 +334,7 @@ class TakxReactivePluginFunctionalTest
         // A dependency holding a listed jar's classes, under another name: matched by the list's directories.
         Fixture.jar(f.project.resolve("libs/other.jar"), "org/madeup/takxlib/inner/Thing.class");
         f.buildGradle("dependencies { implementation files('libs/other.jar') }\n");
-        contains(f.fail("jar"), "it bundles JavaFX, the runtime or TAKX jars or classes (1 entries): "
+        contains(f.fail("jar"), "it bundles JavaFX, the JavaFX host, an unrelocated runtime or TAKX jars or classes (1 entries): "
             + "[org/madeup/takxlib/inner/Thing.class]");
 
         // A listed jar nested whole in the plugin's own resources; the list given as a property this time.
@@ -330,7 +342,7 @@ class TakxReactivePluginFunctionalTest
         f.properties.add("takxReactive.takxJarList=../list/takx-jars-5.8.0.txt");
         f.buildGradle("");
         Fixture.jar(f.project.resolve("src/main/resources/lib/madeup-takx-lib-1.0.jar"), "x/Y.class");
-        contains(f.fail("jar"), "it bundles JavaFX, the runtime or TAKX jars or classes (1 entries): [lib/madeup-takx-lib-1.0.jar]");
+        contains(f.fail("jar"), "it bundles JavaFX, the JavaFX host, an unrelocated runtime or TAKX jars or classes (1 entries): [lib/madeup-takx-lib-1.0.jar]");
     }
 
     @Test
@@ -374,7 +386,7 @@ class TakxReactivePluginFunctionalTest
 
         Fixture.jar(f.project.resolve("libs/renamed.jar"), "org/madeup/installed/Thing.class");
         f.buildGradle("dependencies { implementation files('libs/renamed.jar') }\n");
-        contains(f.fail("jar"), "it bundles JavaFX, the runtime or TAKX jars or classes (1 entries): [org/madeup/installed/Thing.class]");
+        contains(f.fail("jar"), "it bundles JavaFX, the JavaFX host, an unrelocated runtime or TAKX jars or classes (1 entries): [org/madeup/installed/Thing.class]");
     }
 
     @Test

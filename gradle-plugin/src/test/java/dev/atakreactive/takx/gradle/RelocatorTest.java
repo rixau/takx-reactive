@@ -1,0 +1,118 @@
+package dev.atakreactive.takx.gradle;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/** {@link Relocator}'s rules on their own (#303): names, strings at a package boundary, paths, duplicates, leftovers. */
+class RelocatorTest
+{
+    private final Relocator r = new Relocator("com.acme-app");
+
+    @TempDir
+    Path tmp;
+
+    @Test
+    void targetPackageIsOneSegmentPerPluginId()
+    {
+        assertEquals("takxr.com_acme_app", r.targetPackage);
+        assertEquals("takxr.a_b_c_d", Relocator.targetPackage("a.b-c_d"));
+    }
+
+    @Test
+    void classNames()
+    {
+        assertEquals("takxr/com_acme_app/runtime/ReactivePanel", r.mapInternal("dev/atakreactive/takx/runtime/ReactivePanel"));
+        assertEquals("takxr/com_acme_app/bridge/x/Y$Z", r.mapInternal("dev/atakreactive/takx/bridge/x/Y$Z"));
+        assertEquals("takxr/com_acme_app/runtime", r.mapInternal("dev/atakreactive/takx/runtime"));
+        // Not the packages: the JavaFX host (never relocated), a longer name, the parent.
+        for (String n : List.of("dev/atakreactive/takx/javafx/Host", "dev/atakreactive/takx/runtimes/X", "dev/atakreactive/takx/X")) {
+            assertEquals(n, r.mapInternal(n));
+        }
+    }
+
+    @Test
+    void stringsAnywhereAtAPackageBoundary()
+    {
+        String p = "takxr.com_acme_app";
+        Map<String, String> cases = Map.ofEntries(
+            Map.entry("dev.atakreactive.takx.bridge.BridgeInfo", p + ".bridge.BridgeInfo"),
+            Map.entry("dev.atakreactive.takx.runtime", p + ".runtime"),
+            Map.entry("loaded dev.atakreactive.takx.runtime.PanelTestHook, ok", "loaded " + p + ".runtime.PanelTestHook, ok"),
+            Map.entry("dev/atakreactive/takx/runtime/devwait/index.html", "takxr/com_acme_app/runtime/devwait/index.html"),
+            Map.entry("/dev/atakreactive/takx/runtime/devwait/", "/takxr/com_acme_app/runtime/devwait/"),
+            Map.entry("jar:file:/p.jar!/dev/atakreactive/takx/bridge/A.class", "jar:file:/p.jar!/takxr/com_acme_app/bridge/A.class"),
+            Map.entry("(Ldev/atakreactive/takx/runtime/A;)V", "(Ltakxr/com_acme_app/runtime/A;)V"),
+            Map.entry("Ldev/atakreactive/takx/bridge/B;", "Ltakxr/com_acme_app/bridge/B;"),
+            Map.entry("a dev.atakreactive.takx.runtime.X and a dev/atakreactive/takx/bridge/Y",
+                "a " + p + ".runtime.X and a takxr/com_acme_app/bridge/Y"));
+        cases.forEach((in, out) -> assertEquals(out, r.mapString(in), in));
+        // Left alone: other packages, longer names, a package inside another one, another path's tail.
+        for (String s : List.of("dev.atakreactive.takx.javafx.Host", "dev.atakreactive.takx.runtimes", "dev.atakreactive.takx.runtime_x",
+            "com.dev.atakreactive.takx.runtime.X", "xdev.atakreactive.takx.runtime", "a/dev/atakreactive/takx/runtime/X",
+            "XLdev/atakreactive/takx/runtime/A;", "takx-reactive-runtime", "dev.atakreactive.takx.example")) {
+            assertEquals(s, r.mapString(s), s);
+        }
+    }
+
+    @Test
+    void paths()
+    {
+        assertEquals("takxr/com_acme_app/runtime/devwait/wait.js", r.mapPath("dev/atakreactive/takx/runtime/devwait/wait.js"));
+        assertEquals("META-INF/services/takxr.com_acme_app.runtime.spi.X", r.mapPath("META-INF/services/dev.atakreactive.takx.runtime.spi.X"));
+        assertEquals("META-INF/versions/11/takxr/com_acme_app/bridge/A.class",
+            r.mapPath("META-INF/versions/11/dev/atakreactive/takx/bridge/A.class"));
+        // The web bundle never moves, whatever its paths say.
+        assertEquals("web/dev/atakreactive/takx/runtime/a.js", r.mapPath("web/dev/atakreactive/takx/runtime/a.js"));
+        assertEquals("com/example/App.class", r.mapPath("com/example/App.class"));
+    }
+
+    @Test
+    void relocatesAJarAndRefusesDuplicates() throws Exception
+    {
+        Path classes = Stubs.compile(tmp.resolve("c"), Stubs.runtimeSources(true), List.of(Stubs.bridge("9.9.9")));
+        File jar = Stubs.jar(tmp.resolve("p.jar"), classes, Map.of("web/x.js", "dev.atakreactive.takx.runtime.X"), null).toFile();
+        Relocator.Result result = r.relocate(jar);
+        assertTrue(result.classesRewritten >= 3, () -> "classes rewritten: " + result.classesRewritten);
+        List<String> entries = Fixture.entries(jar);
+        assertTrue(entries.contains("takxr/com_acme_app/runtime/ReactiveRuntime.class"), entries::toString);
+        assertTrue(entries.contains("takxr/"), "parent directories are written: " + entries);
+        assertTrue(entries.contains("web/x.js"));
+        assertEquals(List.of(), Relocator.leftovers(jar), "web/ is allowlisted");
+
+        // An entry already at a relocated name: two entries with one name.
+        Stubs.jar(tmp.resolve("d.jar"), classes, Map.of("takxr/com_acme_app/runtime/ReactiveRuntime.class", "x"), null);
+        byte[] before = Files.readAllBytes(tmp.resolve("d.jar"));
+        IllegalStateException e = assertThrows(IllegalStateException.class, () -> r.relocate(tmp.resolve("d.jar").toFile()));
+        assertTrue(e.getMessage().contains("gives 1 entries twice, e.g. [takxr/com_acme_app/runtime/ReactiveRuntime.class"),
+            e.getMessage());
+        assertTrue(java.util.Arrays.equals(before, Files.readAllBytes(tmp.resolve("d.jar"))), "a failed relocation leaves the jar");
+        assertTrue(Files.notExists(tmp.resolve("d.jar.relocating")));
+    }
+
+    @Test
+    void unreadableClassIsAnError() throws Exception
+    {
+        Path jar = Fixture.jar(tmp.resolve("bad.jar"), "dev/atakreactive/takx/runtime/Bad.class");
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> r.relocate(jar.toFile()));
+        assertTrue(e.getMessage().startsWith("dev/atakreactive/takx/runtime/Bad.class is not a class file ASM can read"), e.getMessage());
+    }
+
+    @Test
+    void leftoversNameTheEntryAndWhatItSays() throws Exception
+    {
+        Path jar = Fixture.jar(tmp.resolve("l.jar"), "a.txt", "dev/atakreactive/takx/bridge/Stale.class", "web/ok.js",
+            "META-INF/maven/dev.atakreactive/takx-bridge/pom.properties");
+        // Fixture.jar writes "made up: <entry>" into each entry: a.txt names nothing.
+        assertEquals(List.of("dev/atakreactive/takx/bridge/Stale.class (its path)"), Relocator.leftovers(jar.toFile()));
+    }
+}

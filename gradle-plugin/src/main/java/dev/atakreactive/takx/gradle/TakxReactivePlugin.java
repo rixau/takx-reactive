@@ -16,7 +16,6 @@ import org.gradle.api.Plugin;
 import org.gradle.api.Project;
 import org.gradle.api.artifacts.Configuration;
 import org.gradle.api.artifacts.component.ComponentIdentifier;
-import org.gradle.api.artifacts.component.ModuleComponentIdentifier;
 import org.gradle.api.file.ArchiveOperations;
 import org.gradle.api.file.Directory;
 import org.gradle.api.file.FileCollection;
@@ -39,22 +38,28 @@ import groovy.json.JsonSlurper;
  * build logic of the CLI's scaffold template ({@code takx-reactive.gradle}), with its layout as settings
  * ({@link TakxReactiveExtension}):
  * <ul>
- * <li>Compiles against TAKX's jars (never bundled), the takx-reactive runtime (compileOnly: TAKX loads it from its own
- * plugin jar) and the bridge (implementation: merged into the jar).</li>
+ * <li>Compiles against TAKX's jars (never bundled), the takx-reactive runtime and the bridge (#303: both bundled into
+ * the jar, relocated into the plugin's own package {@code takxr.<id>}, see {@link Relocator}; the dev runtime in a dev
+ * jar). {@code takxReactive.version} must be 0.3.0 or later.</li>
  * <li>Builds {@code webDir} with npm into {@code webDist} and bundles it under {@code web/} in the jar.
  * {@code buildWeb = false} skips the web build, for builds without Node: {@code webDist} is used as it is.</li>
  * <li>Fails the jar without {@code webDist/index.html}, or when index.html loads root-absolute URLs
  * ({@code "/assets/..."}), which the runtime's asset server refuses behind its session token. Only a dev jar
  * ({@code -PtakxReactiveDevJar=true}, used by {@code takx-reactive dev}, whose page comes from Vite) skips that check
  * and the web build.</li>
- * <li>Fails the jar if it bundles JavaFX, the runtime, or any jar TAKX ships, whole or unpacked
- * ({@link TakxJarGuard}).</li>
+ * <li>Stamps the manifest ({@code TAKX-Reactive-Model: bundled}, the runtime build, the JavaFX host API level the
+ * runtime needs) and fails the jar if the runtime and bridge differ in version, a release jar holds the test hook,
+ * anything still names their old packages, the plugin class lacks {@code @PluginDependency("plugin.takx-reactive-javafx")}
+ * or keeps the old runtime's, or it bundles JavaFX, the JavaFX host, or any jar TAKX ships, whole or unpacked
+ * ({@link JarChecks}, {@link TakxJarGuard}).</li>
  * </ul>
  */
 public abstract class TakxReactivePlugin implements Plugin<Project>
 {
     static final String PLUGIN_ID_PATTERN = "[a-z0-9._-]{1,64}";
     static final String GROUP = "takx-reactive";
+    /** The runtime and bridge the jar bundles (#303). */
+    static final String BUNDLE_CONFIGURATION = "takxReactiveBundle";
 
     @Inject
     protected abstract ArchiveOperations getArchiveOperations();
@@ -177,10 +182,23 @@ public abstract class TakxReactivePlugin implements Plugin<Project>
                 project.getRepositories().mavenCentral();
             }
         }
-        project.getDependencies().addProvider(JavaPlugin.IMPLEMENTATION_CONFIGURATION_NAME,
-            ext.getVersion().map(v -> "dev.atakreactive:takx-bridge:" + v));
-        project.getDependencies().addProvider(JavaPlugin.COMPILE_ONLY_CONFIGURATION_NAME,
-            ext.getVersion().map(v -> "dev.atakreactive:takx-runtime:" + v));
+        // The runtime and the bridge the jar bundles (#303): compiled against unrelocated, relocated into the jar. Not
+        // transitive: the bundle is exactly these two. On the test classpath too, as the bridge was when it was an
+        // implementation dependency.
+        Configuration bundle = project.getConfigurations().create(BUNDLE_CONFIGURATION, c -> {
+            c.setDescription("The takx-reactive runtime and bridge the plugin jar bundles, relocated.");
+            c.setCanBeConsumed(false);
+            c.setCanBeResolved(true);
+            c.setTransitive(false);
+        });
+        String runtimeArtifact = Bundle.runtimeArtifact(devJar);
+        Provider<String> takxReactiveVersion = ext.getVersion().map(Bundle::checkVersion);
+        project.getDependencies().addProvider(BUNDLE_CONFIGURATION,
+            takxReactiveVersion.map(v -> Bundle.GROUP + ":" + Bundle.BRIDGE + ":" + v));
+        project.getDependencies().addProvider(BUNDLE_CONFIGURATION,
+            takxReactiveVersion.map(v -> Bundle.GROUP + ":" + runtimeArtifact + ":" + v));
+        project.getConfigurations().getByName(JavaPlugin.COMPILE_ONLY_CONFIGURATION_NAME).extendsFrom(bundle);
+        project.getConfigurations().getByName(JavaPlugin.TEST_IMPLEMENTATION_CONFIGURATION_NAME).extendsFrom(bundle);
         project.getDependencies().add(JavaPlugin.COMPILE_ONLY_CONFIGURATION_NAME, takxJars);
         for (String dep : TakxJars.SHIPPED_DEPENDENCIES) {
             project.getDependencies().add(JavaPlugin.COMPILE_ONLY_CONFIGURATION_NAME, dep);
@@ -262,10 +280,13 @@ public abstract class TakxReactivePlugin implements Plugin<Project>
 
         Configuration runtimeClasspath = project.getConfigurations()
             .getByName(JavaPlugin.RUNTIME_CLASSPATH_CONFIGURATION_NAME);
-        // Entries that may legitimately share a name with something in a TAKX jar: the plugin's own classes and
-        // resources, its web/ bundle, and the bridge's classes.
-        FileCollection bridgeJars = runtimeClasspath.getIncoming()
-            .artifactView(v -> v.componentFilter(new IsBridge())).getFiles();
+        Provider<List<Bundle.Part>> runtimeArtifacts = runtimeClasspath.getIncoming().getArtifacts()
+            .getResolvedArtifacts().map(new Bundle.ToParts());
+        Provider<List<Bundle.Part>> bundleArtifacts = bundle.getIncoming().getArtifacts().getResolvedArtifacts()
+            .map(new Bundle.ToParts());
+        FileCollection bundleJars = bundle.getIncoming().getFiles();
+        FileCollection runtimeJar = bundle.getIncoming()
+            .artifactView(v -> v.componentFilter(new IsModule(runtimeArtifact))).getFiles();
         ArchiveOperations archives = getArchiveOperations();
         JarChecks.Guard guard = new JarChecks.Guard(takxJars, ext.getTakxJarList(), takxJarGuard, defaultHome);
 
@@ -276,12 +297,30 @@ public abstract class TakxReactivePlugin implements Plugin<Project>
             jar.from((Callable<List<Object>>) () -> runtimeClasspath.getFiles().stream()
                 .map(f -> f.isDirectory() ? (Object) f : archives.zipTree(f)).collect(Collectors.toList()),
                 spec -> spec.exclude("META-INF/**"));
+            // The runtime and the bridge, relocated by JarContentsCheck once packed. Not the runtime's lib/ (OpenJFX, for
+            // the 0.2 shared runtime: the JavaFX host has it) nor its META-INF, but its services files, which move with
+            // their classes.
+            jar.from((Callable<List<Object>>) () -> bundleJars.getFiles().stream()
+                .map(f -> (Object) archives.zipTree(f)).collect(Collectors.toList()),
+                spec -> spec.exclude("META-INF/**", "lib/**"));
+            jar.from((Callable<List<Object>>) () -> bundleJars.getFiles().stream()
+                .map(f -> (Object) archives.zipTree(f)).collect(Collectors.toList()),
+                spec -> spec.include("META-INF/services/**"));
             // The web bundle: a declared input of the jar wherever it lies.
             jar.into("web", spec -> spec.from(ext.getWebDist()));
             Map<String, Object> attributes = new LinkedHashMap<>();
             attributes.put("Implementation-Title", pluginId);
             attributes.put("Implementation-Version", projectVersion);
             attributes.put("TAKX-Reactive-Version", ext.getVersion());
+            // The 0.3 model (#298): the runtime is in this jar, relocated into this package; TAKX needs the JavaFX host
+            // at this API level or later (the runtime's own TAKX-Reactive-JavaFx-Api, else 1).
+            attributes.put("TAKX-Reactive-Model", "bundled");
+            attributes.put("TAKX-Reactive-Runtime-Build", devJar ? "dev" : "release");
+            attributes.put("TAKX-Reactive-Package", pluginId.map(Relocator::targetPackage));
+            attributes.put(Bundle.JAVAFX_API, runtimeJar.getElements().map(files -> {
+                if (files.size() != 1) return String.valueOf(Bundle.DEFAULT_JAVAFX_API); // BundleCheck reports it
+                return Bundle.javaFxApi(files.iterator().next().getAsFile());
+            }));
             jar.getManifest().attributes(attributes);
             // The guard's settings and sources: a jar built before they changed is checked again.
             jar.getInputs().property("takxJarGuard", takxJarGuard);
@@ -296,20 +335,28 @@ public abstract class TakxReactivePlugin implements Plugin<Project>
                 if (list != null && list.isFile()) files.add(list);
                 return files;
             })).withPropertyName("takxJarListContent").withPathSensitivity(PathSensitivity.NONE);
-            jar.doFirst(new JarChecks.RuntimeClasspathCheck(guard, runtimeClasspath));
-            jar.doLast(new JarChecks.JarContentsCheck(guard, main.getOutput(), bridgeJars));
+            jar.getInputs().property("takxReactiveDevJar", devJar);
+            // doFirst prepends: the classpath check runs first, then the bundle check.
+            jar.doFirst(new JarChecks.BundleCheck(bundleArtifacts, ext.getVersion(), devJar));
+            jar.doFirst(new JarChecks.RuntimeClasspathCheck(guard, runtimeClasspath, runtimeArtifacts));
+            jar.doLast(new JarChecks.JarContentsCheck(guard, main.getOutput(), pluginId, devJar));
         });
     }
 
-    /** The bridge's own artifact on the runtime classpath. */
-    static final class IsBridge implements Spec<ComponentIdentifier>
+    /** A dev.atakreactive module, by name. */
+    static final class IsModule implements Spec<ComponentIdentifier>
     {
+        private final String module;
+
+        IsModule(String module)
+        {
+            this.module = module;
+        }
+
         @Override
         public boolean isSatisfiedBy(ComponentIdentifier id)
         {
-            return id instanceof ModuleComponentIdentifier
-                && "dev.atakreactive".equals(((ModuleComponentIdentifier) id).getGroup())
-                && "takx-bridge".equals(((ModuleComponentIdentifier) id).getModule());
+            return module.equals(Bundle.moduleName(id));
         }
     }
 }

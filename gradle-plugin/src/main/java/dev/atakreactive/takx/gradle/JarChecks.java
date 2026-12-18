@@ -19,19 +19,33 @@ import org.gradle.api.GradleException;
 import org.gradle.api.Task;
 import org.gradle.api.file.FileCollection;
 import org.gradle.api.file.RegularFileProperty;
+import org.gradle.api.provider.Provider;
 import org.gradle.api.tasks.bundling.Jar;
 
 /**
- * The plugin jar's checks, as the jar task's first and last actions: TAKX's own jars on the runtime classpath (before
- * packing), and, in the packed jar, the bridge merged in and nothing of JavaFX, the runtime or TAKX inside. A failing
- * jar is deleted. Plain fields only, so the configuration cache can store them.
+ * The plugin jar's checks, as the jar task's first and last actions: before packing, TAKX's own jars on the runtime
+ * classpath, the runtime and bridge as ordinary dependencies, and the runtime and bridge to bundle (#303: one of each,
+ * one version, the right build); after packing, the runtime and bridge relocated into the plugin's own package
+ * ({@link Relocator}), then, in the packed jar: both there, no test hook in a release jar, nothing left naming their
+ * old packages, the plugin class's {@code @PluginDependency}, and nothing of JavaFX, the JavaFX host or TAKX inside. A
+ * failing jar is deleted. Plain fields only, so the configuration cache can store them.
  */
 final class JarChecks
 {
-    static final String BRIDGE_CLASS = "dev/atakreactive/takx/bridge/TakxBridge.class";
-    private static final Pattern FX_OR_RUNTIME = Pattern.compile(
-        "(javafx|com/sun/javafx|com/sun/(glass|prism|webkit|scenario|marlin|pisces|openpisces|media)|dev/atakreactive/takx/runtime)/.*");
-    private static final Pattern FX_JAR = Pattern.compile("(.*/)?javafx-[^/]*\\.jar");
+    static final String BRIDGE_CLASS = "bridge/TakxBridge.class";
+    static final String RUNTIME_CLASS = "runtime/ReactiveRuntime.class";
+    /** The dev runtime's panel test hook (#150) and its dialogs (#228): never in a release jar. */
+    static final String TEST_HOOK = "runtime/PanelTestHook";
+    /**
+     * JavaFX (the host owns the one copy), the host's own classes, and the runtime or bridge unrelocated (a 0.2-style
+     * jar), unpacked.
+     */
+    private static final Pattern FX_HOST_OR_RUNTIME = Pattern.compile(
+        "(javafx|com/sun/javafx|com/sun/(glass|prism|webkit|scenario|marlin|pisces|openpisces|media)"
+            + "|dev/atakreactive/takx/(javafx|runtime))/.*");
+    /** The same, nested whole: OpenJFX's jars, the host's, and the runtime's. */
+    private static final Pattern FX_HOST_OR_RUNTIME_JAR = Pattern.compile(
+        "(.*/)?(javafx-[^/]*|plugin\\.takx-reactive-(javafx|runtime)[^/]*|takx-(javafx|runtime)[^/]*)\\.jar");
 
     private JarChecks()
     {
@@ -64,16 +78,22 @@ final class JarChecks
         }
     }
 
-    /** Before packing: a TAKX jar as a dependency is named directly. */
+    /**
+     * Before packing: a TAKX jar as a dependency is named directly, and so are the runtime, the bridge and the JavaFX
+     * host as ordinary dependencies (the plugin bundles the first two itself, relocated; TAKX loads the host).
+     */
     static final class RuntimeClasspathCheck implements Action<Task>
     {
         private final Guard guard;
         private final FileCollection runtimeClasspath;
+        private final Provider<List<Bundle.Part>> runtimeArtifacts;
 
-        RuntimeClasspathCheck(Guard guard, FileCollection runtimeClasspath)
+        RuntimeClasspathCheck(Guard guard, FileCollection runtimeClasspath,
+            Provider<List<Bundle.Part>> runtimeArtifacts)
         {
             this.guard = guard;
             this.runtimeClasspath = runtimeClasspath;
+            this.runtimeArtifacts = runtimeArtifacts;
         }
 
         @Override
@@ -97,57 +117,122 @@ final class JarChecks
                 throw new GradleException("TAKX's own jars are on the runtime classpath, so they would be merged into the "
                     + "plugin jar: " + bad + ". TAKX provides them; depend on them with compileOnly.");
             }
+            List<String> ours = new ArrayList<>();
+            for (Bundle.Part a : runtimeArtifacts.get()) {
+                String module = a.name;
+                if (Bundle.BRIDGE.equals(module) || Bundle.RUNTIME.equals(module) || Bundle.RUNTIME_DEV.equals(module)
+                    || Bundle.HOST.equals(module)) {
+                    ours.add(Bundle.GROUP + ":" + module);
+                }
+            }
+            if (!ours.isEmpty()) {
+                throw new GradleException(ours + " on the runtime classpath (an implementation or runtimeOnly dependency): "
+                    + "the takx-reactive Gradle plugin bundles the runtime and the bridge itself, relocated into the "
+                    + "plugin's own package, and the JavaFX host is installed in TAKX, never bundled. Remove the dependency; "
+                    + "takxReactive.version picks the runtime and the bridge.");
+            }
         }
     }
 
-    /** After packing: the packed jar's contents. */
+    /** Before packing: the runtime and bridge to bundle, resolved and checked ({@link Bundle.Resolved}). */
+    static final class BundleCheck implements Action<Task>
+    {
+        private final Provider<List<Bundle.Part>> bundleArtifacts;
+        private final Provider<String> version;
+        private final boolean devJar;
+
+        BundleCheck(Provider<List<Bundle.Part>> bundleArtifacts, Provider<String> version, boolean devJar)
+        {
+            this.bundleArtifacts = bundleArtifacts;
+            this.version = version;
+            this.devJar = devJar;
+        }
+
+        @Override
+        public void execute(Task task)
+        {
+            Bundle.Resolved r = Bundle.Resolved.of(bundleArtifacts.get(), devJar, version.get());
+            Bundle.checkRuntimeBuild(r.runtime.file, devJar);
+            task.getLogger().info("takx-reactive: bundling " + r.runtime.name + " and " + r.bridge.name + " " + r.runtime.version);
+        }
+    }
+
+    /** After packing: relocates the runtime and bridge in the jar, then checks the packed jar. */
     static final class JarContentsCheck implements Action<Task>
     {
         private final Guard guard;
         private final FileCollection ownOutput;
-        private final FileCollection bridgeJars;
+        private final Provider<String> pluginId;
+        private final boolean devJar;
 
-        JarContentsCheck(Guard guard, FileCollection ownOutput, FileCollection bridgeJars)
+        JarContentsCheck(Guard guard, FileCollection ownOutput, Provider<String> pluginId, boolean devJar)
         {
             this.guard = guard;
             this.ownOutput = ownOutput;
-            this.bridgeJars = bridgeJars;
+            this.pluginId = pluginId;
+            this.devJar = devJar;
         }
 
         @Override
         public void execute(Task task)
         {
             File jarFile = ((Jar) task).getArchiveFile().get().getAsFile();
+            Relocator relocator = new Relocator(pluginId.get());
+            String target = relocator.targetPackage.replace('.', '/') + "/";
+            try {
+                Relocator.Result r = relocator.relocate(jarFile);
+                task.getLogger().lifecycle("takx-reactive: runtime and bridge relocated into " + relocator.targetPackage
+                    + " (" + r.entriesMoved + " entries moved, " + r.classesRewritten + " classes rewritten)");
+            } catch (RuntimeException e) {
+                jarFile.delete();
+                throw new GradleException(jarFile.getName() + ": " + e.getMessage(), e);
+            }
             List<String> names = TakxJarGuard.zipEntries(jarFile);
             List<String> problems = new ArrayList<>();
-            if (!names.contains(BRIDGE_CLASS)) problems.add("the bridge is not merged in");
-            // Explicit: JavaFX (the runtime owns the one copy) and the runtime itself, whole or unpacked.
+            if (!names.contains(target + RUNTIME_CLASS)) problems.add("the runtime is not bundled (no " + target + RUNTIME_CLASS + ")");
+            if (!names.contains(target + BRIDGE_CLASS)) problems.add("the bridge is not bundled (no " + target + BRIDGE_CLASS + ")");
+            if (!devJar) {
+                List<String> hook = names.stream().filter(n -> n.startsWith(target + TEST_HOOK)).collect(Collectors.toList());
+                if (!hook.isEmpty()) {
+                    problems.add("a release jar contains the panel test hook " + hook + ": only a dev jar "
+                        + "(-PtakxReactiveDevJar=true, the dev runtime) may");
+                }
+            }
+            List<String> left = Relocator.leftovers(jarFile);
+            if (!left.isEmpty()) {
+                problems.add(left.size() + " entries still name the runtime's or the bridge's own package after relocation "
+                    + "(the plugin would reach another copy, or none): " + left.subList(0, Math.min(5, left.size())));
+            }
+            problems.addAll(PluginDependencies.problems(PluginDependencies.read(jarFile)));
+            // Explicit: JavaFX, the JavaFX host and an unrelocated runtime, whole or unpacked.
             List<String> bundled = names.stream()
-                .filter(n -> FX_OR_RUNTIME.matcher(n).matches() || FX_JAR.matcher(n).matches())
+                .filter(n -> FX_HOST_OR_RUNTIME.matcher(n).matches() || FX_HOST_OR_RUNTIME_JAR.matcher(n).matches())
                 .collect(Collectors.toCollection(ArrayList::new));
             // Derived from TAKX (the install, the jar list, the compile jars): its jars, nested whole, and their
-            // entries, unpacked.
+            // entries, unpacked. The plugin's own classes and resources, and the relocated runtime and bridge, may
+            // share a name with something in a TAKX jar.
             TakxJarGuard g = guard.get();
             Set<String> own = new HashSet<>();
             for (File dir : ownOutput.getFiles()) {
                 if (!dir.isDirectory()) continue;
                 Path root = dir.toPath();
                 try (Stream<Path> walk = Files.walk(root)) {
-                    walk.filter(Files::isRegularFile).forEach(p -> own.add(root.relativize(p).toString().replace('\\', '/')));
+                    walk.filter(Files::isRegularFile)
+                        .forEach(p -> own.add(relocator.mapPath(root.relativize(p).toString().replace('\\', '/'))));
                 } catch (IOException e) {
                     throw new UncheckedIOException(e);
                 }
             }
-            for (File b : bridgeJars.getFiles()) own.addAll(TakxJarGuard.zipEntries(b));
             // A nested TAKX jar counts wherever it came from, the plugin's own resources included.
             for (String n : names) {
                 if (n.endsWith(".jar") && g.names.contains(n.substring(n.lastIndexOf('/') + 1))) bundled.add(n);
             }
-            bundled.addAll(g.match(names.stream().filter(n -> !own.contains(n) && !n.startsWith("web/"))
+            bundled.addAll(g.match(names.stream()
+                .filter(n -> !own.contains(n) && !n.startsWith("web/") && !n.startsWith(target))
                 .collect(Collectors.toCollection(LinkedHashSet::new))));
             if (!bundled.isEmpty()) {
-                problems.add("it bundles JavaFX, the runtime or TAKX jars or classes (" + bundled.size() + " entries): "
-                    + bundled.subList(0, Math.min(5, bundled.size())));
+                problems.add("it bundles JavaFX, the JavaFX host, an unrelocated runtime or TAKX jars or classes ("
+                    + bundled.size() + " entries): " + bundled.subList(0, Math.min(5, bundled.size())));
             }
             if (!problems.isEmpty()) {
                 jarFile.delete();
