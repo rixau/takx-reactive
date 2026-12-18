@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -257,7 +258,9 @@ describe('init re-run: the retired TAKX jar list (#140)', () => {
 // rendered from the v0.1.0 tag's templates (test/fixtures/scaffold-0.1.0), recorded in a 0.1.0 manifest.
 const V010 = join(CLI_DIR, 'test/fixtures/scaffold-0.1.0');
 const SCRIPT = 'takx-reactive.gradle';
-const SCRIPT_010 = readFileSync(join(V010, SCRIPT));
+// Gzipped: 0.1.0's script cites decision-log paths, which the public tree may no longer contain as text (#161), and the
+// test needs its exact bytes.
+const SCRIPT_010 = gunzipSync(readFileSync(join(V010, `${SCRIPT}.gz`)));
 const APPLY_FROM = "apply from: 'takx-reactive.gradle'";
 
 function as010(dir: string, opts: { local?: boolean; manifest?: boolean } = {}): void {
