@@ -51,6 +51,8 @@ public final class TakxJavaFx
     private static volatile boolean initialized;
     private static volatile String refusal; // set once, under lock; never cleared
     private static volatile boolean toolkitStartedBeforeSetup;
+    /** True once this host's own toolkit is known to be up (its first JFXPanel, or found running at setup). */
+    private static volatile boolean ownToolkitUp;
     private static final AtomicInteger initCount = new AtomicInteger();
     private static final AtomicInteger jfxPanelCount = new AtomicInteger();
     private static final AtomicLong firstJfxPanelMillis = new AtomicLong(-1);
@@ -96,22 +98,14 @@ public final class TakxJavaFx
      */
     public static void ensureInitialized()
     {
-        if (initialized) return;
+        if (initialized && refusal == null) return;
         synchronized (lock)
         {
-            if (initialized) return;
             if (refusal != null) throw new IllegalStateException(refusal);
+            if (initialized) return;
             // Before this class first touches JavaFX: is some copy's toolkit already up, and is it ours?
-            final String javafxVersion = System.getProperty(JAVAFX_VERSION_PROPERTY);
-            if (javafxVersion != null)
+            if (checkNoOtherJavaFx())
             {
-                final Boolean ours = ownToolkitExists();
-                if (!Boolean.TRUE.equals(ours))
-                {
-                    refusal = refusalMessage(javafxVersion, ours == null);
-                    log.error("[takx-reactive-javafx] {}", refusal);
-                    throw new IllegalStateException(refusal);
-                }
                 // Our own copy, started directly (not through newJfxPanel). The settings below may come too late.
                 toolkitStartedBeforeSetup = true;
                 log.warn("[takx-reactive-javafx] this host's JavaFX toolkit was started before its setup ran: "
@@ -147,6 +141,9 @@ public final class TakxJavaFx
      * deadlocking (#41). Logs each panel's creation time; the first one logs "JavaFX toolkit started", once per
      * process, whichever plugin opens first. Queue the panel's WebView to the JavaFX thread only after this returns.
      * <p>
+     * Before the host's first panel it checks again that no other copy of JavaFX has started since the setup ran, and
+     * refuses (sticky, as {@link #ensureInitialized()} does) if one has.
+     * <p>
      * EDT only.
      *
      * @throws IllegalStateException not on the EDT, or {@link #ensureInitialized()} refused
@@ -158,8 +155,20 @@ public final class TakxJavaFx
             throw new IllegalStateException("TakxJavaFx.newJfxPanel() must be called on the EDT");
         }
         ensureInitialized();
+        if (!ownToolkitUp)
+        {
+            // Setup may have run long before this first panel (a runtime calls ensureInitialized() early), and another
+            // copy of JavaFX may have started since: check again right before this host starts its own toolkit (#301
+            // review). Same sticky refusal as in ensureInitialized().
+            synchronized (lock)
+            {
+                if (refusal != null) throw new IllegalStateException(refusal);
+                if (!ownToolkitUp) checkNoOtherJavaFx();
+            }
+        }
         final long t0 = System.nanoTime();
         final JFXPanel panel = new JFXPanel();
+        ownToolkitUp = true;
         jfxPanelCreated((System.nanoTime() - t0) / 1_000_000);
         SceneGraphInit.run(jfxPanelCount.get());
         return panel;
@@ -181,6 +190,25 @@ public final class TakxJavaFx
     }
 
     /**
+     * Under {@link #lock}. Throws (recording the refusal, logged once) if another copy of JavaFX runs in this JVM.
+     * Returns true if a toolkit runs and it is this host's own, false if none runs yet.
+     */
+    private static boolean checkNoOtherJavaFx()
+    {
+        final String javafxVersion = System.getProperty(JAVAFX_VERSION_PROPERTY);
+        if (javafxVersion == null) return false;
+        final Boolean ours = ownToolkitExists();
+        if (!Boolean.TRUE.equals(ours))
+        {
+            refusal = refusalMessage(javafxVersion, ours == null);
+            log.error("[takx-reactive-javafx] {}", refusal);
+            throw new IllegalStateException(refusal);
+        }
+        ownToolkitUp = true;
+        return true;
+    }
+
+    /**
      * Whether the toolkit that set {@code javafx.version} is this host's own copy of JavaFX: true if this copy's
      * {@code com.sun.javafx.tk.Toolkit} has its instance, false if not (another copy set it), null if that can't be
      * read (an OpenJFX whose internals changed; {@code TakxJavaFxGuardTest} catches that on an upgrade).
@@ -192,7 +220,12 @@ public final class TakxJavaFx
             final Class<?> toolkit = Class.forName("com.sun.javafx.tk.Toolkit", false, Platform.class.getClassLoader());
             final java.lang.reflect.Field f = toolkit.getDeclaredField("TOOLKIT");
             f.setAccessible(true);
-            return f.get(null) != null;
+            // Toolkit.getToolkit() is static synchronized and sets javafx.version before it assigns TOOLKIT: read the
+            // field under the same lock, so a toolkit of our own that is starting right now isn't taken for another.
+            synchronized (toolkit)
+            {
+                return f.get(null) != null;
+            }
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e)
         {
             log.warn("[takx-reactive-javafx] can't tell whose JavaFX toolkit is running: {}", e.toString());

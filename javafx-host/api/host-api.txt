@@ -3,10 +3,11 @@
 # The API only grows. Every runtime bundled in every plugin calls the one host installed in TAKX, so a signature here
 # is never removed or changed, and HostApiSignatureTest fails if one is. Each line is a public signature as the JVM
 # links it (erased types, binary class names), under the level that added it. Each level is sealed with the sha256 of
-# its sorted entries (one per line, each ending in a newline): a sealed level is never edited.
+# its sorted entries (one per line, each ending in a newline), and the same seal is recorded in
+# HostApiSignatureTest.PUBLISHED_SEALS, apart from this file: a published level is never edited.
 #
-# To add API: put the new signatures under a new `level N+1 sha256:<seal>` line (the test prints it) and make
-# TakxJavaFx.apiLevel() return N+1. A runtime that calls level N+1 API checks apiLevel() >= N+1 first.
+# To add API: put the new signatures under a new `level N+1 sha256:<seal>` line, add the seal to PUBLISHED_SEALS (the
+# test prints both) and make TakxJavaFx.apiLevel() return N+1. A runtime that calls level N+1 API checks apiLevel() >= N+1 first.
 # No public constants (the test refuses them): javac would copy their values into every runtime.
 
 level 1 sha256:6c539a471984bb0df2d8fedcf29e7bf1535d41bf7bc1da464a572e97fa237415

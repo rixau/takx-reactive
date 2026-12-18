@@ -36,14 +36,23 @@ import static org.junit.jupiter.api.Assertions.fail;
  * an older host, and an addition a runtime relies on must be detectable with {@link TakxJavaFx#apiLevel()}.
  * <p>
  * {@code javafx-host/api/host-api.txt} records every public signature (erased, as the JVM links them) under the level
- * that added it. Each level is sealed with the sha256 of its entries, so an entry added to, changed in or removed from
- * an existing level fails here, and the newest level must be {@code apiLevel()}. To add API: add the new signatures
- * under a new {@code level N+1} line with the seal this test prints, and make {@code apiLevel()} return N+1. A changed
- * signature is a removal (never allowed) plus an addition.
+ * that added it. Each level is sealed with the sha256 of its entries, and the seal of every level is also recorded
+ * here, in {@link #PUBLISHED_SEALS}, independently of the file: an entry added to, changed in or removed from an
+ * existing level fails even if the file's own seal line is edited to match (#301 review). The newest level must be
+ * {@code apiLevel()}. To add API: add the new signatures under a new {@code level N+1} line, add its seal to
+ * {@link #PUBLISHED_SEALS} (the test prints both for a new level, never for an existing one), and make
+ * {@code apiLevel()} return N+1. A changed signature is a removal (never allowed) plus an addition.
  */
 class HostApiSignatureTest
 {
     private static final String PACKAGE = TakxJavaFx.class.getPackageName();
+
+    /**
+     * The seal of every API level, as published. An existing entry never changes and is never removed: runtimes in
+     * plugins already built call exactly these signatures. Add one entry per new level, nothing else.
+     */
+    static final Map<Integer, String> PUBLISHED_SEALS = Map.of(
+            1, "sha256:6c539a471984bb0df2d8fedcf29e7bf1535d41bf7bc1da464a572e97fa237415");
 
     @Test
     void apiMatchesTheSignatureFile() throws Exception
@@ -51,7 +60,7 @@ class HostApiSignatureTest
         final Path file = Path.of(System.getProperty("takxReactive.hostApiFile",
                 "api/host-api.txt"));
         final List<String> problems = check(Files.readAllLines(file, StandardCharsets.UTF_8), actualSignatures(),
-                TakxJavaFx.apiLevel());
+                TakxJavaFx.apiLevel(), PUBLISHED_SEALS);
         if (!problems.isEmpty()) fail(file + ":\n  " + String.join("\n  ", problems));
     }
 
@@ -92,6 +101,18 @@ class HostApiSignatureTest
     }
 
     @SafeVarargs
+    /** The published seals of these levels, as PUBLISHED_SEALS would hold them. */
+    private static Map<Integer, String> sealsOf(List<?>... levels)
+    {
+        final Map<Integer, String> m = new TreeMap<>();
+        for (int i = 0; i < levels.length; i++)
+        {
+            @SuppressWarnings("unchecked") final List<String> entries = (List<String>) levels[i];
+            m.put(i + 1, "sha256:" + seal(entries));
+        }
+        return m;
+    }
+
     private static Set<String> api(List<String>... parts)
     {
         return Stream.of(parts).flatMap(List::stream).collect(Collectors.toCollection(TreeSet::new));
@@ -100,18 +121,18 @@ class HostApiSignatureTest
     @Test
     void checkerAcceptsTheRecordedApi()
     {
-        assertEquals(List.of(), check(file(V1), api(V1), 1));
+        assertEquals(List.of(), check(file(V1), api(V1), 1, sealsOf(V1)));
         final List<String> v2 = List.of("a.B: public static int three()");
-        assertEquals(List.of(), check(file(V1, v2), api(V1, v2), 2));
+        assertEquals(List.of(), check(file(V1, v2), api(V1, v2), 2, sealsOf(V1, v2)));
     }
 
     @Test
     void checkerFailsARemovedOrChangedSignature()
     {
-        final List<String> p = check(file(V1), api(List.of("a.B: public static int one()")), 1);
+        final List<String> p = check(file(V1), api(List.of("a.B: public static int one()")), 1, sealsOf(V1));
         assertTrue(p.stream().anyMatch(s -> s.contains("removed or changed") && s.contains("two()")), p.toString());
         final List<String> changed = check(file(V1), api(List.of("a.B: public static int one()",
-                "a.B: public static long two()")), 1);
+                "a.B: public static long two()")), 1, sealsOf(V1));
         assertTrue(changed.stream().anyMatch(s -> s.contains("removed or changed") && s.contains("int two()")),
                 changed.toString());
     }
@@ -119,7 +140,7 @@ class HostApiSignatureTest
     @Test
     void checkerFailsAnUnrecordedAddition()
     {
-        final List<String> p = check(file(V1), api(V1, List.of("a.B: public static int three()")), 1);
+        final List<String> p = check(file(V1), api(V1, List.of("a.B: public static int three()")), 1, sealsOf(V1));
         assertTrue(p.stream().anyMatch(s -> s.contains("not in the file") && s.contains("three()")), p.toString());
     }
 
@@ -128,27 +149,54 @@ class HostApiSignatureTest
     {
         final List<String> lines = new ArrayList<>(file(V1));
         lines.add("a.B: public static int three()");
-        final List<String> p = check(lines, api(V1, List.of("a.B: public static int three()")), 1);
-        assertTrue(p.stream().anyMatch(s -> s.contains("level 1") && s.contains("sealed")), p.toString());
+        final List<String> p = check(lines, api(V1, List.of("a.B: public static int three()")), 1, sealsOf(V1));
+        assertTrue(p.stream().anyMatch(s -> s.contains("level 1") && s.contains("published")), p.toString());
+    }
+
+    /** The review's scenario: an entry removed from level 1 and the file's seal line updated to match. */
+    @Test
+    void checkerFailsARemovalEvenWhenTheFilesSealIsUpdated()
+    {
+        final List<String> shrunk = List.of("a.B: public static int one()");
+        final List<String> p = check(file(shrunk), api(shrunk), 1, sealsOf(V1));
+        assertTrue(p.stream().anyMatch(s -> s.contains("level 1") && s.contains("published")), p.toString());
+        assertTrue(p.stream().noneMatch(s -> s.contains(seal(shrunk))), "no replacement seal offered: " + p);
+    }
+
+    @Test
+    void checkerFailsANewLevelWithoutAPublishedSeal()
+    {
+        final List<String> v2 = List.of("a.B: public static int three()");
+        final List<String> p = check(file(V1, v2), api(V1, v2), 2, sealsOf(V1));
+        assertTrue(p.stream().anyMatch(s -> s.contains("level 2 is new") && s.contains("PUBLISHED_SEALS")),
+                p.toString());
+    }
+
+    @Test
+    void checkerFailsAPublishedLevelMissingFromTheFile()
+    {
+        final List<String> v2 = List.of("a.B: public static int three()");
+        final List<String> p = check(file(V1), api(V1), 1, sealsOf(V1, v2));
+        assertTrue(p.stream().anyMatch(s -> s.contains("level 2") && s.contains("missing")), p.toString());
     }
 
     @Test
     void checkerFailsANewLevelWithoutAnApiLevelBump()
     {
         final List<String> v2 = List.of("a.B: public static int three()");
-        final List<String> p = check(file(V1, v2), api(V1, v2), 1);
+        final List<String> p = check(file(V1, v2), api(V1, v2), 1, sealsOf(V1, v2));
         assertTrue(p.stream().anyMatch(s -> s.contains("apiLevel() returns 1")), p.toString());
     }
 
     @Test
     void checkerFailsABumpWithoutANewLevel()
     {
-        final List<String> p = check(file(V1), api(V1), 2);
+        final List<String> p = check(file(V1), api(V1), 2, sealsOf(V1));
         assertTrue(p.stream().anyMatch(s -> s.contains("apiLevel() returns 2")), p.toString());
     }
 
     /** Problems with {@code lines} (host-api.txt) against the {@code actual} signatures and {@code apiLevel}. */
-    static List<String> check(List<String> lines, Set<String> actual, int apiLevel)
+    static List<String> check(List<String> lines, Set<String> actual, int apiLevel, Map<Integer, String> published)
     {
         final List<String> problems = new ArrayList<>();
         final Map<Integer, List<String>> levels = new TreeMap<>();
@@ -182,12 +230,33 @@ class HostApiSignatureTest
             expected = e.getKey() + 1;
             if (e.getValue().isEmpty()) problems.add("level " + e.getKey() + " has no entries");
             final String want = "sha256:" + seal(e.getValue());
+            final String pub = published.get(e.getKey());
+            if (pub != null)
+            {
+                // A published level: its entries must still seal to what was published, whatever the file's line says.
+                // No replacement seal is printed: there is no right one.
+                if (!pub.equals(want))
+                {
+                    problems.add("level " + e.getKey() + " is published (" + pub + ") and its entries changed: a "
+                            + "published level is never edited, nothing is ever removed, and new API goes under a new "
+                            + "level");
+                } else if (!pub.equals(seals.get(e.getKey())))
+                {
+                    problems.add("level " + e.getKey() + "'s seal line says " + seals.get(e.getKey())
+                            + ", but the published seal is " + pub);
+                }
+                continue;
+            }
+            problems.add("level " + e.getKey() + " is new: add `" + e.getKey() + ", \"" + want + "\"` to "
+                    + "HostApiSignatureTest.PUBLISHED_SEALS");
             if (!want.equals(seals.get(e.getKey())))
             {
-                problems.add("level " + e.getKey() + " doesn't match its seal (" + seals.get(e.getKey()) + "): a sealed "
-                        + "level is never edited; new API goes under a new level. (Seal of its entries as they stand: "
-                        + want + ")");
+                problems.add("new level " + e.getKey() + "'s seal line must be `level " + e.getKey() + " " + want + "`");
             }
+        }
+        for (Integer level : published.keySet())
+        {
+            if (!levels.containsKey(level)) problems.add("published level " + level + " is missing from the file");
         }
         final int newest = levels.isEmpty() ? 0 : Math.max(0, levels.keySet().stream().mapToInt(i -> i).max().getAsInt());
         if (newest != apiLevel)
@@ -206,7 +275,8 @@ class HostApiSignatureTest
         {
             problems.add("not in the file: " + added + ". Record new API under a new level, e.g.\n"
                     + "level " + (newest + 1) + " sha256:" + seal(added) + "\n" + String.join("\n", added)
-                    + "\n  and make TakxJavaFx.apiLevel() return " + (newest + 1));
+                    + "\n  add `" + (newest + 1) + ", \"sha256:" + seal(added) + "\"` to HostApiSignatureTest.PUBLISHED_SEALS,"
+                    + " and make TakxJavaFx.apiLevel() return " + (newest + 1));
         }
         return problems;
     }
