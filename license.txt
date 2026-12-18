@@ -1,7 +1,8 @@
 # The licence of each component (#109). Change one with scripts/set-license.sh.
 #   java  takx-bridge, takx-runtime, takx-runtime-dev and the example plugin; text: LICENSE (also META-INF/LICENSE)
 #   sdk   @takx-reactive/sdk; text: sdk/LICENSE
-#   cli   @takx-reactive/cli; text: cli/LICENSE
+#   cli   @takx-reactive/cli and the Gradle plugin dev.atakreactive:takx-gradle-plugin (its POM, and META-INF/LICENSE in
+#         its jars; #262); text: cli/LICENSE. Changing cli= relicenses both.
 java=GPL-3.0-only
 sdk=MIT
 cli=MIT

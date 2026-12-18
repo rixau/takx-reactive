@@ -32,6 +32,10 @@ if (takxJavaLines.size() != 1) {
         'see #109.')
 }
 def takxLicense = takxJavaLines[0].substring('java='.length())
+// The cli= line: the CLI and the Gradle plugin (gradle-plugin/), whose build logic came from the CLI's scaffold template
+// (#262), so it keeps the CLI's licence; its text is cli/LICENSE.
+def takxCliLines = takxLicenseLines.findAll { it.startsWith('cli=') }
+def takxCliLicense = takxCliLines.size() == 1 ? takxCliLines[0].substring('cli='.length()) : takxLicensePending
 if (takxLicense != takxLicensePending && !takxLicenses.containsKey(takxLicense)) {
     throw new GradleException("license.txt says java=${takxLicense}, which is neither ${takxLicensePending} nor a " +
         "known SPDX id (${takxLicenses.keySet().join(', ')}). Add it to scripts/license-ids.json.")
@@ -134,7 +138,9 @@ ext.takxStampSources = { Task jarTask, List<String> paths ->
 // nothing is published to a remote repository from Gradle (publish.yml uploads a staged copy, see below). Locally:
 // `./gradlew publishToMavenLocal` installs dev.atakreactive:takx-bridge, :takx-runtime and :takx-runtime-dev.
 // Each project calls configureTakxPublishing(project) after applying maven-publish.
-ext.takxPom = { pom, String title, String desc ->
+// `component`: whose licence line (license.txt) the POM names: java (default) or cli (the Gradle plugin, #262).
+ext.takxPom = { pom, String title, String desc, String component = 'java' ->
+    def lic = component == 'cli' ? takxCliLicense : takxLicense
     pom.name = title
     pom.description = desc
     pom.url = 'https://github.com/rixau/takx-reactive'
@@ -142,12 +148,12 @@ ext.takxPom = { pom, String title, String desc ->
         // license.txt's java= line. While it is PENDING the POM keeps the placeholder; Central requires a real license, and
         // a POM that still says PENDING must not leave this machine (configureTakxPublishing refuses to publish it).
         license {
-            if (takxLicense == takxLicensePending) {
+            if (lic == takxLicensePending) {
                 name = 'PENDING: license not chosen yet'
                 url = 'https://github.com/rixau/takx-reactive'
             } else {
-                name = takxLicense
-                url = takxLicenses[takxLicense].url
+                name = lic
+                url = takxLicenses[lic].url
                 distribution = 'repo'
             }
         }
@@ -170,7 +176,10 @@ ext.takxPom = { pom, String title, String desc ->
         if (commit) tag = commit
     }
 }
-ext.configureTakxPublishing = { Project p ->
+// `component` as for takxPom: java (the root LICENSE) or cli (cli/LICENSE; the Gradle plugin, #262).
+ext.configureTakxPublishing = { Project p, String component = 'java' ->
+    def lic = component == 'cli' ? takxCliLicense : takxLicense
+    def licFile = component == 'cli' ? file('cli/LICENSE') : takxLicenseFile
     p.java {
         withSourcesJar()
         withJavadocJar()
@@ -186,25 +195,27 @@ ext.configureTakxPublishing = { Project p ->
 
     // Every jar (main, sources, javadoc, dev) carries the LICENSE text once java= is a real license (none while it is
     // PENDING). example/build.gradle does the same for the example plugin, which isn't published here.
-    if (takxLicense != takxLicensePending) {
-        p.tasks.withType(Jar).configureEach { metaInf { from(takxLicenseFile) } }
+    if (lic != takxLicensePending) {
+        p.tasks.withType(Jar).configureEach { metaInf { from(licFile) } }
     }
 
     // A POM that says PENDING must not leave this machine: publishing to any repository other than Maven local fails
     // while license.txt says java=PENDING. publishToMavenLocal keeps working (#71).
     // Checked when the task graph is ready, so nothing is built or uploaded first.
     p.gradle.taskGraph.whenReady { graph ->
-        if (takxLicense != takxLicensePending) return
+        if (lic != takxLicensePending) return
         def remote = graph.allTasks.findAll { it instanceof PublishToMavenRepository && it.project == p }
         if (remote) {
-            throw new GradleException("Refusing to publish ${remote*.path.join(', ')}: license.txt says java=" +
+            throw new GradleException("Refusing to publish ${remote*.path.join(', ')}: license.txt says ${component}=" +
                 "${takxLicensePending}, so the POM has no real license (#109). Only publishToMavenLocal works " +
                 "until the owner picks one; scripts/check-license.sh lists what else is missing.")
         }
     }
 }
 
-subprojects {
+// Every subproject but the Gradle plugin (gradle-plugin/, #262), which runs inside Gradle, not TAKX: it compiles
+// against the Gradle API only and builds without the TAKX jars.
+configure(subprojects.findAll { it.path != ':gradle-plugin' }) {
     apply plugin: 'java'
 
     group = 'dev.atakreactive'

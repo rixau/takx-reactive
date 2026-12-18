@@ -5,9 +5,10 @@
 # sorted by path in byte order. File times and where the checkout lives play no part.
 #
 #   fixtures/arsenal-shaped/source-hash.sh [--root DIR] --paths SET   the repo-root-relative paths of SET, one line
-#   fixtures/arsenal-shaped/source-hash.sh [--root DIR] SET|PATH...   the hash of SET (bridge, runtime, fixture) or PATHs
-# ROOT defaults to this checkout (two levels up). Keep the bridge and runtime lists in step with lib/build.gradle and
-# runtime/build.gradle: check-fresh.sh refuses a jar whose TAKX-Reactive-Sources differs from the list here.
+#   fixtures/arsenal-shaped/source-hash.sh [--root DIR] SET|PATH...   the hash of SET (bridge, runtime, gradle-plugin,
+#                                                                      fixture) or PATHs
+# ROOT defaults to this checkout (two levels up). Keep the bridge, runtime and gradle-plugin lists in step with
+# lib/build.gradle, runtime/build.gradle and gradle-plugin/build.gradle: check-fresh.sh refuses a jar whose TAKX-Reactive-Sources differs from the list here.
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 if [ "${1:-}" = --root ]; then ROOT=$(cd "${2:?--root needs a directory}" && pwd); shift 2; fi
@@ -17,6 +18,7 @@ if [ "${1:-}" = --paths ]; then LIST=1; shift; fi
 
 BRIDGE=(lib/src/main lib/build.gradle build.gradle version.txt)
 RUNTIME=(runtime/src/main runtime/src/devOnly runtime/src/legal runtime/build.gradle build.gradle version.txt)
+GRADLE_PLUGIN=(gradle-plugin/src/main gradle-plugin/build.gradle build.gradle version.txt)
 F=fixtures/arsenal-shaped
 # The fixture jar merges in the bridge and compiles against the runtime, so their sources count too.
 FIXTURE=("${BRIDGE[@]}" runtime/src/main runtime/src/devOnly runtime/build.gradle
@@ -25,6 +27,7 @@ FIXTURE=("${BRIDGE[@]}" runtime/src/main runtime/src/devOnly runtime/build.gradl
 case $1 in
   bridge) set -- "${BRIDGE[@]}" ;;
   runtime) set -- "${RUNTIME[@]}" ;;
+  gradle-plugin) set -- "${GRADLE_PLUGIN[@]}" ;;
   fixture) set -- "${FIXTURE[@]}" ;;
 esac
 if [ "$LIST" = 1 ]; then printf '%s\n' "$@"; exit 0; fi
