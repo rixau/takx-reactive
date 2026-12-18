@@ -113,15 +113,35 @@ Nothing is on Maven Central or npm yet. Until then, install them from a checkout
 | Bridge (`lib/`) | `dev.atakreactive:takx-bridge:<v>` | `implementation`, merged into the plugin jar |
 | Runtime, release build | `dev.atakreactive:takx-runtime:<v>` | `compileOnly`; installed in TAKX |
 | Runtime, dev build | `dev.atakreactive:takx-runtime-dev:<v>` | installed in TAKX instead of the release one, for `dev` only |
+| Gradle plugin (`gradle-plugin/`) | `dev.atakreactive:takx-gradle-plugin:<v>`, id `dev.atakreactive.takx-reactive` | `plugins { }`: the build logic below (#262) |
 | SDK | `@takx-reactive/sdk` | `npm pack` tarball as a `file:` dependency |
 
 ```sh
-./gradlew publishToMavenLocal          # all three jars into ~/.m2 (sources, javadoc and POMs included)
+./gradlew publishToMavenLocal          # the three jars and the Gradle plugin (and its marker) into ~/.m2
 (cd sdk && npm ci && npm pack)         # sdk/takx-reactive-sdk-<v>.tgz (prepack builds dist/)
 ./scripts/check-local-consumer.sh      # optional: builds a scratch plugin against ~/.m2 and the packed SDK, and checks its jar
 ```
 
-The plugin's `build.gradle`:
+With the Gradle plugin, the plugin's `settings.gradle` and `build.gradle`:
+
+```groovy
+// settings.gradle
+pluginManagement {
+    repositories {
+        mavenLocal { content { includeGroupByRegex 'dev\\.atakreactive(\\..*)?' } }   // the plugin and its marker
+        mavenCentral()
+    }
+}
+
+// build.gradle
+plugins { id 'dev.atakreactive.takx-reactive' version '0.2.0' }
+version = '1.0.0'
+takxReactive { pluginId = 'com.acme.app' }
+```
+
+plus `takxReactive.mavenLocal=true` in `gradle.properties`, so the plugin takes the bridge and the runtime from `~/.m2`
+too. [The takx-reactive Gradle plugin](#the-takx-reactive-gradle-plugin) below has every setting. By hand instead,
+without the plugin's web build and jar checks:
 
 ```groovy
 repositories {
@@ -139,6 +159,81 @@ jar { from({ configurations.runtimeClasspath.collect { zipTree(it) } }) { exclud
 and its web app's `package.json`: `"@takx-reactive/sdk": "file:<checkout>/sdk/takx-reactive-sdk-0.2.0.tgz"`.
 
 In TAKX, install either runtime jar from `~/.m2` as `plugins/plugin.takx-reactive-runtime-<v>.jar`, never both: the dev build replaces the release one. Its manifest says `TAKX-Reactive-Build: dev` and TAKX logs it as a dev build at start.
+
+## The takx-reactive Gradle plugin
+
+`dev.atakreactive.takx-reactive` (`gradle-plugin/`, #262) is the build logic of a TAKX app plugin on takx-reactive. A
+project made by `takx-reactive init` applies it (#265); so can any other build. It is published with the bridge and the
+runtime, at the same version. Applied, it:
+
+- applies `java` and compiles for Java 17 (`-proc:none`, UTF-8);
+- adds TAKX's jars as `compileOnly` (never bundled): `platform-5.8.0.jar` and `takkernel-engine/shared-9.11.5.jar`,
+  each from `TAKX_PLATFORM_JAR`, `TAKX_KERNEL_ENGINE_JAR`, `TAKX_KERNEL_SHARED_JAR`, else `$TAKX_HOME`, else
+  `/opt/TAKX`, plus what TAKX ships under `modules/` (jakarta.inject, CDI, SLF4J);
+- adds `dev.atakreactive:takx-bridge` (`implementation`, merged into the jar) and `dev.atakreactive:takx-runtime`
+  (`compileOnly`: TAKX loads it from the runtime plugin) at `version`, and Maven Central as a repository;
+- builds the web app: `webInstall` (`npm ci`, or `npm install` without a lockfile, only when `node_modules` is missing)
+  and `webBuild` (`npm run build`, up to date when nothing in the web app changed), then packs `webDist` under `web/`
+  in the jar;
+- `checkWebBundle`: fails the jar without `webDist/index.html`, or when `index.html` loads root-absolute URLs
+  (`/assets/...`), which the runtime's asset server refuses behind its session token;
+- `generateTakxReactiveBuildInfo`: a `TakxReactiveBuildInfo` class in `javaPackage` with `VERSION` (the project's
+  version), `PLUGIN_ID` and `TAKX_REACTIVE_VERSION`, when `javaPackage` is set;
+- names the jar `plugin.<pluginId>-<version>.jar`, stamps `Implementation-Title`, `Implementation-Version` and
+  `TAKX-Reactive-Version` in its manifest, and fails it (and deletes it) if it lacks the bridge or bundles JavaFX, the
+  runtime, or any jar TAKX ships, whole or unpacked. What TAKX ships comes from the TAKX install's own jars, and from a
+  TAKX jar list where one is given; with neither, only the compile jars are checked and the build prints a
+  `TAKX jar guard: NOT CHECKED` warning (#88, #112).
+
+### Settings
+
+Each setting is read from the `takxReactive { }` block in `build.gradle`, then from the `takxReactive.<name>` Gradle
+property (`gradle.properties` or `-P`), then its default, which is the scaffold's layout:
+
+| Setting | Default | What |
+|---|---|---|
+| `pluginId` | `takx-reactive.json`'s `"pluginId"` | `[a-z0-9._-]{1,64}`: the jar's name and the panel's asset-server owner id. Required without `takx-reactive.json` |
+| `webDir` | `web` | the web app, where `npm` runs |
+| `webDist` | `<webDir>/dist` | the built bundle packed under `web/`; may lie outside the project |
+| `buildWeb` | `true` | `false`: no Node needed, `webDist` is packed as it is (commit it, or build it elsewhere first) |
+| `javaPackage` | none | the package of `TakxReactiveBuildInfo`; none, no class. Required in a project with `takx-reactive.json` |
+| `version` | the Gradle plugin's own version | the takx-reactive line: the bridge merged in, the runtime compiled against |
+| `takxJarList` | `TAKX_JAR_LIST` | a TAKX jar list for the jar guard, for machines without a TAKX install (relative to the project) |
+
+Gradle properties only: `-PtakxReactiveDevJar=true` builds a dev jar (no web build, no bundle check; what
+`takx-reactive dev` builds), `takxReactive.mavenLocal=true` takes `dev.atakreactive` from `~/.m2` and the rest from
+Maven Central, and `takxReactive.repositories=false` adds no repository at all (the build declares its own).
+
+A scaffold keeps its settings in `gradle.properties`, and its `settings.gradle` resolves the plugin at
+`takxReactive.version`, so one line sets the plugin's version, the bridge's and the runtime's:
+
+```groovy
+// settings.gradle (init)
+pluginManagement {
+    def takxReactiveVersion = settings.providers.gradleProperty('takxReactive.version').orNull?.trim()
+    repositories { mavenCentral() }
+    plugins { id 'dev.atakreactive.takx-reactive' version takxReactiveVersion }
+}
+// build.gradle (init)
+plugins { id 'dev.atakreactive.takx-reactive' }
+```
+
+A plugin with another layout, here a monorepo whose web app is built by its own task:
+
+```groovy
+plugins { id 'dev.atakreactive.takx-reactive' version '0.2.0' }
+version = '1.4.0'
+takxReactive {
+    pluginId = 'com.acme.store'
+    webDir = file('../web')
+    webDist = file('../web/dist')
+    buildWeb = false
+    javaPackage = 'com.acme.store'
+}
+```
+
+0.1 projects built with `takx-reactive.gradle` instead: see the migration guide's
+[Build](migrating-0.1-to-0.2.md#build-the-takx-reactive-gradle-plugin-replaces-takx-reactivegradle-152) section.
 
 ## CI
 

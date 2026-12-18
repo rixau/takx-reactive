@@ -76,7 +76,7 @@ describe('init: the generated tree', () => {
     expect(java).toContain('@PluginDependency("plugin.takx-reactive-runtime")');
     const marker = parseProjectConfig(read(dir, 'takx-reactive.json'));
     expect(marker).toEqual({ schemaVersion: 1, pluginId: 'com.acme.map', devPort: devPortFor('com.acme.map') });
-    expect(read(dir, 'settings.gradle')).toBe("rootProject.name = 'com.acme.map'\n");
+    expect(read(dir, 'settings.gradle')).toMatch(/^rootProject.name = 'com.acme.map'$/m);
     expect(read(dir, 'gradle.properties')).toMatch(new RegExp(`^takxReactive.version=${REPO_VERSION.replaceAll('.', '\\.')}$`, 'm'));
     expect(read(dir, 'gradle.properties')).toMatch(/^takxReactive.javaPackage=com.acme.map$/m);
     expect(read(dir, 'gradle.properties')).toMatch(/^takxReactive.buildWeb=true$/m);
@@ -100,12 +100,19 @@ describe('init: the generated tree', () => {
     for (const f of all.filter((x) => !BINARY.test(x))) expect(read(dir, f), f).not.toMatch(/^takx-version /m);
   });
 
-  it("keeps the CLI-owned Gradle file free of project values, applied from the author's build.gradle", () => {
+  it('builds with the takx-reactive Gradle plugin, resolved from Maven Central at takxReactive.version (#265)', () => {
     const { dir } = scaffold();
-    const owned = read(dir, 'takx-reactive.gradle');
-    expect(owned).toBe(readFileSync(join(CLI_DIR, 'src/templates/plugin/takx-reactive.gradle'), 'utf-8'));
-    expect(owned).not.toMatch(/acme/i);
-    expect(read(dir, 'build.gradle')).toMatch(/^apply from: 'takx-reactive.gradle'$/m);
+    expect(tree(dir)).not.toContain('takx-reactive.gradle');
+    const build = read(dir, 'build.gradle');
+    expect(build).toMatch(/^plugins \{\n {4}id 'dev\.atakreactive\.takx-reactive'\n\}$/m);
+    expect(build).not.toMatch(/apply\s*\(?\s*from|takx-reactive\.gradle'/);
+    const settings = read(dir, 'settings.gradle');
+    // One place for the version: the plugin's comes from gradle.properties' takxReactive.version, like the bridge's.
+    expect(settings).toContain("def takxReactiveVersion = settings.providers.gradleProperty('takxReactive.version').orNull?.trim()");
+    expect(settings).toMatch(/^ {8}id 'dev\.atakreactive\.takx-reactive' version takxReactiveVersion$/m);
+    expect(settings).toMatch(/^ {4}repositories \{\n {8}mavenCentral\(\)\n {4}\}$/m);
+    expect(settings).not.toMatch(/mavenLocal/);
+    expect(build).not.toMatch(/\bversion\s+['"]\d/);
   });
 
   it('web/vite.config.ts: relative base, loopback, strict port from the marker', () => {
@@ -147,7 +154,8 @@ describe('init: the generated tree', () => {
   it('--dry-run lists the files and writes nothing', () => {
     const { dir, r } = scaffold([...ACME, '--dry-run']);
     expect(r.status, r.stderr).toBe(0);
-    expect(r.stderr).toContain('create takx-reactive.gradle');
+    expect(r.stderr).toContain('create settings.gradle');
+    expect(r.stderr).not.toContain('takx-reactive.gradle');
     expect(r.stderr).toContain('create src/main/java/com/acme/map/AcmeMapPlugin.java');
     expect(existsSync(dir)).toBe(false);
   });
@@ -305,7 +313,8 @@ describe('init: never overwrites', () => {
     expect(r.status, r.stderr).toBe(0);
     expect(r.stderr).toMatch(/Kept 2 existing files/);
     for (const [f, content] of Object.entries(mine)) expect(read(join(cwd, 'acme'), f)).toBe(content);
-    expect(existsSync(join(cwd, 'acme', 'takx-reactive.gradle'))).toBe(true);
+    expect(existsSync(join(cwd, 'acme', 'settings.gradle'))).toBe(true);
+    expect(existsSync(join(cwd, 'acme', 'takx-reactive.gradle'))).toBe(false);
   });
 
   it('in an existing project, refuses the new-project flags and changes nothing (re-runs: init-upgrade.test.ts)', () => {
@@ -343,11 +352,17 @@ describe('init --local', () => {
     const { dir, r } = scaffold([...ACME, '--local', checkout]);
     expect(r.status, r.stderr).toBe(0);
     expect(read(dir, 'gradle.properties')).toMatch(/^takxReactive.mavenLocal=true$/m);
+    // The Gradle plugin from ~/.m2 too: its artifact (group dev.atakreactive) and its marker (dev.atakreactive.takx-reactive).
+    const settings = read(dir, 'settings.gradle');
+    expect(settings).toContain(String.raw`        mavenLocal { content { includeGroupByRegex 'dev\\.atakreactive(\\..*)?' } }`);
+    expect(settings).toContain(String.raw`        mavenCentral { content { excludeGroupByRegex 'dev\\.atakreactive(\\..*)?' } }`);
+    expect(settings).not.toMatch(/^ {8}mavenCentral\(\)$/m);
     const tgz = `takx-reactive-sdk-${REPO_VERSION}.tgz`;
     expect(JSON.parse(read(dir, 'web/package.json')).dependencies['@takx-reactive/sdk']).toBe(`file:vendor/${tgz}`);
     expect(readFileSync(join(dir, 'web/vendor', tgz)).subarray(0, 2)).toEqual(Buffer.from([0x1f, 0x8b]));
     // The test kit's HOME is a fresh temp dir, so nothing is in its ~/.m2.
     expect(r.stderr).toContain(`dev.atakreactive:takx-bridge:${REPO_VERSION} is not in ~/.m2`);
+    expect(r.stderr).toContain(`dev.atakreactive:takx-gradle-plugin:${REPO_VERSION} is not in ~/.m2`);
     expect(r.stderr).toContain(`./gradlew publishToMavenLocal in ${checkout}`);
   });
 

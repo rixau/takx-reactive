@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # scaffold-build.sh: scaffolds a plugin with the built CLI (`init --local <this repo>`) and builds it with real Gradle
-# against the artifacts in ~/.m2, then checks the jar and the build's switches (#72):
+# through the takx-reactive Gradle plugin (#262, #265), which settings.gradle resolves like the bridge and the runtime
+# from the local Maven repository (~/.m2, or $MAVEN_REPO_LOCAL), then checks the jar and the build's switches (#72):
+#   0. The scaffold applies the plugin by id (no takx-reactive.gradle, no `apply from`), at takxReactive.version, and
+#      Gradle resolves dev.atakreactive:takx-gradle-plugin:<version.txt>.
 #   1. ./gradlew jar: jar contents (plugin class, bridge merged in, web/ bundle; no runtime, JavaFX or TAKX jars).
 #   2. A second run with nothing changed: webBuild is up to date.
 #   2b. `takx-reactive build` (#74) runs the same Gradle build: the jar it reports has the same entries and CRCs as
@@ -35,9 +38,14 @@
 #   --self-check  scaffold with the headless self-check overlay (as the TAKX session does).
 #   --out DIR     where to scaffold (default: a new temp dir); left in place for inspection.
 #
-# Prerequisites: `npm run build` in cli/, `./gradlew publishToMavenLocal` in this repo, sdk/node_modules (for
-# `npm pack`), and the TAKX jars ($TAKX_PLATFORM_JAR etc., the repo's takx/ folder, or /opt/TAKX). Optional: the
-# private TAKX jar list ($TAKX_JAR_LIST, or takx/takx-jars-5.8.0.txt from scripts/download-takx-jar.sh).
+# Prerequisites: `npm run build` in cli/, `./gradlew publishToMavenLocal` in this repo (the bridge, the runtime and
+# the Gradle plugin), sdk/node_modules (for `npm pack`), and the TAKX jars ($TAKX_PLATFORM_JAR etc., the repo's takx/
+# folder, or /opt/TAKX). Optional: the private TAKX jar list ($TAKX_JAR_LIST, or takx/takx-jars-5.8.0.txt from
+# scripts/download-takx-jar.sh).
+#
+# Env: MAVEN_REPO_LOCAL  a local Maven repository to use instead of ~/.m2 (./gradlew -Dmaven.repo.local=<dir>
+#      publishToMavenLocal first). Every Gradle run of the scaffold, the CLI's included, then reads it
+#      (systemProp.maven.repo.local in its gradle.properties) and runs without a daemon.
 set -euo pipefail
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -92,6 +100,22 @@ gradle() { (cd "$P" && ./gradlew --console=plain --no-daemon "$@"); }
 
 TAKX_REACTIVE_NO_UPDATE_CHECK=1 node "$CLI" init "$P" --yes --local "$REPO" --package dev.scaffoldcheck.app \
   --name 'Scaffold Check' "${SELF_CHECK[@]}"
+
+# 0. The Gradle plugin, by id, resolved at takxReactive.version.
+[ ! -e "$P/takx-reactive.gradle" ] || fail "init wrote takx-reactive.gradle"
+grep -qx "    id 'dev.atakreactive.takx-reactive'" "$P/build.gradle" || fail "build.gradle doesn't apply the plugin by id"
+! grep -qE "apply\s*\(?\s*from|takx-reactive\.gradle'" "$P/build.gradle" || fail "build.gradle applies a script"
+grep -qx "        id 'dev.atakreactive.takx-reactive' version takxReactiveVersion" "$P/settings.gradle" \
+  || fail "settings.gradle doesn't resolve the plugin at takxReactiveVersion"
+grep -qx "takxReactive.version=$V" "$P/gradle.properties" || fail "gradle.properties: takxReactive.version isn't $V"
+if [ -n "${MAVEN_REPO_LOCAL:-}" ]; then
+  printf '\n# scaffold-build.sh: MAVEN_REPO_LOCAL\nsystemProp.maven.repo.local=%s\norg.gradle.daemon=false\n' "$MAVEN_REPO_LOCAL" >> "$P/gradle.properties"
+fi
+gradle buildEnvironment > "$OUT/build0.log" 2>&1 || { show "$OUT/build0.log" 40; fail "./gradlew buildEnvironment"; }
+grep -qF "dev.atakreactive.takx-reactive:dev.atakreactive.takx-reactive.gradle.plugin:$V" "$OUT/build0.log" \
+  && grep -qF "dev.atakreactive:takx-gradle-plugin:$V" "$OUT/build0.log" \
+  || { cat "$OUT/build0.log"; fail "Gradle didn't resolve the plugin's marker and dev.atakreactive:takx-gradle-plugin:$V"; }
+ok "the scaffold builds with the Gradle plugin dev.atakreactive.takx-reactive $V (by id; no takx-reactive.gradle)"
 
 # 1. The jar.
 gradle jar > "$OUT/build1.log" 2>&1 || { show "$OUT/build1.log" 40; fail "./gradlew jar"; }

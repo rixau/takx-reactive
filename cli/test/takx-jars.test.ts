@@ -41,8 +41,10 @@ describe('the TAKX jar list', () => {
     expect(script).toMatch(/^REPO="\$\{TAKX_RESOURCES_REPO:-\$\{DEFAULT_REPO\}\}"$/m);
     expect(script).toMatch(/^TAG="\$\{TAKX_RESOURCES_TAG:-\$\{DEFAULT_TAG\}\}"$/m);
     expect(script).toMatch(/^LIST="takx-jars-5\.8\.0\.txt [0-9a-f]{64}"$/m);
-    const gradle = readFileSync(join(CLI_DIR, 'src/templates/plugin/takx-reactive.gradle'), 'utf-8');
-    expect(gradle).toContain("setting('takxReactive.takxJarList', null) ?: System.getenv('TAKX_JAR_LIST')");
+    // The takx-reactive Gradle plugin reads it (#262, #265): takxReactive.takxJarList, then TAKX_JAR_LIST.
+    const plugin = readFileSync(join(REPO, 'gradle-plugin/src/main/java/dev/atakreactive/takx/gradle/TakxReactivePlugin.java'), 'utf-8');
+    expect(plugin).toContain('setting(project, "takxReactive.takxJarList")');
+    expect(plugin).toContain('providers.environmentVariable("TAKX_JAR_LIST")');
   });
 
   // The generator reads an install with bash and unzip; Windows CI runs the rest.

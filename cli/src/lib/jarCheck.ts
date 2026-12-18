@@ -17,7 +17,7 @@ import { rootAbsoluteUrls } from '../preflight/project';
 /** The `@AppPlugin` annotation's descriptor, as it appears in an annotated class's constant pool. */
 const APP_PLUGIN = Buffer.from('Lgov/takx/api/plugin/annotations/AppPlugin;');
 
-/** Same patterns as takx-reactive.gradle's jar check. */
+/** Same patterns as the takx-reactive Gradle plugin's jar check (gradle-plugin/, JarChecks). */
 const JAVAFX_OR_RUNTIME =
   /^(?:javafx|com\/sun\/javafx|com\/sun\/(?:glass|prism|webkit|scenario|marlin|pisces|openpisces|media)|dev\/atakreactive\/takx\/runtime)\/|(?:^|\/)javafx-[^/]*\.jar$/;
 /**

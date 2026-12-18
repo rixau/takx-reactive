@@ -10,7 +10,7 @@ import { type PluginNames } from './names';
  * - A `.tmpl` file is text: `{{key}}` is replaced from the variables (an unknown key is an error) and the suffix is
  *   dropped. Every other file is copied byte for byte.
  * - A line of a `.tmpl` file ending in a comment `@if:<flag>` (`// @if:x`, `# @if:x`) is kept, without that comment,
- *   only when the flag is on.
+ *   only when the flag is on. Flags: `local`, `published` (not local), `selfCheck`.
  * - Path segments `__packagePath__` and `__className__` are replaced; a leading `_gitignore` becomes `.gitignore`
  *   (npm drops `.gitignore` files from packages).
  */
@@ -32,9 +32,11 @@ export interface TemplateVars {
  */
 export type FileOwner = 'cli' | 'author';
 
-/** The CLI-owned files: the build logic (identical in every project) and the Gradle wrapper. */
+/**
+ * The CLI-owned files: the Gradle wrapper. The build logic is the takx-reactive Gradle plugin (#262, #265), no longer
+ * a file in the project.
+ */
 export const CLI_OWNED_PATHS: ReadonlySet<string> = new Set([
-  'takx-reactive.gradle',
   'gradlew',
   'gradlew.bat',
   'gradle/wrapper/gradle-wrapper.jar',
@@ -48,7 +50,7 @@ export interface PlannedFile {
   path: string;
   content: Buffer;
   executable: boolean;
-  /** The template it came from, `<layer>/<path in the layer>` (e.g. `plugin/takx-reactive.gradle`). */
+  /** The template it came from, `<layer>/<path in the layer>` (e.g. `plugin/build.gradle.tmpl`). */
   template: string;
   owner: FileOwner;
 }
@@ -122,7 +124,8 @@ function targetPath(rel: string, v: TemplateVars): string {
 /** Every file of the scaffold, in a stable order. Nothing is written. */
 export function planScaffold(v: TemplateVars, root = templatesRoot()): PlannedFile[] {
   const values = templateValues(v);
-  const flags = { local: v.local, selfCheck: v.selfCheck };
+  // `published`: not `--local` (the scaffold resolves dev.atakreactive from Maven Central).
+  const flags = { local: v.local, published: !v.local, selfCheck: v.selfCheck };
   const layers = ['plugin', ...(v.selfCheck ? ['self-check'] : []), 'wrapper'];
   const files = new Map<string, PlannedFile>();
   for (const layer of layers) {

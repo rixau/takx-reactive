@@ -77,11 +77,16 @@ takx-reactive v0.2.0
   Dev port:          5545
 ```
 
-This writes a standalone Gradle project: a plugin class that docks a `ReactivePanel`, a React 19 + Vite app in `web/`
-using `@takx-reactive/sdk`, the Gradle wrapper, and `takx-reactive.gradle`, which holds the build logic the CLI owns
-(#72). TAKX tells apps apart by the Java package, so pass your
-own `--package`; without it `init` uses a placeholder and warns. Re-running `init` in the project upgrades the
-CLI-owned files in place and never rewrites yours. `--dry-run` shows what it would do.
+This writes a standalone Gradle project (#72): a plugin class that docks a `ReactivePanel`, a React 19 + Vite app in
+`web/` using `@takx-reactive/sdk`, and the Gradle wrapper. The build logic is the takx-reactive Gradle plugin,
+`dev.atakreactive.takx-reactive` (#262, #265): `build.gradle` applies it by id, and `settings.gradle` resolves it from
+Maven Central at `takxReactive.version` in `gradle.properties`, the same version as the bridge, the runtime and the
+SDK. Its settings live in `gradle.properties` (`takxReactive.*`) or a `takxReactive { }` block in `build.gradle`
+([docs/building.md](docs/building.md#the-takx-reactive-gradle-plugin)). TAKX tells apps apart by the Java package, so
+pass your own `--package`; without it `init` uses a placeholder and warns. Re-running `init` in the project upgrades
+the CLI-owned files (the Gradle wrapper) in place and never rewrites yours. `--dry-run` shows what it would do. A 0.1
+project moves from its `takx-reactive.gradle` to the plugin the same way
+([migration guide](docs/migrating-0.1-to-0.2.md#build-the-takx-reactive-gradle-plugin-replaces-takx-reactivegradle-152)).
 
 Every command prints the CLI's version first. `npx` can reuse an older cached copy; `npx @takx-reactive/cli@latest
 <command>` runs the newest.
@@ -873,8 +878,10 @@ panel.destroy();
 - **Lifecycle** (#8): leaving the screen pauses the panel
   (events dropped, page kept); only the plugin destroys it. `panel.pause()` / `panel.resume()` hold it paused.
   `destroy()` is EDT-only and idempotent.
-- **Gradle:** the scaffold's `takx-reactive.gradle` adds `takx-bridge` with `implementation` and `takx-runtime` with
-  `compileOnly`. To wire it by hand, see [docs/building.md](docs/building.md#using-the-artifacts-from-a-plugin-outside-this-repo).
+- **Gradle:** the takx-reactive Gradle plugin (`dev.atakreactive.takx-reactive`) adds `takx-bridge` with
+  `implementation` and `takx-runtime` with `compileOnly`, in a scaffold or any other build (`takxReactive { pluginId,
+  webDir, webDist, ... }` for another layout). See [docs/building.md](docs/building.md#the-takx-reactive-gradle-plugin),
+  which also shows the dependencies by hand.
 
 The runtime locks the panel down (#7):
 - **Build the bundle with relative URLs (Vite `base: './'`).** Every request must carry the asset server's per-session
