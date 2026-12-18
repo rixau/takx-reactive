@@ -60,12 +60,29 @@ EOF
   javac -d "$d/out" "$d/src/dev/atakreactive/takx/runtime/RuntimeBuildInfo.java" && mkdir -p "$(dirname "$1")" && jar cf "$1" -C "$d/out" .
 }
 
+# fake_plugin_jar <jar> <version>: the Gradle plugin's PluginBuildInfo, with cli/LICENSE as META-INF/LICENSE (the plugin
+# carries the CLI's licence, #262) unless NO_LICENSE=1.
+fake_plugin_jar() {
+  local d; d=$(mktemp -d "$WORK/jar.XXXX")
+  mkdir -p "$d/src/dev/atakreactive/takx/gradle" "$d/out"
+  [ -n "${NO_LICENSE:-}" ] || { mkdir -p "$d/out/META-INF" && cp "$REPO/cli/LICENSE" "$d/out/META-INF/LICENSE"; }
+  cat > "$d/src/dev/atakreactive/takx/gradle/PluginBuildInfo.java" <<EOF
+package dev.atakreactive.takx.gradle;
+final class PluginBuildInfo {
+    static final String VERSION = "$2";
+    static final String TAKX_VERSION = "$TAKX";
+    private PluginBuildInfo() {}
+}
+EOF
+  javac -d "$d/out" "$d/src/dev/atakreactive/takx/gradle/PluginBuildInfo.java" && mkdir -p "$(dirname "$1")" && jar cf "$1" -C "$d/out" .
+}
+
 # ---------------------------------------------------------------------------------------------------------- fixture
 
 TEMPLATE="$WORK/template"
 build_template() {
   local t="$TEMPLATE"
-  mkdir -p "$t/example" "$t/lib" "$t/runtime" "$t/sdk" "$t/cli/src"
+  mkdir -p "$t/example" "$t/lib" "$t/runtime" "$t/gradle-plugin" "$t/sdk" "$t/cli/src"
   cp "$REPO/version.txt" "$REPO/build.gradle" "$t/"
   [ -f "$REPO/license.txt" ] && cp "$REPO/license.txt" "$t/"
   cp "$REPO/LICENSE" "$t/"
@@ -89,6 +106,7 @@ build_template() {
   fake_runtime_jar "$t/runtime/build/libs/plugin.takx-reactive-runtime-$V.jar" "$V"
   fake_runtime_jar "$t/runtime/build/libs/plugin.takx-reactive-runtime-$V-dev.jar" "$V"
   fake_bridge_jar "$t/example/build/libs/plugin.takx-reactive-example-0.1.0.jar" "$V" "$TAKX"
+  fake_plugin_jar "$t/gradle-plugin/build/libs/gradle-plugin-$V.jar" "$V"
 }
 
 FX=''
@@ -387,6 +405,19 @@ expect_fail "the example jar isn't built" example-jar 'no example/build/libs/plu
 fresh; NO_LICENSE=1 fake_bridge_jar "$FX/example/build/libs/plugin.takx-reactive-example-0.1.0.jar" "$V" "$TAKX"
 expect_fail "the example jar without META-INF/LICENSE" example-jar "the example jar has no META-INF/LICENSE"
 
+echo "gradle-plugin-jar"
+fresh; fake_plugin_jar "$FX/gradle-plugin/build/libs/gradle-plugin-$V.jar" 0.0.1
+expect_fail "the Gradle plugin jar reports another version" gradle-plugin-jar "VERSION = \"0.0.1\";\", version.txt is \"$V\""
+fresh; rm "$FX/gradle-plugin/build/libs/gradle-plugin-$V.jar"
+expect_fail "the Gradle plugin jar isn't built" gradle-plugin-jar "gradle-plugin/build/libs/gradle-plugin-$V.jar is missing"
+fresh; NO_LICENSE=1 fake_plugin_jar "$FX/gradle-plugin/build/libs/gradle-plugin-$V.jar" "$V"
+expect_fail "the Gradle plugin jar without META-INF/LICENSE" gradle-plugin-jar "the Gradle plugin jar has no META-INF/LICENSE equal to cli/LICENSE"
+pending cli
+expect_pass "  ... is fine while cli=PENDING" gradle-plugin-jar
+fresh; d=$(mktemp -d "$WORK/jar.XXXX"); mkdir -p "$d/META-INF"; cp "$REPO/LICENSE" "$d/META-INF/LICENSE"
+(cd "$d" && unzip -q "$FX/gradle-plugin/build/libs/gradle-plugin-$V.jar" 'dev/*' && jar cf "$FX/gradle-plugin/build/libs/gradle-plugin-$V.jar" .)
+expect_fail "the Gradle plugin jar carrying the root (java=) LICENSE" gradle-plugin-jar "no META-INF/LICENSE equal to cli/LICENSE"
+
 echo "registry checks (npm and curl stubbed)"
 # A publish run also requires README.md to say the version is released (readme-released, #183).
 sed -i "s|^> \*\*Status:.*|> **Status: $V, released.**|" "$TEMPLATE/README.md"
@@ -428,6 +459,9 @@ stub "$TIME_FREE" 0 "" 404; PATH="$STUB:$PATH" expect_pass "a package with other
 stub "$TIME_USED" 0 "$V" 404; PATH="$STUB:$PATH" expect_fail "a version already on npm" unpublished-npm "@takx-reactive/sdk@$V is already on npm"
 stub "$TIME_USED" 0 "" 404; PATH="$STUB:$PATH" expect_fail "a version unpublished from npm is still used" unpublished-npm "@takx-reactive/sdk@$V was published to npm and unpublished"
 stub "npm error code E404" 1 "" 200; PATH="$STUB:$PATH" expect_fail "a version already on Maven Central" unpublished "dev.atakreactive:takx-bridge:$V is already on Maven Central"
+grep -qF "dev.atakreactive:takx-gradle-plugin:$V is already on Maven Central" "$OUT" \
+  && grep -qF "dev.atakreactive.takx-reactive:dev.atakreactive.takx-reactive.gradle.plugin:$V is already on Maven Central" "$OUT" \
+  && ok "  ... the Gradle plugin and its marker are checked too (#268)" || ko "unpublished-maven doesn't check the Gradle plugin and its marker"
 stub "npm error code ETIMEDOUT" 1 "" 000; PATH="$STUB:$PATH" expect_fail "an unreachable npm fails, not passes" unpublished-npm "couldn't ask npm"
 PATH="$STUB:$PATH" expect_fail "an unreachable Central fails, not passes" unpublished-maven "couldn't ask Maven Central"
 # Finishing a half-done publish (#104): the jars are on Central, npm failed. Only the npm half is required unused.
@@ -435,6 +469,8 @@ stub "npm error code E404" 1 "" 200
 PATH="$STUB:$PATH" expect_pass "resume: jars on Central, npm free passes published-maven + unpublished-npm" published-maven unpublished-npm
 stub "npm error code E404" 1 "" 404
 PATH="$STUB:$PATH" expect_fail "resume refuses npm while the jars aren't on Central" published-maven "dev.atakreactive:takx-bridge:$V is not on Maven Central"
+grep -qF "dev.atakreactive.takx-reactive:dev.atakreactive.takx-reactive.gradle.plugin:$V is not on Maven Central" "$OUT" \
+  && ok "  ... nor while the plugin marker isn't" || ko "published-maven doesn't check the plugin marker"
 
 echo
 echo "check-release.test: $PASSED passed, $FAILED failed"

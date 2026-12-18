@@ -174,7 +174,7 @@ jobs:
   # The release-readiness check (#101) for everything that needs no TAKX jar:
   # versions, the built SDK's and CLI's stamps, a non-local init scaffold's coordinates, and the npm tarballs'
   # contents. Runs on fork PRs too. The jar stamps are checked in lib-compile, runtime-compile and example-build
-  # (`scripts/check-release.sh bridge-jar|runtime-jars|example-jar`); publish.yml runs the registry checks first (scripts/README.md).
+  # (`scripts/check-release.sh bridge-jar|runtime-jars|example-jar`), and the Gradle plugin's in gradle-plugin (`gradle-plugin-jar`); publish.yml runs the registry checks first (scripts/README.md).
   release-check:
     runs-on: ubuntu-latest
     steps:
@@ -233,7 +233,7 @@ jobs:
       - name: Build and test the Gradle plugin (TestKit)
         run: ./gradlew :gradle-plugin:check
       # What `init --local` and the Arsenal-shaped fixture resolve: the plugin and its marker from a local repository.
-      # Into a scratch repository; the Central staging leaves both out until #268.
+      # Into a scratch repository. publish.yml stages both into the Maven Central bundle too (#268).
       - name: Publish the plugin and its marker to a local repository
         run: |
           M2=$RUNNER_TEMP/m2
@@ -249,6 +249,9 @@ jobs:
           fi
           unzip -p "$D/takx-gradle-plugin/$V/takx-gradle-plugin-$V.jar" META-INF/MANIFEST.MF | tr -d '\r' \
             | grep -q '^TAKX-Reactive-Source-Hash: ' || { echo "::error::the plugin jar has no TAKX-Reactive-Source-Hash"; exit 1; }
+      # The plugin's PluginBuildInfo.VERSION is version.txt and its jar carries cli/LICENSE (#268).
+      - name: Release-readiness check of the Gradle plugin jar
+        run: scripts/check-release.sh gradle-plugin-jar
 
   lib-compile:
     runs-on: ubuntu-latest

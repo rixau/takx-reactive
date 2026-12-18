@@ -50,6 +50,7 @@ on:
       - settings.gradle
       - lib/build.gradle
       - runtime/build.gradle
+      - gradle-plugin/build.gradle
       - gradle/**
       - version.txt
       - license.txt
@@ -70,6 +71,7 @@ on:
       - build.gradle
       - lib/build.gradle
       - runtime/build.gradle
+      - gradle-plugin/build.gradle
       - version.txt
       - license.txt
       - LICENSE

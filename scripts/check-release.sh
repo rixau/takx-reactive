@@ -30,15 +30,19 @@
 #   runtime-jars     the runtime release and dev jars' RuntimeBuildInfo.VERSION          needs: ./gradlew :runtime:build
 #   example-jar      the bridge inside the example plugin jar reports version.txt        needs: ./gradlew :example:build
 #                    (all three jars also carry the root LICENSE as META-INF/LICENSE once license.txt's java= is real)
+#   gradle-plugin-jar  the Gradle plugin jar's PluginBuildInfo.VERSION (the takx-reactive line it builds against, and
+#                    its own version on Central, #268) is version.txt, and its META-INF/LICENSE is cli/LICENSE once
+#                    license.txt's cli= is real                                          needs: ./gradlew :gradle-plugin:jar
 # Release-build check (opt-in, never in a group: a dev build of the CLI has no pin):
 #   cli-pin          the built CLI pins install-runtime's sha256 (#182) to takx-runtime-<v>.jar's: the staged jar in
 #                    build/staging-deploy, or $CLI_PIN_EXPECTED when set (publish.yml's resume-npm, where the pin
 #                    comes from the jar on Central)               needs: CLI built with TAKX_REACTIVE_RUNTIME_SHA256
 # Registry checks (network; opt-in, for publish.yml: a version can never be published twice, not even after an
 # unpublish, rixau/atak-reactive#42). Per target, so a half-done publish can be finished (docs in scripts/README.md):
-#   unpublished-maven  no published artifactId exists on Maven Central at version.txt
+#   unpublished-maven  no published coordinate (scripts/publish-coords.sh: the jars, the Gradle plugin and its
+#                      marker) exists on Maven Central at version.txt
 #   unpublished-npm    neither npm package has, or ever had (unpublished versions stay in `time`), version.txt
-#   published-maven    every published artifactId IS on Maven Central at version.txt (resuming npm after the jars
+#   published-maven    every published coordinate IS on Maven Central at version.txt (resuming npm after the jars
 #                      went out: npm must never advertise coordinates that aren't there, rixau/atak-reactive#7)
 #   unpublished      = unpublished-maven + unpublished-npm
 #   publishable        every component in license.txt (java, sdk, cli) has a real license (not PENDING) and neither
@@ -49,7 +53,7 @@
 #                      or "in progress" (#183). Added to every run with a registry check, like publishable; other
 #                      runs only print a notice (see readme-status). docs/releasing.md has the edit.
 # Groups: source = versions example-version readme-status sdk-dist cli-dist scaffold pack (no TAKX jars needed);
-#         jars = bridge-jar runtime-jars example-jar; all = source + jars (the default). Registry checks are never
+#         jars = bridge-jar runtime-jars example-jar gradle-plugin-jar; all = source + jars (the default). Registry checks are never
 #         in a group.
 #
 # --root DIR checks another tree (the tests use a fixture copy); the default is this checkout.
@@ -73,7 +77,7 @@ while [ $# -gt 0 ]; do
 done
 
 SOURCE_CHECKS=(versions example-version readme-status sdk-dist cli-dist scaffold pack)
-JAR_CHECKS=(bridge-jar runtime-jars example-jar)
+JAR_CHECKS=(bridge-jar runtime-jars example-jar gradle-plugin-jar)
 [ ${#CHECKS[@]} -eq 0 ] && CHECKS=(all)
 EXPANDED=()
 for c in "${CHECKS[@]}"; do
@@ -84,7 +88,7 @@ for c in "${CHECKS[@]}"; do
     unpublished) EXPANDED+=(publishable readme-released unpublished-maven unpublished-npm) ;;
     unpublished-maven|unpublished-npm|published-maven) EXPANDED+=(publishable readme-released "$c") ;;
     readme-status|readme-released) EXPANDED+=("$c") ;;
-    versions|example-version|sdk-dist|cli-dist|scaffold|pack|bridge-jar|runtime-jars|example-jar|publishable|cli-pin)
+    versions|example-version|sdk-dist|cli-dist|scaffold|pack|bridge-jar|runtime-jars|example-jar|gradle-plugin-jar|publishable|cli-pin)
       EXPANDED+=("$c") ;;
     *) echo "check-release: unknown check \"$c\" (see --help)" >&2; exit 2 ;;
   esac
@@ -252,20 +256,15 @@ check_cli_pin() {
   note "install-runtime pins takx-runtime-$V.jar to $pin ($src)"
 }
 
-# The artifactIds the Gradle build publishes (what publish.yml publishes): every MavenPublication's artifactId.
-published_artifacts() {
-  grep -hoE "^\s*artifactId\s*=\s*'[^']+'" "$ROOT"/*/build.gradle 2>/dev/null | sed -E "s/.*'([^']+)'/\1/" | sort -u
-}
+# What the Gradle build publishes (what publish.yml publishes, scripts/publish-coords.sh): `<kind> <groupId>
+# <artifactId> [<plugin artifactId>]` per coordinate, the Gradle plugin and its marker included (#268).
+published_coords() { "$(dirname "${BASH_SOURCE[0]}")/publish-coords.sh" --root "$ROOT" 2>/dev/null; }
+# The artifactIds of group dev.atakreactive (the coordinates a scaffold can depend on).
+published_artifacts() { published_coords | awk '$2 == "dev.atakreactive" { print $3 }' | sort -u; }
 
-# The Gradle plugin ids the build publishes: `id = '<id>'` in the gradlePlugin { } block of a java-gradle-plugin
-# project (gradle-plugin/, #262).
-published_plugin_ids() {
-  local f
-  for f in "$ROOT"/*/build.gradle; do
-    grep -q "id 'java-gradle-plugin'" "$f" 2>/dev/null || continue
-    sed -nE "s/^\s*id\s*=\s*'([^']+)'.*/\1/p" "$f"
-  done | sort -u
-}
+# The Gradle plugin ids the build publishes: each plugin marker's group in publish-coords.sh (an `id = '<id>'` in the
+# gradlePlugin { } block of gradle-plugin/, #262, #268).
+published_plugin_ids() { published_coords | awk '$1 == "marker" { print $2 }' | sort -u; }
 
 check_scaffold() {
   need_cli || return
@@ -536,6 +535,20 @@ check_runtime_jars() {
   done
 }
 
+check_gradle_plugin_jar() {
+  local jar="$ROOT/gradle-plugin/build/libs/gradle-plugin-$V.jar" out
+  [ -f "$jar" ] || { fail "gradle-plugin/build/libs/gradle-plugin-$V.jar is missing: build it first (./gradlew :gradle-plugin:jar)"; return; }
+  # The version the plugin applies by default (takxReactive.version) and publishes under (#262, #268).
+  out=$(javap -cp "$jar" -constants dev.atakreactive.takx.gradle.PluginBuildInfo 2>&1 | grep -E '\bVERSION\b')
+  note "${jar#"$ROOT"/}: ${out## }"
+  echo "$out" | grep -qF "VERSION = \"$V\";" || fail "the Gradle plugin jar's PluginBuildInfo has \"${out## }\", version.txt is \"$V\""
+  # The plugin carries the CLI's licence (license.txt's cli=, cli/LICENSE), not java= (#262).
+  if [ "$(license_of cli)" != PENDING ]; then
+    unzip -p "$jar" META-INF/LICENSE 2>/dev/null | cmp -s - "$ROOT/cli/LICENSE" \
+      || fail "the Gradle plugin jar has no META-INF/LICENSE equal to cli/LICENSE (license.txt says cli=$(license_of cli))"
+  fi
+}
+
 check_example_jar() {
   local jars; jars=$(ls "$ROOT"/example/build/libs/plugin.takx-reactive-example-*.jar 2>/dev/null | grep -vE -- '-(sources|javadoc)\.jar$')
   if [ -z "$jars" ]; then fail "no example/build/libs/plugin.takx-reactive-example-*.jar: build it first (./gradlew :example:build)"; return; fi
@@ -591,32 +604,36 @@ check_unpublished_npm() {
   done
 }
 
-central_code() { # <artifactId> -> HTTP status of its POM on Maven Central
-  curl -s -o /dev/null -w '%{http_code}' "https://repo1.maven.org/maven2/dev/atakreactive/$1/$V/$1-$V.pom"
+central_code() { # <groupId> <artifactId> -> HTTP status of its POM on Maven Central
+  curl -s -o /dev/null -w '%{http_code}' "https://repo1.maven.org/maven2/${1//.//}/$2/$V/$2-$V.pom"
 }
 
+# Every published coordinate, the Gradle plugin's marker included: a marker already on Central would block the release
+# as surely as a jar.
 check_unpublished_maven() {
-  local a code
-  for a in $(published_artifacts); do
-    code=$(central_code "$a")
+  local coords g a code
+  coords=$(published_coords) || { fail "couldn't read the published coordinates from */build.gradle"; return; }
+  while read -r _ g a _; do
+    code=$(central_code "$g" "$a")
     case "$code" in
       404) ;;
-      200) fail "dev.atakreactive:$a:$V is already on Maven Central: a version can never be published twice (bump version.txt, or resume the npm half only: scripts/README.md)" ;;
-      *) fail "couldn't ask Maven Central about dev.atakreactive:$a:$V (HTTP $code)" ;;
+      200) fail "$g:$a:$V is already on Maven Central: a version can never be published twice (bump version.txt, or resume the npm half only: scripts/README.md)" ;;
+      *) fail "couldn't ask Maven Central about $g:$a:$V (HTTP $code)" ;;
     esac
-  done
+  done <<< "$coords"
 }
 
 check_published_maven() {
-  local a code
-  for a in $(published_artifacts); do
-    code=$(central_code "$a")
+  local coords g a code
+  coords=$(published_coords) || { fail "couldn't read the published coordinates from */build.gradle"; return; }
+  while read -r _ g a _; do
+    code=$(central_code "$g" "$a")
     case "$code" in
       200) ;;
-      404) fail "dev.atakreactive:$a:$V is not on Maven Central: publish the jars before npm, which would advertise them" ;;
-      *) fail "couldn't ask Maven Central about dev.atakreactive:$a:$V (HTTP $code)" ;;
+      404) fail "$g:$a:$V is not on Maven Central: publish the jars before npm, which would advertise them" ;;
+      *) fail "couldn't ask Maven Central about $g:$a:$V (HTTP $code)" ;;
     esac
-  done
+  done <<< "$coords"
 }
 
 # -------------------------------------------------------------------------------------------------------------- run

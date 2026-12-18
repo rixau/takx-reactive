@@ -2,7 +2,7 @@
 
 `.github/workflows/publish.yml` publishes one version, in this order:
 
-1. the jars to Maven Central: `dev.atakreactive:takx-bridge`, `takx-runtime`, `takx-runtime-dev`;
+1. the jars to Maven Central: `dev.atakreactive:takx-bridge`, `takx-runtime`, `takx-runtime-dev`, and the Gradle plugin `dev.atakreactive:takx-gradle-plugin` with its plugin marker (see "The Gradle plugin");
 2. then `@takx-reactive/sdk` and `@takx-reactive/cli` to npm, only once the jars are on Maven Central;
 3. then the `v<version>` tag and a GitHub release at the commit they were built from.
 
@@ -61,7 +61,7 @@ Then **delete the repository-level `NPM_TOKEN`**. A repository secret is availab
   ```sh
   gh workflow run publish.yml --ref main
   ```
-  Check that `maven-dry-run` lists the bundle (each artifact's POM, jar, sources, javadoc, and for every file its `.asc`, `.md5`, `.sha1`, `.sha256` and `.sha512`), that `build`'s "The runtime sha256 the CLI pins" step prints the staged runtime's sha256 and `check-release.sh` passes `cli-pin` (#182), that its "Release assets" step lists the five release assets and their `SHA256SUMS` (see "Release assets and checksums"), and that `npm-dry-run` shows both packages.
+  Check that `maven-dry-run` lists the bundle (each artifact's POM, jar, sources, javadoc, the Gradle plugin's marker POM, and for every file its `.asc`, `.md5`, `.sha1`, `.sha256` and `.sha512`), that `build`'s "The runtime sha256 the CLI pins" step prints the staged runtime's sha256 and `check-release.sh` passes `cli-pin` (#182), that its "Release assets" step lists the five release assets and their `SHA256SUMS` (see "Release assets and checksums"), and that `npm-dry-run` shows both packages.
 - **With the real key (#110's check).** Also tick `release-key`:
   ```sh
   gh workflow run publish.yml --ref main -f release-key=true
@@ -97,6 +97,24 @@ Then, in the run:
 gh workflow run publish.yml --ref main -f dry-run=false -f central-release=manual
 ```
 `maven-publish` then stops once the deployment is `VALIDATED`, and npm doesn't run. Press **Publish** at central.sonatype.com → Publishing → Deployments. Once the jars show on repo1.maven.org, finish with resume-npm (below).
+
+## The Gradle plugin (#262, #268)
+
+The bundle carries the Gradle plugin `dev.atakreactive.takx-reactive` the same way as the bridge and the runtime, signed and checked by the same steps:
+
+| Coordinate | What |
+|---|---|
+| `dev.atakreactive:takx-gradle-plugin:<v>` | The plugin: POM, jar, sources, javadoc. The same rules as the other jars: POM fields, the CLI's licence (`license.txt`'s `cli=`, MIT), `<scm><tag>` the built commit, no dependencies, no TAKX jar, no TAKX jar list, no nested jar and no JavaFX. |
+| `dev.atakreactive.takx-reactive:dev.atakreactive.takx-reactive.gradle.plugin:<v>` | The plugin marker: a POM only, with exactly one dependency, on `dev.atakreactive:takx-gradle-plugin:<v>`. It is how `plugins { id 'dev.atakreactive.takx-reactive' version '<v>' }` finds the plugin in a Maven repository. Its group is under the verified `dev.atakreactive` namespace. |
+
+`scripts/publish-coords.sh` lists what the build publishes (from the `artifactId = '...'` lines and the plugin's `id = '...'` in `*/build.gradle`); `publish-maven.sh stage`, `verify`, `sign`, `wait-central` and `published-commit`, and `check-release.sh`'s `unpublished-maven` and `published-maven`, all cover the plugin and its marker. `check-release.sh gradle-plugin-jar` checks the built plugin's version against `version.txt`. The plugin isn't a GitHub release asset: Gradle resolves it from a Maven repository by its id, never from a file.
+
+From Maven Central, a consumer's `settings.gradle` needs `mavenCentral()` in `pluginManagement { repositories { ... } }`: Gradle looks for plugins only in the Gradle Plugin Portal unless told otherwise.
+
+**The channel is your decision (#267).** This is the recommended channel, and only its dry run is wired (#268): nothing has been published. The alternative is the **Gradle Plugin Portal** (plugins.gradle.org), which Gradle searches by default, so consumers would need no `pluginManagement` repository. Switching would change:
+- the build: apply `com.gradle.plugin-publish` in `gradle-plugin/build.gradle` (with `website`, `vcsUrl` and `tags`), and publish with its `publishPlugins` task instead of staging the plugin into the Central bundle (`publish-coords.sh` would then leave it out);
+- publishing: a Portal account and its API key and secret (`GRADLE_PUBLISH_KEY`, `GRADLE_PUBLISH_SECRET`), owner-only secrets in the `release` environment like the Central token; the Portal reviews a new plugin id before it goes public;
+- the Portal doesn't require a GPG signature, and serves the plugin from its own repository, not repo1.maven.org, so `wait-central` and `published-commit` would no longer cover it.
 
 ## Release assets and checksums (#148)
 
