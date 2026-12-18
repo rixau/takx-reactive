@@ -42,7 +42,8 @@ export function readLocalCheckout(root: string): LocalCheckout {
 /** Problems a local build will hit with ~/.m2 as it is now (warnings: the author can publish after init). */
 export function mavenLocalProblems(version: string, env: NodeJS.ProcessEnv): string[] {
   const m2 = join(env.HOME || homedir(), '.m2', 'repository', 'dev', 'atakreactive');
-  return ['takx-bridge', 'takx-runtime']
+  // The bridge and the runtime, and the takx-reactive Gradle plugin that builds against them (#265).
+  return ['takx-bridge', 'takx-runtime', 'takx-gradle-plugin']
     .filter((a) => !existsSync(join(m2, a, version, `${a}-${version}.pom`)))
     .map((a) => `dev.atakreactive:${a}:${version} is not in ~/.m2`);
 }

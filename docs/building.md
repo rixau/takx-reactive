@@ -10,7 +10,7 @@ Needs JDK 17 or newer (bytecode targets Java 17), Node 22 (`.nvmrc`), and three 
 The Java builds look for each jar in this order:
 1. its env var: `TAKX_PLATFORM_JAR`, `TAKX_KERNEL_ENGINE_JAR`, `TAKX_KERNEL_SHARED_JAR`
 2. `takx/<name>` in the repo (gitignored)
-3. a local TAKX install: `/opt/TAKX/load/platform-5.8.0.jar`, `/opt/TAKX/modules/gov/tak/kernel/main/takkernel-*.jar`
+3. a local TAKX install: `/opt/TAKX/load/platform-5.8.0.jar`, `/opt/TAKX/modules/gov/tak/kernel/main/takkernel-engine-9.11.5.jar` and `/opt/TAKX/modules/gov/tak/kernel/main/takkernel-shared-9.11.5.jar`
 
 Without a TAKX install, download them (needs read access to the private `rixau/tak-ci-resources`; each file's sha256 is checked):
 
@@ -27,10 +27,45 @@ upload it anywhere public. `--list-only` fetches just the list. After a TAKX upg
 install with `scripts/generate-takx-jar-manifest.sh` (it writes to `takx/`), upload it to the private release, and
 update its sha256 in `scripts/download-takx-jar.sh`.
 
+### From another organization's copy of the release
+
+A CI token from another organization cannot read `rixau/tak-ci-resources`. Copy the release into a private repo of
+your own instead and point the script at it (#263); no fork of the script is needed:
+
+```sh
+ACME_TAKX_TOKEN=... ./scripts/download-takx-jar.sh --repo acme/takx-resources --tag takx-5.8.0 --token-env ACME_TAKX_TOKEN
+# or: TAKX_RESOURCES_REPO=acme/takx-resources TAKX_RESOURCES_TAG=takx-5.8.0 TAKX_RESOURCES_TOKEN_ENV=ACME_TAKX_TOKEN ./scripts/download-takx-jar.sh
+```
+
+- `--repo OWNER/NAME` (`TAKX_RESOURCES_REPO`, default `rixau/tak-ci-resources`) and `--tag TAG`
+  (`TAKX_RESOURCES_TAG`, default `takx-5.8.0`): the release to download from. Options win over the variables.
+- `--token-env VAR` (`TAKX_RESOURCES_TOKEN_ENV`): the environment variable that holds a token able to read that repo.
+  It is handed to `gh` as `GH_TOKEN` in its environment only, and never printed. Without it, the script uses
+  `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth login`, as before. An empty variable name (`--token-env ""`, or
+  `TAKX_RESOURCES_TOKEN_ENV` set but empty) is a usage error (exit 64), not a fall-back to those (#283).
+- `--list-only` combines with all of them; `--help` lists them.
+
+The repo, tag and variable name are validated, ASCII-only whatever the locale, before anything reaches `gh`, and
+errors name them (never the token).
+The sha256s stay pinned in the script whatever the repo, so the copy's release must hold these four assets,
+byte-identical to TAKX 5.8.0's, under these names:
+
+| Asset | sha256 |
+|---|---|
+| `platform-5.8.0.jar` | `24454baa99018ef08cc63b1129f0365025bf47231185a205acacb8b71ea0b242` |
+| `takkernel-engine-9.11.5.jar` | `694a3eced63c837db3ee8da70f55932cc0710f9efb30bfd300b10bda80c781f4` |
+| `takkernel-shared-9.11.5.jar` | `6d26bdeefcb2109f7d3b7e8178d446b637a9d3c7343db4038ff4deb10d0e2387` |
+| `takx-jars-5.8.0.txt` | `c1185a217fb4892d57e94fa81cb1cdfb0ada7678977c0c82fdce463533cd68cd` |
+
+The three jars come from a TAKX 5.8.0 install (`load/` and `modules/gov/tak/kernel/main/`, as above). The list is
+generated from one with `scripts/generate-takx-jar-manifest.sh`; it is private like the original (#112), so keep the
+copy's repo private and never upload the list anywhere public. A job that builds no Java needs only the list
+(`--list-only`).
+
 Then:
 
 ```sh
-./gradlew build                  # lib, runtime and example jars (example runs npm ci + the web build)
+./gradlew build                  # lib, runtime, gradle-plugin and example jars (example runs npm ci + the web build)
 ./gradlew :lib:build             # one project
 (cd sdk && npm ci && npm run typecheck && npm run build && npm test)
 (cd cli && npm ci && npm run typecheck && npm test)
@@ -39,9 +74,10 @@ Then:
 
 `./gradlew :runtime:build` runs the runtime's tests, which start real JavaFX and need a display (`$DISPLAY`, or `xvfb-run -a ./gradlew :runtime:build`).
 
-Jars land in `lib/build/libs/`, `runtime/build/libs/` and `example/build/libs/`. The TAKX jars are compile-only and never bundled; the build fails if one ends up in a jar.
+Jars land in `lib/build/libs/`, `runtime/build/libs/`, `gradle-plugin/build/libs/` and `example/build/libs/`
+(`./gradlew :gradle-plugin:check` runs the Gradle plugin's TestKit tests, which need no TAKX install). The TAKX jars are compile-only and never bundled; the build fails if one ends up in a jar.
 
-**Licences** (#109): `license.txt` has one line per component: `java=GPL-3.0-only` for every jar, and `sdk=MIT`, `cli=MIT` for the npm packages. Every jar the build makes (including sources, javadoc and the example plugin) carries the root `LICENSE` as `META-INF/LICENSE`; the runtime jars also carry `META-INF/THIRD-PARTY-NOTICES` for the bundled OpenJFX. The npm packages ship their own `sdk/LICENSE` and `cli/LICENSE`. After a build, `scripts/check-license.sh` checks all of it.
+**Licences** (#109): `license.txt` has one line per component: `java=GPL-3.0-only` for the bridge, runtime and example jars, and `sdk=MIT`, `cli=MIT` for the npm packages and the Gradle plugin (build tooling, like the CLI; #268). Every bridge, runtime and example jar (including sources and javadoc) carries the root `LICENSE` as `META-INF/LICENSE`, and the Gradle plugin's jars carry `cli/LICENSE`; the runtime jars also carry `META-INF/THIRD-PARTY-NOTICES` for the bundled OpenJFX. The npm packages ship their own `sdk/LICENSE` and `cli/LICENSE`. After a build, `scripts/check-license.sh` checks all of it.
 
 ### Testing in TAKX
 
@@ -71,22 +107,45 @@ installed or running, which is how CI runs them: `TAKX_HOME=/path/to/install scr
 
 ## Using the artifacts from a plugin outside this repo
 
-Nothing is on Maven Central or npm yet. Until then, install them from a checkout (#71):
+0.1.0, 0.1.1 and 0.2.0 are on Maven Central and npm. From 0.2.0 the Gradle plugin is on Maven Central too, with its
+plugin marker under `dev.atakreactive` (not the Gradle Plugin Portal,
+[#267](https://github.com/rixau/takx-reactive/issues/267)), so a build adds `mavenCentral()` under
+`pluginManagement`. To build against an unreleased branch, install the artifacts from a checkout (#71):
 
 | Artifact | Coordinates | Use in an app plugin |
 |---|---|---|
 | Bridge (`lib/`) | `dev.atakreactive:takx-bridge:<v>` | `implementation`, merged into the plugin jar |
 | Runtime, release build | `dev.atakreactive:takx-runtime:<v>` | `compileOnly`; installed in TAKX |
 | Runtime, dev build | `dev.atakreactive:takx-runtime-dev:<v>` | installed in TAKX instead of the release one, for `dev` only |
+| Gradle plugin (`gradle-plugin/`) | `dev.atakreactive:takx-gradle-plugin:<v>`, id `dev.atakreactive.takx-reactive` | `plugins { }`: the build logic below (#262) |
 | SDK | `@takx-reactive/sdk` | `npm pack` tarball as a `file:` dependency |
 
 ```sh
-./gradlew publishToMavenLocal          # all three jars into ~/.m2 (sources, javadoc and POMs included)
+./gradlew publishToMavenLocal          # the three jars and the Gradle plugin (and its marker) into ~/.m2
 (cd sdk && npm ci && npm pack)         # sdk/takx-reactive-sdk-<v>.tgz (prepack builds dist/)
 ./scripts/check-local-consumer.sh      # optional: builds a scratch plugin against ~/.m2 and the packed SDK, and checks its jar
 ```
 
-The plugin's `build.gradle`:
+With the Gradle plugin, the plugin's `settings.gradle` and `build.gradle`:
+
+```groovy
+// settings.gradle
+pluginManagement {
+    repositories {
+        mavenLocal { content { includeGroupByRegex 'dev\\.atakreactive(\\..*)?' } }   // the plugin and its marker
+        mavenCentral()
+    }
+}
+
+// build.gradle
+plugins { id 'dev.atakreactive.takx-reactive' version '0.2.0' }
+version = '1.0.0'
+takxReactive { pluginId = 'com.acme.app' }
+```
+
+plus `takxReactive.mavenLocal=true` in `gradle.properties`, so the plugin takes the bridge and the runtime from `~/.m2`
+too. [The takx-reactive Gradle plugin](#the-takx-reactive-gradle-plugin) below has every setting. By hand instead,
+without the plugin's web build and jar checks:
 
 ```groovy
 repositories {
@@ -105,8 +164,90 @@ and its web app's `package.json`: `"@takx-reactive/sdk": "file:<checkout>/sdk/ta
 
 In TAKX, install either runtime jar from `~/.m2` as `plugins/plugin.takx-reactive-runtime-<v>.jar`, never both: the dev build replaces the release one. Its manifest says `TAKX-Reactive-Build: dev` and TAKX logs it as a dev build at start.
 
+## The takx-reactive Gradle plugin
+
+`dev.atakreactive.takx-reactive` (`gradle-plugin/`, #262) is the build logic of a TAKX app plugin on takx-reactive. A
+project made by `takx-reactive init` applies it (#265); so can any other build. It is published with the bridge and the
+runtime, at the same version. Applied, it:
+
+- applies `java` and compiles for Java 17 (`-proc:none`, UTF-8);
+- adds TAKX's jars as `compileOnly` (never bundled): `platform-5.8.0.jar` and `takkernel-engine/shared-9.11.5.jar`,
+  each from `TAKX_PLATFORM_JAR`, `TAKX_KERNEL_ENGINE_JAR`, `TAKX_KERNEL_SHARED_JAR`, else `$TAKX_HOME`, else
+  `/opt/TAKX`, plus what TAKX ships under `modules/` (jakarta.inject, CDI, SLF4J);
+- adds `dev.atakreactive:takx-bridge` (`implementation`, merged into the jar) and `dev.atakreactive:takx-runtime`
+  (`compileOnly`: TAKX loads it from the runtime plugin) at `version`, and Maven Central as a repository;
+- builds the web app: `webInstall` (`npm ci`, or `npm install` without a lockfile, only when `node_modules` is missing)
+  and `webBuild` (`npm run build`, up to date when nothing in the web app changed), then packs `webDist` under `web/`
+  in the jar;
+- `checkWebBundle`: fails the jar without `webDist/index.html`, or when `index.html` loads root-absolute URLs
+  (`/assets/...`), which the runtime's asset server refuses behind its session token;
+- `generateTakxReactiveBuildInfo`: a `TakxReactiveBuildInfo` class in `javaPackage` with `VERSION` (the project's
+  version), `PLUGIN_ID` and `TAKX_REACTIVE_VERSION`, when `javaPackage` is set;
+- names the jar `plugin.<pluginId>-<version>.jar`, stamps `Implementation-Title`, `Implementation-Version` and
+  `TAKX-Reactive-Version` in its manifest, and fails it (and deletes it) if it lacks the bridge or bundles JavaFX, the
+  runtime, or any jar TAKX ships, whole or unpacked. What TAKX ships comes from the TAKX install's own jars, and from a
+  TAKX jar list where one is given; with neither, only the compile jars are checked and the build prints a
+  `TAKX jar guard: NOT CHECKED` warning (#88, #112).
+
+### Settings
+
+Each setting is read from the `takxReactive { }` block in `build.gradle`, then from the `takxReactive.<name>` Gradle
+property (`gradle.properties` or `-P`), then its default, which is the scaffold's layout:
+
+| Setting | Default | What |
+|---|---|---|
+| `pluginId` | `takx-reactive.json`'s `"pluginId"` | `[a-z0-9._-]{1,64}`: the jar's name and the panel's asset-server owner id. Required without `takx-reactive.json` |
+| `webDir` | `web` | the web app, where `npm` runs |
+| `webDist` | `<webDir>/dist` | the built bundle packed under `web/`; may lie outside the project |
+| `buildWeb` | `true` | `false`: no Node needed, `webDist` is packed as it is (commit it, or build it elsewhere first) |
+| `javaPackage` | none | the package of `TakxReactiveBuildInfo`; none, no class. Required in a project with `takx-reactive.json` |
+| `version` | the Gradle plugin's own version | the takx-reactive line: the bridge merged in, the runtime compiled against |
+| `takxJarList` | `TAKX_JAR_LIST` | a TAKX jar list for the jar guard, for machines without a TAKX install (relative to the project) |
+
+Gradle properties only: `-PtakxReactiveDevJar=true` builds a dev jar (no web build, no bundle check; what
+`takx-reactive dev` builds), `takxReactive.mavenLocal=true` takes `dev.atakreactive` from `~/.m2` and the rest from
+Maven Central, and `takxReactive.repositories=false` adds no repository at all (the build declares its own).
+
+A scaffold keeps its settings in `gradle.properties`, and its `settings.gradle` resolves the plugin at
+`takxReactive.version`, so one line sets the plugin's version, the bridge's and the runtime's. It resolves it from
+Maven Central (`init --local`: from `~/.m2`), where the plugin is published with its marker (#267). Gradle looks for
+plugins only in the Gradle Plugin Portal unless told otherwise, so the `mavenCentral()` line under `pluginManagement`
+is needed:
+
+```groovy
+// settings.gradle (init)
+pluginManagement {
+    def takxReactiveVersion = settings.providers.gradleProperty('takxReactive.version').orNull?.trim()
+    repositories { mavenCentral() }
+    plugins { id 'dev.atakreactive.takx-reactive' version takxReactiveVersion }
+}
+// build.gradle (init)
+plugins { id 'dev.atakreactive.takx-reactive' }
+```
+
+A plugin with another layout, here a monorepo whose web app is built by its own task:
+
+```groovy
+plugins { id 'dev.atakreactive.takx-reactive' version '0.2.0' }
+version = '1.4.0'
+takxReactive {
+    pluginId = 'com.acme.store'
+    webDir = file('../web')
+    webDist = file('../web/dist')
+    buildWeb = false
+    javaPackage = 'com.acme.store'
+}
+```
+
+0.1 projects built with `takx-reactive.gradle` instead: see the migration guide's
+[Build](migrating-0.1-to-0.2.md#build-the-takx-reactive-gradle-plugin-replaces-takx-reactivegradle-152) section.
+
 ## CI
 
 `.github/workflows/test.yml` runs on every pull request and on pushes to `main` and every `release/**` branch. The SDK, CLI and example web jobs need nothing private. `runtime-compile` runs the runtime's JavaFX tests under `xvfb-run`. `lib-compile`, `runtime-compile` and `example-build` download the TAKX jars with the `CI_SDK_TOKEN` secret, so they skip on fork PRs; `jar-jobs-deferred` reports the skip there. `takx-e2e` loads the runtime in a real TAKX (the panel test hook end to end and the example's own checks, in isolated sessions on Xvfb, [#150](https://github.com/rixau/takx-reactive/issues/150)); it needs a TAKX install the owner uploads to the same private release, and until one is pinned in `scripts/takx-ci-install.sh` it is skipped with a notice ([`scripts/README.md`](../scripts/README.md), "TAKX in CI").
+
+`gradle-plugin` runs the Gradle plugin's TestKit tests (no TAKX jars needed) and checks that it and its marker install
+into a scratch Maven repository; `runtime-compile` also builds a scaffold against them (`cli/test/scaffold-build.sh`),
+and `arsenal-fixture-build` builds the Arsenal-shaped fixture with the plugin, outside the scaffold (#266).
 
 `sdk-tests` also runs the **SDK API parity check** (`cd sdk && npm run build && npm run parity`). It compares the built `sdk/dist/index.d.ts` with the `dist/index.d.ts` of `@atak-reactive/sdk`, pinned to an exact version in `sdk/package.json` (its tarball's integrity is in `sdk/package-lock.json`): every export's name, kind and signature, and the members of interfaces, object types and stores. It fails on any difference that `sdk/parity-allowlist.json` doesn't explain, and on any allowlist entry that no longer matches a difference. Each entry names a category (`android-only`, `deferred`, `takx-only`, `signature`, `behaviour`), a reason and the issue that decided it (`"decision": "#<number>"`); `npm run parity -- --list` prints every difference. To bump the reference, `npm install --save-dev --save-exact @atak-reactive/sdk@<version>` in `sdk/`, run the check, then port or allowlist each new difference and remove the stale entries (#31).

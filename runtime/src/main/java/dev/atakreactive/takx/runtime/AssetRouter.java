@@ -51,6 +51,24 @@ final class AssetRouter
     }
 
     /**
+     * True if {@code path} (a request path without the session token) names a file of the bundle other than an
+     * {@code index.html}, checked without reading it. For log lines only (#264); never changes a response.
+     */
+    boolean isBundleFile(String path)
+    {
+        if (path == null || path.endsWith("/")) return false;
+        final String file = normalise(path);
+        if (file == null || file.equals(INDEX) || file.endsWith("/" + INDEX)) return false;
+        try
+        {
+            return source.exists(file);
+        } catch (IOException | RuntimeException e)
+        {
+            return false;
+        }
+    }
+
+    /**
      * Turns a request path into a relative file path, or null if it is not one this server may serve: it must
      * be absolute, and must not contain {@code .}/{@code ..} segments, empty segments, backslashes or control
      * characters (no way out of the bundle's folder).
@@ -60,15 +78,26 @@ final class AssetRouter
         if (path == null || !path.startsWith("/")) return null;
         String p = path.substring(1);
         if (p.isEmpty() || p.endsWith("/")) p = p + INDEX;
+        return safeRelative(p) ? p : null;
+    }
+
+    /**
+     * True if {@code p} is a safe relative path: no control characters or backslashes, and no empty, {@code .} or
+     * {@code ..} segments (so no leading, trailing or double slash). The rule for bundle files and, below their
+     * prefix, for plugin routes (#227).
+     */
+    static boolean safeRelative(String p)
+    {
+        if (p == null || p.isEmpty()) return false;
         for (int i = 0; i < p.length(); i++)
         {
             final char c = p.charAt(i);
-            if (c < 0x20 || c == 0x7f || c == '\\') return null;
+            if (c < 0x20 || c == 0x7f || c == '\\') return false;
         }
         for (String segment : p.split("/", -1))
         {
-            if (segment.isEmpty() || segment.equals(".") || segment.equals("..")) return null;
+            if (segment.isEmpty() || segment.equals(".") || segment.equals("..")) return false;
         }
-        return p;
+        return true;
     }
 }

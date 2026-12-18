@@ -118,6 +118,10 @@ jobs:
       - name: Test check-fresh.sh (no TAKX needed)
         if: ${{ !cancelled() }}
         run: scripts/test/check-fresh.test.sh
+      # The TAKX compile-jar download (#263): --repo/--tag/--token-env, validation before gh, pinned sha256s, on a stub gh.
+      - name: Test download-takx-jar.sh (no network or TAKX needed)
+        if: ${{ !cancelled() }}
+        run: scripts/test/download-takx-jar.test.sh
 
   # The decision log is private (#161): nothing in the tree is, or links into, a decision log.
   decision-log-private:
@@ -170,7 +174,7 @@ jobs:
   # The release-readiness check (#101) for everything that needs no TAKX jar:
   # versions, the built SDK's and CLI's stamps, a non-local init scaffold's coordinates, and the npm tarballs'
   # contents. Runs on fork PRs too. The jar stamps are checked in lib-compile, runtime-compile and example-build
-  # (`scripts/check-release.sh bridge-jar|runtime-jars|example-jar`); publish.yml runs the registry checks first (scripts/README.md).
+  # (`scripts/check-release.sh bridge-jar|runtime-jars|example-jar`), and the Gradle plugin's in gradle-plugin (`gradle-plugin-jar`); publish.yml runs the registry checks first (scripts/README.md).
   release-check:
     runs-on: ubuntu-latest
     steps:
@@ -213,6 +217,41 @@ jobs:
       - name: Release-readiness check fails on wrong values
         if: ${{ !cancelled() }}
         run: scripts/test/check-release.test.sh
+
+  # The takx-reactive Gradle plugin (#262): built and tested against the Gradle API only, with synthetic TAKX jars and a
+  # synthetic TAKX jar list (no TAKX jars, no secrets), so it runs for fork PRs too.
+  gradle-plugin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Build and test the Gradle plugin (TestKit)
+        run: ./gradlew :gradle-plugin:check
+      # What `init --local` and the Arsenal-shaped fixture resolve: the plugin and its marker from a local repository.
+      # Into a scratch repository. publish.yml stages both into the Maven Central bundle too (#268).
+      - name: Publish the plugin and its marker to a local repository
+        run: |
+          M2=$RUNNER_TEMP/m2
+          ./gradlew :gradle-plugin:publishToMavenLocal -Dmaven.repo.local=$M2
+          V=$(tr -d '[:space:]' < version.txt)
+          D=$M2/dev/atakreactive
+          for f in takx-gradle-plugin/$V/takx-gradle-plugin-$V.pom takx-gradle-plugin/$V/takx-gradle-plugin-$V.jar \
+                   takx-reactive/dev.atakreactive.takx-reactive.gradle.plugin/$V/dev.atakreactive.takx-reactive.gradle.plugin-$V.pom; do
+            [ -f "$D/$f" ] || { echo "::error::$f was not installed"; exit 1; }
+          done
+          if grep -q '<dependency>' "$D/takx-gradle-plugin/$V/takx-gradle-plugin-$V.pom"; then
+            echo "::error::the Gradle plugin's POM declares dependencies"; exit 1
+          fi
+          unzip -p "$D/takx-gradle-plugin/$V/takx-gradle-plugin-$V.jar" META-INF/MANIFEST.MF | tr -d '\r' \
+            | grep -q '^TAKX-Reactive-Source-Hash: ' || { echo "::error::the plugin jar has no TAKX-Reactive-Source-Hash"; exit 1; }
+      # The plugin's PluginBuildInfo.VERSION is version.txt and its jar carries cli/LICENSE (#268).
+      - name: Release-readiness check of the Gradle plugin jar
+        run: scripts/check-release.sh gradle-plugin-jar
 
   lib-compile:
     runs-on: ubuntu-latest
@@ -662,9 +701,10 @@ jobs:
           javap -constants -cp "$JAR" dev.atakreactive.takx.example.ExampleBuildInfo | grep -F "String VERSION = \"${EXPECTED}\"" \
             || { echo "::error::ExampleBuildInfo.VERSION in $JAR is not ${EXPECTED}"; exit 1; }
 
-  # The Arsenal-shaped fixture (#184): a plugin built outside the root build and the `init` scaffold, against the
-  # artifacts `publishToMavenLocal` installs, with a web app in another directory and no SDK. Builds it, runs its bridge
-  # contract test and checks the bundle carries no SDK code (fixtures/arsenal-shaped/build.sh). takx-e2e runs it in TAKX.
+  # The Arsenal-shaped fixture (#184): a plugin built outside the root build and the `init` scaffold with the Gradle
+  # plugin (#266), against the artifacts `publishToMavenLocal` installs, with a web app in another directory and no SDK.
+  # Builds it, runs its bridge contract test, checks the bundle carries no SDK code and that the Gradle plugin's jar
+  # guard refuses a TAKX jar (fixtures/arsenal-shaped/build.sh). takx-e2e runs it in TAKX.
   arsenal-fixture-build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -687,7 +727,7 @@ jobs:
         run: ./scripts/download-takx-jar.sh
         env:
           GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
-      - name: Publish the bridge and the runtime to Maven local
+      - name: Publish the Gradle plugin, the bridge and the runtime to Maven local
         run: ./gradlew publishToMavenLocal
       # Against ~/.m2 as a third party does; build.sh checks the jars there are this checkout's (check-fresh.sh).
       - name: Build the fixture (web, plugin, contract test, no-SDK check)

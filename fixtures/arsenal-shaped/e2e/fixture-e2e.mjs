@@ -8,7 +8,7 @@
 // "Checks"). Env: TAKX_REACTIVE_TEST_HOOK and TAKX_REACTIVE_RESULTS_DIR (the session sets them), TAKX_HOME (the
 // isolated copy, for its takx.log), FIXTURE_JAR (the jar under test), HOOK_CLI (default: this checkout's CLI).
 import { spawnSync } from 'node:child_process';
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -56,6 +56,57 @@ function waitUntil(js, what, timeoutMs = 15_000) {
 const textIs = (sel, want) =>
   `const e = document.querySelector(${JSON.stringify(sel)}); return !!e && e.textContent === ${JSON.stringify(want)}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// The store (#231): StoreBridge installs catalog entries into the session copy's plugins/ through TakxPlugins; TAKX asks
+// "start these plugins?" and the hook answers it, as a person would. Nothing in the fixture answers the dialog.
+/** TAKX 5.8.0's dialog text (#228): "New App Plugin(s) added - Do you want to start these plugin(s):\n\n<names>". */
+const STORE_DIALOG = 'Do you want to start these plugin(s)';
+const storeFile = (key) => `plugin.arsenal-store-${key}.jar`;
+const storeApp = (id) => `Arsenal store item ${id}`;
+const resultSel = (key) => `[data-result="${key}"]`;
+const laterSel = (key) => `[data-later="${key}"]`;
+const takxHome = () => process.env.TAKX_HOME ?? '/nonexistent';
+const inCopyPlugins = (file) => existsSync(join(takxHome(), 'plugins', file));
+const takxLog = () => readFileSync(join(takxHome(), 'takx.log'), 'utf-8');
+const startLine = (id, version) => `[arsenal-store] ${id} ${version} start()`;
+const startsWith = (sel, prefix) =>
+  `const e = document.querySelector(${JSON.stringify(sel)}); return !!e && e.textContent.startsWith(${JSON.stringify(prefix)})`;
+/** The open modal dialogs (hook dialogs). */
+const dialogsNow = () => ok(hook(['dialogs'], 10_000), 'hook dialogs');
+/** Waits for TAKX's "start these plugins?" dialog naming the store item `id`; exactly one such dialog. */
+function storeDialog(id) {
+  const all = ok(hook(['dialogs', '--wait', '--text', STORE_DIALOG], 30_000), `TAKX's dialog for ${id}`);
+  expect(all.length === 1, `${all.length} "start these plugins?" dialogs open: ${JSON.stringify(all)}`);
+  const d = all[0];
+  expect(d.text.includes(storeApp(id)), `the dialog names ${JSON.stringify(d.text)}, not ${storeApp(id)}`);
+  const labels = d.buttons.map((b) => b.label);
+  expect(labels.includes('Yes') && labels.includes('No'), `the dialog's buttons are ${labels.join(', ')}`);
+  return d;
+}
+/** Presses `label` in dialog `d` through the hook; `answer` exits 1 unless the dialog closed. */
+function answer(label, d) {
+  const v = ok(hook(['answer', label, '--dialog', d.id], 20_000), `hook answer ${label}`);
+  expect(v.closed === true, `the dialog is still open after ${label}: ${JSON.stringify(v)}`);
+  return v;
+}
+/** Clicks "Installed plugins": the plugin's own jar, TAKX's deployed jars and the catalog's jars in plugins/. */
+function storeList() {
+  ok(hook(['click', PANEL, '#btn-store-refresh']), 'click Installed plugins');
+  waitUntil(`return !!document.getElementById('store-own-jar') || (document.getElementById('store-list-status')?.textContent ?? '').startsWith('error')`, 'the installed list', 20_000);
+  const err = text('#store-list-status');
+  expect(err === '', `the installed list: ${err}`);
+  const words = (sel) => (text(sel) ?? '').split(' ').filter(Boolean);
+  return { own: text('#store-own-jar'), deployed: words('#store-deployed'), files: words('#store-files') };
+}
+/** Waits until TAKX's log has `line`, up to `ms`. */
+async function logHas(line, ms = 10_000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    if (takxLog().includes(line)) return true;
+    await sleep(250);
+  }
+  return false;
+}
 
 async function check(id, fn) {
   const t0 = Date.now();
@@ -162,7 +213,7 @@ async function drive() {
     const contract = JSON.parse(readFileSync(join(FIXTURE, 'web', 'src', 'bridge-contract.json'), 'utf-8'));
     const r = evalJs(`
       const seen = {};
-      for (const name of ['_authBridge', '_apiBridge', '_takxPanel']) {
+      for (const name of ['_authBridge', '_apiBridge', '_storeBridge', '_takxPanel']) {
         const b = window[name];
         seen[name] = {
           names: b ? Object.getOwnPropertyNames(b).sort() : null,
@@ -230,6 +281,29 @@ async function drive() {
     return `page shows ${shown}; a direct call round trip ${Date.now() - t0} ms`;
   });
 
+  await check('slow-sync-call-logged', async () => {
+    // #190: a deliberately slow synchronous method (400 ms on the JavaFX thread). The runtime's slow-call watchdog
+    // logs a warning naming the plugin, the bridge, the method and the duration, and never the argument.
+    const note = `fixture-note-${process.pid}-${Date.now()}`;
+    const r = evalJs(`return JSON.parse(window._apiBridge.slowSync(${JSON.stringify(note)}))`, 'a slow sync call');
+    expect(r?.slept === 400, JSON.stringify(r));
+    const logFile = join(process.env.TAKX_HOME ?? '/nonexistent', 'takx.log');
+    const want = /\[takx-reactive\] arsenal-shaped: slow synchronous bridge call _apiBridge\.slowSync took (\d+) ms on /;
+    let line;
+    let log = '';
+    for (let i = 0; i < 50 && !line; i++) {
+      if (i > 0) await sleep(200);
+      log = readFileSync(logFile, 'utf-8');
+      line = log.split('\n').find((l) => want.test(l));
+    }
+    expect(line, "takx.log has no slow-call warning naming arsenal-shaped's _apiBridge.slowSync");
+    const ms = Number(want.exec(line)[1]);
+    expect(ms >= 400 && ms < 10_000, `the warning says ${ms} ms: ${line}`);
+    expect(/\bWARN(ING)?\b/.test(line), `not at WARN: ${line}`);
+    expect(!log.includes(note), 'the argument is in takx.log');
+    return `takx.log: ${line.replace(/^.*\[takx-reactive\] /, '').slice(0, 160)}`;
+  });
+
   await check('long-call-async', () => {
     ok(hook(['click', PANEL, '#btn-slow']), 'click Slow request');
     // #189: the 1.5 s request is an async bridge method: the page got a promise at once, the request runs on the
@@ -286,14 +360,64 @@ async function drive() {
     return `${SIGNED_IN} (from the fixture-auth event)`;
   });
 
-  await check('image-data-uri', () => {
-    // WORKAROUND(#149, Phase 3): the icon needs the session, so Java fetches it (async, #189) and hands over a data: URI.
+  await check('image-route', () => {
+    // #230 (was image-data-uri, #149's workaround): the icon needs the session, so the plugin serves it from a route
+    // (#227) that fetches it in Java with the session; the page only sets <img src="x/icon/fixture">.
     ok(hook(['click', PANEL, '#btn-icon']), 'click Load the icon');
-    waitUntil(`const i = document.getElementById('icon'); return !!i && i.complete && i.naturalWidth > 0`, 'the icon to load', 15_000);
-    const img = evalJs(`const i = document.getElementById('icon'); return {w: i.naturalWidth, h: i.naturalHeight, src: i.src.slice(0, 22)}`);
-    expect(img.w === 4 && img.h === 4, `icon is ${img.w}x${img.h}`);
-    expect(img.src === 'data:image/png;base64,', `src starts ${img.src}`);
-    return `4x4 PNG shown from a data: URI fetched with the session (#149)`;
+    waitUntil(`const i = document.getElementById('icon'); return !!i && i.complete && (i.naturalWidth > 0 || document.getElementById('icon-status').textContent === 'error')`, 'the icon to load', 15_000);
+    const img = evalJs(`const i = document.getElementById('icon'); const u = new URL(i.src);
+      return {w: i.naturalWidth, h: i.naturalHeight, status: document.getElementById('icon-status').textContent,
+        attr: i.getAttribute('src'), protocol: u.protocol, sameOrigin: u.origin === location.origin,
+        underPage: i.src.startsWith(new URL('.', location.href).href), routePath: u.pathname.endsWith('/x/icon/fixture')}`);
+    expect(img.status === 'loaded' && img.w === 4 && img.h === 4, `icon is ${img.w}x${img.h} (${img.status})`);
+    expect(img.protocol === 'http:' && img.sameOrigin && img.underPage && img.routePath,
+      `src is not the panel's own route: ${JSON.stringify({ attr: img.attr, protocol: img.protocol, sameOrigin: img.sameOrigin, underPage: img.underPage })}`);
+    expect(!img.attr.startsWith('data:'), `src is a data: URI`);
+    // The credential stays in Java: nothing the page holds contains it (FakeApi.TOKEN).
+    const held = evalJs(`const T = 'fixture-session-token';
+      const store = (s) => { const out = []; try { for (let i = 0; i < s.length; i++) { const k = s.key(i); out.push(k + '=' + s.getItem(k)); } } catch (e) {} return out.join(';'); };
+      const props = (b) => { if (!b) return ''; const out = []; for (const k of Object.getOwnPropertyNames(b)) { try { const v = b[k]; out.push(k + ':' + (typeof v === 'function' ? '' : String(v))); } catch (e) {} } return out.join(','); };
+      return { doc: document.documentElement.outerHTML.includes(T), cookie: document.cookie.includes(T),
+        local: store(window.localStorage).includes(T), session: store(window.sessionStorage).includes(T),
+        bridges: (props(window._authBridge) + props(window._apiBridge)).includes(T),
+        state: window._authBridge.getAuthState().includes(T), signedIn: JSON.parse(window._authBridge.getAuthState()).signedIn }`,
+      'what the page holds');
+    expect(held.signedIn === true, 'not signed in');
+    const leaks = Object.entries(held).filter(([k, v]) => k !== 'signedIn' && v).map(([k]) => k);
+    expect(leaks.length === 0, `the session token is in the page's ${leaks.join(', ')}`);
+    return `4x4 PNG from ${img.attr} on the panel's own origin, under the page's base (not data:); no session token in the page's document, cookies, storage or bridges (#230, #149)`;
+  });
+
+  await check('image-route-signed-out', () => {
+    // Signed out, the route answers what the registry does (401) and the image fails.
+    ok(hook(['click', PANEL, '#btn-signout']), 'click Sign out');
+    waitUntil(textIs('#auth-status', 'signed out'), 'signed out');
+    ok(hook(['click', PANEL, '#btn-icon']), 'click Load the icon');
+    waitUntil(textIs('#icon-status', 'error'), 'the icon to fail', 15_000);
+    const img = evalJs(`const i = document.getElementById('icon'); return {w: i.naturalWidth, attr: i.getAttribute('src')}`);
+    expect(img.w === 0, `the icon still shows (${img.w} px wide)`);
+    ok(hook(['eval', PANEL, `window.__routeStatus = null; fetch('x/icon/fixture?probe=1', {cache: 'no-store'}).then((r) => { window.__routeStatus = r.status; }, (e) => { window.__routeStatus = String(e); }); return true`]), 'fetch the route');
+    waitUntil(`return window.__routeStatus !== null && window.__routeStatus !== undefined`, 'the route to answer', 15_000);
+    const status = evalJs(`return window.__routeStatus`);
+    expect(status === 401 || status === 403, `the route answered ${status} signed out`);
+    return `signed out: ${img.attr} failed to load (icon-status error), the route answered ${status}`;
+  });
+
+  await check('route-needs-session-token', async () => {
+    // From outside the page (Node, as another local process): the panel's origin without its token is 403, as is a
+    // wrong token. Only location.origin is read, never the token.
+    const origin = evalJs(`return location.origin`);
+    expect(/^http:\/\/127\.0\.0\.1:\d+$/.test(origin), `the page's origin is ${origin}`);
+    const statusOf = async (path) => {
+      const r = await fetch(origin + path, { redirect: 'manual', signal: AbortSignal.timeout(10_000) });
+      await r.arrayBuffer();
+      return r.status;
+    };
+    const plain = await statusOf('/x/icon/fixture');
+    const wrong = await statusOf(`/${'A'.repeat(43)}/x/icon/fixture`);
+    expect(plain === 403, `without the token the route answered ${plain}`);
+    expect(wrong === 403, `with a wrong token the route answered ${wrong}`);
+    return `${origin}/x/icon/fixture -> ${plain}, with a wrong token -> ${wrong}`;
   });
 
   await check('hidden-event-delivered-on-show', async () => {
@@ -323,6 +447,89 @@ async function drive() {
     expect(text('#diag-auth-visible') === 'true', 'the queued event arrived before dropDownVisible: true');
     expect(text('#diag-visible') === 'true', 'the page did not hear dropDownVisible: true');
     return `while hidden the page showed "${whileHidden}"; on show the queued fixture-auth event arrived once, after dropDownVisible: true, and the page showed "${SIGNED_IN}" without a re-read (resumes ${hidden.resumes ?? '?'} -> ${shown.resumes ?? '?'})`;
+  });
+
+  await check('own-jar', () => {
+    // #229's ownJar and deployedJars, from an async bridge method (TakxPlugins refuses the JavaFX thread).
+    const jar = basename(process.env.FIXTURE_JAR ?? '');
+    const runtime = `plugin.takx-reactive-runtime-${readFileSync(join(ROOT, 'version.txt'), 'utf-8').trim()}.jar`;
+    const l = storeList();
+    expect(l.own === jar, `ownJar is ${JSON.stringify(l.own)}, not ${jar}`);
+    expect(l.deployed.includes(jar), `deployedJars lacks ${jar}: ${l.deployed.join(' ')}`);
+    expect(l.deployed.includes(runtime), `deployedJars lacks ${runtime}: ${l.deployed.join(' ')}`);
+    expect(l.files.length === 0, `store jars already in plugins/: ${l.files.join(' ')}`);
+    return `ownJar ${l.own}; deployedJars has it and ${runtime} (${l.deployed.length} jars); no store jar in plugins/ yet`;
+  });
+
+  await check('install-plugin-yes', async () => {
+    expect(dialogsNow().length === 0, 'a modal dialog is already open');
+    ok(hook(['click', PANEL, '[data-install="alpha-1.0.0"]']), 'click Install alpha 1.0.0');
+    const d = storeDialog('alpha');
+    // TAKX's load waits for the answer, so the install's promise hasn't settled; the jar is in the copy's plugins/.
+    expect(text(resultSel('alpha-1.0.0')) === 'pending', `before the answer the page shows ${JSON.stringify(text(resultSel('alpha-1.0.0')))}`);
+    expect(inCopyPlugins(storeFile('alpha-1.0.0')), `${storeFile('alpha-1.0.0')} is not in the session copy's plugins/`);
+    answer('Yes', d);
+    waitUntil(startsWith(resultSel('alpha-1.0.0'), 'LOADED_STARTED'), 'LOADED_STARTED', 30_000);
+    const l = storeList();
+    expect(l.deployed.includes(storeFile('alpha-1.0.0')), `deployedJars lacks ${storeFile('alpha-1.0.0')}`);
+    expect(await logHas(startLine('alpha', '1.0.0')), `takx.log has no "${startLine('alpha', '1.0.0')}"`);
+    return `dialog ${d.id} "${d.title}" naming ${storeApp('alpha')}, answered Yes: "${text(resultSel('alpha-1.0.0'))}"; deployed; the app logged start()`;
+  });
+
+  await check('install-plugin-no', async () => {
+    ok(hook(['click', PANEL, '[data-install="bravo-1.0.0"]']), 'click Install bravo 1.0.0');
+    const d = storeDialog('bravo');
+    answer('No', d);
+    waitUntil(startsWith(resultSel('bravo-1.0.0'), 'LOADED_NOT_STARTED'), 'LOADED_NOT_STARTED', 30_000);
+    const l = storeList();
+    expect(l.deployed.includes(storeFile('bravo-1.0.0')), `deployedJars lacks ${storeFile('bravo-1.0.0')}: a "no" leaves it deployed`);
+    expect(inCopyPlugins(storeFile('bravo-1.0.0')), `${storeFile('bravo-1.0.0')} is not in plugins/`);
+    expect(!(await logHas(startLine('bravo', '1.0.0'), 1_500)), 'bravo logged start() after a "no"');
+    return `answered No: "${text(resultSel('bravo-1.0.0'))}"; deployed, not started`;
+  });
+
+  await check('install-pending-timeout', async () => {
+    // A 2 s wait: TakxPlugins.load returns PENDING with the dialog still open, the page stays responsive, and once the
+    // dialog is answered later() completes (on the EDT; the store hands it to its own thread) and arrives as an event.
+    evalJs(`document.getElementById('store').dataset.waitMs = '2000'; return true`, 'set a 2 s wait');
+    try {
+      const t0 = Date.now();
+      ok(hook(['click', PANEL, '[data-install="charlie-1.0.0"]']), 'click Install charlie 1.0.0');
+      const d = storeDialog('charlie');
+      waitUntil(startsWith(resultSel('charlie-1.0.0'), 'PENDING'), 'PENDING', 15_000);
+      const pendingMs = Date.now() - t0;
+      const open = dialogsNow();
+      expect(open.some((x) => x.id === d.id), `the dialog closed by itself on PENDING: ${JSON.stringify(open)}`);
+      expect(text(laterSel('charlie-1.0.0')) === '', 'a final result arrived before the dialog was answered');
+      const own = hook(['eval', PANEL, `return document.getElementById('store-list-status') !== undefined`], 10_000);
+      ok(own, 'the page while the dialog is open');
+      const sync = hook(['eval', PANEL, `return JSON.parse(window._apiBridge.get('/ping')).status`], 10_000);
+      expect(ok(sync, 'a sync bridge call while the dialog is open') === 200, `the sync call answered ${sync.stdout}`);
+      expect(own.ms < 1_200 && sync.ms < 1_200, `the page took ${own.ms} ms / ${sync.ms} ms while TAKX's dialog was open`);
+      answer('Yes', d);
+      waitUntil(startsWith(laterSel('charlie-1.0.0'), 'LOADED_STARTED'), "later()'s LOADED_STARTED as a fixture-store event", 30_000);
+      expect(await logHas(startLine('charlie', '1.0.0')), `takx.log has no "${startLine('charlie', '1.0.0')}"`);
+      return `PENDING after ${pendingMs} ms with the dialog open; page ${own.ms} ms, sync call ${sync.ms} ms meanwhile; answered Yes, later(): "${text(laterSel('charlie-1.0.0'))}"`;
+    } finally {
+      evalJs(`delete document.getElementById('store').dataset.waitMs; return true`, 'reset the wait');
+    }
+  });
+
+  await check('replace-loaded-refused', async () => {
+    // alpha 1.0.0 is loaded: TAKX can't replace a loaded module, so 1.1.0 is RESTART_REQUIRED without calling TAKX (no
+    // dialog, nothing loaded). The store moves the old jar it installed out of plugins/, so the next start finds one.
+    ok(hook(['click', PANEL, '[data-install="alpha-1.1.0"]']), 'click Install alpha 1.1.0');
+    waitUntil(`const e = document.querySelector('[data-result="alpha-1.1.0"]'); return !!e && e.textContent !== 'pending' && e.textContent !== ''`, 'the update result', 20_000);
+    const shown = text(resultSel('alpha-1.1.0'));
+    expect(shown.startsWith(`RESTART_REQUIRED (replaced ${storeFile('alpha-1.0.0')})`), `the page shows ${JSON.stringify(shown)}`);
+    expect(dialogsNow().length === 0, 'TAKX showed a dialog for a module that is already loaded');
+    const l = storeList();
+    expect(l.deployed.includes(storeFile('alpha-1.0.0')), 'the loaded alpha 1.0.0 is no longer deployed');
+    expect(!l.deployed.includes(storeFile('alpha-1.1.0')), 'alpha 1.1.0 was loaded');
+    expect(inCopyPlugins(storeFile('alpha-1.1.0')) && !inCopyPlugins(storeFile('alpha-1.0.0')),
+      `plugins/ should hold alpha 1.1.0 only: ${l.files.join(' ')}`);
+    expect(!takxLog().includes(startLine('alpha', '1.1.0')), 'alpha 1.1.0 logged start()');
+    return `"${shown.slice(0, 220)}"; no dialog; 1.0.0 still deployed, 1.1.0 not; plugins/ has ${l.files.join(' ')}`;
   });
 
   await check('takx-log-no-error', () => {

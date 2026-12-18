@@ -36,6 +36,10 @@ REMOTE_TASKS=(:lib:publishTakxBridgePublicationToScratchRepository :runtime:publ
               :runtime:publishTakxRuntimeDevPublicationToScratchRepository)
 POMS=(takxBridge:lib takxRuntime:runtime takxRuntimeDev:runtime)
 GEN_POMS=(generatePomFileForTakxBridgePublication generatePomFileForTakxRuntimePublication generatePomFileForTakxRuntimeDevPublication)
+# The Gradle plugin and its marker (#262, in the Central bundle since #268) carry the CLI's licence (cli=).
+PLUGIN_POMS=(pluginMaven:gradle-plugin takxReactivePluginMarkerMaven:gradle-plugin)
+PLUGIN_REMOTE_TASKS=(:gradle-plugin:publishPluginMavenPublicationToScratchRepository
+                     :gradle-plugin:publishTakxReactivePluginMarkerMavenPublicationToScratchRepository)
 
 pom_license() { sed -n '/<license>/,/<\/license>/p' "$1" | sed -n "s:.*<$2>\(.*\)</$2>.*:\1:p"; }
 value() { sed -n "s/^$2=//p" "$1/license.txt"; }
@@ -68,7 +72,12 @@ for p in "${POMS[@]}"; do
   [ "$(pom_license "$pom" name)" = GPL-3.0-only ] && [ "$(pom_license "$pom" url)" = https://www.gnu.org/licenses/gpl-3.0.txt ] &&
     ok "${p%%:*} POM: <license> GPL-3.0-only with its URL" || bad "${p%%:*} POM license: $(pom_license "$pom" name) $(pom_license "$pom" url)"
 done
-out=$(cd "$ROOT" && plan -I "$TMP/scratch-repo.gradle" "${REMOTE_TASKS[@]}" 2>&1) \
+for p in "${PLUGIN_POMS[@]}"; do
+  pom=$ROOT/${p#*:}/build/publications/${p%%:*}/pom-default.xml
+  [ "$(pom_license "$pom" name)" = MIT ] && [ "$(pom_license "$pom" url)" = https://opensource.org/license/mit ] &&
+    ok "${p%%:*} POM (the Gradle plugin): <license> MIT (cli=) with its URL" || bad "${p%%:*} POM license: $(pom_license "$pom" name) $(pom_license "$pom" url)"
+done
+out=$(cd "$ROOT" && plan -I "$TMP/scratch-repo.gradle" "${REMOTE_TASKS[@]}" "${PLUGIN_REMOTE_TASKS[@]}" 2>&1) \
   && ok "Gradle plans the remote publish (the licence is real)" || bad "remote publish refused: $(tail -5 <<<"$out")"
 [ ! -e "$TMP/repo" ] && ok "nothing reached the scratch repository (planned only)" || bad "the scratch repository was written"
 for d in sdk cli; do
@@ -107,6 +116,15 @@ for p in "${POMS[@]}"; do
   [ "$(pom_license "$pom" name)" = 'PENDING: license not chosen yet' ] && ok "${p%%:*} POM keeps the placeholder" \
     || bad "${p%%:*} POM license: $(pom_license "$pom" name)"
 done
+for p in "${PLUGIN_POMS[@]}"; do
+  pom=$C/${p#*:}/build/publications/${p%%:*}/pom-default.xml
+  [ "$(pom_license "$pom" name)" = 'PENDING: license not chosen yet' ] && ok "${p%%:*} POM (the Gradle plugin) keeps the placeholder" \
+    || bad "${p%%:*} POM license: $(pom_license "$pom" name)"
+done
+out=$(cd "$C" && plan -I "$TMP/scratch-repo.gradle" "${PLUGIN_REMOTE_TASKS[@]}" 2>&1); rc=$?
+[ $rc -ne 0 ] && grep -q 'Refusing to publish :gradle-plugin:' <<<"$out" && grep -q 'cli=PENDING' <<<"$out" \
+  && ok "Gradle refuses publishing the Gradle plugin and its marker to a remote repository while cli=PENDING" \
+  || bad "Gradle remote publish of the plugin while cli=PENDING: exit $rc"
 out=$(cd "$C" && plan -I "$TMP/scratch-repo.gradle" "${REMOTE_TASKS[@]}" 2>&1); rc=$?
 [ $rc -ne 0 ] && grep -q 'Refusing to publish' <<<"$out" && ok "Gradle refuses publishing to a remote repository while java=PENDING" \
   || bad "Gradle remote publish while PENDING: exit $rc"

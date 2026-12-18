@@ -30,7 +30,7 @@ test {
 }
 
 def webDir = file('web')
-// npm is npm.cmd on Windows, which Exec can't run by its bare name (as in the scaffold's takx-reactive.gradle).
+// npm is npm.cmd on Windows, which Exec can't run by its bare name (as in the takx-reactive Gradle plugin).
 def npm = System.getProperty('os.name').toLowerCase().contains('windows') ? 'npm.cmd' : 'npm'
 
 // The Perf harness (#103) is in the example only when built with -PexamplePerf=true (or TAKX_REACTIVE_EXAMPLE_PERF=true):

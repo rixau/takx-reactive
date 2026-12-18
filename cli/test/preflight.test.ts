@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { delimiter, join } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
@@ -238,6 +238,19 @@ describe('Java', () => {
 
     m.env.PATH = m.nodeBin;
     expect(check(await pf(m), 'java')).toMatchObject({ status: 'fail', message: expect.stringContaining('No java on PATH') });
+  });
+
+  it.skipIf(POSIX_STUBS)('toolchain: false (build --install, #257) runs neither java nor node and reports no toolchain checks', async () => {
+    const m = machine();
+    const ran = join(tempDir(), 'ran');
+    for (const tool of [join(m.jdk, 'bin', 'java'), join(m.nodeBin, 'node')]) writeFileSync(tool, `#!/bin/sh\necho "$0" >> '${ran}'\nexit 1\n`);
+    const r = await pf(m, { toolchain: false });
+    expect(has(r, 'java')).toBe(false);
+    expect(has(r, 'node')).toBe(false);
+    expect(check(r, 'runtime.present').status).toBe('ok');
+    expect(existsSync(ran)).toBe(false);
+    expect(has(await pf(m), 'java')).toBe(true); // the default still probes (the same stubs, which now run)
+    expect(readFileSync(ran, 'utf-8')).toMatch(/java/);
   });
 
   it('parses java -version output', () => {

@@ -75,6 +75,12 @@ export interface RetiredFile {
   ifEdited: string;
 }
 
+/** The takx-reactive Gradle plugin's id, which replaces `takx-reactive.gradle` from 0.2.0 on (#262, #265). */
+export const GRADLE_PLUGIN_ID = 'dev.atakreactive.takx-reactive';
+
+/** The first takx-reactive version that has the Gradle plugin: settings.gradle resolves it at takxReactive.version. */
+export const GRADLE_PLUGIN_SINCE = '0.2.0';
+
 export const RETIRED_FILES: readonly RetiredFile[] = [
   {
     // #88 shipped it; #112's owner answer moved it out of the public repo and npm (#112).
@@ -82,8 +88,23 @@ export const RETIRED_FILES: readonly RetiredFile[] = [
     sha256: ['4c1e3fcf65f4634904060d9caefca93a46c4fe152e09171cbd957dfde974e84a'],
     why: 'the TAKX jar list is no longer part of the template',
     ifEdited:
-      'takx-reactive.gradle no longer reads it. Delete it, or keep it out of the repo and point takxReactive.takxJarList ' +
+      'The takx-reactive Gradle plugin doesn\'t read it. Delete it, or keep it out of the repo and point takxReactive.takxJarList ' +
       '(or TAKX_JAR_LIST) at it to use it as the jar guard\'s TAKX jar list',
+  },
+  {
+    // The CLI-owned build script of 0.1 (#72, #88, #140, #161): the takx-reactive Gradle plugin replaces it (#265).
+    path: 'takx-reactive.gradle',
+    sha256: [
+      'e0fad90748911c1f3d19c59e32de68a017ff1d2a3b16f654df1077552d007735', // #72
+      '9a545e16e81d7798a52e8b7be138ca473b1603f30f1269a89f4289f32a59b369', // #88
+      '3eff51097a0135a8d381469e4da919ea67c02fa8a4e39ed30b9e4a3ef2f0f171', // #140: 0.1.0 and 0.1.1
+      '1cf3f491b1fdd808a8ed29d23fd183636b6d76954b3b441cee0b2bb189e555fb', // #161
+    ],
+    why: `the takx-reactive Gradle plugin (${GRADLE_PLUGIN_ID}) replaces it`,
+    ifEdited:
+      `build.gradle should apply the plugin ${GRADLE_PLUGIN_ID} instead (see below). Move your changes into build.gradle ` +
+      '(a takxReactive { } block sets the plugin id, web folder and bundle) and delete takx-reactive.gradle: applied ' +
+      'together, the two register the same tasks and the build fails',
   },
 ];
 
@@ -322,11 +343,25 @@ function checkAuthorSettings(input: UpgradeInput, plan: UpgradePlan): void {
   const read = (rel: string) => (existsSync(abs(root, rel)) && !unsafeReason(root, rel) ? readFileSync(abs(root, rel), 'utf-8') : null);
 
   const build = read('build.gradle');
-  if (build !== null && !/^\s*apply\s*\(?\s*from\s*:\s*['"]takx-reactive\.gradle['"]/m.test(build)) {
-    plan.advice.push(
-      "build.gradle doesn't apply the CLI's build logic. Add this line after the plugins { } block:\n    apply from: 'takx-reactive.gradle'",
-    );
+  if (build !== null) {
+    const applied = new RegExp(
+      `^\\s*(?:id\\s*\\(?\\s*|apply\\s*\\(?\\s*plugin\\s*:\\s*)['"]${GRADLE_PLUGIN_ID.replaceAll('.', '\\.')}['"]`,
+      'm',
+    ).test(build);
+    const script = /^\s*apply\s*\(?\s*from\s*:\s*['"]takx-reactive\.gradle['"].*$/m.exec(build)?.[0].trim();
+    const pluginLine = `id '${GRADLE_PLUGIN_ID}'`;
+    if (script && applied) {
+      plan.advice.push(`build.gradle applies both the takx-reactive Gradle plugin and takx-reactive.gradle. Delete this line:\n    ${script}`);
+    } else if (script) {
+      plan.advice.push(
+        `build.gradle applies takx-reactive.gradle, which the takx-reactive Gradle plugin replaces (#265). In build.gradle,\n` +
+          `  add this line to the plugins { } block:\n        ${pluginLine}\n  and delete this line:\n    ${script}`,
+      );
+    } else if (!applied) {
+      plan.advice.push(`build.gradle doesn't apply the takx-reactive Gradle plugin. Add this line to its plugins { } block:\n        ${pluginLine}`);
+    }
   }
+  planSettings(input, plan);
 
   const propsText = read('gradle.properties');
   if (propsText !== null) {
@@ -334,6 +369,12 @@ function checkAuthorSettings(input: UpgradeInput, plan: UpgradePlan): void {
     const version = props.get('takxReactive.version');
     if (version === undefined) {
       plan.advice.push(`gradle.properties has no takxReactive.version (the build fails without it). Add:\n    takxReactive.version=${cliVersion}`);
+    } else if (compareVersions(version, GRADLE_PLUGIN_SINCE) < 0) {
+      plan.advice.push(
+        `gradle.properties builds against takx-reactive ${version}, which has no Gradle plugin: settings.gradle resolves\n` +
+          `  ${GRADLE_PLUGIN_ID} at takxReactive.version, and it exists from ${GRADLE_PLUGIN_SINCE} on. Set\n` +
+          `    takxReactive.version=${cliVersion}\n  and web/package.json's "@takx-reactive/sdk" to ${cliVersion} (they must match).`,
+      );
     } else if (version !== cliVersion) {
       plan.advice.push(
         `gradle.properties builds against takx-reactive ${version}; this CLI's template is ${cliVersion}. To move to it, set\n` +
@@ -370,6 +411,41 @@ function checkAuthorSettings(input: UpgradeInput, plan: UpgradePlan): void {
       );
     }
   }
+}
+
+/**
+ * settings.gradle resolves the takx-reactive Gradle plugin from 0.2.0 on (#265). It is the author's file, but in a 0.1
+ * project it is usually still the one line init wrote: then it is replaced with the current template, as a CLI-owned
+ * file would be. Edited (or missing), it gets the exact lines to add instead.
+ */
+function planSettings(input: UpgradeInput, plan: UpgradePlan): void {
+  const { root, files, manifest, options } = input;
+  const path = 'settings.gradle';
+  const planned = files.find((f) => f.path === path);
+  if (!planned || unsafeReason(root, path)) return;
+  const p = abs(root, path);
+  const have = existsSync(p) ? readFileSync(p) : null;
+  if (have !== null && have.toString('utf-8').includes(GRADLE_PLUGIN_ID)) return;
+  if (have !== null) {
+    const hash = contentHash(have);
+    // What init wrote: its manifest entry, or (no manifest) the 0.1 template, `rootProject.name = '<id>'`.
+    const ours = manifest?.files[path]?.sha256 ?? contentHash(Buffer.from(`rootProject.name = '${options.id}'\n`));
+    if (hash === ours) {
+      plan.report.push({ level: 'detail', text: `upgrade  ${path} (unedited since init wrote it; it now resolves the takx-reactive Gradle plugin)` });
+      plan.ops.push({ kind: 'write', path, content: planned.content, executable: false, create: false });
+      return;
+    }
+  }
+  const text = planned.content.toString('utf-8');
+  const start = text.indexOf('pluginManagement {');
+  const end = text.indexOf('\n}\n', start);
+  const block = start >= 0 && end > start ? text.slice(start, end + 2) : text;
+  plan.advice.push(
+    (have === null
+      ? `${path} is missing: the takx-reactive Gradle plugin can't be resolved. Create it with this block at its top:\n`
+      : `${path} doesn't resolve the takx-reactive Gradle plugin, and it isn't the file init wrote, so init left it as it is. Add this block at its top:\n`) +
+      block.replace(/^/gm, '    '),
+  );
 }
 
 /** Perform the planned writes: new files with `wx`, replacements through a temp file and a rename. */

@@ -60,12 +60,29 @@ EOF
   javac -d "$d/out" "$d/src/dev/atakreactive/takx/runtime/RuntimeBuildInfo.java" && mkdir -p "$(dirname "$1")" && jar cf "$1" -C "$d/out" .
 }
 
+# fake_plugin_jar <jar> <version>: the Gradle plugin's PluginBuildInfo, with cli/LICENSE as META-INF/LICENSE (the plugin
+# carries the CLI's licence, #262) unless NO_LICENSE=1.
+fake_plugin_jar() {
+  local d; d=$(mktemp -d "$WORK/jar.XXXX")
+  mkdir -p "$d/src/dev/atakreactive/takx/gradle" "$d/out"
+  [ -n "${NO_LICENSE:-}" ] || { mkdir -p "$d/out/META-INF" && cp "$REPO/cli/LICENSE" "$d/out/META-INF/LICENSE"; }
+  cat > "$d/src/dev/atakreactive/takx/gradle/PluginBuildInfo.java" <<EOF
+package dev.atakreactive.takx.gradle;
+final class PluginBuildInfo {
+    static final String VERSION = "$2";
+    static final String TAKX_VERSION = "$TAKX";
+    private PluginBuildInfo() {}
+}
+EOF
+  javac -d "$d/out" "$d/src/dev/atakreactive/takx/gradle/PluginBuildInfo.java" && mkdir -p "$(dirname "$1")" && jar cf "$1" -C "$d/out" .
+}
+
 # ---------------------------------------------------------------------------------------------------------- fixture
 
 TEMPLATE="$WORK/template"
 build_template() {
   local t="$TEMPLATE"
-  mkdir -p "$t/example" "$t/lib" "$t/runtime" "$t/sdk" "$t/cli/src"
+  mkdir -p "$t/example" "$t/lib" "$t/runtime" "$t/gradle-plugin" "$t/sdk" "$t/cli/src"
   cp "$REPO/version.txt" "$REPO/build.gradle" "$t/"
   [ -f "$REPO/license.txt" ] && cp "$REPO/license.txt" "$t/"
   cp "$REPO/LICENSE" "$t/"
@@ -74,6 +91,8 @@ build_template() {
   cp "$REPO/example/version.txt" "$t/example/"
   cp "$REPO/lib/build.gradle" "$t/lib/"
   cp "$REPO/runtime/build.gradle" "$t/runtime/"
+  # The takx-reactive Gradle plugin (#262): its build file and source, which the scaffold check reads (#265).
+  mkdir -p "$t/gradle-plugin/src" && cp "$REPO/gradle-plugin/build.gradle" "$t/gradle-plugin/" && cp -r "$REPO/gradle-plugin/src/main" "$t/gradle-plugin/src/"
   for p in sdk cli; do cp -r "$REPO/$p/package.json" "$REPO/$p/package-lock.json" "$REPO/$p/LICENSE" "$REPO/$p/dist" "$t/$p/"; done
   cp -r "$REPO/cli/src/templates" "$t/cli/src/"
   cp "$REPO/cli/THIRD-PARTY-NOTICES" "$t/cli/"
@@ -87,6 +106,7 @@ build_template() {
   fake_runtime_jar "$t/runtime/build/libs/plugin.takx-reactive-runtime-$V.jar" "$V"
   fake_runtime_jar "$t/runtime/build/libs/plugin.takx-reactive-runtime-$V-dev.jar" "$V"
   fake_bridge_jar "$t/example/build/libs/plugin.takx-reactive-example-0.1.0.jar" "$V" "$TAKX"
+  fake_plugin_jar "$t/gradle-plugin/build/libs/gradle-plugin-$V.jar" "$V"
 }
 
 FX=''
@@ -216,41 +236,64 @@ CLI_PIN_EXPECTED=$STAGED_SUM expect_pass "CLI_PIN_EXPECTED (resume-npm: Central'
 CLI_PIN_EXPECTED=$(printf x | sha256sum | cut -d' ' -f1) expect_fail "CLI_PIN_EXPECTED differs from the pin" cli-pin 'but $CLI_PIN_EXPECTED is'
 
 echo "scaffold"
-fresh; G="$FX/cli/dist/templates/plugin/takx-reactive.gradle"; sed -i 's/dev\.atakreactive:takx-bridge:/dev.atakreactive:takx-bridge-x:/' "$G"
-expect_fail "the scaffold depends on an unpublished artifact" scaffold "references dev.atakreactive:takx-bridge-x, which the build doesn't publish"
-expect_fail "the scaffold lacks the bridge" scaffold "the scaffold doesn't depend on dev.atakreactive:takx-bridge"
-fresh; G="$FX/cli/dist/templates/plugin/takx-reactive.gradle"; sed -i 's/dev\.atakreactive:takx-runtime:${takxReactiveVersion}/dev.atakreactive:takx-runtime:0.0.9/' "$G"
+PLUGIN_SRC=gradle-plugin/src/main/java/dev/atakreactive/takx/gradle/TakxReactivePlugin.java
+fresh; sed -i 's/"dev\.atakreactive:takx-bridge:"/"dev.atakreactive:takx-bridge-x:"/' "$FX/$PLUGIN_SRC"
+expect_fail "the Gradle plugin depends on an unpublished artifact" scaffold "the Gradle plugin references dev.atakreactive:takx-bridge-x, which the build doesn't publish"
+expect_fail "the Gradle plugin lacks the bridge" scaffold "the Gradle plugin doesn't depend on dev.atakreactive:takx-bridge"
+fresh; sed -i "s/^version = rootProject.repoVersion$/version = '0.0.9'/" "$FX/gradle-plugin/build.gradle"
+expect_fail "the Gradle plugin isn't at version.txt" scaffold "gradle-plugin/build.gradle doesn't take its version from version.txt"
+fresh; sed -i "s/id = 'dev.atakreactive.takx-reactive'/id = 'dev.atakreactive.other'/" "$FX/gradle-plugin/build.gradle"
+expect_fail "the build publishes no takx-reactive Gradle plugin" scaffold "the build publishes no Gradle plugin dev.atakreactive.takx-reactive"
+expect_fail "the scaffold applies an unpublished plugin" scaffold "the scaffold applies the Gradle plugin dev.atakreactive.takx-reactive, which the build doesn't publish"
+# T: the fresh fixture's templates (set after each fresh).
+fresh; T=$FX/cli/dist/templates/plugin; printf '// old\n' > "$T/takx-reactive.gradle"
+expect_fail "the scaffold still has takx-reactive.gradle" scaffold "the scaffold has takx-reactive.gradle"
+fresh; T=$FX/cli/dist/templates/plugin; sed -i "s|^\(        mavenLocal .*\) // @if:local$|\\1|" "$T/settings.gradle.tmpl"
+expect_fail "a non-local scaffold's settings.gradle uses ~/.m2 (the @if:local tag lost)" scaffold "a non-local scaffold's settings.gradle resolves from mavenLocal()"
+fresh; T=$FX/cli/dist/templates/plugin; sed -i "s/version takxReactiveVersion$/version '0.0.9'/" "$T/settings.gradle.tmpl"
+expect_fail "settings.gradle pins the plugin to another version" scaffold 'resolves the Gradle plugin dev.atakreactive.takx-reactive at version "0.0.9"'
+expect_fail "settings.gradle doesn't use takxReactive.version" scaffold "settings.gradle doesn't resolve dev.atakreactive.takx-reactive at takxReactive.version"
+fresh; T=$FX/cli/dist/templates/plugin; sed -i "s/version takxReactiveVersion$/version '$V'/" "$T/settings.gradle.tmpl"
+expect_fail "a literal version, even the right one, isn't takxReactive.version" scaffold "settings.gradle doesn't resolve dev.atakreactive.takx-reactive at takxReactive.version"
+fresh; T=$FX/cli/dist/templates/plugin; sed -i "s/gradleProperty('takxReactive.version')/gradleProperty('other.version')/" "$T/settings.gradle.tmpl"
+expect_fail "settings.gradle reads another property" scaffold "settings.gradle doesn't resolve dev.atakreactive.takx-reactive at takxReactive.version"
+fresh; T=$FX/cli/dist/templates/plugin; sed -i "s/^    id 'dev.atakreactive.takx-reactive'$/    id 'java'/" "$T/build.gradle.tmpl"
+expect_fail "build.gradle doesn't apply the plugin" scaffold "build.gradle doesn't apply the Gradle plugin dev.atakreactive.takx-reactive by id"
+fresh; T=$FX/cli/dist/templates/plugin; sed -i "s/^    id 'dev.atakreactive.takx-reactive'$/&\n    id 'dev.atakreactive.extras' version '0.0.9'/" "$T/build.gradle.tmpl"
+expect_fail "build.gradle applies another, unpublished plugin" scaffold "the scaffold applies the Gradle plugin dev.atakreactive.extras, which the build doesn't publish"
+expect_fail "build.gradle applies a plugin at another version" scaffold 'resolves the Gradle plugin dev.atakreactive.extras at version "0.0.9"'
+addep() { sed -i "s|^dependencies {$|&\n    $1|" "$T/build.gradle.tmpl"; }
+fresh; T=$FX/cli/dist/templates/plugin; addep "implementation 'dev.atakreactive:takx-extras:$V'"
+expect_fail "the scaffold depends on an unpublished artifact" scaffold "references dev.atakreactive:takx-extras, which the build doesn't publish"
+fresh; T=$FX/cli/dist/templates/plugin; addep "compileOnly 'dev.atakreactive:takx-runtime:0.0.9'"
 expect_fail "the scaffold pins the runtime to another version" scaffold "references dev.atakreactive:takx-runtime:0.0.9, not version $V"
-addep() { sed -i "s|^    compileOnly \"dev.atakreactive:takx-runtime:\${takxReactiveVersion}\"|&\n    $1|" "$FX/cli/dist/templates/plugin/takx-reactive.gradle"; }
-fresh; addep "implementation group: 'dev.atakreactive', name: 'takx-extras', version: takxReactiveVersion"
+fresh; T=$FX/cli/dist/templates/plugin; addep "implementation group: 'dev.atakreactive', name: 'takx-extras', version: takxReactiveVersion"
 expect_fail "map notation: an unpublished artifact" scaffold "references dev.atakreactive:takx-extras (map notation), which the build doesn't publish"
-fresh; addep "implementation group: 'dev.atakreactive', name: 'takx-bridge', version: '0.0.9'"
+fresh; T=$FX/cli/dist/templates/plugin; addep "implementation group: 'dev.atakreactive', name: 'takx-bridge', version: '0.0.9'"
 expect_fail "map notation: another version" scaffold 'dev.atakreactive:takx-bridge at version "0.0.9" (map notation)'
-fresh; addep "implementation group: 'dev.atakreactive', name: 'takx-bridge', version: takxReactiveVersion"
+fresh; T=$FX/cli/dist/templates/plugin; addep "implementation group: 'dev.atakreactive', name: 'takx-bridge', version: takxReactiveVersion"
 expect_pass "map notation: a published artifact at takxReactiveVersion passes" scaffold
-fresh; addep "implementation([group: 'dev.atakreactive'] + extras)"
+fresh; T=$FX/cli/dist/templates/plugin; addep "implementation([group: 'dev.atakreactive'] + extras)"
 expect_fail "map notation without a name" scaffold "has a dev.atakreactive dependency without a name"
-fresh; addep "configurations.all { resolutionStrategy.eachDependency { d -> if (d.requested.group == 'dev.atakreactive') d.useVersion '0.0.9' } }"
+fresh; T=$FX/cli/dist/templates/plugin; addep "configurations.all { resolutionStrategy.eachDependency { d -> if (d.requested.group == 'dev.atakreactive') d.useVersion '0.0.9' } }"
 expect_fail "a version override on the group" scaffold "overrides dependency resolution, which can repoint dev.atakreactive"
-fresh; addep "configurations.all { resolutionStrategy.dependencySubstitution { substitute module('dev.atakreactive:takx-bridge') using module('dev.other:x:1') } }"
+fresh; T=$FX/cli/dist/templates/plugin; addep "configurations.all { resolutionStrategy.dependencySubstitution { substitute module('dev.atakreactive:takx-bridge') using module('dev.other:x:1') } }"
 expect_fail "a module substitution" scaffold "overrides dependency resolution"
-fresh; addep "def g = 'dev.atakreactive'"
+fresh; T=$FX/cli/dist/templates/plugin; addep "def g = 'dev.atakreactive'"
 expect_fail "an unreadable use of the group" scaffold "uses dev.atakreactive in a way this check can't read: def g = 'dev.atakreactive'"
-fresh; sed -i "s/^def takxReactiveVersion = setting('takxReactive.version', null)/def takxReactiveVersion = '0.0.9'/" "$FX/cli/dist/templates/plugin/takx-reactive.gradle"
-expect_fail "takxReactiveVersion not from takxReactive.version" scaffold "doesn't define takxReactiveVersion as setting('takxReactive.version', null)"
-fresh; sed -i "s/def v = p.findProperty('takxReactive.version')/def v = p.findProperty('other.version')/" "$FX/cli/dist/index.cjs"
-expect_fail "dev's init script reads another property" scaffold "the CLI's dev runtime init script doesn't read v from takxReactive.version"
-fresh; sed -i "/artifactId = 'takx-runtime-dev'/d" "$FX/runtime/build.gradle"
+fresh; T=$FX/cli/dist/templates/plugin; sed -i "s/def v = takx != null ? takx.version.getOrNull() : p.findProperty('takxReactive.version')/def v = p.findProperty('other.version')/" "$FX/cli/dist/index.cjs"
+expect_fail "dev's init script reads another property" scaffold "the CLI's dev runtime init script doesn't read v from the plugin's takxReactive.version"
+fresh; T=$FX/cli/dist/templates/plugin; sed -i "/artifactId = 'takx-runtime-dev'/d" "$FX/runtime/build.gradle"
 expect_fail "the CLI's dev runtime isn't published" scaffold "references dev.atakreactive:takx-runtime-dev, which the build doesn't publish"
-fresh; sed -i "s/group = 'dev.atakreactive'/group = 'dev.other'/" "$FX/build.gradle"
+fresh; T=$FX/cli/dist/templates/plugin; sed -i "s/group = 'dev.atakreactive'/group = 'dev.other'/" "$FX/build.gradle"
 expect_fail "the build publishes another group" scaffold 'build.gradle publishes group "dev.other"'
-fresh; sed -i 's/{{takxReactiveVersion}}/0.0.9/' "$FX/cli/dist/templates/plugin/gradle.properties.tmpl"
+fresh; T=$FX/cli/dist/templates/plugin; sed -i 's/{{takxReactiveVersion}}/0.0.9/' "$FX/cli/dist/templates/plugin/gradle.properties.tmpl"
 expect_fail "gradle.properties builds against another version" scaffold 'takxReactive.version="0.0.9"'
-fresh; sed -i 's/^takxReactive.mavenLocal=true # @if:local$/takxReactive.mavenLocal=true/' "$FX/cli/dist/templates/plugin/gradle.properties.tmpl"
+fresh; T=$FX/cli/dist/templates/plugin; sed -i 's/^takxReactive.mavenLocal=true # @if:local$/takxReactive.mavenLocal=true/' "$FX/cli/dist/templates/plugin/gradle.properties.tmpl"
 expect_fail "a non-local scaffold uses ~/.m2" scaffold 'a non-local scaffold sets takxReactive.mavenLocal=true'
-fresh; sed -i 's/"{{sdkDependency}}"/"^{{sdkDependency}}"/' "$FX/cli/dist/templates/plugin/web/package.json.tmpl"
+fresh; T=$FX/cli/dist/templates/plugin; sed -i 's/"{{sdkDependency}}"/"^{{sdkDependency}}"/' "$FX/cli/dist/templates/plugin/web/package.json.tmpl"
 expect_fail "the SDK dependency is a range" scaffold "expected exactly \"$V\""
-fresh; TAKX_REACTIVE_LOCAL="$REPO" expect_pass "TAKX_REACTIVE_LOCAL in the environment doesn't make it a local scaffold" scaffold
+fresh; T=$FX/cli/dist/templates/plugin; TAKX_REACTIVE_LOCAL="$REPO" expect_pass "TAKX_REACTIVE_LOCAL in the environment doesn't make it a local scaffold" scaffold
 
 echo "pack"
 fresh; echo 'test("x")' > "$FX/sdk/dist/index.test.js"
@@ -362,6 +405,19 @@ expect_fail "the example jar isn't built" example-jar 'no example/build/libs/plu
 fresh; NO_LICENSE=1 fake_bridge_jar "$FX/example/build/libs/plugin.takx-reactive-example-0.1.0.jar" "$V" "$TAKX"
 expect_fail "the example jar without META-INF/LICENSE" example-jar "the example jar has no META-INF/LICENSE"
 
+echo "gradle-plugin-jar"
+fresh; fake_plugin_jar "$FX/gradle-plugin/build/libs/gradle-plugin-$V.jar" 0.0.1
+expect_fail "the Gradle plugin jar reports another version" gradle-plugin-jar "VERSION = \"0.0.1\";\", version.txt is \"$V\""
+fresh; rm "$FX/gradle-plugin/build/libs/gradle-plugin-$V.jar"
+expect_fail "the Gradle plugin jar isn't built" gradle-plugin-jar "gradle-plugin/build/libs/gradle-plugin-$V.jar is missing"
+fresh; NO_LICENSE=1 fake_plugin_jar "$FX/gradle-plugin/build/libs/gradle-plugin-$V.jar" "$V"
+expect_fail "the Gradle plugin jar without META-INF/LICENSE" gradle-plugin-jar "the Gradle plugin jar has no META-INF/LICENSE equal to cli/LICENSE"
+pending cli
+expect_pass "  ... is fine while cli=PENDING" gradle-plugin-jar
+fresh; d=$(mktemp -d "$WORK/jar.XXXX"); mkdir -p "$d/META-INF"; cp "$REPO/LICENSE" "$d/META-INF/LICENSE"
+(cd "$d" && unzip -q "$FX/gradle-plugin/build/libs/gradle-plugin-$V.jar" 'dev/*' && jar cf "$FX/gradle-plugin/build/libs/gradle-plugin-$V.jar" .)
+expect_fail "the Gradle plugin jar carrying the root (java=) LICENSE" gradle-plugin-jar "no META-INF/LICENSE equal to cli/LICENSE"
+
 echo "registry checks (npm and curl stubbed)"
 # A publish run also requires README.md to say the version is released (readme-released, #183).
 sed -i "s|^> \*\*Status:.*|> **Status: $V, released.**|" "$TEMPLATE/README.md"
@@ -403,6 +459,9 @@ stub "$TIME_FREE" 0 "" 404; PATH="$STUB:$PATH" expect_pass "a package with other
 stub "$TIME_USED" 0 "$V" 404; PATH="$STUB:$PATH" expect_fail "a version already on npm" unpublished-npm "@takx-reactive/sdk@$V is already on npm"
 stub "$TIME_USED" 0 "" 404; PATH="$STUB:$PATH" expect_fail "a version unpublished from npm is still used" unpublished-npm "@takx-reactive/sdk@$V was published to npm and unpublished"
 stub "npm error code E404" 1 "" 200; PATH="$STUB:$PATH" expect_fail "a version already on Maven Central" unpublished "dev.atakreactive:takx-bridge:$V is already on Maven Central"
+grep -qF "dev.atakreactive:takx-gradle-plugin:$V is already on Maven Central" "$OUT" \
+  && grep -qF "dev.atakreactive.takx-reactive:dev.atakreactive.takx-reactive.gradle.plugin:$V is already on Maven Central" "$OUT" \
+  && ok "  ... the Gradle plugin and its marker are checked too (#268)" || ko "unpublished-maven doesn't check the Gradle plugin and its marker"
 stub "npm error code ETIMEDOUT" 1 "" 000; PATH="$STUB:$PATH" expect_fail "an unreachable npm fails, not passes" unpublished-npm "couldn't ask npm"
 PATH="$STUB:$PATH" expect_fail "an unreachable Central fails, not passes" unpublished-maven "couldn't ask Maven Central"
 # Finishing a half-done publish (#104): the jars are on Central, npm failed. Only the npm half is required unused.
@@ -410,6 +469,8 @@ stub "npm error code E404" 1 "" 200
 PATH="$STUB:$PATH" expect_pass "resume: jars on Central, npm free passes published-maven + unpublished-npm" published-maven unpublished-npm
 stub "npm error code E404" 1 "" 404
 PATH="$STUB:$PATH" expect_fail "resume refuses npm while the jars aren't on Central" published-maven "dev.atakreactive:takx-bridge:$V is not on Maven Central"
+grep -qF "dev.atakreactive.takx-reactive:dev.atakreactive.takx-reactive.gradle.plugin:$V is not on Maven Central" "$OUT" \
+  && ok "  ... nor while the plugin marker isn't" || ko "published-maven doesn't check the plugin marker"
 
 echo
 echo "check-release.test: $PASSED passed, $FAILED failed"

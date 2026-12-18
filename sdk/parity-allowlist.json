@@ -512,14 +512,14 @@
     {
       "export": "isNative",
       "category": "behaviour",
-      "reason": "Inside TAKX (TakxReactive/ or JavaFX/ user agent) the mock is never used: plain functions called before takxready throw BridgeNotReadyError instead of answering from the mock; hooks and stores return their empty value and re-read on takxready instead of throwing.",
-      "decision": "#25"
+      "reason": "Inside TAKX (TakxReactive/ or JavaFX/ user agent) the mock is never used: plain functions called before takxready throw BridgeNotReadyError instead of answering from the mock; hooks and stores return their empty value and re-read on takxready instead of throwing. (#25) In a panel without a core bridge (only custom bridges, no window._takx) isNative() is always false, plain functions throw NoCoreBridgeError and hooks keep their empty value.",
+      "decision": "#188"
     },
     {
       "export": "mapItemStore",
       "category": "behaviour",
-      "reason": "Restarts the stream and re-seeds on every takxready; re-seeds on dropDownVisible true (events are dropped while paused); starts the stream before reading the snapshot.",
-      "decision": "#26"
+      "reason": "Restarts the stream and re-seeds on every takxready; re-seeds on dropDownVisible true; starts the stream before reading the snapshot. (#26) The map item stream skips delivery while the panel is paused and is never queued, unlike the plugin's own events and host events, which are queued and delivered on resume.",
+      "decision": "#186"
     },
     {
       "export": "useMapItems",

@@ -1,0 +1,124 @@
+// The takx-reactive Gradle plugin (#262, #152): the build logic of the CLI's scaffold template
+// (cli/src/templates/plugin/takx-reactive.gradle) as a plugin, so a TAKX plugin with any layout can apply it:
+//
+//   plugins { id 'dev.atakreactive.takx-reactive' version '<version.txt>' }
+//   takxReactive { pluginId = 'com.example.app'; webDir = file('../web'); buildWeb = false }
+//
+// Published as dev.atakreactive:takx-gradle-plugin plus the plugin marker
+// (dev.atakreactive.takx-reactive:dev.atakreactive.takx-reactive.gradle.plugin). `./gradlew publishToMavenLocal`
+// installs both, and both are in the Maven Central bundle publish.yml stages (#268). Maven Central is the plugin's only channel
+// (#267: no Gradle Plugin Portal).
+//
+// It runs inside Gradle, not TAKX: compiled against the Gradle API only (no TAKX jars, no other dependency), and its
+// functional tests (Gradle TestKit) build throwaway plugins against synthetic TAKX jars and a synthetic TAKX jar list.
+plugins {
+    id 'java-gradle-plugin'
+    id 'maven-publish'
+}
+
+group = 'dev.atakreactive'
+version = rootProject.repoVersion
+
+repositories {
+    mavenCentral()
+}
+
+tasks.withType(JavaCompile).configureEach {
+    // Runs in Gradle on Java 17 or later, like every build for TAKX 5.8.
+    options.release = 17
+    options.encoding = 'UTF-8'
+    options.compilerArgs += ['-Xlint:deprecation']
+}
+
+gradlePlugin {
+    plugins {
+        takxReactive {
+            id = 'dev.atakreactive.takx-reactive'
+            implementationClass = 'dev.atakreactive.takx.gradle.TakxReactivePlugin'
+            displayName = 'takx-reactive'
+            description = 'Builds a TAKX app plugin with a React UI on takx-reactive: TAKX compile jars, the bridge and ' +
+                'runtime dependencies, the web build and the plugin jar checks.'
+        }
+    }
+}
+
+// version.txt as a generated constant: the takx-reactive line a plugin builds against by default
+// (takxReactive.version), so the plugin, the bridge and the runtime of one release go together.
+def genDir = layout.buildDirectory.dir('generated/sources/buildinfo/java')
+def generateBuildInfo = tasks.register('generateBuildInfo') {
+    def v = project.version.toString()
+    def takx = rootProject.takxVersion.toString()
+    inputs.property('version', v)
+    inputs.property('takxVersion', takx)
+    outputs.dir(genDir)
+    doLast {
+        def f = genDir.get().file('dev/atakreactive/takx/gradle/PluginBuildInfo.java').asFile
+        f.parentFile.mkdirs()
+        f.text = """package dev.atakreactive.takx.gradle;
+
+/** Generated from version.txt by gradle-plugin/build.gradle. */
+final class PluginBuildInfo
+{
+    /** This plugin's version: the takx-reactive line it builds against by default. */
+    static final String VERSION = "${v}";
+    /** The TAKX version whose jars a plugin compiles against. */
+    static final String TAKX_VERSION = "${takx}";
+
+    private PluginBuildInfo()
+    {
+    }
+}
+"""
+    }
+}
+sourceSets.main.java.srcDir(generateBuildInfo)
+
+dependencies {
+    testImplementation platform('org.junit:junit-bom:5.11.4')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+test {
+    useJUnitPlatform()
+    // The functional tests run Gradle builds in TestKit daemons (their own Gradle user home under build/, capped at
+    // -Xmx512m by each test project's gradle.properties, idle-stopped by TestKit). Never the TAKX install: every test
+    // points the compile jars, the TAKX install and the jar list at synthetic files.
+    systemProperty 'takxReactive.pluginVersion', project.version.toString()
+    systemProperty 'takxReactive.testkitDir', layout.buildDirectory.dir('testkit').get().asFile.absolutePath
+    maxHeapSize = '512m'
+    timeout = java.time.Duration.ofMinutes(20)
+    testLogging {
+        events = ['passed', 'skipped', 'failed']
+        exceptionFormat = 'full'
+    }
+}
+
+jar {
+    manifest {
+        attributes('Implementation-Title': 'takx-reactive Gradle plugin',
+                   'Implementation-Version': project.version)
+    }
+}
+// What fixtures/arsenal-shaped/check-fresh.sh can recompute (#209; the gradle-plugin set of source-hash.sh).
+tasks.named('jar') { rootProject.takxStampSources(it, ['gradle-plugin/src/main', 'gradle-plugin/build.gradle', 'build.gradle', 'version.txt']) }
+
+// Publishing: the plugin jar (publication pluginMaven) and its marker, with the same POM metadata as the bridge and
+// runtime. The plugin's code came from the CLI's scaffold template, so it carries the CLI's licence (license.txt's cli=
+// line, cli/LICENSE), not java=.
+rootProject.configureTakxPublishing(project, 'cli')
+// The artifactId as a literal `artifactId = '...'` line: scripts/publish-coords.sh reads the Central bundle's artifact
+// list from those lines in */build.gradle, and the gradlePlugin `id = '...'` above adds the marker (#268).
+publishing {
+    publications.withType(MavenPublication).configureEach { pub ->
+        if (pub.name == 'pluginMaven') {
+            artifactId = 'takx-gradle-plugin'
+            rootProject.takxPom(pub.pom, 'takx-reactive Gradle plugin',
+                'The takx-reactive build logic for TAKX app plugins as a Gradle plugin (id dev.atakreactive.takx-reactive).',
+                'cli')
+        } else {
+            rootProject.takxPom(pub.pom, 'takx-reactive Gradle plugin marker',
+                'Plugin marker for dev.atakreactive.takx-reactive: resolves dev.atakreactive:takx-gradle-plugin.', 'cli')
+        }
+    }
+}

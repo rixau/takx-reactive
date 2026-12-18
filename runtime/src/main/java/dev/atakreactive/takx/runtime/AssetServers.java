@@ -15,7 +15,8 @@ import java.util.Objects;
  * <p>
  * A server is never replaced while a panel holds it. An id held by another class loader (another plugin, or a
  * second copy of the jar) is refused; with no panels left, a new class loader is a reload and takes the server over
- * on the same port. The class loader is held weakly, so a stopped plugin isn't kept alive by its server.
+ * on the same port. The class loader is held weakly, so a stopped plugin isn't kept alive by its server. Plugin routes
+ * (#227) live as long as a lease of a panel that registered them: a server without leases has none.
  */
 final class AssetServers
 {
@@ -50,6 +51,20 @@ final class AssetServers
      */
     static synchronized Lease acquire(String owner, ClassLoader loader, String root, Path portFile) throws IOException
     {
+        return acquire(owner, loader, root, portFile, java.util.List.of());
+    }
+
+    /**
+     * As above, and adds the panel's plugin routes to the server (#227) before the lease is taken: all of them or,
+     * on a conflict with another panel's route, none and no lease. The lease's {@link Lease#close()} removes them
+     * again; with the server's last lease gone it has no route left.
+     *
+     * @throws IllegalStateException another class loader's panels hold this plugin id, or another panel of this
+     *                               server has one of the prefixes with a different handler or timeout
+     */
+    static synchronized Lease acquire(String owner, ClassLoader loader, String root, Path portFile,
+                                      java.util.List<Routes.Route> routes) throws IOException
+    {
         Objects.requireNonNull(loader, "loader");
         final Key key = new Key(owner, root);
         for (Map.Entry<Key, Entry> other : servers.entrySet())
@@ -76,14 +91,17 @@ final class AssetServers
             e = new Entry(AssetServer.start(owner, AssetSource.classLoader(loader, root), portFile), loader);
             servers.put(key, e);
         }
+        final Lease lease = new Lease(key, e.server);
+        e.server.routes().add(lease, routes); // throws on a conflict: no lease taken
         e.refs++;
-        return new Lease(key, e.server);
+        return lease;
     }
 
-    private static synchronized void release(Key key, AssetServer server)
+    private static synchronized void release(Key key, AssetServer server, Lease lease)
     {
         final Entry e = servers.get(key);
         if (e != null && e.server == server && e.refs > 0) e.refs--;
+        server.routes().remove(lease); // never keep a released panel's handler (or its class loader, #227)
         // The server stays up with no panels: the plugin's next start gets the same origin.
     }
 
@@ -130,7 +148,7 @@ final class AssetServers
         {
             if (closed) return;
             closed = true;
-            release(key, server);
+            release(key, server, this);
         }
     }
 }

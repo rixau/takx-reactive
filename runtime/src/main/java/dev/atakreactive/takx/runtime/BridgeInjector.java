@@ -245,7 +245,7 @@ final class BridgeInjector
             {
                 final Throwable ex = eng.getLoadWorker().getException();
                 ReactiveRuntime.log.warn("[takx-reactive] {}: page load failed ({}): {}", owner,
-                        SessionToken.redact(eng.getLocation()), ex == null ? "no detail" : SessionToken.redact(ex.toString()));
+                        NavigationLock.forLogWithoutQuery(eng.getLocation()), ex == null ? "no detail" : SessionToken.redact(ex.toString()));
             }
         });
     }
@@ -294,12 +294,22 @@ final class BridgeInjector
         if (detached) return;
         final String location = eng.getLocation();
         if (location == null || location.isEmpty() || location.startsWith("about:")) return; // blanked by dispose
+        final java.util.function.Predicate<String> route = routePage;
+        if (route != null && route.test(location))
+        {
+            // A plugin route's response as the page (#227): whatever the plugin fetched never gets the bridges. The
+            // navigation lock refuses this navigation; this holds even if it got through anyway.
+            routePagesRefused.incrementAndGet();
+            ReactiveRuntime.log.error("[takx-reactive] {}: not injecting the bridge into {}: a plugin route is never "
+                    + "a bridged page", owner, NavigationLock.forLogWithoutQuery(location));
+            return;
+        }
         if (!policy.allows(NavigationPolicy.Action.NAVIGATE, location))
         {
             final java.util.function.Predicate<String> expected = runtimePage;
             if (expected != null && expected.test(location)) return; // the runtime's own page (dev waiting page, #77)
             ReactiveRuntime.log.error("[takx-reactive] {}: not injecting the bridge into {}: not the panel's origin {}",
-                    owner, NavigationLock.forLog(location), policy.origin());
+                    owner, NavigationLock.forLogWithoutQuery(location), policy.origin());
             return;
         }
         asyncCalls.pageChanged(); // the previous page's async calls can only be dropped now (#189)
@@ -369,7 +379,7 @@ final class BridgeInjector
         ReactiveRuntime.log.info("[takx-reactive] {}: bridge injected as window.{}{} and {} dispatched (load #{}, {})",
                 owner, core != null ? BRIDGE_GLOBAL : PANEL_GLOBAL + " (no core bridge, no window." + BRIDGE_GLOBAL + ")",
                 extras.isEmpty() ? "" : ", custom bridges " + extras.keySet(), READY_EVENT, n,
-                SessionToken.redact(location));
+                NavigationLock.forLogWithoutQuery(location));
     }
 
     /**
@@ -706,6 +716,22 @@ final class BridgeInjector
     /** Pages of the runtime itself that never get the bridge, without an error in the log (#77). */
     private volatile java.util.function.Predicate<String> runtimePage;
 
+    /** URLs a plugin route answers (#227): never injected into. */
+    private volatile java.util.function.Predicate<String> routePage;
+    private final java.util.concurrent.atomic.AtomicLong routePagesRefused = new java.util.concurrent.atomic.AtomicLong();
+
+    /** Plugin routes (#227): a document at a URL {@code isRoute} accepts never gets the bridges. */
+    void setRoutePage(java.util.function.Predicate<String> isRoute)
+    {
+        this.routePage = isRoute;
+    }
+
+    /** Loads of a route document that the injector refused (tests). Any thread. */
+    long routePagesRefused()
+    {
+        return routePagesRefused.get();
+    }
+
     /** Dev builds (#77): the dev-server waiting page is expected to be bridge-less; don't log it as an error. */
     void setRuntimePage(java.util.function.Predicate<String> isRuntimePage)
     {
@@ -743,6 +769,16 @@ final class BridgeInjector
         final BridgeDispatch info = panelDispatch;
         if (info != null) info.setInterceptor(i);
         for (BridgeDispatch d : customDispatch.values()) d.setInterceptor(i);
+    }
+
+    /** Tests (#190): every bridge of this panel is timed by {@code w} instead of the runtime's watchdog. Any thread. */
+    void setWatchdog(SlowCallWatchdog w)
+    {
+        final BridgeDispatch core = coreDispatch;
+        if (core != null) core.setWatchdog(w);
+        final BridgeDispatch info = panelDispatch;
+        if (info != null) info.setWatchdog(w);
+        for (BridgeDispatch d : customDispatch.values()) d.setWatchdog(w);
     }
 
     /** True while this injector references a WebEngine (and so its WebView). Any thread. */

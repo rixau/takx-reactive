@@ -12,7 +12,8 @@ import java.util.Objects;
  * bridge's {@link BridgeMethod} methods, so even a dispatcher that reached the page could call nothing else.
  * <p>
  * Every page call to a bridge passes through {@link #dispatch}: the single place that knows the panel, the bridge, the
- * method and the call's duration ({@link Interceptor}), for async methods (#189) and the slow-call watchdog (#190).
+ * method and the call's duration ({@link Interceptor}), for async methods (#189) and the slow-call watchdog (#190):
+ * every synchronous call is timed by {@link SlowCallWatchdog}.
  * <p>
  * An async method ({@link BridgeMethod#async()}, #189): {@code dispatch} converts the arguments on the JavaFX thread,
  * hands the call to the panel's {@link AsyncCalls} and returns at once; the {@link Interceptor} then runs on the
@@ -45,6 +46,8 @@ public final class BridgeDispatch
     private volatile Interceptor interceptor = DIRECT;
     /** Where async calls go (#189): the panel's; null outside a panel, where an async call rejects. */
     private volatile AsyncCalls async;
+    /** Times every synchronous call (#190): the runtime's one watchdog, or a test's. */
+    private volatile SlowCallWatchdog watchdog = SlowCallWatchdog.shared();
 
     BridgeDispatch(String owner, String name, Object target)
     {
@@ -52,6 +55,7 @@ public final class BridgeDispatch
         this.name = Objects.requireNonNull(name, "name");
         this.target = Objects.requireNonNull(target, "target");
         this.surface = BridgeSurface.of(target.getClass());
+        watchdog.ensureStarted();
     }
 
     /**
@@ -91,7 +95,18 @@ public final class BridgeDispatch
                 calls.start(this, e, () -> interceptor.call(this, method, () -> invoke(e, a)), error);
                 return null;
             }
-            return interceptor.call(this, method, () -> invoke(e, a));
+            // #190: a synchronous call holds the JavaFX thread every panel shares; the watchdog times it (and reports
+            // it while it runs if it hangs). Names and durations only, never the arguments.
+            final SlowCallWatchdog w = watchdog;
+            if (w == null) return interceptor.call(this, method, () -> invoke(e, a)); // tests: untimed
+            final SlowCallWatchdog.Frame f = w.enter(this, method);
+            try
+            {
+                return interceptor.call(this, method, () -> invoke(e, a));
+            } finally
+            {
+                w.exit(f);
+            }
         } catch (Throwable t)
         {
             if (error == null) return null;
@@ -155,6 +170,13 @@ public final class BridgeDispatch
     void setInterceptor(Interceptor i)
     {
         this.interceptor = i == null ? DIRECT : i;
+    }
+
+    /** Tests (#190): a watchdog with its own thresholds and sink instead of the runtime's; null: untimed (a baseline). */
+    void setWatchdog(SlowCallWatchdog w)
+    {
+        this.watchdog = w;
+        if (w != null) w.ensureStarted();
     }
 
     /** Not the bridge's toString: nothing of the bridge leaks through the dispatcher. */

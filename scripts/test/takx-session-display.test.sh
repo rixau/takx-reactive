@@ -2,7 +2,8 @@
 # Tests for the private display stage of scripts/takx-session.sh (#126, #241) that need no TAKX and no X server: a stub
 # Xvfb that hangs or fails on chosen tries, run through a real --isolated session on a stand-in install. Every step of
 # the stage is bounded (3 tries, each at most TAKX_DISPLAY_START_WAIT, within the cap), a display that never starts is
-# exit 6 (not the owner's desktop), cleanup works with DISPLAY unset, and nothing the stage forked outlives the session.
+# exit 6 (not the owner's desktop), cleanup works with DISPLAY unset, DISPLAY unset without Xvfb is a clean exit 6 (#253),
+# and nothing the stage forked outlives the session.
 # The stub servers' command lines never match the one the session expects (a stub is a script), like a real server
 # caught halfway through its exec (#241's hang): the session must still stop them, as its own children.
 #
@@ -135,6 +136,50 @@ grep -q '^takx-session: INTERRUPTED (exit 130)' "$LOG" && ok "sigterm: cleanup r
 no_unbound sigterm
 no_leftovers sigterm
 
+# --- DISPLAY unset with no Xvfb (#253): no private display can start (Xephyr needs a host display) and the owner's
+# display isn't looked for, so the session refuses with exit 6 and a clear message, before TAKX or a server starts,
+# instead of falling back to `real` and crashing on `DISPLAY: unbound variable`. PATH is a copy of the system's
+# without any real Xvfb or Xephyr, plus only the stubs a case asks for; the Xephyr stub records any start.
+mkdir -p "$WORK/sysbin" "$WORK/xephyr-only" "$WORK/both"
+IFS=: read -r -a path_dirs <<<"$PATH"
+for dir in "${path_dirs[@]}"; do
+  [ -d "$dir" ] && [ "$dir" != "$WORK/bin" ] || continue
+  for f in "$dir"/*; do
+    b=${f##*/}
+    case $b in Xvfb|Xephyr) continue ;; esac
+    [ -x "$f" ] && [ ! -e "$WORK/sysbin/$b" ] && ln -s "$f" "$WORK/sysbin/$b"
+  done
+done
+for f in xauth xdpyinfo; do ln -sf "$WORK/bin/$f" "$WORK/sysbin/$f"; done
+printf '#!/bin/sh\necho "$$" >>"$STUB_DIR/xephyr-ran"\nexit 1\n' >"$WORK/xephyr-only/Xephyr"
+chmod +x "$WORK/xephyr-only/Xephyr"
+cp "$WORK/xephyr-only/Xephyr" "$WORK/bin/Xvfb" "$WORK/both/"
+# no_display NAME MODE PATH WANT: the refusal for TAKX_SESSION_DISPLAY=MODE with only PATH's backends; WANT is a
+# fragment of the reason the log must give.
+no_display() {
+  rm -f "$WORK/takx-ran"
+  session "$1" -- TAKX_SESSION_DISPLAY="$2" PATH="$3"
+  expect_rc "$1" "$RC" 6
+  no_unbound "$1"
+  grep -q "NO DISPLAY: no private display and DISPLAY is not set ($4" "$LOG" && grep -q 'sudo apt install xvfb' "$LOG" &&
+    grep -q 'set DISPLAY to the owner' "$LOG" && ok "$1: the refusal says to install Xvfb or set DISPLAY" || bad "$1: no clear refusal"
+  grep -q '^takx-session: DISPLAY-LOST (exit 6)' "$LOG" && ok "$1: summary line exit 6" || bad "$1: no summary line"
+  ! grep -q 'NO PRIVATE DISPLAY' "$LOG" && [ ! -e "$WORK/takx-ran" ] && [ ! -e "$D/xephyr-ran" ] && [ ! -e "$D/pids" ] &&
+    ok "$1: no fallback to a display, no X server or TAKX started" || bad "$1: fell back or started something"
+  [ "$SECS" -lt 30 ] && ok "$1: refused in ${SECS}s" || bad "$1: took ${SECS}s"
+  no_leftovers "$1"
+}
+no_display no-display-xephyr-only auto "$WORK/xephyr-only:$WORK/sysbin" "Xvfb is not on PATH, and Xephyr is installed but needs a host display)"
+no_display no-display-none auto "$WORK/sysbin" "Xvfb is not on PATH)"
+no_display no-display-mode-xephyr xephyr "$WORK/xephyr-only:$WORK/sysbin" "TAKX_SESSION_DISPLAY=xephyr, and Xephyr needs a host display)"
+no_display no-display-mode-real real "$WORK/sysbin" "TAKX_SESSION_DISPLAY=real)"
+# Unchanged: with Xvfb installed, DISPLAY unset is fine (Xvfb needs no host); Xephyr is never tried.
+session no-display-xvfb ok -- TAKX_SESSION_DISPLAY=auto PATH="$WORK/both:$WORK/sysbin"
+grep -q 'display backend: xvfb, private display :[0-9]*' "$LOG" && [ ! -e "$D/xephyr-ran" ] && ok "no-display-xvfb: Xvfb used, Xephyr not tried" || bad "no-display-xvfb: Xvfb not used"
+! grep -q 'NO DISPLAY' "$LOG" && ok "no-display-xvfb: no refusal" || bad "no-display-xvfb: refused"
+no_unbound no-display-xvfb
+no_leftovers no-display-xvfb
+
 # --- identity before every signal: proc_signal reaches this script's own child whatever its command line (a server
 # mid-exec), and never a process that isn't its child unless its start time and command line both match.
 load() { local f; for f in "$@"; do eval "$(awk -v f="$f" '$0 ~ "^" f "\\(\\) \\{" {p = 1; if ($0 ~ /; }$/) {print; exit}} p {print} p && /^}/ {exit}' "$SESSION")"; done; }
@@ -150,6 +195,15 @@ st=$(proc_start "$stranger")
 ! proc_signal TERM "$stranger" "$st" "Xvfb :100" && [ -d "/proc/$stranger" ] && ok "identity: not this script's child, other command line: not signalled" || bad "identity: stranger signalled"
 ! proc_signal TERM "$stranger" "$((st + 1))" "sleep 30" && [ -d "/proc/$stranger" ] && ok "identity: other start time: not signalled" || bad "identity: wrong start time signalled"
 proc_signal TERM "$stranger" "$st" "sleep 30" && ok "identity: start time and command line match: signalled" || bad "identity: exact match not signalled"
+# display_procs with DISPLAY unset (#253, its `DISPLAY: unbound variable`): no shell is "on" no display. pgrep is
+# stubbed to name this shell, so the loop body runs without a desktop.
+(
+  set -u; unset DISPLAY
+  pgrep() { echo "$$"; }
+  load display_procs
+  out=$(display_procs) && [ -z "$out" ]
+) 2>"$WORK/procs.err" && ! grep -q unbound "$WORK/procs.err" && ok "display_procs: DISPLAY unset gives no processes, no error" ||
+  bad "display_procs: $(cat "$WORK/procs.err")"
 # A bounded reap: a child that doesn't exit isn't waited for past the limit.
 sleep 30 & child=$!; OWN+=("$child"); t0=$SECONDS
 ! proc_reap "$child" "$(proc_start "$child")" 10 && [ $((SECONDS - t0)) -le 3 ] && ok "proc_reap: gives up on a running child within its limit" || bad "proc_reap: waited on a running child"

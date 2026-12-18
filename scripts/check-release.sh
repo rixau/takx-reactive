@@ -15,7 +15,8 @@
 #   example-version  example/version.txt is valid semver
 #   sdk-dist         SDK_VERSION in sdk/dist (ESM and CJS) equals version.txt          needs: SDK built
 #   cli-dist         the built CLI's --version and banner equal version.txt              needs: CLI built
-#   scaffold         a non-local `init` scaffold references only published coordinates
+#   scaffold         a non-local `init` scaffold references only published coordinates, and builds with the
+#                    published takx-reactive Gradle plugin at takxReactive.version (#265)
 #                    at version.txt, and the SDK at exactly version.txt                  needs: CLI built
 #   readme-status    README.md's status line (`> **Status: ...**`, #148) names version.txt and doesn't call it
 #                    "not released"/"unreleased"/"not published" (README.md's status is what npm and GitHub show)
@@ -29,15 +30,19 @@
 #   runtime-jars     the runtime release and dev jars' RuntimeBuildInfo.VERSION          needs: ./gradlew :runtime:build
 #   example-jar      the bridge inside the example plugin jar reports version.txt        needs: ./gradlew :example:build
 #                    (all three jars also carry the root LICENSE as META-INF/LICENSE once license.txt's java= is real)
+#   gradle-plugin-jar  the Gradle plugin jar's PluginBuildInfo.VERSION (the takx-reactive line it builds against, and
+#                    its own version on Central, #268) is version.txt, and its META-INF/LICENSE is cli/LICENSE once
+#                    license.txt's cli= is real                                          needs: ./gradlew :gradle-plugin:jar
 # Release-build check (opt-in, never in a group: a dev build of the CLI has no pin):
 #   cli-pin          the built CLI pins install-runtime's sha256 (#182) to takx-runtime-<v>.jar's: the staged jar in
 #                    build/staging-deploy, or $CLI_PIN_EXPECTED when set (publish.yml's resume-npm, where the pin
 #                    comes from the jar on Central)               needs: CLI built with TAKX_REACTIVE_RUNTIME_SHA256
 # Registry checks (network; opt-in, for publish.yml: a version can never be published twice, not even after an
 # unpublish, rixau/atak-reactive#42). Per target, so a half-done publish can be finished (docs in scripts/README.md):
-#   unpublished-maven  no published artifactId exists on Maven Central at version.txt
+#   unpublished-maven  no published coordinate (scripts/publish-coords.sh: the jars, the Gradle plugin and its
+#                      marker) exists on Maven Central at version.txt
 #   unpublished-npm    neither npm package has, or ever had (unpublished versions stay in `time`), version.txt
-#   published-maven    every published artifactId IS on Maven Central at version.txt (resuming npm after the jars
+#   published-maven    every published coordinate IS on Maven Central at version.txt (resuming npm after the jars
 #                      went out: npm must never advertise coordinates that aren't there, rixau/atak-reactive#7)
 #   unpublished      = unpublished-maven + unpublished-npm
 #   publishable        every component in license.txt (java, sdk, cli) has a real license (not PENDING) and neither
@@ -48,7 +53,7 @@
 #                      or "in progress" (#183). Added to every run with a registry check, like publishable; other
 #                      runs only print a notice (see readme-status). docs/releasing.md has the edit.
 # Groups: source = versions example-version readme-status sdk-dist cli-dist scaffold pack (no TAKX jars needed);
-#         jars = bridge-jar runtime-jars example-jar; all = source + jars (the default). Registry checks are never
+#         jars = bridge-jar runtime-jars example-jar gradle-plugin-jar; all = source + jars (the default). Registry checks are never
 #         in a group.
 #
 # --root DIR checks another tree (the tests use a fixture copy); the default is this checkout.
@@ -72,7 +77,7 @@ while [ $# -gt 0 ]; do
 done
 
 SOURCE_CHECKS=(versions example-version readme-status sdk-dist cli-dist scaffold pack)
-JAR_CHECKS=(bridge-jar runtime-jars example-jar)
+JAR_CHECKS=(bridge-jar runtime-jars example-jar gradle-plugin-jar)
 [ ${#CHECKS[@]} -eq 0 ] && CHECKS=(all)
 EXPANDED=()
 for c in "${CHECKS[@]}"; do
@@ -83,7 +88,7 @@ for c in "${CHECKS[@]}"; do
     unpublished) EXPANDED+=(publishable readme-released unpublished-maven unpublished-npm) ;;
     unpublished-maven|unpublished-npm|published-maven) EXPANDED+=(publishable readme-released "$c") ;;
     readme-status|readme-released) EXPANDED+=("$c") ;;
-    versions|example-version|sdk-dist|cli-dist|scaffold|pack|bridge-jar|runtime-jars|example-jar|publishable|cli-pin)
+    versions|example-version|sdk-dist|cli-dist|scaffold|pack|bridge-jar|runtime-jars|example-jar|gradle-plugin-jar|publishable|cli-pin)
       EXPANDED+=("$c") ;;
     *) echo "check-release: unknown check \"$c\" (see --help)" >&2; exit 2 ;;
   esac
@@ -251,10 +256,15 @@ check_cli_pin() {
   note "install-runtime pins takx-runtime-$V.jar to $pin ($src)"
 }
 
-# The artifactIds the Gradle build publishes (what publish.yml publishes): every MavenPublication's artifactId.
-published_artifacts() {
-  grep -hoE "^\s*artifactId\s*=\s*'[^']+'" "$ROOT"/*/build.gradle 2>/dev/null | sed -E "s/.*'([^']+)'/\1/" | sort -u
-}
+# What the Gradle build publishes (what publish.yml publishes, scripts/publish-coords.sh): `<kind> <groupId>
+# <artifactId> [<plugin artifactId>]` per coordinate, the Gradle plugin and its marker included (#268).
+published_coords() { "$(dirname "${BASH_SOURCE[0]}")/publish-coords.sh" --root "$ROOT" 2>/dev/null; }
+# The artifactIds of group dev.atakreactive (the coordinates a scaffold can depend on).
+published_artifacts() { published_coords | awk '$2 == "dev.atakreactive" { print $3 }' | sort -u; }
+
+# The Gradle plugin ids the build publishes: each plugin marker's group in publish-coords.sh (an `id = '<id>'` in the
+# gradlePlugin { } block of gradle-plugin/, #262, #268).
+published_plugin_ids() { published_coords | awk '$1 == "marker" { print $2 }' | sort -u; }
 
 check_scaffold() {
   need_cli || return
@@ -270,11 +280,15 @@ check_scaffold() {
     fail "takx-reactive init failed: $(tail -3 "$tmp/init.log" | paste -sd' ' -)"; rm -rf "$tmp"; return
   fi
 
-  # gradle.properties: the line the CLI-owned takx-reactive.gradle builds against, and no mavenLocal.
+  # gradle.properties: the line the scaffold builds against (the Gradle plugin, and through it the bridge and the
+  # runtime), and no mavenLocal.
   local prop; prop=$(sed -nE 's/^\s*takxReactive\.version\s*=\s*(\S*).*/\1/p' "$p/gradle.properties")
   [ "$prop" = "$V" ] || fail "the scaffold's gradle.properties has takxReactive.version=\"$prop\", expected \"$V\""
   grep -qE '^\s*takxReactive\.mavenLocal\s*=\s*true' "$p/gradle.properties" \
     && fail "a non-local scaffold sets takxReactive.mavenLocal=true"
+  # settings.gradle resolves the Gradle plugin: a published scaffold takes it from Maven Central, never ~/.m2 (#265).
+  grep -vE '^[[:space:]]*//' "$p/settings.gradle" | grep -qE 'mavenLocal' \
+    && fail "a non-local scaffold's settings.gradle resolves from mavenLocal()"
 
   # Every dev.atakreactive coordinate the scaffold or the CLI (dev's takx-runtime-dev) references: published, and
   # at takxReactive.version or version.txt.
@@ -287,7 +301,7 @@ check_scaffold() {
     echo "$published" | grep -qx "$artifact" \
       || fail "the scaffold or CLI references dev.atakreactive:$artifact, which the build doesn't publish (publishes: $(echo "$published" | paste -sd' ' -))"
     case "$ver" in
-      # takx-reactive.gradle's takxReactive.version, and dev's init script reading the same setting (build.ts).
+      # dev's init script, reading the plugin's takxReactive.version (build.ts).
       ''|'${takxReactiveVersion}'|'\${v.toString().trim()}'|"$V") ;;
       *) fail "the scaffold or CLI references $coord, not version $V" ;;
     esac
@@ -322,19 +336,50 @@ check_scaffold() {
     done < "$gf"
   done < <(find "$p" -path "$p/web/node_modules" -prune -o -type f \( -name '*.gradle' -o -name '*.gradle.kts' -o -name 'gradle.properties' \) -print)
 
-  # ${takxReactiveVersion} and the dev init script's `v` are takxReactive.version, which is checked above.
-  grep -qE "^def takxReactiveVersion = setting\('takxReactive\.version', null\)" "$p/takx-reactive.gradle" \
-    || fail "the scaffold's takx-reactive.gradle doesn't define takxReactiveVersion as setting('takxReactive.version', null)"
+  # The build logic is the takx-reactive Gradle plugin (#265), not a script in the project: build.gradle applies it by
+  # id, settings.gradle resolves it at takxReactive.version (checked above), and the build publishes a plugin with
+  # that id. Any other dev.atakreactive plugin the scaffold names must be published too, at this version.
+  [ -e "$p/takx-reactive.gradle" ] && fail "the scaffold has takx-reactive.gradle: the takx-reactive Gradle plugin replaces it (#265)"
+  local plugin_ids main_id='dev.atakreactive.takx-reactive' pline pid pver
+  plugin_ids=$(published_plugin_ids)
+  echo "$plugin_ids" | grep -qx "$main_id" \
+    || fail "the build publishes no Gradle plugin $main_id (publishes: $(echo "$plugin_ids" | paste -sd' ' -))"
+  while IFS= read -r pline; do
+    pid=$(sed -nE "s/.*id[[:space:]]*\(?[[:space:]]*['\"](dev\.atakreactive[^'\"]*)['\"].*/\1/p" <<< "$pline")
+    pver=$(sed -nE "s/.*['\"][[:space:]]*\)?[[:space:]]+version[[:space:]]*\(?[[:space:]]*(['\"][^'\"]*['\"]|[A-Za-z_][A-Za-z0-9_.]*).*/\1/p" <<< "$pline" | tr -d "'\"")
+    echo "$plugin_ids" | grep -qx "$pid" \
+      || fail "the scaffold applies the Gradle plugin $pid, which the build doesn't publish (publishes: $(echo "$plugin_ids" | paste -sd' ' -))"
+    case "$pver" in
+      ''|takxReactiveVersion|"$V") ;;
+      *) fail "the scaffold resolves the Gradle plugin $pid at version \"$pver\", not $V" ;;
+    esac
+  done < <(find "$p" -path "$p/web/node_modules" -prune -o -type f \( -name '*.gradle' -o -name '*.gradle.kts' \) -print0 \
+             | xargs -0 cat | sed -E 's|//.*||' | grep -E "(^|[^A-Za-z0-9_])id[[:space:]]*\(?[[:space:]]*['\"]dev\.atakreactive")
+  grep -qE "^[[:space:]]*id[[:space:]]+'$main_id'[[:space:]]*$" "$p/build.gradle" \
+    || fail "the scaffold's build.gradle doesn't apply the Gradle plugin $main_id by id (plugins { id '$main_id' })"
+  grep -qE "^[[:space:]]*id[[:space:]]+'$main_id'[[:space:]]+version[[:space:]]+takxReactiveVersion[[:space:]]*$" "$p/settings.gradle" \
+    && grep -qF "def takxReactiveVersion = settings.providers.gradleProperty('takxReactive.version')" "$p/settings.gradle" \
+    || fail "the scaffold's settings.gradle doesn't resolve $main_id at takxReactive.version"
   if grep -qF 'dev.atakreactive:takx-runtime-dev:\${v.toString().trim()}' "$(cli_bin)"; then
-    grep -qF "def v = p.findProperty('takxReactive.version')" "$(cli_bin)" \
-      || fail "the CLI's dev runtime init script doesn't read v from takxReactive.version"
+    grep -qF "def v = takx != null ? takx.version.getOrNull() : p.findProperty('takxReactive.version')" "$(cli_bin)" \
+      || fail "the CLI's dev runtime init script doesn't read v from the plugin's takxReactive.version"
   fi
 
-  local need
-  for need in takx-bridge takx-runtime; do
-    grep -rqE "dev\.atakreactive:$need:" "$p" --exclude-dir=node_modules \
-      || fail "the scaffold doesn't depend on dev.atakreactive:$need"
-  done
+  # What the plugin adds to the build: every dev.atakreactive coordinate in its source is published, the bridge and the
+  # runtime among them, at the plugin's own version (version.txt) unless takxReactive.version says otherwise.
+  local psrc="$ROOT/gradle-plugin/src/main/java" pcoords need
+  if [ ! -d "$psrc" ]; then fail "gradle-plugin/src/main/java is missing"; else
+    pcoords=$(grep -rhoE '"dev\.atakreactive:[A-Za-z0-9._-]+:' "$psrc" | cut -d: -f2 | sort -u)
+    for artifact in $pcoords; do
+      echo "$published" | grep -qx "$artifact" \
+        || fail "the Gradle plugin references dev.atakreactive:$artifact, which the build doesn't publish (publishes: $(echo "$published" | paste -sd' ' -))"
+    done
+    for need in takx-bridge takx-runtime; do
+      echo "$pcoords" | grep -qx "$need" || fail "the Gradle plugin doesn't depend on dev.atakreactive:$need"
+    done
+  fi
+  grep -qE "^version = rootProject\.repoVersion$" "$ROOT/gradle-plugin/build.gradle" 2>/dev/null \
+    || fail "gradle-plugin/build.gradle doesn't take its version from version.txt (version = rootProject.repoVersion)"
 
   # web/package.json: the published SDK at exactly this version, not a local tarball.
   local sdkname dep
@@ -490,6 +535,20 @@ check_runtime_jars() {
   done
 }
 
+check_gradle_plugin_jar() {
+  local jar="$ROOT/gradle-plugin/build/libs/gradle-plugin-$V.jar" out
+  [ -f "$jar" ] || { fail "gradle-plugin/build/libs/gradle-plugin-$V.jar is missing: build it first (./gradlew :gradle-plugin:jar)"; return; }
+  # The version the plugin applies by default (takxReactive.version) and publishes under (#262, #268).
+  out=$(javap -cp "$jar" -constants dev.atakreactive.takx.gradle.PluginBuildInfo 2>&1 | grep -E '\bVERSION\b')
+  note "${jar#"$ROOT"/}: ${out## }"
+  echo "$out" | grep -qF "VERSION = \"$V\";" || fail "the Gradle plugin jar's PluginBuildInfo has \"${out## }\", version.txt is \"$V\""
+  # The plugin carries the CLI's licence (license.txt's cli=, cli/LICENSE), not java= (#262).
+  if [ "$(license_of cli)" != PENDING ]; then
+    unzip -p "$jar" META-INF/LICENSE 2>/dev/null | cmp -s - "$ROOT/cli/LICENSE" \
+      || fail "the Gradle plugin jar has no META-INF/LICENSE equal to cli/LICENSE (license.txt says cli=$(license_of cli))"
+  fi
+}
+
 check_example_jar() {
   local jars; jars=$(ls "$ROOT"/example/build/libs/plugin.takx-reactive-example-*.jar 2>/dev/null | grep -vE -- '-(sources|javadoc)\.jar$')
   if [ -z "$jars" ]; then fail "no example/build/libs/plugin.takx-reactive-example-*.jar: build it first (./gradlew :example:build)"; return; fi
@@ -545,32 +604,36 @@ check_unpublished_npm() {
   done
 }
 
-central_code() { # <artifactId> -> HTTP status of its POM on Maven Central
-  curl -s -o /dev/null -w '%{http_code}' "https://repo1.maven.org/maven2/dev/atakreactive/$1/$V/$1-$V.pom"
+central_code() { # <groupId> <artifactId> -> HTTP status of its POM on Maven Central
+  curl -s -o /dev/null -w '%{http_code}' "https://repo1.maven.org/maven2/${1//.//}/$2/$V/$2-$V.pom"
 }
 
+# Every published coordinate, the Gradle plugin's marker included: a marker already on Central would block the release
+# as surely as a jar.
 check_unpublished_maven() {
-  local a code
-  for a in $(published_artifacts); do
-    code=$(central_code "$a")
+  local coords g a code
+  coords=$(published_coords) || { fail "couldn't read the published coordinates from */build.gradle"; return; }
+  while read -r _ g a _; do
+    code=$(central_code "$g" "$a")
     case "$code" in
       404) ;;
-      200) fail "dev.atakreactive:$a:$V is already on Maven Central: a version can never be published twice (bump version.txt, or resume the npm half only: scripts/README.md)" ;;
-      *) fail "couldn't ask Maven Central about dev.atakreactive:$a:$V (HTTP $code)" ;;
+      200) fail "$g:$a:$V is already on Maven Central: a version can never be published twice (bump version.txt, or resume the npm half only: scripts/README.md)" ;;
+      *) fail "couldn't ask Maven Central about $g:$a:$V (HTTP $code)" ;;
     esac
-  done
+  done <<< "$coords"
 }
 
 check_published_maven() {
-  local a code
-  for a in $(published_artifacts); do
-    code=$(central_code "$a")
+  local coords g a code
+  coords=$(published_coords) || { fail "couldn't read the published coordinates from */build.gradle"; return; }
+  while read -r _ g a _; do
+    code=$(central_code "$g" "$a")
     case "$code" in
       200) ;;
-      404) fail "dev.atakreactive:$a:$V is not on Maven Central: publish the jars before npm, which would advertise them" ;;
-      *) fail "couldn't ask Maven Central about dev.atakreactive:$a:$V (HTTP $code)" ;;
+      404) fail "$g:$a:$V is not on Maven Central: publish the jars before npm, which would advertise them" ;;
+      *) fail "couldn't ask Maven Central about $g:$a:$V (HTTP $code)" ;;
     esac
-  done
+  done <<< "$coords"
 }
 
 # -------------------------------------------------------------------------------------------------------------- run

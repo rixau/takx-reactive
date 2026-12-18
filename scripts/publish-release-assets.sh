@@ -20,7 +20,9 @@
 #       resume-npm: the jars this run built are not byte-identical to Central's, so they are downloaded from
 #       $CENTRAL_REPO_URL (default https://repo1.maven.org/maven2; file:// works) and checked against Central's .sha1,
 #       and its .sha256 when Central serves one (versions published before 0.2.0 have none).
-#       Every artifactId the build publishes (*/build.gradle) must have a mapping, so a new jar can't be left out.
+#       Every jar the build publishes for TAKX (kind `jar` in scripts/publish-coords.sh) must have a mapping, so a new
+#       jar can't be left out. The Gradle plugin and its marker (#268) are not release assets: Gradle resolves them
+#       from a Maven repository by the plugin id, never from a file.
 #   scripts/publish-release-assets.sh runtime-sha256 [--mode fresh|resume-npm] [--staging DIR] [--version V]
 #       Prints the sha256 of takx-runtime-<v>.jar, the bytes on Maven Central, for the CLI's install-runtime pin
 #       (TAKX_REACTIVE_RUNTIME_SHA256, #182): fresh from the staged bundle, resume-npm from $CENTRAL_REPO_URL (checked
@@ -68,8 +70,9 @@ asset_name() {
     *) return 1 ;;
   esac
 }
-ARTIFACTS=$(grep -hoE "^\s*artifactId\s*=\s*'[^']+'" "$ROOT"/*/build.gradle | sed -E "s/.*'([^']+)'/\1/" | sort -u)
-[ -n "$ARTIFACTS" ] || die "found no artifactIds in */build.gradle"
+COORDS=$("$ROOT/scripts/publish-coords.sh" --root "$ROOT") || die "couldn't read the published coordinates from */build.gradle"
+ARTIFACTS=$(awk '$1 == "jar" { print $3 }' <<< "$COORDS")
+[ -n "$ARTIFACTS" ] || die "found no published jars in */build.gradle"
 for a in $ARTIFACTS; do
   asset_name "$a" > /dev/null || die "the build publishes $a, which has no release asset name here (add it to asset_name)"
 done

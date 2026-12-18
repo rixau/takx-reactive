@@ -5,3 +5,4 @@ rootProject.name = 'takx-reactive'
 include 'lib'      // bridge jar
 include 'runtime'  // shared TAKX plugin that owns OpenJFX
 include 'example'  // example TAKX plugin
+include 'gradle-plugin'  // the takx-reactive Gradle plugin (dev.atakreactive.takx-reactive, #262)

@@ -52,6 +52,11 @@ export interface PreflightOptions {
   /** Dev port override (`--port`); default the marker's `devPort`. */
   port?: number;
   platform?: NodeJS.Platform;
+  /**
+   * Run the Java and Node checks (default true). `build --install` passes false: it reads only the TAKX and
+   * runtime checks, and probing Java starts a JVM (`java -version`) whose answer it would throw away (#257).
+   */
+  toolchain?: boolean;
 }
 
 export interface PreflightResult {
@@ -149,33 +154,35 @@ export async function runPreflight(opts: PreflightOptions = {}): Promise<Preflig
     }
   }
 
-  // ---- Java (Gradle) ----
-  const j = probeJava(env, platform);
-  const javaWhere = j.source === 'JAVA_HOME' ? `JAVA_HOME=${env.JAVA_HOME}` : j.java ?? 'PATH';
-  const jdkHint = `Install a JDK ${MIN_JAVA} (e.g. Temurin 17) and set JAVA_HOME to it.`;
-  if (!j.java) {
-    add('java', 'Java (JDK 17+)', 'fail', j.source === 'JAVA_HOME' ? `JAVA_HOME is ${env.JAVA_HOME}, which has no bin/java.` : 'No java on PATH and JAVA_HOME is not set.', jdkHint);
-  } else if (j.major === null) {
-    add('java', 'Java (JDK 17+)', 'fail', `Couldn't read the version of ${j.java}${j.error ? ` (${j.error})` : ''}.`, jdkHint);
-  } else if (j.major < MIN_JAVA) {
-    add('java', 'Java (JDK 17+)', 'fail', `Java ${j.major} (${javaWhere}); Gradle builds need Java ${MIN_JAVA} or newer.`, jdkHint);
-  } else if (!j.javac) {
-    add('java', 'Java (JDK 17+)', 'fail', `Java ${j.major} at ${j.java} is a JRE: no javac next to it, so Gradle can't compile.`, jdkHint);
-  } else if (j.major > MAX_GRADLE_JAVA) {
-    add('java', 'Java (JDK 17+)', 'warn', `JDK ${j.major} (${javaWhere}); the scaffold's Gradle 8.14 runs on Java ${MIN_JAVA}-${MAX_GRADLE_JAVA}.`, `Set JAVA_HOME to a JDK ${MIN_JAVA}-${MAX_GRADLE_JAVA}.`);
-  } else {
-    add('java', 'Java (JDK 17+)', 'ok', `JDK ${j.major} (${javaWhere})`);
-  }
+  if (opts.toolchain ?? true) {
+    // ---- Java (Gradle) ----
+    const j = probeJava(env, platform);
+    const javaWhere = j.source === 'JAVA_HOME' ? `JAVA_HOME=${env.JAVA_HOME}` : j.java ?? 'PATH';
+    const jdkHint = `Install a JDK ${MIN_JAVA} (e.g. Temurin 17) and set JAVA_HOME to it.`;
+    if (!j.java) {
+      add('java', 'Java (JDK 17+)', 'fail', j.source === 'JAVA_HOME' ? `JAVA_HOME is ${env.JAVA_HOME}, which has no bin/java.` : 'No java on PATH and JAVA_HOME is not set.', jdkHint);
+    } else if (j.major === null) {
+      add('java', 'Java (JDK 17+)', 'fail', `Couldn't read the version of ${j.java}${j.error ? ` (${j.error})` : ''}.`, jdkHint);
+    } else if (j.major < MIN_JAVA) {
+      add('java', 'Java (JDK 17+)', 'fail', `Java ${j.major} (${javaWhere}); Gradle builds need Java ${MIN_JAVA} or newer.`, jdkHint);
+    } else if (!j.javac) {
+      add('java', 'Java (JDK 17+)', 'fail', `Java ${j.major} at ${j.java} is a JRE: no javac next to it, so Gradle can't compile.`, jdkHint);
+    } else if (j.major > MAX_GRADLE_JAVA) {
+      add('java', 'Java (JDK 17+)', 'warn', `JDK ${j.major} (${javaWhere}); the scaffold's Gradle 8.14 runs on Java ${MIN_JAVA}-${MAX_GRADLE_JAVA}.`, `Set JAVA_HOME to a JDK ${MIN_JAVA}-${MAX_GRADLE_JAVA}.`);
+    } else {
+      add('java', 'Java (JDK 17+)', 'ok', `JDK ${j.major} (${javaWhere})`);
+    }
 
-  // ---- Node ----
-  const n = probeNode(env, platform);
-  const nodeHint = `Install Node ${MIN_NODE} (e.g. nvm install ${MIN_NODE}) and put it on PATH.`;
-  // With takxReactive.buildWeb=false the jar build runs no Node; dev still needs it.
-  const nodeMiss: CheckStatus = root && !buildWeb && !dev ? 'warn' : 'fail';
-  if (!n.node) add('node', `Node ${MIN_NODE}+`, nodeMiss, 'No node on PATH.', nodeHint);
-  else if (n.major === null) add('node', `Node ${MIN_NODE}+`, nodeMiss, `Couldn't read the version of ${n.node}${n.error ? ` (${n.error})` : ''}.`, nodeHint);
-  else if (n.major < MIN_NODE) add('node', `Node ${MIN_NODE}+`, nodeMiss, `Node ${n.version} at ${n.node}; takx-reactive needs Node ${MIN_NODE} or newer.`, nodeHint);
-  else add('node', `Node ${MIN_NODE}+`, 'ok', `Node ${n.version} (${n.node})`);
+    // ---- Node ----
+    const n = probeNode(env, platform);
+    const nodeHint = `Install Node ${MIN_NODE} (e.g. nvm install ${MIN_NODE}) and put it on PATH.`;
+    // With takxReactive.buildWeb=false the jar build runs no Node; dev still needs it.
+    const nodeMiss: CheckStatus = root && !buildWeb && !dev ? 'warn' : 'fail';
+    if (!n.node) add('node', `Node ${MIN_NODE}+`, nodeMiss, 'No node on PATH.', nodeHint);
+    else if (n.major === null) add('node', `Node ${MIN_NODE}+`, nodeMiss, `Couldn't read the version of ${n.node}${n.error ? ` (${n.error})` : ''}.`, nodeHint);
+    else if (n.major < MIN_NODE) add('node', `Node ${MIN_NODE}+`, nodeMiss, `Node ${n.version} at ${n.node}; takx-reactive needs Node ${MIN_NODE} or newer.`, nodeHint);
+    else add('node', `Node ${MIN_NODE}+`, 'ok', `Node ${n.version} (${n.node})`);
+  }
 
   // ---- Runtime plugin ----
   // TAKX resolves @PluginDependency("plugin.takx-reactive-runtime") by file-name prefix (#148).

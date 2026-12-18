@@ -35,11 +35,16 @@ describe('the TAKX jar list', () => {
 
   it('is downloaded from the private release with its sha256 pinned, like the compile jars', () => {
     const script = readFileSync(join(REPO, 'scripts/download-takx-jar.sh'), 'utf-8');
-    expect(script).toMatch(/^REPO="rixau\/tak-ci-resources"$/m);
-    expect(script).toMatch(/^TAG="takx-5\.8\.0"$/m);
+    // The repo and tag are arguments since #263; these are the defaults every caller here relies on.
+    expect(script).toMatch(/^DEFAULT_REPO="rixau\/tak-ci-resources"$/m);
+    expect(script).toMatch(/^DEFAULT_TAG="takx-5\.8\.0"$/m);
+    expect(script).toMatch(/^REPO="\$\{TAKX_RESOURCES_REPO:-\$\{DEFAULT_REPO\}\}"$/m);
+    expect(script).toMatch(/^TAG="\$\{TAKX_RESOURCES_TAG:-\$\{DEFAULT_TAG\}\}"$/m);
     expect(script).toMatch(/^LIST="takx-jars-5\.8\.0\.txt [0-9a-f]{64}"$/m);
-    const gradle = readFileSync(join(CLI_DIR, 'src/templates/plugin/takx-reactive.gradle'), 'utf-8');
-    expect(gradle).toContain("setting('takxReactive.takxJarList', null) ?: System.getenv('TAKX_JAR_LIST')");
+    // The takx-reactive Gradle plugin reads it (#262, #265): takxReactive.takxJarList, then TAKX_JAR_LIST.
+    const plugin = readFileSync(join(REPO, 'gradle-plugin/src/main/java/dev/atakreactive/takx/gradle/TakxReactivePlugin.java'), 'utf-8');
+    expect(plugin).toContain('setting(project, "takxReactive.takxJarList")');
+    expect(plugin).toContain('providers.environmentVariable("TAKX_JAR_LIST")');
   });
 
   // The generator reads an install with bash and unzip; Windows CI runs the rest.

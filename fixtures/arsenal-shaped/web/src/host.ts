@@ -1,6 +1,6 @@
 // The page's side of the plugin's own bridges. No @takx-reactive/sdk: like the store plugin (#157), this app talks to
-// its two bridges (_authBridge, _apiBridge) directly and carries the 0.1 workarounds still needed, each marked with the
-// ticket expected to remove it. A bridge method marked @BridgeMethod(async = true) returns a Promise (#189).
+// its bridges (_authBridge, _apiBridge, _storeBridge) directly. (It landed with 0.1's workarounds, each marked
+// with the ticket expected to remove it; all of them are replaced by 0.2 APIs now.) A bridge method marked @BridgeMethod(async = true) returns a Promise (#189).
 import contract from './bridge-contract.json';
 
 export interface AuthState {
@@ -18,23 +18,35 @@ interface ApiBridge {
   get(path: string): string;
   /** Async (#189): resolves `{"status","body","thread"}` JSON; rejects with an Error on a failed request. */
   request(path: string): Promise<string>;
-  /** Async (#189): resolves `{"status","dataUri"}` JSON. */
-  fetchImage(path: string): Promise<string>;
+}
+interface StoreBridge {
+  /** The catalog, `[{"key","id","version","file"}]` JSON. */
+  catalog(): string;
+  /** Async (#189): `{"ownJar","deployed":[...],"storeFiles":[...]}` JSON (#231). */
+  installed(): Promise<string>;
+  /**
+   * Async (#189): installs a catalog entry through TakxPlugins and resolves its result JSON (#231). A PENDING one's
+   * final result arrives as a `fixture-store` event.
+   */
+  install(key: string, waitMillis: string): Promise<string>;
 }
 type HostWindow = {
   _takxPanel?: { isVisible(): boolean };
   __atakBridge?: unknown;
   _authBridge?: AuthBridge;
   _apiBridge?: ApiBridge;
+  _storeBridge?: StoreBridge;
 };
 const w = (): HostWindow => window as unknown as HostWindow;
 
 export const authBridge = (): AuthBridge | undefined => w()._authBridge;
 export const apiBridge = (): ApiBridge | undefined => w()._apiBridge;
+export const storeBridge = (): StoreBridge | undefined => w()._storeBridge;
 
 /** The runtime's visibility event (ReactivePanel.VISIBLE_EVENT). */
 export const VISIBLE_EVENT = 'dropDownVisible';
 export const AUTH_EVENT = 'fixture-auth';
+export const STORE_EVENT = 'fixture-store';
 
 type Listener = (data: unknown) => void;
 

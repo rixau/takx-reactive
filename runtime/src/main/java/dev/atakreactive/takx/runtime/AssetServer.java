@@ -13,6 +13,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -68,9 +69,44 @@ final class AssetServer implements AutoCloseable
             "base-uri 'self'",
             "object-src 'none'");
 
+    /**
+     * Sent instead of {@link #CONTENT_SECURITY_POLICY} with every plugin route response (#227). A route serves what
+     * the plugin fetched, often from a remote server, so whatever it is it must never run as a page of the plugin's
+     * origin: {@code sandbox} without {@code allow-scripts} or {@code allow-same-origin} makes a route document
+     * (HTML, SVG, XML) opened in a frame script-less and of an opaque origin, so it can't reach the panel's page or its
+     * bridges, and {@code script-src 'none'} says the same again. It can't submit forms, open windows, fetch, or embed
+     * frames. Images, styles, fonts and media still load from the asset origin, so a rendered document looks right. A
+     * top-level navigation to a route is refused by the navigation lock, and the bridges are never injected into a
+     * route document (see {@link NavigationLock} and {@link BridgeInjector}). Same rule as the page's policy: only
+     * directives JavaFX 21's WebKit knows (#180); RouteFxTest checks both in a real WebView.
+     */
+    static final String ROUTE_CONTENT_SECURITY_POLICY = String.join("; ",
+            "sandbox",
+            "default-src 'none'",
+            "script-src 'none'",
+            "style-src 'self' 'unsafe-inline'",
+            "connect-src 'none'",
+            "img-src 'self' data: blob:",
+            "font-src 'self' data:",
+            "media-src 'self' data: blob:",
+            "worker-src 'none'",
+            "frame-src 'none'",
+            "child-src 'none'",
+            "frame-ancestors 'self'",
+            "form-action 'none'",
+            "base-uri 'none'",
+            "object-src 'none'");
+
     /** Log the first few refused requests, then one in this many, so a local process can't flood the TAKX log. */
     private static final int LOG_FORBIDDEN_FIRST = 10;
     private static final int LOG_FORBIDDEN_EVERY = 100;
+
+    /**
+     * Added, once per server, to the refusal of a request that looks like a root-absolute bundle URL (#264, #152):
+     * a page built with Vite's default {@code base: '/'} asks for {@code /assets/...} without the token prefix.
+     */
+    static final String ROOT_ABSOLUTE_HINT = "root-absolute URL: the page was built with an absolute base; build it "
+            + "with Vite `base: './'` (README, \"Build the bundle with relative URLs\"; #152)";
 
     private final String owner;
     private final HttpServer server;
@@ -78,6 +114,8 @@ final class AssetServer implements AutoCloseable
     private final AssetRouter router;
     private final SessionToken token = SessionToken.random();
     private final AtomicInteger forbidden = new AtomicInteger();
+    private final AtomicBoolean rootAbsoluteHinted = new AtomicBoolean();
+    private final Routes routes;
 
     private AssetServer(String owner, HttpServer server, ExecutorService executor, AssetRouter router)
     {
@@ -85,6 +123,7 @@ final class AssetServer implements AutoCloseable
         this.server = server;
         this.executor = executor;
         this.router = router;
+        this.routes = new Routes(owner);
     }
 
     /**
@@ -187,43 +226,138 @@ final class AssetServer implements AutoCloseable
         return server.getAddress();
     }
 
+    /** The plugin routes this server answers (#227). */
+    Routes routes()
+    {
+        return routes;
+    }
+
+    /** True if {@code url} is one of this server's URLs that a plugin route answers (#227). Any thread. */
+    boolean isRouteUrl(String url)
+    {
+        return Routes.isRouteUrl(this, url);
+    }
+
     private void handle(HttpExchange ex) throws IOException
     {
-        try (ex)
+        boolean handedOver = false;
+        try
         {
             final String method = ex.getRequestMethod();
             final String path = ex.getRequestURI().getPath();
             final String rest = token.strip(path);
             final AssetRouter.Response r;
-            if (rest == null) r = AssetRouter.Response.text(403, "forbidden");
-            // Dev builds only (#77): the dev-server waiting page. RELEASE is a compile-time constant, so a release
-            // build's class has no such branch at all.
-            else if (!RuntimeBuildInfo.RELEASE && DevServerWait.handles(rest))
-                r = DevServerWait.route(this, method, rest, ex.getRequestURI().getRawQuery());
-            else r = router.route(method, rest);
-            final var h = ex.getResponseHeaders();
-            h.set("Content-Type", r.contentType());
-            h.set("Content-Security-Policy", CONTENT_SECURITY_POLICY);
-            h.set("Referrer-Policy", "no-referrer");
-            h.set("Cache-Control", "no-cache");
-            h.set("X-Content-Type-Options", "nosniff");
-            if (r.status() == 405) h.set("Allow", "GET, HEAD");
             if (rest == null)
             {
                 final int n = forbidden.incrementAndGet();
-                if (n <= LOG_FORBIDDEN_FIRST || n % LOG_FORBIDDEN_EVERY == 0)
+                final boolean due = n <= LOG_FORBIDDEN_FIRST || n % LOG_FORBIDDEN_EVERY == 0;
+                // The bundle is looked at for every tokenless GET/HEAD until the hint has been logged, and after that
+                // only for a line the rate limit lets through. It never changes the answer below.
+                final boolean rootAbsolute = (due || !rootAbsoluteHinted.get()) && looksLikeRootAbsoluteAsset(method, path);
+                final boolean hint = rootAbsolute && rootAbsoluteHinted.compareAndSet(false, true);
+                if (hint || (due && rootAbsolute))
+                {
+                    // The full hint once per server, even past the rate limit (it adds at most one line); later
+                    // logged refusals of such URLs say what they are.
+                    ReactiveRuntime.log.warn("[takx-reactive] asset server {}: {} {} without the session token -> 403 "
+                            + "({} refused so far); {}", owner, method, NavigationLock.forLog(path), n,
+                            hint ? ROOT_ABSOLUTE_HINT : "root-absolute URL (see the hint above)");
+                } else if (due)
                 {
                     ReactiveRuntime.log.warn("[takx-reactive] asset server {}: {} {} without the session token -> 403 "
                             + "({} refused so far)", owner, method, NavigationLock.forLog(path), n);
                 }
-            } else if (r.status() != 200)
+                r = AssetRouter.Response.text(403, "forbidden");
+            }
+            // Dev builds only (#77): the dev-server waiting page. RELEASE is a compile-time constant, so a release
+            // build's class has no such branch at all.
+            else if (!RuntimeBuildInfo.RELEASE && DevServerWait.handles(rest))
+                r = DevServerWait.route(this, method, rest, ex.getRequestURI().getRawQuery());
+            else
+            {
+                // Plugin routes (#227), only past the session token above, and before the bundle: a route wins over
+                // bundle files under its prefix.
+                final Routes.Match m = routes.match(rest);
+                if (m != null)
+                {
+                    final AssetRouter.Response now = routes.dispatch(this, ex, method, path, m, ex.getRequestURI().getRawQuery());
+                    if (now == null)
+                    {
+                        handedOver = true; // handed to a route thread, which answers and closes the exchange
+                        return;
+                    }
+                    send(ex, method, path, now, ROUTE_CONTENT_SECURITY_POLICY, true);
+                    return;
+                }
+                r = router.route(method, rest);
+            }
+            send(ex, method, path, r, CONTENT_SECURITY_POLICY, rest != null);
+        } finally
+        {
+            if (!handedOver) ex.close(); // idempotent: send() has normally closed it already
+        }
+    }
+
+    /**
+     * True if a request refused for lacking the token looks like a root-absolute URL of this panel's bundle (#264):
+     * a GET or HEAD under {@code /assets/} (Vite's assets folder), or of a file the bundle has (not its index). Only
+     * decides a log line.
+     */
+    private boolean looksLikeRootAbsoluteAsset(String method, String path)
+    {
+        if (!"GET".equals(method) && !"HEAD".equals(method)) return false;
+        if (path == null || path.endsWith("/") || AssetRouter.normalise(path) == null) return false;
+        if (path.startsWith("/assets/")) return true;
+        return router.isBundleFile(path);
+    }
+
+    /** Route thread or timeout thread: sends a route's answer and closes the exchange. Never throws. */
+    void sendRoute(HttpExchange ex, String method, String path, String prefix, RouteResponse r)
+    {
+        try
+        {
+            if (r.status() != 200)
+            {
+                ReactiveRuntime.log.info("[takx-reactive] asset server {}: {} {} (route {}) -> {}", owner, method,
+                        NavigationLock.forLog(path), prefix, r.status());
+            }
+            send(ex, method, path, new AssetRouter.Response(r.status(), r.contentType(), r.body()),
+                    ROUTE_CONTENT_SECURITY_POLICY, false);
+        } catch (IOException | RuntimeException e)
+        {
+            ReactiveRuntime.log.debug("[takx-reactive] asset server {}: sending a route response failed: {}", owner,
+                    SessionToken.redact(e.toString()));
+            ex.close();
+        }
+    }
+
+    /**
+     * Sends {@code r} with the server's headers (the handler of a route can't add or change any) and closes the
+     * exchange.
+     *
+     * @param logStatus log a status other than 200
+     */
+    private void send(HttpExchange ex, String method, String path, AssetRouter.Response r, String csp, boolean logStatus)
+            throws IOException
+    {
+        try (ex)
+        {
+            final var h = ex.getResponseHeaders();
+            h.set("Content-Type", r.contentType());
+            h.set("Content-Security-Policy", csp);
+            h.set("Referrer-Policy", "no-referrer");
+            h.set("Cache-Control", "no-cache");
+            h.set("X-Content-Type-Options", "nosniff");
+            if (r.status() == 405) h.set("Allow", "GET, HEAD");
+            if (logStatus && r.status() != 200)
             {
                 ReactiveRuntime.log.info("[takx-reactive] asset server {}: {} {} -> {}", owner, method,
                         NavigationLock.forLog(path), r.status());
             }
             final boolean head = "HEAD".equals(method);
-            ex.sendResponseHeaders(r.status(), head ? -1 : (r.body().length == 0 ? -1 : r.body().length));
-            if (!head && r.body().length > 0)
+            final boolean noBody = head || r.body().length == 0 || r.status() == 204 || r.status() == 205;
+            ex.sendResponseHeaders(r.status(), noBody ? -1 : r.body().length);
+            if (!noBody)
             {
                 try (OutputStream out = ex.getResponseBody())
                 {
@@ -237,6 +371,7 @@ final class AssetServer implements AutoCloseable
     @Override
     public void close()
     {
+        routes.clear();
         server.stop(0);
         executor.shutdownNow();
         ReactiveRuntime.log.info("[takx-reactive] asset server for {} stopped", owner);

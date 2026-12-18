@@ -59,7 +59,7 @@ export const dev = defineCommand({
     '${XDG_STATE_HOME:-~/.local/state}/takx-reactive/replaced/<UTC time>/; --restore-runtime puts it back.',
     '',
     'The plugin jar is rebuilt (-PtakxReactiveDevJar=true: no web build) and TAKX restarted only when the Java side',
-    'changed: src/main/**, the Gradle files, gradle.properties or takx-reactive.gradle (--rebuild forces it). A running',
+    'changed: src/main/**, the Gradle files or gradle.properties (--rebuild forces it). A running',
     'TAKX that already has this dev runtime, jar and dev URL is left alone. TAKX is stopped with SIGTERM after asking',
     '(--yes: no question; --force: SIGKILL a TAKX that ignores SIGTERM for 30 s).',
     '',
@@ -69,7 +69,7 @@ export const dev = defineCommand({
     'The dev port is devPort in takx-reactive.json (--port for one run). It is held from the start and Vite runs with',
     'strictPort, so a taken port fails at once. Ctrl-C stops Vite; TAKX keeps running.',
     '',
-    'Linux only in 0.1.0: on Windows, dev refuses before touching anything.',
+    'Linux only: on Windows, dev refuses before touching anything.',
   ],
   flags: {
     ...pick('port', 'takx', 'yes'),
@@ -242,7 +242,7 @@ async function runDev(sub: Sub, cwd: string, flags: DevFlags, env: NodeJS.Proces
 
     if (sub === 'serve') {
       log.info(`Serving only: TAKX needs the dev runtime, this plugin's dev jar and ${devUrlJvmArg(id, url).slice(2)} ("takx-reactive dev install").`);
-      const vite = await startVite({ webDir, port, held, fromFlag: flags.port !== undefined, log });
+      const vite = await startVite({ webDir, port, held, fromFlag: flags.port !== undefined, log, pluginId: id });
       held = null;
       return await serveUntilInterrupted(vite, log, null);
     }
@@ -370,7 +370,7 @@ async function prepareTakx(
 
   if (!plan.restart.length) {
     log.done(`TAKX (pid ${withUrl.join(', ')}) already runs this dev runtime, plugin jar and ${url}: not restarting it.`);
-    const vite = viteStart ? await startVite({ ...viteStart, log }) : null;
+    const vite = viteStart ? await startVite({ ...viteStart, log, pluginId: id }) : null;
     state = writeDevState({ ...state, takx: { pid: withUrl[0]!, devUrl: url } }, env);
     return { state, vite };
   }
@@ -423,7 +423,7 @@ async function prepareTakx(
   let viteError: unknown;
   if (viteStart && !failure) {
     try {
-      vite = await startVite({ ...viteStart, log });
+      vite = await startVite({ ...viteStart, log, pluginId: id });
     } catch (e) {
       viteError = e;
     }

@@ -25,22 +25,26 @@ import java.net.URL;
  * <ul>
  *   <li>{@code window._authBridge}: {@link AuthBridge}, an async sign-in (#189) whose state is also pushed as an
  *   event.</li>
- *   <li>{@code window._apiBridge}: {@link ApiBridge}, a short synchronous request, a long async one (#189), and an
- *   image as a {@code data:} URI.</li>
+ *   <li>{@code window._apiBridge}: {@link ApiBridge}, a short synchronous request and a long async one (#189).</li>
+ *   <li>The route {@code /x/icon/}: {@link IconRoute}, an image that needs the session, fetched in Java and served on
+ *   the panel's own origin (#227, #230), so the page shows it with a plain relative {@code <img src>}.</li>
+ *   <li>{@code window._storeBridge}: {@link StoreBridge}, the store (#231): installs plugins from its catalog into
+ *   TAKX's {@code plugins/} and hot-loads them through {@code TakxPlugins}, and reports its own jar and TAKX's
+ *   deployed jars.</li>
  * </ul>
  * No core bridge (#188): the panel registers only these two, so its page has no {@code window._takx} and no map,
  * marker, CoT or preference API. The plugin still carries the takx-reactive bridge jar, which is what the runtime checks
  * its version against.
  * <p>
- * It carries the 0.1 workarounds a real plugin needs, each marked {@code WORKAROUND(#N)} with the ticket that is
- * expected to remove it (fixtures/arsenal-shaped/README.md lists them). No test code: fixtures/arsenal-shaped/e2e
- * drives the page from outside through the panel test hook.
+ * It landed with the 0.1 workarounds a real plugin needed, each marked {@code WORKAROUND(#N)}; each 0.2 ticket that
+ * replaced one changed the fixture to the supported API (fixtures/arsenal-shaped/README.md lists them). No test code:
+ * fixtures/arsenal-shaped/e2e drives the page from outside through the panel test hook.
  */
 @AppPlugin(
         spec = @PluginSpecification(
                 family = ArsenalShapedPlugin.FAMILY,
                 type = ArsenalShapedPlugin.TYPE,
-                version = FixtureBuildInfo.VERSION,
+                version = TakxReactiveBuildInfo.VERSION,
                 iconPath = "icons/fixture.png",
                 minimumSupportedVersion = SupportedPlatformVersion.V5_8),
         descriptor = @PluginDescriptor(
@@ -60,6 +64,7 @@ public class ArsenalShapedPlugin extends AAppPlugin
     /** The JS names the page reads (web/src/bridge-contract.json). */
     static final String AUTH_BRIDGE = "_authBridge";
     static final String API_BRIDGE = "_apiBridge";
+    static final String STORE_BRIDGE = "_storeBridge";
     /** Events pushed to the page. */
     static final String AUTH_EVENT = "fixture-auth";
 
@@ -69,6 +74,7 @@ public class ArsenalShapedPlugin extends AAppPlugin
 
     private FakeApi api;
     private AuthState auth;
+    private StoreBridge store;
     private volatile ReactivePanel panel; // created and destroyed on the EDT
 
     @Inject
@@ -89,7 +95,18 @@ public class ArsenalShapedPlugin extends AAppPlugin
             return;
         }
         if (auth == null) auth = new AuthState();
-        log.info("[arsenal-shaped] {} start(), fake API at {}", FixtureBuildInfo.VERSION, api.baseUrl());
+        if (store == null)
+        {
+            try
+            {
+                store = StoreBridge.forTakx();
+            } catch (IOException e)
+            {
+                log.error("[arsenal-shaped] the store's catalog could not be read", e);
+                return;
+            }
+        }
+        log.info("[arsenal-shaped] {} start(), fake API at {}", TakxReactiveBuildInfo.VERSION, api.baseUrl());
         SwingUtilities.invokeLater(this::showPanel);
     }
 
@@ -102,14 +119,20 @@ public class ArsenalShapedPlugin extends AAppPlugin
         // plugin needs no worker pool of its own.
         final AuthBridge authBridge = new AuthBridge(client, auth);
         final ApiBridge apiBridge = new ApiBridge(client);
+        final StoreBridge storeBridge = store;
         final ReactivePanel p = ReactivePanel.builder(PLUGIN_ID, ArsenalShapedPlugin.class)
                 // The session state is state-like: while the panel is hidden only its latest value is kept (#186).
                 .latestOnlyWhilePaused(AUTH_EVENT)
                 // Custom bridges only (#188): no .bridge(new TakxBridge(...)), so the page has no window._takx.
                 .addBridge(AUTH_BRIDGE, authBridge)
                 .addBridge(API_BRIDGE, apiBridge)
+                .addBridge(STORE_BRIDGE, storeBridge)
+                // The session-protected icon (#230): <img src="x/icon/fixture"> in the page, fetched here with the
+                // session. Replaces 0.1's base64 data: URI over the bridge (#149).
+                .addRoute(IconRoute.PREFIX, new IconRoute(client))
                 .build();
         authBridge.attach(p);
+        storeBridge.attach(p);
         final URL icon = ArsenalShapedPlugin.class.getClassLoader().getResource("icons/fixture.png");
         ReactiveDocking.dock(uiSpaceManager, p, TITLE, icon);
         panel = p;
@@ -123,6 +146,9 @@ public class ArsenalShapedPlugin extends AAppPlugin
         final FakeApi a = api;
         api = null;
         if (a != null) a.close();
+        final StoreBridge s = store;
+        store = null;
+        if (s != null) s.close();
         SwingUtilities.invokeLater(this::hidePanel);
     }
 

@@ -76,6 +76,10 @@ public class {{className}} extends AAppPlugin
         // window._takx: the takx-reactive bridge (what @takx-reactive/sdk calls). To give the page Java methods of
         // your own, add a named public class with builder.addBridge(name, object) and mark each method the page may
         // call with @dev.atakreactive.takx.runtime.BridgeMethod: the page sees only marked methods.
+        // To show an image (or other file) your plugin fetches with its own credential, add a route on a route
+        // thread: builder.addRoute("/x/icon/", req -> RouteResponse.ok("image/png", fetchIcon(req.path()))), validating
+        // req.path() first, and load it from the page with a relative URL, <img src="x/icon/42"> ("Serving resources
+        // the plugin fetches" in the takx-reactive README).
         final ReactivePanel.Builder builder = ReactivePanel.builder(PLUGIN_ID, {{className}}.class)
                 .bridge(new TakxBridge(programEnvironment));
         final TakxReactiveSelfCheck selfCheck = TakxReactiveSelfCheck.attach(builder); // @if:selfCheck

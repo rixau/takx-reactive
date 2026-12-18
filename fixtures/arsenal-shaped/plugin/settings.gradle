@@ -1,3 +1,22 @@
 // The Arsenal-shaped fixture's own build (#184): not part of the repo's root build (settings.gradle at the root does
-// not include it). It consumes dev.atakreactive:takx-bridge and :takx-runtime from mavenLocal(), as a third party does.
+// not include it). It builds with the takx-reactive Gradle plugin (#262, #266) and consumes dev.atakreactive:takx-bridge
+// and :takx-runtime, as a third party does, all from the local Maven repository.
+pluginManagement {
+    // The takx-reactive line to build with: the Gradle plugin's version, and so (takxReactive.version's default) the
+    // bridge's and the runtime's. ../build.sh passes version.txt's.
+    def takxReactiveVersion = settings.providers.gradleProperty('takxReactiveVersion').orNull
+    if (!(takxReactiveVersion ==~ /\d+\.\d+\.\d+([-.+][0-9A-Za-z.-]+)?/)) {
+        throw new GradleException("-PtakxReactiveVersion=<the takx-reactive version in the local Maven repository> is required, got \"${takxReactiveVersion}\"")
+    }
+    repositories {
+        // The plugin (dev.atakreactive:takx-gradle-plugin) and its marker (group dev.atakreactive.takx-reactive) only
+        // from the local Maven repository (~/.m2, or -Dmaven.repo.local), like the bridge and the runtime: never the
+        // Gradle Plugin Portal or Central. The fixture needs no other Gradle plugin.
+        mavenLocal { content { includeGroupByRegex 'dev\\.atakreactive(\\..+)?' } }
+    }
+    plugins {
+        id 'dev.atakreactive.takx-reactive' version takxReactiveVersion
+    }
+}
+
 rootProject.name = 'arsenal-shaped-fixture'

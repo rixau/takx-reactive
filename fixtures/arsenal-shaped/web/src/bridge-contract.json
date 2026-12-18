@@ -1,4 +1,5 @@
 {
   "_authBridge": ["getAuthState", "signIn", "signOut"],
-  "_apiBridge": ["get", "request", "fetchImage"]
+  "_apiBridge": ["get", "request", "slowSync"],
+  "_storeBridge": ["catalog", "installed", "install"]
 }

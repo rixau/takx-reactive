@@ -1,140 +1,129 @@
 // The Arsenal-shaped fixture plugin (#184), built the way a plugin outside the `init` scaffold is: its own Gradle
-// build, the bridge and the runtime from Maven (here mavenLocal(), filled by `./gradlew publishToMavenLocal` in the
-// repo), and a web app that lives in another directory (../web), built separately (../build.sh) and copied into the
-// jar's web/. Nothing here comes from cli/src/templates/plugin/takx-reactive.gradle.
+// build with the takx-reactive Gradle plugin (#262, #266), the bridge and the runtime from Maven (here the local
+// repository, filled by `./gradlew publishToMavenLocal` in the repo; settings.gradle and gradle.properties), and a web
+// app that lives in another directory (../web), built separately (../build.sh) and copied into the jar's web/.
 //
-//   ../build.sh   (or: gradle -p plugin jar test -PtakxReactiveVersion=<v> -PwebDist=<dir>)
+// The plugin provides the TAKX compile jars, the bridge (merged in) and runtime (compile-only) dependencies, the Java
+// settings, the web-bundle checks and the jar guard (no JavaFX, runtime or TAKX jars or classes in the jar). What is
+// here is the fixture's own: its store items, its contract test, the source-hash stamp and its own jar checks.
+//
+//   ../build.sh   (or: gradle -p plugin jar test -PtakxReactiveVersion=<v> [-PwebDist=<dir>])
 plugins {
-    id 'java'
+    id 'dev.atakreactive.takx-reactive'   // the version: settings.gradle (-PtakxReactiveVersion)
 }
-
-def takxReactiveVersion = providers.gradleProperty('takxReactiveVersion').orNull
-if (!(takxReactiveVersion ==~ /\d+\.\d+\.\d+([-.+][0-9A-Za-z.-]+)?/)) {
-    throw new GradleException("-PtakxReactiveVersion=<the takx-reactive version in ~/.m2> is required, got \"${takxReactiveVersion}\"")
-}
-def webDist = file(providers.gradleProperty('webDist').getOrElse('../web/dist'))
 
 version = '0.1.0'
-base { archivesName = 'plugin.arsenal-shaped-fixture' }
 
-// TAKX's compile jars: compile-only, never bundled. From their env vars, then the repo's takx/ folder (CI:
-// scripts/download-takx-jar.sh), then $TAKX_HOME or /opt/TAKX, only ever read.
-def takxVersion = '5.8.0'
-def takxJarSpecs = [
-    [name: "platform-${takxVersion}.jar", env: 'TAKX_PLATFORM_JAR', path: "load/platform-${takxVersion}.jar"],
-    [name: 'takkernel-engine-9.11.5.jar', env: 'TAKX_KERNEL_ENGINE_JAR', path: 'modules/gov/tak/kernel/main/takkernel-engine-9.11.5.jar'],
-    [name: 'takkernel-shared-9.11.5.jar', env: 'TAKX_KERNEL_SHARED_JAR', path: 'modules/gov/tak/kernel/main/takkernel-shared-9.11.5.jar'],
-]
-def findTakxJar = { Map spec ->
-    def fromEnv = System.getenv(spec.env)
-    if (fromEnv) {
-        def f = new File(fromEnv)
-        if (!f.isFile()) throw new GradleException("${spec.env}=${fromEnv} is not a file")
-        return f
-    }
-    def homes = [System.getenv('TAKX_HOME'), '/opt/TAKX'].findAll { it }.unique()
-    def candidates = [file("../../../takx/${spec.name}")] + homes.collect { new File(it, spec.path) }
-    def found = candidates.find { it.isFile() }
-    if (found == null) throw new GradleException("TAKX jar ${spec.name} not found (\$${spec.env}, ${candidates.join(', ')})")
-    return found
-}
-def takxJars = files({ takxJarSpecs.collect { findTakxJar(it) } })
-
-repositories {
-    // dev.atakreactive only from the local Maven repository (~/.m2, or -Dmaven.repo.local), never Central.
-    mavenLocal { content { includeGroup 'dev.atakreactive' } }
-    mavenCentral { content { excludeGroup 'dev.atakreactive' } }
+takxReactive {
+    // Names the jar, plugin.arsenal-shaped-fixture-0.1.0.jar (the panel's own id is ArsenalShapedPlugin.PLUGIN_ID).
+    pluginId = 'arsenal-shaped-fixture'
+    // TakxReactiveBuildInfo, the version as a compile-time constant for @AppPlugin.
+    javaPackage = 'dev.atakreactive.takx.fixture.arsenal'
+    webDir = file('../web')
+    webDist = file(providers.gradleProperty('webDist').getOrElse('../web/dist'))
+    // ../build.sh builds the web app (and runs ../check-no-sdk.sh on it) before Gradle runs.
+    buildWeb = false
+    // version: the Gradle plugin's own (settings.gradle), so the bridge and runtime are the same takx-reactive line.
 }
 
 dependencies {
-    implementation "dev.atakreactive:takx-bridge:${takxReactiveVersion}"   // merged into the jar
-    compileOnly "dev.atakreactive:takx-runtime:${takxReactiveVersion}"     // TAKX loads it from the runtime plugin
-    compileOnly takxJars
-    // What TAKX 5.8.0 ships under its modules/ folder.
-    compileOnly 'jakarta.inject:jakarta.inject-api:2.0.1'
-    compileOnly 'jakarta.enterprise:jakarta.enterprise.cdi-api:4.0.1'
-    compileOnly 'org.slf4j:slf4j-api:2.0.17'
-
-    // The bridge contract test (#151's workaround): reflection only, no TAKX, no JavaFX.
+    // The bridge contract test (#151's workaround): reflection only, no TAKX, no JavaFX. It loads the plugin's classes,
+    // so it needs what they compile against: everything compile-only (the runtime, TAKX's jars, what TAKX ships).
     testImplementation platform('org.junit:junit-bom:5.11.4')
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
-    testImplementation "dev.atakreactive:takx-runtime:${takxReactiveVersion}"
-    testImplementation takxJars
-    testImplementation 'jakarta.inject:jakarta.inject-api:2.0.1'
-    testImplementation 'org.slf4j:slf4j-api:2.0.17'
 }
-
-tasks.withType(JavaCompile).configureEach {
-    options.release = 17          // TAKX 5.8 runs on Java 17
-    options.compilerArgs += ['-proc:none']
-    options.encoding = 'UTF-8'
-}
+configurations.testImplementation.extendsFrom(configurations.compileOnly)
 
 test {
     useJUnitPlatform()
     systemProperty 'fixture.contract', file('../web/src/bridge-contract.json').absolutePath
     inputs.file('../web/src/bridge-contract.json')
-    testLogging { events 'passed', 'failed'; exceptionFormat 'full' }
+    testLogging { events = ['passed', 'failed']; exceptionFormat = 'full' }
 }
 
-// The version as a compile-time constant for @AppPlugin.
-def genDir = layout.buildDirectory.dir('generated/sources/buildinfo/java')
-def generateBuildInfo = tasks.register('generateBuildInfo') {
-    def v = project.version.toString()
-    inputs.property('version', v)
-    inputs.property('takxReactiveVersion', takxReactiveVersion)
-    outputs.dir(genDir)
+// The store's catalog (#231): tiny app plugins that the fixture installs into TAKX's plugins/ through TakxPlugins, as a
+// store plugin installs what it downloaded. Each is built here from src/storeItem/StoreItemApp.java.in (no network, no
+// committed binaries) and carried in the fixture's jar under store/ with its sha256 in store/catalog.tsv, which the
+// store checks before it writes the jar to plugins/ (a store verifies what it downloads before loading it). Stored as
+// .bin, not .jar: the fixture's jar carries no jar (see the check in `jar` below). alpha 1.1.0 is the update of a
+// loaded alpha 1.0.0 (RESTART_REQUIRED). Module names (the file name up to the first -<digit>) are not prefixes of
+// each other or of any other plugin's.
+def storeItems = [
+    [id: 'alpha', version: '1.0.0'],
+    [id: 'bravo', version: '1.0.0'],
+    [id: 'charlie', version: '1.0.0'],
+    [id: 'alpha', version: '1.1.0'],
+]
+def storeTemplate = file('src/storeItem/StoreItemApp.java.in')
+def storeIcon = file('src/main/resources/icons/fixture.png')
+def storeJarTasks = storeItems.collect { item ->
+    def key = "${item.id}-${item.version}"
+    def taskKey = key.replaceAll(/[^A-Za-z0-9]/, '_')
+    def srcDir = layout.buildDirectory.dir("store-items/src/${key}")
+    def gen = tasks.register("generateStoreItem_${taskKey}") {
+        inputs.file(storeTemplate)
+        inputs.property('item', key)
+        outputs.dir(srcDir)
+        doLast {
+            def f = srcDir.get().file("dev/atakreactive/takx/fixture/store/${item.id}/StoreItemApp.java").asFile
+            f.parentFile.mkdirs()
+            f.setText(storeTemplate.getText('UTF-8').replace('@ID@', item.id).replace('@VERSION@', item.version), 'UTF-8')
+        }
+    }
+    def compile = tasks.register("compileStoreItem_${taskKey}", JavaCompile) {
+        source = files(gen)
+        classpath = configurations.compileClasspath   // TAKX's compile jars and slf4j; nothing is bundled
+        destinationDirectory = layout.buildDirectory.dir("store-items/classes/${key}")
+    }
+    tasks.register("storeItemJar_${taskKey}", Jar) {
+        from(compile.flatMap { it.destinationDirectory })
+        from(storeIcon) { into 'icons' }
+        archiveFileName = "plugin.arsenal-store-${item.id}-${item.version}.jar"
+        destinationDirectory = layout.buildDirectory.dir('store-items/jars')
+        preserveFileTimestamps = false
+        reproducibleFileOrder = true
+    }
+}
+// store/catalog.tsv: "<id> <version> <file> <sha256> <size>", one line per item.
+def storeCatalogDir = layout.buildDirectory.dir('store-items/catalog')
+def storeCatalog = tasks.register('storeCatalog') {
+    dependsOn(storeJarTasks)
+    def jarFiles = storeJarTasks.collect { t -> t.flatMap { it.archiveFile } }
+    inputs.files(jarFiles)
+    outputs.dir(storeCatalogDir)
     doLast {
-        def f = genDir.get().file('dev/atakreactive/takx/fixture/arsenal/FixtureBuildInfo.java').asFile
-        f.parentFile.mkdirs()
-        f.setText("""package dev.atakreactive.takx.fixture.arsenal;
-
-/** Generated by fixtures/arsenal-shaped/plugin/build.gradle. */
-final class FixtureBuildInfo
-{
-    static final String VERSION = "${v}";
-    static final String TAKX_REACTIVE_VERSION = "${takxReactiveVersion}";
-
-    private FixtureBuildInfo()
-    {
+        def lines = storeItems.withIndex().collect { item, i ->
+            def f = jarFiles[i].get().asFile
+            def sha = java.security.MessageDigest.getInstance('SHA-256').digest(f.bytes).encodeHex().toString()
+            "${item.id}\t${item.version}\t${f.name}\t${sha}\t${f.length()}"
+        }
+        def out = storeCatalogDir.get().file('store/catalog.tsv').asFile
+        out.parentFile.mkdirs()
+        out.setText(lines.join('\n') + '\n', 'UTF-8')
     }
 }
-""", 'UTF-8')
-    }
-}
-sourceSets.main.java.srcDir(generateBuildInfo)
 
 jar {
-    inputs.dir(webDist).withPropertyName('webDist')
-    from({ configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) } }) { exclude 'META-INF/**' }
-    into('web') { from webDist }
+    from(storeCatalog)
+    into('store') { from(storeJarTasks) { rename { it + '.bin' } } }
     manifest {
-        attributes('Implementation-Title': 'takx-reactive Arsenal-shaped fixture',
-                   'Implementation-Version': project.version.toString(),
-                   'TAKX-Reactive-Version': takxReactiveVersion)
         // The content hash of the sources it was built from (#209), computed by ../build.sh (../source-hash.sh) and
         // recomputed by ../check-fresh.sh before the jar is run. Without it, check-fresh.sh refuses the jar.
         def srcHash = providers.gradleProperty('takxSourceHash').orNull
         if (srcHash) attributes('TAKX-Reactive-Source-Hash': srcHash,
                                 'TAKX-Reactive-Sources': providers.gradleProperty('takxSources').get())
     }
-    doFirst {
-        if (!new File(webDist, 'index.html').isFile()) throw new GradleException("no ${webDist}/index.html: build ../web first (../build.sh)")
-    }
+    // The fixture's own checks, after the plugin's (web bundle, jar guard): what the e2e needs is there, and no jar is
+    // nested in it (the store items are carried as .bin).
     doLast { task ->
         def jarFile = task.archiveFile.get().asFile
         def names = new java.util.zip.ZipFile(jarFile).withCloseable { z -> z.entries().collect { it.name } }
         def problems = []
-        ['web/index.html', 'dev/atakreactive/takx/fixture/arsenal/ArsenalShapedPlugin.class',
+        ['web/index.html', 'dev/atakreactive/takx/fixture/arsenal/ArsenalShapedPlugin.class', 'store/catalog.tsv',
          'dev/atakreactive/takx/bridge/TakxBridge.class'].each { if (!names.contains(it)) problems << "missing ${it}" }
-        // JavaFX and the runtime belong to the runtime plugin, TAKX's classes to TAKX.
-        def bundled = names.findAll { it ==~ /(javafx|com\/sun\/javafx|com\/sun\/webkit|dev\/atakreactive\/takx\/runtime|gov\/takx|gov\/tak)\/.+/ || it.endsWith('.jar') }
-        if (bundled) problems << "bundles JavaFX, the runtime, TAKX classes or a jar: ${bundled.take(5)}"
-        // The runtime serves the page under a session-token path: a root-absolute URL is a blank panel.
-        def index = new java.util.zip.ZipFile(jarFile).withCloseable { z -> z.getInputStream(z.getEntry('web/index.html')).getText('UTF-8') }
-        def abs = (index =~ /(?i)\b(?:src|href)\s*=\s*["']?(\/[^"'\s>]*)/).collect { it[1] }
-        if (abs) problems << "web/index.html loads root-absolute URLs ${abs.take(5)}"
+        def nested = names.findAll { it.endsWith('.jar') }
+        if (nested) problems << "carries a jar: ${nested.take(5)}"
         if (problems) {
             jarFile.delete()
             throw new GradleException("${jarFile.name}: ${problems.join('; ')}")

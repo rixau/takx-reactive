@@ -7,13 +7,13 @@
 # jar), and this recomputes it from the checkout with source-hash.sh. So an edit, a deleted source, a branch switch or
 # another worktree's publish into a shared Maven repository is caught, whatever the file times or the checkout's path.
 #
-#   fixtures/arsenal-shaped/check-fresh.sh [--root DIR] 'HOW TO REBUILD' JAR SET   (SET: bridge, runtime or fixture)
+#   fixtures/arsenal-shaped/check-fresh.sh [--root DIR] 'HOW TO REBUILD' JAR SET   (SET: bridge, runtime, gradle-plugin or fixture)
 # Exit 0 fresh, 1 stale or unstamped (says why and how to rebuild), 5 no such jar.
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOTARG=()
 if [ "${1:-}" = --root ]; then ROOTARG=(--root "${2:?--root needs a directory}"); shift 2; fi
-hint=${1:?how to rebuild}; jar=${2:?jar}; set=${3:?source set: bridge, runtime or fixture}
+hint=${1:?how to rebuild}; jar=${2:?jar}; set=${3:?source set: bridge, runtime, gradle-plugin or fixture}
 [ -f "$jar" ] || { echo "check-fresh: no $jar: $hint" >&2; exit 5; }
 
 # The main section of the manifest, with its 72-byte continuation lines joined.

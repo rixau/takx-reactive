@@ -14,12 +14,15 @@ import {
   type AuthState,
   type HostReady,
 } from './host';
+import { Store } from './Store';
 
 type Source = 'startup' | 'event' | 'action';
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 const SIGN_IN_DELAY_MS = '300';
 const SLOW_MS = 1500;
+/** The plugin's icon route (IconRoute.java), relative to index.html: under the session token in TAKX, proxied under dev. */
+const ICON_ROUTE = 'x/icon/fixture';
 /** The slow request's delay: SLOW_MS, or `data-ms` on #btn-slow (the e2e's 5 s responsiveness check sets it). */
 const slowMs = (): number => Number(document.getElementById('btn-slow')?.dataset.ms ?? SLOW_MS);
 
@@ -32,7 +35,8 @@ export function App({ hostReady }: { hostReady: Promise<HostReady> }) {
   const [authVisibleAtEvent, setAuthVisibleAtEvent] = useState('');
   const [ping, setPing] = useState('');
   const [slow, setSlow] = useState('');
-  const [icon, setIcon] = useState<{ src: string | null; status: string }>({ src: null, status: '' });
+  const [iconLoads, setIconLoads] = useState(0);
+  const [iconStatus, setIconStatus] = useState('');
   const [events, setEvents] = useState(0);
 
   const readAuth = (source: Source) => {
@@ -119,19 +123,20 @@ export function App({ hostReady }: { hostReady: Promise<HostReady> }) {
       </section>
       <section>
         <button id="btn-icon" disabled={ready === 'waiting'} onClick={() => {
-          setIcon({ src: null, status: 'pending' });
-          apiBridge()!.fetchImage('/icon.png').then(
-            (json) => {
-              const r = parse<{ status: number; dataUri: string | null }>(json);
-              setIcon({ src: r.dataUri, status: `${r.status}` });
-            },
-            (e) => setIcon({ src: null, status: `error ${message(e)}` }),
-          );
+          // A plugin route (#227, #230): the plugin's Java fetches the icon with the session and serves it on the
+          // panel's own origin, so a relative URL is all the page needs. The query only makes each click a new load.
+          setIconLoads((n) => n + 1);
+          setIconStatus('pending');
         }}>
           Load the icon
         </button>{' '}
-        <span id="icon-status">{icon.status}</span> {icon.src && <img id="icon" alt="icon" src={icon.src} width={16} height={16} />}
+        <span id="icon-status">{iconStatus}</span>{' '}
+        {iconLoads > 0 && (
+          <img key={iconLoads} id="icon" alt="icon" src={`${ICON_ROUTE}?n=${iconLoads}`} width={16} height={16}
+            onLoad={() => setIconStatus('loaded')} onError={() => setIconStatus('error')} />
+        )}
       </section>
+      <Store ready={ready === 'takxready' || ready === 'already-injected'} />
       <footer style={{ marginTop: 16, fontSize: 12, color: '#666' }}>
         <div>host: <span id="diag-ready">{ready}</span></div>
         <div>in TAKX at startup (user agent): <span id="diag-in-takx">{String(inTakxAtStartup)}</span></div>

@@ -140,7 +140,7 @@ export function checkCompatibility(bridgeVersion: string | null | undefined, run
   };
 }
 
-/** Plugin jar entries that mean the jar bundles its own JavaFX (the list `takx-reactive.gradle` refuses). */
+/** Plugin jar entries that mean the jar bundles its own JavaFX (the list the takx-reactive Gradle plugin refuses). */
 const JAVAFX_ENTRY = /^(?:javafx\/|com\/sun\/javafx\/|com\/sun\/(?:glass|prism|webkit|scenario|marlin|pisces|openpisces|media)\/)|(?:^|\/)javafx-[^/]*\.jar$/;
 
 export function javafxEntries(jarPath: string): string[] {
@@ -171,7 +171,7 @@ export interface PluginBridge {
 
 /**
  * Which takx-reactive bridge a plugin jar bundles, or null if it bundles none. The version comes from the
- * manifest's `TAKX-Reactive-Version` (stamped by the scaffold's `takx-reactive.gradle`), else the `VERSION`
+ * manifest's `TAKX-Reactive-Version` (stamped by the takx-reactive Gradle plugin, and by 0.1's `takx-reactive.gradle`), else the `VERSION`
  * constant of the generated `BridgeBuildInfo` (a plugin built outside the scaffold, which merges the bridge's
  * classes), else `unknown`. Throws if the file isn't a readable jar.
  */

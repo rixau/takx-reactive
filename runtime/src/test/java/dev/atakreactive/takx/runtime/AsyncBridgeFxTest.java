@@ -288,6 +288,8 @@ class AsyncBridgeFxTest
         await("the other document", () -> p.bridgeLocation() == null
                 && "[]".equals(evalQuietly(p, "window.__got === undefined ? null : JSON.stringify(window.__got)")));
         api.release.countDown();
+        // Waits for the drop itself: a call stops being pending only once its drop is counted (#288; before, this
+        // read 0 now and then on the Windows runner, the drop counted just after the call left the pending set).
         await("the result to be settled in Java", () -> p.asyncCalls().pending() == 0);
         assertEquals(1, p.asyncCalls().discarded());
         // Everything queued on the JavaFX thread before this has run: the result, had it been delivered, would be in it.
