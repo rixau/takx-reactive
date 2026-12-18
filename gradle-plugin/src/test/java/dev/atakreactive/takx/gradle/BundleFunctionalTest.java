@@ -66,7 +66,7 @@ class BundleFunctionalTest
         Attributes a = Fixture.manifest(jar).getMainAttributes();
         assertEquals("bundled", a.getValue("TAKX-Reactive-Model"));
         assertEquals("release", a.getValue("TAKX-Reactive-Runtime-Build"));
-        assertEquals("1", a.getValue("TAKX-Reactive-JavaFx-Api"), "the default while the runtime names none");
+        assertEquals("1", a.getValue("TAKX-Reactive-JavaFX-Api"), "the default while the runtime names none");
         assertEquals("takxr.dev_test_bundle", a.getValue("TAKX-Reactive-Package"));
         assertEquals(Fixture.VERSION, a.getValue("TAKX-Reactive-Version"));
     }
@@ -95,12 +95,13 @@ class BundleFunctionalTest
         Fixture f = new Fixture(tmp).scaffold("dev.test.api");
         f.publish("takx-runtime", Stubs.build("runtime-api3", Stubs.runtimeSources(false), Stubs.runtimeResources(false),
             List.of(Stubs.bridge(Fixture.VERSION)), Stubs.manifest("TAKX-Reactive-Build", "release", "TAKX-Reactive-JavaFx-Api", "3")));
+        // Spelled as #303 first named it: manifest keys are case-insensitive.
         f.build("jar");
-        assertEquals("3", Fixture.manifest(f.jarFile("dev.test.api")).getMainAttributes().getValue("TAKX-Reactive-JavaFx-Api"));
+        assertEquals("3", Fixture.manifest(f.jarFile("dev.test.api")).getMainAttributes().getValue("TAKX-Reactive-JavaFX-Api"));
 
         f.publish("takx-runtime", Stubs.build("runtime-api-bad", Stubs.runtimeSources(false), Stubs.runtimeResources(false),
-            List.of(Stubs.bridge(Fixture.VERSION)), Stubs.manifest("TAKX-Reactive-JavaFx-Api", "two")));
-        contains(f.fail("jar"), "says TAKX-Reactive-JavaFx-Api: two, which is not a positive whole number");
+            List.of(Stubs.bridge(Fixture.VERSION)), Stubs.manifest("TAKX-Reactive-JavaFX-Api", "two")));
+        contains(f.fail("jar"), "says TAKX-Reactive-JavaFX-Api: two, which is not a positive whole number");
     }
 
     @Test
@@ -232,6 +233,6 @@ class BundleFunctionalTest
         BuildResult r = f.build("jar", "--configuration-cache");
         contains(r, "Reusing configuration cache.");
         assertEquals(expectedProbe("dev.test.cc", false), Fixture.probe(f.jarFile("dev.test.cc")));
-        assertEquals("1", Fixture.manifest(f.jarFile("dev.test.cc")).getMainAttributes().getValue("TAKX-Reactive-JavaFx-Api"));
+        assertEquals("1", Fixture.manifest(f.jarFile("dev.test.cc")).getMainAttributes().getValue("TAKX-Reactive-JavaFX-Api"));
     }
 }

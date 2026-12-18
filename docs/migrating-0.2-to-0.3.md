@@ -29,4 +29,4 @@ With `dev.atakreactive.takx-reactive` 0.3 (see [building.md](building.md#the-tak
   Maven Central. A build whose `pluginManagement { repositories { } }` takes the plugin from a local or private
   repository only must reach Central (or a mirror of it) there too, for `org.ow2.asm`.
 - **New manifest entries:** `TAKX-Reactive-Model: bundled`, `TAKX-Reactive-Runtime-Build`, `TAKX-Reactive-Package`
-  and `TAKX-Reactive-JavaFx-Api` (the lowest JavaFX host API level the plugin needs).
+  and `TAKX-Reactive-JavaFX-Api` (the lowest JavaFX host API level the plugin needs).

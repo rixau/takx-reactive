@@ -33,8 +33,12 @@ final class Bundle
     static final String HOST = "takx-javafx";
     /** The first takx-reactive line whose runtime a plugin bundles. */
     static final String MIN_VERSION = "0.3.0";
-    /** The runtime's manifest key for the lowest JavaFX host API level it needs (#301, #304). */
-    static final String JAVAFX_API = "TAKX-Reactive-JavaFx-Api";
+    /**
+     * The runtime's manifest key for the lowest JavaFX host API level it needs (#304), stamped on the plugin jar too.
+     * Spelled like the host's own keys (TAKX-Reactive-JavaFX-Api-Level, the level it provides, #301); manifest
+     * keys are read case-insensitively, so a runtime stamped "TAKX-Reactive-JavaFx-Api" is read the same.
+     */
+    static final String JAVAFX_API = "TAKX-Reactive-JavaFX-Api";
     /** Until the runtime says otherwise (#304): the host's first API level. */
     static final int DEFAULT_JAVAFX_API = 1;
 

@@ -193,8 +193,8 @@ runtime, at the same version. Applied, it:
   version), `PLUGIN_ID` and `TAKX_REACTIVE_VERSION`, when `javaPackage` is set;
 - names the jar `plugin.<pluginId>-<version>.jar` and stamps its manifest: `Implementation-Title`,
   `Implementation-Version`, `TAKX-Reactive-Version`, `TAKX-Reactive-Model: bundled`, `TAKX-Reactive-Runtime-Build`
-  (`release`, or `dev` for a dev jar), `TAKX-Reactive-Package` (the relocated package) and `TAKX-Reactive-JavaFx-Api`
-  (the lowest JavaFX host API level the bundled runtime needs: the runtime's own `TAKX-Reactive-JavaFx-Api`, else 1);
+  (`release`, or `dev` for a dev jar), `TAKX-Reactive-Package` (the relocated package) and `TAKX-Reactive-JavaFX-Api`
+  (the lowest JavaFX host API level the bundled runtime needs: the runtime's own `TAKX-Reactive-JavaFX-Api`, else 1);
 - fails the jar (and deletes it) when: the runtime and the bridge resolve to different versions, or not to
   `version`; the runtime's `TAKX-Reactive-Build` is not the jar's kind; a release jar contains the panel test hook;
   anything outside `web/` still names `dev.atakreactive.takx.runtime` or `.bridge` after relocation; a plugin class

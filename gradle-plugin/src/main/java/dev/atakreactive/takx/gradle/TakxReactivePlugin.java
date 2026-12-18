@@ -313,7 +313,7 @@ public abstract class TakxReactivePlugin implements Plugin<Project>
             attributes.put("Implementation-Version", projectVersion);
             attributes.put("TAKX-Reactive-Version", ext.getVersion());
             // The 0.3 model (#298): the runtime is in this jar, relocated into this package; TAKX needs the JavaFX host
-            // at this API level or later (the runtime's own TAKX-Reactive-JavaFx-Api, else 1).
+            // at this API level or later (the runtime's own TAKX-Reactive-JavaFX-Api, else 1).
             attributes.put("TAKX-Reactive-Model", "bundled");
             attributes.put("TAKX-Reactive-Runtime-Build", devJar ? "dev" : "release");
             attributes.put("TAKX-Reactive-Package", pluginId.map(Relocator::targetPackage));
