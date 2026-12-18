@@ -17,7 +17,7 @@ wherever TAKX supports the feature, so React code moves between ATAK and TAKX pl
 > - **The Gradle plugin's channel is still open** ([#267](https://github.com/rixau/takx-reactive/issues/267)): Maven
 >   Central with a plugin marker (what the scaffold expects and the release dry run stages) or the Gradle Plugin
 >   Portal. Until 0.2.0 is published, build against a checkout ([From a checkout](#from-a-checkout-contributors)).
-> - Licensed like atak-reactive: the Java side **GPLv3**, the SDK and CLI **MIT** (see [License](#license)).
+> - Licensed like atak-reactive: the Java side **GPLv3**, the SDK, CLI and Gradle plugin **MIT** (see [License](#license)).
 > - **Linux** is tested in TAKX 5.8.0. **Windows** is untested in a real TAKX until the owner's smoke test ([#113](https://github.com/rixau/takx-reactive/issues/113)).
 > - TAKX **5.8.x** only.
 
