@@ -51,6 +51,24 @@ final class AssetRouter
     }
 
     /**
+     * True if {@code path} (a request path without the session token) names a file of the bundle other than an
+     * {@code index.html}, checked without reading it. For log lines only (#264); never changes a response.
+     */
+    boolean isBundleFile(String path)
+    {
+        if (path == null || path.endsWith("/")) return false;
+        final String file = normalise(path);
+        if (file == null || file.equals(INDEX) || file.endsWith("/" + INDEX)) return false;
+        try
+        {
+            return source.exists(file);
+        } catch (IOException | RuntimeException e)
+        {
+            return false;
+        }
+    }
+
+    /**
      * Turns a request path into a relative file path, or null if it is not one this server may serve: it must
      * be absolute, and must not contain {@code .}/{@code ..} segments, empty segments, backslashes or control
      * characters (no way out of the bundle's folder).

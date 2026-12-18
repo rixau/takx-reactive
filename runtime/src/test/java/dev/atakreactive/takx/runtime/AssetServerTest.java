@@ -234,6 +234,154 @@ class AssetServerTest
         assertTrue(log.contains(token.substring(0, 4) + "…"), log);
     }
 
+    /** An in-memory bundle: an index, one asset, and a file outside {@code assets/} (Vite's {@code public/}). */
+    private static AssetSource bundle()
+    {
+        final java.util.Map<String, byte[]> files = java.util.Map.of(
+                "index.html", "<p>page</p>".getBytes(StandardCharsets.UTF_8),
+                "assets/app.js", "export {}".getBytes(StandardCharsets.UTF_8),
+                "vite.svg", "<svg/>".getBytes(StandardCharsets.UTF_8));
+        return new AssetSource()
+        {
+            @Override
+            public byte[] read(String path)
+            {
+                return files.get(path);
+            }
+
+            @Override
+            public String describe()
+            {
+                return "in-memory bundle";
+            }
+        };
+    }
+
+    /** Runs {@code body} with System.err captured (the runtime's log goes there in tests) and returns what it got. */
+    private static String captureLog(IoRunnable body) throws IOException
+    {
+        final java.io.PrintStream err = System.err;
+        final java.io.ByteArrayOutputStream captured = new java.io.ByteArrayOutputStream();
+        System.setErr(new java.io.PrintStream(captured, true, StandardCharsets.UTF_8));
+        try
+        {
+            body.run();
+        } finally
+        {
+            System.setErr(err);
+        }
+        return captured.toString(StandardCharsets.UTF_8);
+    }
+
+    private interface IoRunnable
+    {
+        void run() throws IOException;
+    }
+
+    private static int count(String text, String part)
+    {
+        int n = 0;
+        for (int i = text.indexOf(part); i >= 0; i = text.indexOf(part, i + part.length())) n++;
+        return n;
+    }
+
+    /** A tokenless request: status, body and the headers the hint must not change. */
+    private static String refused(String url, String method) throws IOException
+    {
+        final HttpURLConnection c = get(url);
+        c.setRequestMethod(method);
+        assertEquals(403, c.getResponseCode(), url);
+        assertEquals("text/plain; charset=utf-8", c.getContentType(), url);
+        assertEquals(AssetServer.CONTENT_SECURITY_POLICY, c.getHeaderField("Content-Security-Policy"), url);
+        assertEquals("no-referrer", c.getHeaderField("Referrer-Policy"), url);
+        assertEquals("nosniff", c.getHeaderField("X-Content-Type-Options"), url);
+        return "HEAD".equals(method) ? "" : new String(c.getErrorStream().readAllBytes(), StandardCharsets.UTF_8);
+    }
+
+    /**
+     * A page built with Vite's default {@code base: '/'} asks for {@code /assets/...} without the token (#264): the
+     * refusal names the cause once per server, later ones say what they are, and the answer is the same 403.
+     */
+    @Test
+    void rootAbsoluteAssetUrlLogsTheViteBaseHintOnce() throws IOException
+    {
+        final String[] token = new String[1];
+        final String log = captureLog(() -> {
+            try (AssetServer s = AssetServer.start("hinted", bundle(), null))
+            {
+                token[0] = s.token().value();
+                assertEquals("forbidden", refused(s.origin() + "/assets/x.js?k=querysecret#frag", "GET"));
+                assertEquals("forbidden", refused(s.origin() + "/vite.svg", "GET"));
+                assertEquals("", refused(s.origin() + "/assets/app.js", "HEAD"));
+                assertEquals("forbidden", refused(s.origin() + "/favicon.ico", "GET"));
+                // With the token the same files are served as before.
+                assertEquals(200, get(s.indexUrl() + "assets/app.js").getResponseCode());
+                assertEquals(200, get(s.indexUrl() + "vite.svg").getResponseCode());
+            }
+        });
+        assertEquals(1, count(log, "Vite `base: './'`"), log);
+        assertTrue(log.contains("GET /assets/x.js without the session token -> 403 (1 refused so far); "
+                + AssetServer.ROOT_ABSOLUTE_HINT), log);
+        assertTrue(log.contains("GET /vite.svg without the session token -> 403 (2 refused so far); root-absolute URL "
+                + "(see the hint above)"), log);
+        assertTrue(log.contains("HEAD /assets/app.js without the session token -> 403 (3 refused so far); "
+                + "root-absolute URL (see the hint above)"), log);
+        final String favicon = log.lines().filter(l -> l.contains("GET /favicon.ico")).findFirst().orElse("");
+        assertTrue(favicon.endsWith("without the session token -> 403 (4 refused so far)"), log);
+        assertFalse(log.contains("querysecret") || log.contains("frag"), log);
+        assertFalse(log.contains(token[0]), log);
+    }
+
+    /** Refusals that aren't a root-absolute bundle URL keep today's line, with no hint (#264). */
+    @Test
+    void otherRefusalsGetNoViteBaseHint() throws IOException
+    {
+        final String[] token = new String[1];
+        final String log = captureLog(() -> {
+            try (AssetServer s = AssetServer.start("unhinted", bundle(), null))
+            {
+                token[0] = s.token().value();
+                final String o = s.origin();
+                final String flipped = (token[0].charAt(0) == 'A' ? 'B' : 'A') + token[0].substring(1);
+                for (String path : new String[]{"/favicon.ico", "/etc/passwd", "/", "/index.html", "/assets/",
+                        "/assets/../etc/passwd", "/sub/", "/" + flipped + "/assets/app.js", "/x" + token[0] + "/"})
+                {
+                    assertEquals("forbidden", refused(o + path, "GET"), path);
+                }
+                // Not a page's asset request: POST is never a bundle fetch.
+                assertEquals("forbidden", refused(o + "/assets/x.js", "POST"));
+            }
+        });
+        assertTrue(log.contains("GET /etc/passwd without the session token -> 403"), log);
+        assertFalse(log.contains("root-absolute"), log);
+        assertFalse(log.contains("base: './'"), log);
+        assertFalse(log.contains(token[0]), log);
+    }
+
+    /**
+     * The hint is logged once per server even after the refusal log's rate limit has kicked in, and the rate limit
+     * still holds for everything else, root-absolute URLs included (#264).
+     */
+    @Test
+    void viteBaseHintSurvivesTheRateLimitWhichStillApplies() throws IOException
+    {
+        final String log = captureLog(() -> {
+            try (AssetServer s = AssetServer.start("limited", bundle(), null))
+            {
+                for (int i = 0; i < 20; i++) refused(s.origin() + "/probe" + i, "GET");
+                refused(s.origin() + "/assets/late.js", "GET");   // 21st: past the first 10, but the hint is due
+                refused(s.origin() + "/assets/later.js", "GET");  // 22nd: rate-limited, not logged
+                for (int i = 23; i <= 100; i++) refused(s.origin() + "/probe" + i, "GET");
+            }
+        });
+        assertEquals(10, count(log, "GET /probe") - (log.contains("GET /probe100 ") ? 1 : 0), log);
+        assertTrue(log.contains("GET /assets/late.js without the session token -> 403 (21 refused so far); "
+                + AssetServer.ROOT_ABSOLUTE_HINT), log);
+        assertFalse(log.contains("later.js"), log);
+        assertTrue(log.contains("GET /probe100 without the session token -> 403 (100 refused so far)"), log);
+        assertEquals(1, count(log, "root-absolute"), log);
+    }
+
     private static InetAddress nonLoopbackAddress() throws IOException
     {
         for (var nif : java.util.Collections.list(java.net.NetworkInterface.getNetworkInterfaces()))

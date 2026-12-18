@@ -23,6 +23,15 @@ interface AssetSource
      */
     byte[] read(String path) throws IOException;
 
+    /**
+     * True if {@link #read} would find {@code path}, without reading it. Only for log lines (#264): the asset
+     * server never answers differently because of it.
+     */
+    default boolean exists(String path) throws IOException
+    {
+        return read(path) != null;
+    }
+
     /** A short description for logs. */
     String describe();
 
@@ -54,6 +63,15 @@ interface AssetSource
             }
 
             @Override
+            public boolean exists(String path) throws IOException
+            {
+                final ClassLoader loader = ref.get();
+                if (loader == null) return false;
+                final URL url = loader.getResource(prefix + path);
+                return url != null && !isDirectory(url);
+            }
+
+            @Override
             public String describe()
             {
                 return prefix + " on " + name;
@@ -79,9 +97,16 @@ interface AssetSource
                 final URLConnection c = url.openConnection();
                 if (c instanceof JarURLConnection jc)
                 {
+                    // Uncached, so the connection opens its own JarFile: close it, or every lookup keeps a handle
+                    // on the plugin's jar (on Windows, the jar stays locked).
                     jc.setUseCaches(false);
-                    final JarEntry e = jc.getJarEntry();
-                    return e != null && e.isDirectory();
+                    final String entry = jc.getEntryName();
+                    if (entry == null) return true; // the jar's root
+                    try (java.util.jar.JarFile jar = jc.getJarFile())
+                    {
+                        final JarEntry e = jar.getJarEntry(entry);
+                        return e != null && e.isDirectory();
+                    }
                 }
                 return false;
             default:

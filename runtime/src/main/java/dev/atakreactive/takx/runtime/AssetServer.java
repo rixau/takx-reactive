@@ -13,6 +13,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -100,12 +101,20 @@ final class AssetServer implements AutoCloseable
     private static final int LOG_FORBIDDEN_FIRST = 10;
     private static final int LOG_FORBIDDEN_EVERY = 100;
 
+    /**
+     * Added, once per server, to the refusal of a request that looks like a root-absolute bundle URL (#264, #152):
+     * a page built with Vite's default {@code base: '/'} asks for {@code /assets/...} without the token prefix.
+     */
+    static final String ROOT_ABSOLUTE_HINT = "root-absolute URL: the page was built with an absolute base; build it "
+            + "with Vite `base: './'` (README, \"Build the bundle with relative URLs\"; #152)";
+
     private final String owner;
     private final HttpServer server;
     private final ExecutorService executor;
     private final AssetRouter router;
     private final SessionToken token = SessionToken.random();
     private final AtomicInteger forbidden = new AtomicInteger();
+    private final AtomicBoolean rootAbsoluteHinted = new AtomicBoolean();
     private final Routes routes;
 
     private AssetServer(String owner, HttpServer server, ExecutorService executor, AssetRouter router)
@@ -241,7 +250,19 @@ final class AssetServer implements AutoCloseable
             if (rest == null)
             {
                 final int n = forbidden.incrementAndGet();
-                if (n <= LOG_FORBIDDEN_FIRST || n % LOG_FORBIDDEN_EVERY == 0)
+                final boolean due = n <= LOG_FORBIDDEN_FIRST || n % LOG_FORBIDDEN_EVERY == 0;
+                // The bundle is looked at for every tokenless GET/HEAD until the hint has been logged, and after that
+                // only for a line the rate limit lets through. It never changes the answer below.
+                final boolean rootAbsolute = (due || !rootAbsoluteHinted.get()) && looksLikeRootAbsoluteAsset(method, path);
+                final boolean hint = rootAbsolute && rootAbsoluteHinted.compareAndSet(false, true);
+                if (hint || (due && rootAbsolute))
+                {
+                    // The full hint once per server, even past the rate limit (it adds at most one line); later
+                    // logged refusals of such URLs say what they are.
+                    ReactiveRuntime.log.warn("[takx-reactive] asset server {}: {} {} without the session token -> 403 "
+                            + "({} refused so far); {}", owner, method, NavigationLock.forLog(path), n,
+                            hint ? ROOT_ABSOLUTE_HINT : "root-absolute URL (see the hint above)");
+                } else if (due)
                 {
                     ReactiveRuntime.log.warn("[takx-reactive] asset server {}: {} {} without the session token -> 403 "
                             + "({} refused so far)", owner, method, NavigationLock.forLog(path), n);
@@ -275,6 +296,19 @@ final class AssetServer implements AutoCloseable
         {
             if (!handedOver) ex.close(); // idempotent: send() has normally closed it already
         }
+    }
+
+    /**
+     * True if a request refused for lacking the token looks like a root-absolute URL of this panel's bundle (#264):
+     * a GET or HEAD under {@code /assets/} (Vite's assets folder), or of a file the bundle has (not its index). Only
+     * decides a log line.
+     */
+    private boolean looksLikeRootAbsoluteAsset(String method, String path)
+    {
+        if (!"GET".equals(method) && !"HEAD".equals(method)) return false;
+        if (path == null || path.endsWith("/") || AssetRouter.normalise(path) == null) return false;
+        if (path.startsWith("/assets/")) return true;
+        return router.isBundleFile(path);
     }
 
     /** Route thread or timeout thread: sends a route's answer and closes the exchange. Never throws. */
