@@ -251,7 +251,8 @@ final class AssetServer implements AutoCloseable
             {
                 final int n = forbidden.incrementAndGet();
                 final boolean due = n <= LOG_FORBIDDEN_FIRST || n % LOG_FORBIDDEN_EVERY == 0;
-                // The bundle is looked at only for a line that will be logged, and never changes the answer below.
+                // The bundle is looked at for every tokenless GET/HEAD until the hint has been logged, and after that
+                // only for a line the rate limit lets through. It never changes the answer below.
                 final boolean rootAbsolute = (due || !rootAbsoluteHinted.get()) && looksLikeRootAbsoluteAsset(method, path);
                 final boolean hint = rootAbsolute && rootAbsoluteHinted.compareAndSet(false, true);
                 if (hint || (due && rootAbsolute))

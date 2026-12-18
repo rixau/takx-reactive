@@ -130,4 +130,56 @@ class AssetRouterTest
         });
         assertEquals(500, failing.route("GET", "/").status());
     }
+
+    /**
+     * {@link AssetRouter#isBundleFile} over the production source, {@link AssetSource#classLoader}, on a directory
+     * and on a jar (#264): a file is found, while a directory, a missing file, an index, a path outside the root and
+     * an unsafe path are not.
+     */
+    @Test
+    void isBundleFileThroughTheClassLoaderSource(@org.junit.jupiter.api.io.TempDir java.nio.file.Path tmp) throws Exception
+    {
+        final java.nio.file.Path dir = tmp.resolve("classes");
+        final java.nio.file.Path web = dir.resolve("web");
+        java.nio.file.Files.createDirectories(web.resolve("assets").resolve("nested"));
+        java.nio.file.Files.writeString(web.resolve("index.html"), "<p>i</p>");
+        java.nio.file.Files.writeString(web.resolve("assets/app.js"), "export {}");
+        java.nio.file.Files.writeString(web.resolve("vite.svg"), "<svg/>");
+        java.nio.file.Files.writeString(dir.resolve("secret.txt"), "outside the web root");
+
+        final java.nio.file.Path jar = tmp.resolve("plugin.jar");
+        try (var out = new java.util.jar.JarOutputStream(java.nio.file.Files.newOutputStream(jar)))
+        {
+            for (String e : new String[]{"web/", "web/assets/", "web/assets/nested/", "web/index.html",
+                    "web/assets/app.js", "web/vite.svg", "secret.txt"})
+            {
+                out.putNextEntry(new java.util.jar.JarEntry(e));
+                if (!e.endsWith("/")) out.write(e.getBytes(StandardCharsets.UTF_8));
+                out.closeEntry();
+            }
+        }
+
+        for (java.nio.file.Path root : new java.nio.file.Path[]{dir, jar})
+        {
+            try (var loader = new java.net.URLClassLoader(new java.net.URL[]{root.toUri().toURL()}, null))
+            {
+                final AssetSource source = AssetSource.classLoader(loader, "web");
+                final AssetRouter r = new AssetRouter(source);
+                final String where = root.getFileName().toString();
+                assertTrue(source.exists("assets/app.js"), where);
+                assertTrue(r.isBundleFile("/assets/app.js"), where);
+                assertTrue(r.isBundleFile("/vite.svg"), where);
+                for (String path : new String[]{"/assets", "/assets/nested", "/assets/nested/", "/assets/missing.js",
+                        "/missing", "/index.html", "/", "/assets/", "/../secret.txt", "/assets/../vite.svg",
+                        "/%2e%2e/secret.txt", "/assets/%2Fapp.js", "/assets//app.js", "/assets\\app.js",
+                        "/secret.txt", "", null})
+                {
+                    org.junit.jupiter.api.Assertions.assertFalse(r.isBundleFile(path), where + " " + path);
+                }
+                org.junit.jupiter.api.Assertions.assertFalse(source.exists("assets"), where);
+                org.junit.jupiter.api.Assertions.assertFalse(source.exists("assets/nested"), where);
+                org.junit.jupiter.api.Assertions.assertFalse(source.exists("missing.js"), where);
+            }
+        }
+    }
 }
