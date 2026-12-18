@@ -1217,7 +1217,7 @@ The harness is in `example/` ([example/PERF.md](example/PERF.md)).
 only `@takx-reactive/sdk` exports and colour everything with the `--takx-*` theme tokens
 (`example/web/src/pages/`). Build it with `./gradlew :example:jar` and install
 `example/build/libs/plugin.takx-reactive-example-0.2.0.jar` beside the release runtime
-([Installing the runtime](#installing-the-runtime); each pull request's example preview has both jars). Then start "takx-reactive Example" in TAKX's Plugins panel.
+([Installing the runtime](#installing-the-runtime); each pull request's example preview has both jars). Then start "TAKX Reactive Example" (app type `takx-reactive Example`) in TAKX's Plugins panel.
 
 **From Arsenal C2.** `publish-example.yml` publishes the example jar to [Arsenal C2](https://arsenalc2.com) (AC2) as
 the TAKX plugin `dev.atakreactive.takx.example`, in the `user_rixau` namespace: each same-repo pull request to `alpha`,

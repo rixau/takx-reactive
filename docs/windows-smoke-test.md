@@ -202,7 +202,7 @@ Swing↔WebView keyboard focus are tested"). They run in your own TAKX, so do th
 
 1. Close TAKX. Copy the two jars into `<TAKX>\plugins`. If an older `plugin.takx-reactive-runtime-*` or
    `plugin.takx-reactive-example-*` jar is there, move it out first and note where it went.
-2. Start TAKX normally, and start **takx-reactive Example** from **Plugins**.
+2. Start TAKX normally, and start **TAKX Reactive Example** (app type `takx-reactive Example`) from **Plugins**.
 3. Check each item below.
 4. Close TAKX, remove the two jars, and move back anything you moved out.
 

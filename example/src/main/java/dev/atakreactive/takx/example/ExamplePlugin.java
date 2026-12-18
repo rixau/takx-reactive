@@ -40,14 +40,21 @@ import java.util.concurrent.ConcurrentLinkedDeque;
                 iconPath = "icons/example.png",
                 minimumSupportedVersion = SupportedPlatformVersion.V5_8),
         descriptor = @PluginDescriptor(
-                name = ExamplePlugin.TYPE,
+                name = ExamplePlugin.DISPLAY_NAME,
                 description = "Example React panel for takx-reactive",
                 longDescription = "Example plugin for takx-reactive: a React UI in a docked TAKX panel."))
 @PluginDependency("plugin.takx-reactive-runtime")
 public class ExamplePlugin extends AAppPlugin
 {
     static final String FAMILY = "dev.atakreactive.takx.example";
+    /** The TAKX app type: scripts, docs and tests start the example as {@code dev.atakreactive.takx.example/<TYPE>}. */
     static final String TYPE = "takx-reactive Example";
+    /**
+     * The {@code @PluginDescriptor} name, the name TAKX and plugin stores list the example under. Kept apart from
+     * {@link #TYPE}: a store keeps the name a plugin was first published under and refuses an upload that changes it
+     * (#323), while the app type stays what every {@code --app} uses.
+     */
+    static final String DISPLAY_NAME = "TAKX Reactive Example";
     /** Tags this plugin's log and console lines; also its results id. */
     static final String OWNER = "takx-reactive-example";
     static final String TITLE = "takx-reactive Example";
