@@ -244,8 +244,14 @@ jobs:
                    takx-reactive/dev.atakreactive.takx-reactive.gradle.plugin/$V/dev.atakreactive.takx-reactive.gradle.plugin-$V.pom; do
             [ -f "$D/$f" ] || { echo "::error::$f was not installed"; exit 1; }
           done
-          if grep -q '<dependency>' "$D/takx-gradle-plugin/$V/takx-gradle-plugin-$V.pom"; then
-            echo "::error::the Gradle plugin's POM declares dependencies"; exit 1
+          # Its only dependencies: the relocator's ASM (#303), asm and asm-commons at one version.
+          DEPS=$(python3 -c 'import sys, xml.etree.ElementTree as ET
+          ns = {"m": "http://maven.apache.org/POM/4.0.0"}
+          deps = ET.parse(sys.argv[1]).getroot().findall(".//m:dependencies/m:dependency", ns)
+          print(" ".join(sorted(d.findtext("m:groupId", "", ns) + ":" + d.findtext("m:artifactId", "", ns) for d in deps)))' \
+            "$D/takx-gradle-plugin/$V/takx-gradle-plugin-$V.pom")
+          if [ "$DEPS" != "org.ow2.asm:asm org.ow2.asm:asm-commons" ]; then
+            echo "::error::the Gradle plugin's POM must declare exactly org.ow2.asm:asm and org.ow2.asm:asm-commons, declares: ${DEPS:-none}"; exit 1
           fi
           unzip -p "$D/takx-gradle-plugin/$V/takx-gradle-plugin-$V.jar" META-INF/MANIFEST.MF | tr -d '\r' \
             | grep -q '^TAKX-Reactive-Source-Hash: ' || { echo "::error::the plugin jar has no TAKX-Reactive-Source-Hash"; exit 1; }

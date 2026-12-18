@@ -51,6 +51,20 @@ final class JarChecks
     {
     }
 
+    /**
+     * Runs a check before packing; when it fails, removes the jar an earlier build left, so build/libs never holds a
+     * jar that the current build refuses.
+     */
+    static void failRemovingTheJar(Task task, Runnable check)
+    {
+        try {
+            check.run();
+        } catch (RuntimeException e) {
+            ((Jar) task).getArchiveFile().get().getAsFile().delete();
+            throw e;
+        }
+    }
+
     /** What the guard reads; the resolved guard is kept for the run's two actions. */
     static final class Guard
     {
@@ -98,6 +112,11 @@ final class JarChecks
 
         @Override
         public void execute(Task task)
+        {
+            failRemovingTheJar(task, () -> check(task));
+        }
+
+        private void check(Task task)
         {
             TakxJarGuard g = guard.get();
             task.getLogger().lifecycle("TAKX jar guard: " + g.source);
@@ -150,6 +169,11 @@ final class JarChecks
 
         @Override
         public void execute(Task task)
+        {
+            failRemovingTheJar(task, () -> check(task));
+        }
+
+        private void check(Task task)
         {
             Bundle.Resolved r = Bundle.Resolved.of(bundleArtifacts.get(), devJar, version.get());
             Bundle.checkRuntimeBuild(r.runtime.file, devJar);

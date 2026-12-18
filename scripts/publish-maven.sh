@@ -19,7 +19,8 @@
 #       */build.gradle) and only those, at version.txt; a POM, jar, sources and javadoc jar each, except a Gradle plugin
 #       marker, which is POM-only; a valid .asc from DIR.pubkey.asc and matching .md5/.sha1/.sha256/.sha512 for every
 #       file (not with --unsigned); POM coordinates, name, description, url, license, developer, scm; no dependencies,
-#       except a marker's exactly one, on its plugin's artifact at the same version; every group under dev.atakreactive
+#       except a marker's exactly one, on its plugin's artifact at the same version, and the Gradle plugin's exactly two,
+#       org.ow2.asm:asm and org.ow2.asm:asm-commons at one fixed version (its relocator, #303); every group under dev.atakreactive
 #       (Central's verified namespace); in every jar, no nested TAKX compile jar (platform-*, takkernel-engine-*,
 #       takkernel-shared-*, by name) and no TAKX jar list (an entry named takx-jars-*.txt, or any non-class entry with a
 #       `takx-version <n>` line); the private list itself is not read. In the Gradle plugin, no nested jar at all and
@@ -263,7 +264,7 @@ PY
   # POM rules (https://central.sonatype.org/publish/requirements/), parsed properly.
   local out
   out=$(python3 - "$DIR" "$V" "$GROUP" "$COMMIT" "$COORDS" <<'PY'
-import sys, xml.etree.ElementTree as ET
+import re, sys, xml.etree.ElementTree as ET
 root, v, group, commit, coords = sys.argv[1:6]
 ns = {'m': 'http://maven.apache.org/POM/4.0.0'}
 def t(e, path):
@@ -302,6 +303,19 @@ for line in coords.splitlines():
                   "(no scope other than compile or runtime, not optional, no type or classifier)")
         if t(pom, 'm:packaging') != 'pom':
             print(f"P\t{a}: a plugin marker's <packaging> must be pom, not \"{t(pom, 'm:packaging')}\"")
+    elif kind == 'gradle-plugin':
+        # The relocator's ASM (#303): exactly asm and asm-commons, one fixed version, plain runtime dependencies.
+        want = ['org.ow2.asm:asm', 'org.ow2.asm:asm-commons']
+        got = sorted(f"{t(d, 'm:groupId')}:{t(d, 'm:artifactId')}" for d in deps)
+        versions = {t(d, 'm:version') for d in deps}
+        if got != want:
+            print(f"P\t{a}: the Gradle plugin's POM must declare exactly {', '.join(want)}, but declares {names or 'none'}")
+        elif len(versions) != 1 or not re.fullmatch(r'[0-9]+(\.[0-9]+)*', next(iter(versions))):
+            print(f"P\t{a}: the Gradle plugin's ASM dependencies must share one fixed version (no range, no property), not {names}")
+        elif any(t(d, 'm:scope') not in ('', 'compile', 'runtime') or t(d, 'm:optional') == 'true'
+                 or t(d, 'm:type') not in ('', 'jar') or t(d, 'm:classifier') for d in deps):
+            print(f"P\t{a}: the Gradle plugin's ASM dependencies must be plain jar dependencies "
+                  "(no scope other than compile or runtime, not optional, no type or classifier)")
     elif deps:
         print(f"P\t{a}: POM declares dependencies ({', '.join(t(d, 'm:groupId') + ':' + t(d, 'm:artifactId') for d in deps)}); "
               "the TAKX jars are compileOnly and OpenJFX is bundled, so there must be none")

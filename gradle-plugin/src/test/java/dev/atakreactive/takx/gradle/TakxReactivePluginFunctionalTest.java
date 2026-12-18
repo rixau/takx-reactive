@@ -283,10 +283,12 @@ class TakxReactivePluginFunctionalTest
     void runtimeAsImplementationFails() throws Exception
     {
         Fixture f = new Fixture(tmp).scaffold("dev.test.runtime");
+        f.build("jar");
+        assertTrue(f.jarFile("dev.test.runtime").exists());
         f.buildGradle("dependencies { implementation \"dev.atakreactive:takx-runtime:" + Fixture.VERSION + "\" }\n");
         contains(f.fail("jar"), "[dev.atakreactive:takx-runtime] on the runtime classpath (an implementation or runtimeOnly "
             + "dependency): the takx-reactive Gradle plugin bundles the runtime and the bridge itself");
-        assertFalse(f.jarFile("dev.test.runtime").exists());
+        assertFalse(f.jarFile("dev.test.runtime").exists(), "the jar an earlier build left is removed");
 
         // The bridge, as 0.2 plugins declared it, and the JavaFX host.
         f.publish("takx-javafx", "1.0.0", Stubs.bridge(Fixture.VERSION));

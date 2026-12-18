@@ -73,7 +73,7 @@ describe('init: the generated tree', () => {
     expect(java).toContain('public class AcmeMapPlugin extends AAppPlugin');
     expect(java).toContain('static final String FAMILY = "com.acme.map";');
     expect(java).toContain('static final String TYPE = "Acme Map";');
-    expect(java).toContain('@PluginDependency("plugin.takx-reactive-runtime")');
+    expect(java).toContain('@PluginDependency("plugin.takx-reactive-javafx")');
     const marker = parseProjectConfig(read(dir, 'takx-reactive.json'));
     expect(marker).toEqual({ schemaVersion: 1, pluginId: 'com.acme.map', devPort: devPortFor('com.acme.map') });
     expect(read(dir, 'settings.gradle')).toMatch(/^rootProject.name = 'com.acme.map'$/m);

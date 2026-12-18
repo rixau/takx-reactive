@@ -4,7 +4,8 @@
 # from the local Maven repository (~/.m2, or $MAVEN_REPO_LOCAL), then checks the jar and the build's switches (#72):
 #   0. The scaffold applies the plugin by id (no takx-reactive.gradle, no `apply from`), at takxReactive.version, and
 #      Gradle resolves dev.atakreactive:takx-gradle-plugin:<version.txt>.
-#   1. ./gradlew jar: jar contents (plugin class, bridge merged in, web/ bundle; no runtime, JavaFX or TAKX jars).
+#   1. ./gradlew jar: jar contents (plugin class, the runtime and bridge bundled and relocated into takxr.<id>, #303,
+#      web/ bundle; nothing unrelocated, no JavaFX or TAKX jars), and the manifest's TAKX-Reactive-Model: bundled.
 #   2. A second run with nothing changed: webBuild is up to date.
 #   2b. `takx-reactive build` (#74) runs the same Gradle build: the jar it reports has the same entries and CRCs as
 #      ./gradlew jar's, it passes the CLI's jar check, and stdout carries only the jar path.
@@ -15,7 +16,7 @@
 #   4. takxReactive.buildWeb=false without web/dist: fails with the "commit web/dist" message.
 #   5. buildWeb=true and a web build that produces no bundle: fails with the "produced no bundle" message.
 #   6. index.html with a root-absolute asset URL: fails; a dev jar (-PtakxReactiveDevJar=true) skips the check.
-#   7. The runtime as an `implementation` dependency: the jar task fails (it would bundle the runtime).
+#   7. The runtime as an `implementation` dependency: the jar task fails (the plugin bundles it itself, relocated).
 #   8. TAKX's own jars (#88, #112), with each of the jar
 #      guard's sources:
 #      - [install] the TAKX install alone (only where one is present);
@@ -77,6 +78,8 @@ P=$OUT/scaffold-check
 V=$(tr -d '[:space:]' < "$REPO/version.txt")
 ID=dev.scaffoldcheck.app
 JAR=$P/build/libs/plugin.$ID-0.1.0.jar
+# Where the Gradle plugin relocates the runtime and the bridge (#303): takxr.<plugin id, [.-] to _>.
+RELOC=takxr.${ID//[.-]/_}
 fail() { echo "FAIL: $*" >&2; exit 1; }
 ok() { echo "ok: $*"; }
 # What the private TAKX jar list names (its jars, but the compile jars, and its directories): hidden from anything
@@ -122,12 +125,14 @@ gradle jar > "$OUT/build1.log" 2>&1 || { show "$OUT/build1.log" 40; fail "./grad
 [ -f "$JAR" ] || fail "no $JAR"
 LIST=$(unzip -Z1 "$JAR")
 for f in web/index.html web/takxready-counter.js dev/scaffoldcheck/app/ScaffoldCheckPlugin.class \
-  dev/scaffoldcheck/app/TakxReactiveBuildInfo.class icons/plugin.png icons/plugin_tab.png dev/atakreactive/takx/bridge/TakxBridge.class; do
+  dev/scaffoldcheck/app/TakxReactiveBuildInfo.class icons/plugin.png icons/plugin_tab.png "${RELOC//.//}/bridge/TakxBridge.class" \
+  "${RELOC//.//}/runtime/ReactiveRuntime.class"; do
   grep -qx "$f" <<<"$LIST" || fail "$JAR has no $f"
 done
 grep -q '^web/assets/.*\.js$' <<<"$LIST" || fail "$JAR has no web/assets/*.js"
-BAD=$(grep -E '^dev/atakreactive/takx/runtime/|^javafx/|javafx-.*\.jar$|(platform|takkernel-(engine|shared))-[0-9.]+\.jar$' <<<"$LIST" || true)
-[ -z "$BAD" ] || fail "$JAR bundles the runtime, JavaFX or TAKX jars: $(head -3 <<<"$BAD")"
+BAD=$(grep -E '^dev/atakreactive/takx/(runtime|bridge)/|^javafx/|javafx-.*\.jar$|(platform|takkernel-(engine|shared))-[0-9.]+\.jar$' <<<"$LIST" || true)
+[ -z "$BAD" ] || fail "$JAR bundles an unrelocated runtime or bridge, JavaFX or TAKX jars: $(head -3 <<<"$BAD")"
+unzip -p "$JAR" META-INF/MANIFEST.MF | tr -d '\r' | grep -qx 'TAKX-Reactive-Model: bundled' || fail "$JAR: no TAKX-Reactive-Model: bundled"
 if [ -n "${TAKX_JAR_LIST:-}" ] && grep '\.jar$' <<<"$LIST" | sed 's|.*/||' | grep -qFx -f <(sed -n 's/^jar //p' "$TAKX_JAR_LIST"); then
   fail "$JAR bundles a jar named like one on the TAKX jar list"
 fi
@@ -136,11 +141,11 @@ if [ ${#SELF_CHECK[@]} -eq 0 ]; then
 else
   grep -qx 'dev/scaffoldcheck/app/TakxReactiveSelfCheck.class' <<<"$LIST" || fail "no self-check class"
 fi
-[ "$(java -cp "$JAR" dev.atakreactive.takx.bridge.BridgeInfo | sed -n 's/^bridge=//p')" = "$V" ] || fail "bridge version"
+[ "$(java -cp "$JAR" "$RELOC.bridge.BridgeInfo" | sed -n 's/^bridge=//p')" = "$V" ] || fail "bridge version"
 javap -constants -cp "$JAR" dev.scaffoldcheck.app.TakxReactiveBuildInfo | grep -qF "PLUGIN_ID = \"$ID\"" \
   || fail "TakxReactiveBuildInfo.PLUGIN_ID"
 grep -qF "\"$V\"" "$P"/web/dist/assets/*.js || fail "the bundle does not carry SDK version $V"
-ok "jar: $(wc -l <<<"$LIST") entries, plugin class, bridge $V merged in, web/ bundle; no runtime, JavaFX or TAKX jars"
+ok "jar: $(wc -l <<<"$LIST") entries, plugin class, runtime and bridge $V bundled in $RELOC, web/ bundle; no JavaFX or TAKX jars"
 
 # 2. Up to date.
 gradle jar > "$OUT/build2.log" 2>&1 || { show "$OUT/build2.log" 40; fail "second ./gradlew jar"; }
@@ -231,7 +236,7 @@ sed -i 's#src="/assets/#src="./assets/#' "$P/web/dist/index.html"
 cp "$P/build.gradle" "$OUT/build.gradle.saved"
 printf '\ndependencies { implementation "dev.atakreactive:takx-runtime:%s" }\n' "$V" >> "$P/build.gradle"
 if gradle jar > "$OUT/build7.log" 2>&1; then fail "a jar bundling the runtime built"; fi
-grep -q 'it bundles JavaFX, the runtime or TAKX jars' "$OUT/build7.log" || { show "$OUT/build7.log" 30; fail "no bundling message"; }
+grep -q '\[dev.atakreactive:takx-runtime\] on the runtime classpath' "$OUT/build7.log" || { show "$OUT/build7.log" 30; fail "no bundling message"; }
 [ ! -f "$JAR" ] || fail "the bad jar was left in build/libs"
 cp "$OUT/build.gradle.saved" "$P/build.gradle"
 ok "a jar bundling the runtime fails and is removed"
@@ -310,7 +315,7 @@ compile_jar_cases() { # label
   # The same jar under another name: its entries, unpacked into the plugin jar, are matched against TAKX's.
   cp "$SHARED" "$OUT/renamed-library.jar"
   add_impl "$OUT/renamed-library.jar"
-  expect_refused "build8b-$1" "[$1] a renamed TAKX jar" "bundles JavaFX, the runtime or TAKX jars or classes \\($SHARED_ENTRIES entries\\)"
+  expect_refused "build8b-$1" "[$1] a renamed TAKX jar" "bundles JavaFX, the JavaFX host, an unrelocated runtime or TAKX jars or classes \\($SHARED_ENTRIES entries\\)"
   cp "$OUT/build.gradle.saved" "$P/build.gradle"
   # A whole TAKX jar among the resources.
   mkdir -p "$P/src/main/resources/lib"

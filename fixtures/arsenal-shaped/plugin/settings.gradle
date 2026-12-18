@@ -11,8 +11,10 @@ pluginManagement {
     repositories {
         // The plugin (dev.atakreactive:takx-gradle-plugin) and its marker (group dev.atakreactive.takx-reactive) only
         // from the local Maven repository (~/.m2, or -Dmaven.repo.local), like the bridge and the runtime: never the
-        // Gradle Plugin Portal or Central. The fixture needs no other Gradle plugin.
+        // Gradle Plugin Portal or Central. The fixture needs no other Gradle plugin; Central only for the plugin's own
+        // dependency, ASM (its relocator, #303), and never for dev.atakreactive.
         mavenLocal { content { includeGroupByRegex 'dev\\.atakreactive(\\..+)?' } }
+        mavenCentral { content { excludeGroupByRegex 'dev\\.atakreactive(\\..+)?' } }
     }
     plugins {
         id 'dev.atakreactive.takx-reactive' version takxReactiveVersion

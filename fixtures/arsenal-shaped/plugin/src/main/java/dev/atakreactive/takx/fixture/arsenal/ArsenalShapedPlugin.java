@@ -52,7 +52,7 @@ import java.net.URL;
                 description = "takx-reactive test fixture shaped like a store plugin",
                 longDescription = "takx-reactive's Arsenal-shaped fixture: custom bridges only, network I/O against "
                         + "a loopback fake API, driven from outside through the panel test hook."))
-@PluginDependency("plugin.takx-reactive-runtime")
+@PluginDependency("plugin.takx-reactive-javafx")
 public class ArsenalShapedPlugin extends AAppPlugin
 {
     static final String FAMILY = "dev.atakreactive.takx.fixture.arsenal";

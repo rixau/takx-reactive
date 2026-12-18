@@ -122,12 +122,13 @@ class BundleFunctionalTest
     void runtimeAndBridgeMustBeOneVersion() throws Exception
     {
         Fixture f = new Fixture(tmp).scaffold("dev.test.versions");
+        f.build("jar");
         f.publish("takx-bridge", "0.3.99", Stubs.bridge("0.3.99"));
         f.buildGradle("configurations.takxReactiveBundle.resolutionStrategy.eachDependency { d ->\n"
             + "    if (d.requested.name == 'takx-bridge') d.useVersion('0.3.99')\n}\n");
         contains(f.fail("jar"), "The takx-reactive runtime and bridge must be the same version, takxReactive.version "
             + Fixture.VERSION + ": resolved takx-runtime " + Fixture.VERSION + " and takx-bridge 0.3.99.");
-        assertFalse(f.jarFile("dev.test.versions").exists());
+        assertFalse(f.jarFile("dev.test.versions").exists(), "the jar an earlier build left is removed");
     }
 
     @Test

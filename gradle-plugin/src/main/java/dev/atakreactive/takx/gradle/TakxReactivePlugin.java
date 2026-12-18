@@ -193,10 +193,10 @@ public abstract class TakxReactivePlugin implements Plugin<Project>
         });
         String runtimeArtifact = Bundle.runtimeArtifact(devJar);
         Provider<String> takxReactiveVersion = ext.getVersion().map(Bundle::checkVersion);
-        project.getDependencies().addProvider(BUNDLE_CONFIGURATION,
-            takxReactiveVersion.map(v -> Bundle.GROUP + ":" + Bundle.BRIDGE + ":" + v));
-        project.getDependencies().addProvider(BUNDLE_CONFIGURATION,
-            takxReactiveVersion.map(v -> Bundle.GROUP + ":" + runtimeArtifact + ":" + v));
+        // Literal coordinates: scripts/check-release.sh (scaffold) checks that each one is published.
+        String runtimeCoordinates = devJar ? "dev.atakreactive:takx-runtime-dev:" : "dev.atakreactive:takx-runtime:";
+        project.getDependencies().addProvider(BUNDLE_CONFIGURATION, takxReactiveVersion.map(v -> "dev.atakreactive:takx-bridge:" + v));
+        project.getDependencies().addProvider(BUNDLE_CONFIGURATION, takxReactiveVersion.map(v -> runtimeCoordinates + v));
         project.getConfigurations().getByName(JavaPlugin.COMPILE_ONLY_CONFIGURATION_NAME).extendsFrom(bundle);
         project.getConfigurations().getByName(JavaPlugin.TEST_IMPLEMENTATION_CONFIGURATION_NAME).extendsFrom(bundle);
         project.getDependencies().add(JavaPlugin.COMPILE_ONLY_CONFIGURATION_NAME, takxJars);
