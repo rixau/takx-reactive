@@ -1,6 +1,6 @@
 {
   "name": "@takx-reactive/cli",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "CLI to scaffold, run and build React UIs inside TAKX plugins.",
   "license": "MIT",
   "type": "module",

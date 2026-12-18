@@ -474,7 +474,7 @@ The example plugin (results id `takx-reactive-example`) runs its Test page headl
 Skips don't count as passes here either. The extra check `test-page-ran` fails unless the page reported every planned check, the checks that work on any TAKX (coordinates, distance, events, versions, `useDropdownVisible`, host-event topic rules, the hook probe and cleanup) passed, every skip has a reason, and no skip names a method the bridge (or `window.exampleChecks`) actually has. `test-page-stub-bridge` runs the page again against a do-nothing bridge (`StubFeatureBridge`) and requires the stubbed features' checks to fail, so a check can only pass on ground truth (a value written and read back, or Java's own reading of TAKX sent in `run-checks`). A Phase 2 run reports 15 pass (13 page checks plus those two), 61 skip, 0 fail.
 
 ```sh
-scripts/takx-session.sh --jar runtime/build/libs/plugin.takx-reactive-runtime-0.2.0.jar \
+scripts/takx-session.sh --jar runtime/build/libs/plugin.takx-reactive-runtime-0.3.0.jar \
   --jar example/build/libs/plugin.takx-reactive-example-0.2.0.jar \
   --app 'dev.atakreactive.takx.example/takx-reactive Example' --expect takx-reactive-example --checks test-page
 ```
@@ -491,7 +491,7 @@ passed. With `--runs 2`, run 1 leaves a marker, a circle, the page's map group a
 preference kept its value. A two-run session reports 25 passing checks.
 
 ```sh
-scripts/takx-session.sh --jar runtime/build/libs/plugin.takx-reactive-runtime-0.2.0.jar \
+scripts/takx-session.sh --jar runtime/build/libs/plugin.takx-reactive-runtime-0.3.0.jar \
   --jar example/build/libs/plugin.takx-reactive-example-0.2.0.jar \
   --app 'dev.atakreactive.takx.example/takx-reactive Example' --expect takx-reactive-example --checks demo --runs 2
 ```
@@ -507,7 +507,7 @@ GNOME's settings on the session's display with `x-settings.py` (`--dpi 192 --win
 the owner's TAKX.
 
 ```sh
-scripts/takx-session.sh --jar runtime/build/libs/plugin.takx-reactive-runtime-0.2.0.jar \
+scripts/takx-session.sh --jar runtime/build/libs/plugin.takx-reactive-runtime-0.3.0.jar \
   --jar example/build/libs/plugin.takx-reactive-example-0.2.0.jar \
   --app 'dev.atakreactive.takx.example/takx-reactive Example' --expect takx-reactive-example --checks ui-scale \
   --hand-over 'echo "Xft.dpi: 192" | xrdb -merge; python3 scripts/x-settings.py & sleep 1;

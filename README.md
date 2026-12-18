@@ -5,7 +5,7 @@ TAKX's map through a typed bridge, with Vite hot reload during development and t
 release. It is the TAKX counterpart of [atak-reactive](https://github.com/rixau/atak-reactive), with the same SDK API
 wherever TAKX supports the feature, so React code moves between ATAK and TAKX plugins by changing the import.
 
-> **Status: 0.2.0, released.**
+> **Status: 0.3.0 in development; 0.2.0 is released.**
 > - **On npm:** `@takx-reactive/sdk` and `@takx-reactive/cli`. `npx @takx-reactive/cli` runs the latest release
 >   ([Quick start](#quick-start)).
 > - **On Maven Central:** `dev.atakreactive:takx-bridge`, `takx-runtime`, `takx-runtime-dev`, and the Gradle plugin
@@ -191,7 +191,7 @@ To work on takx-reactive itself, or to try an unreleased branch, build the jars 
 checkout. `init --local` makes a plugin that builds against those jars and a packed copy of the SDK (#71):
 
 ```sh
-git clone -b release/0.2.0 https://github.com/rixau/takx-reactive.git
+git clone -b release/0.3.0 https://github.com/rixau/takx-reactive.git
 cd takx-reactive
 ./gradlew publishToMavenLocal                 # takx-bridge, takx-runtime(-dev), the Gradle plugin into ~/.m2
 (cd sdk && npm ci)                            # init --local packs the SDK from here
@@ -202,12 +202,12 @@ cd ..
 takx-reactive init my-plugin --package com.acme.myplugin --yes
 ```
 
-`init` then says `Local mode: dev.atakreactive:*:0.2.0 from ~/.m2, the SDK from web/vendor/takx-reactive-sdk-0.2.0.tgz.`
+`init` then says `Local mode: dev.atakreactive:*:0.3.0 from ~/.m2, the SDK from web/vendor/takx-reactive-sdk-0.3.0.tgz.`
 Its `settings.gradle` resolves the Gradle plugin from `~/.m2` too.
 The other steps are the same, with `takx-reactive` in place of `npx @takx-reactive/cli`, except the runtime: a
 version that isn't on Maven Central can't be downloaded, so install the one you built, by hand
 ([Installing the runtime](#installing-the-runtime)), from
-`takx-reactive/runtime/build/libs/plugin.takx-reactive-runtime-0.2.0.jar`. A plugin scaffolded with `--local` switches
+`takx-reactive/runtime/build/libs/plugin.takx-reactive-runtime-0.3.0.jar`. A plugin scaffolded with `--local` switches
 to the published packages by removing `takxReactive.mavenLocal` from `gradle.properties` and pointing
 `web/package.json` at the published SDK.
 
@@ -1379,7 +1379,7 @@ Windows (`scripts/windows-smoke.ps1`).
   The same workflow publishes the example jar to Arsenal C2 (`alpha`, `rc`, `release`, as atak-reactive does) once the
   `ARSENAL_TOKEN` secret exists (#156).
 - **Decisions:** each significant choice is explained in the issue or pull request that made it (the `#N` references throughout).
-- Work for 0.2.0 targets the `release/0.2.0` branch; the roadmap is [#159](https://github.com/rixau/takx-reactive/issues/159).
+- Work for 0.3.0 targets the `release/0.3.0` branch; the roadmap is [#318](https://github.com/rixau/takx-reactive/issues/318).
 
 ## License
 
