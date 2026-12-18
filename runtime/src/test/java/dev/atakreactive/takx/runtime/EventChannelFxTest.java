@@ -31,6 +31,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class EventChannelFxTest
 {
     private static final Duration LOAD = Duration.ofSeconds(30);
+    /** How long ownAtakBridgeGetsEachEventExactlyOnce holds the page between a fence's two recordings (#294). */
+    private static final Duration FENCE_GAP = Duration.ofMillis(300);
 
     private static final ByteArrayOutputStream captured = new ByteArrayOutputStream();
     private static TestBridge bridge;
@@ -133,7 +135,28 @@ class EventChannelFxTest
     @Order(3)
     void ownAtakBridgeGetsEachEventExactlyOnce() throws Exception
     {
+        // The page records a fence twice in one delivery, early from the channel and then own-early from its own
+        // __atakBridge. Holding the page after the first makes the gap between them wide on every run (#294), so a
+        // settle that returned on the first recording would let own-early land among the events under test.
+        bridge.afterRecord = r -> {
+            if (r.startsWith("early \"fence-")) pause(FENCE_GAP);
+        };
+        try
+        {
+            ownAtakBridgeChecks();
+        } finally
+        {
+            bridge.afterRecord = null;
+        }
+    }
+
+    private static void ownAtakBridgeChecks() throws Exception
+    {
         settle("own-bridge", "{\"shim\":false}", "own-bridge-set false");
+        // The fence reached the channel and then the page's own __atakBridge, and settle returned after both.
+        final List<String> fence = bridge.eventsSince(bridge.events.size() - 2);
+        assertTrue(fence.get(0).startsWith("early \"fence-") && fence.get(1).equals("own-" + fence.get(0)),
+                fence.toString());
         int from = bridge.events.size();
         panel.emit("twice", "7");
         panel.emit("marker", "8"); // only the page's own __atakBridge gets it; events arrive in order
@@ -187,7 +210,13 @@ class EventChannelFxTest
         settle("no-bridge", null, "no-bridge-set true");
     }
 
-    /** Emits {@code event}, waits for {@code expect}, then for a fence event, so nothing of it arrives later. */
+    /**
+     * Emits {@code event}, waits for {@code expect}, then for a fence event, so nothing of it arrives later. Returns
+     * only after the fence's last delivery (#294): one emit is one JavaFX task that dispatches on the channel (the
+     * page records {@code early <fence>}) and then calls a page's own {@code __atakBridge.emit} (which records
+     * {@code own-early <fence>}), so seeing the first recording doesn't mean the task is done. A JavaFX round trip
+     * after it does: the task that recorded it has finished by then, whichever bridge the page has.
+     */
     private static void settle(String event, String json, String expect) throws Exception
     {
         final int from = bridge.events.size();
@@ -196,6 +225,18 @@ class EventChannelFxTest
         final String fence = "\"fence-" + System.nanoTime() + "\"";
         panel.emit("early", fence);
         await("the fence", () -> bridge.eventsSince(from).contains("early " + fence));
+        fxScript("0");
+    }
+
+    private static void pause(Duration d)
+    {
+        try
+        {
+            Thread.sleep(d.toMillis());
+        } catch (InterruptedException e)
+        {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private static String fxScript(String script) throws Exception
