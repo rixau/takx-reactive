@@ -73,11 +73,12 @@ refused "a malformed github.sha is refused" SHA=abc
 
 echo "# resume-npm (Central as a file:// fixture)"
 CENTRAL="$WORK/central"
-for a in $(grep -hoE "^\s*artifactId\s*=\s*'[^']+'" "$REPO"/*/build.gradle | sed -E "s/.*'([^']+)'/\1/" | sort -u); do
-  mkdir -p "$CENTRAL/dev/atakreactive/$a/$V"
+# Every coordinate the build publishes, the Gradle plugin's marker included (#268).
+while read -r _ g a _; do
+  mkdir -p "$CENTRAL/${g//.//}/$a/$V"
   printf '<project xmlns="http://maven.apache.org/POM/4.0.0"><scm><tag>%s</tag></scm></project>\n' $OTHER \
-    > "$CENTRAL/dev/atakreactive/$a/$V/$a-$V.pom"
-done
+    > "$CENTRAL/${g//.//}/$a/$V/$a-$V.pom"
+done < <("$REPO/scripts/publish-coords.sh")
 refused "a real resume with nothing on Central is refused" IN_DRY_RUN=false IN_MODE=resume-npm
 if run plan IN_MODE=resume-npm && [ "$(out commit)" = $SHA ] && grep -q "a real resume would stop" "$WORK/log"; then
   ok "a dry resume with nothing on Central warns and uses its own commit"; else bad "dry resume, empty Central"; fi
