@@ -2,13 +2,14 @@
 
 Clause ids and titles are atak-reactive's (`behavior/host.md` at 3fb707b). Each **Rule** is the TAKX rule. **TAKX**
 says how it differs from atak-reactive and why (an issue, or "as atak-reactive"). Clauses that don't apply to
-0.1.0 are listed at the end with the reason, not copied.
+0.2.0 are listed at the end with the reason, not copied.
 
 ## Transport
 
 ### BHV-HO-01 — One bridge object, injected after load
 - **Rule:** The runtime exposes one bridge per panel as `window._takx`, injected after the page's load event,
-  followed by a `takxready` event (and again after every page load). The Java bridge stays the same for the panel's
+  followed by a `takxready` event (and again after every page load). A panel registered without a core bridge has
+  no `window._takx` at all, only `window._takxPanel` and its custom bridges (BHV-TX-13, #188). The Java bridge stays the same for the panel's
   life, including across page loads; the page gets a frozen JS object with one function per `@BridgeMethod` method of
   it, never the Java object (#187), made again for each page. Every core bridge call is synchronous; arguments and
   results are strings, numbers and booleans, structure is JSON text. A custom bridge's method may be async
@@ -67,7 +68,7 @@ says how it differs from atak-reactive and why (an issue, or "as atak-reactive")
   `dropDownVisible`, `preferenceChanged`, `mapItemsChanged` (gated by its stream count), `cotReceived` (gated by its
   stream count), `__takxHostEvent` (gated by host event topics) and a plugin's own events. Unknown names are stored.
   `pageLoading` clears the set (BHV-TX-06).
-- **TAKX:** atak-reactive never cleared the set (its open question). `navVisible`, `radialMenuChanged` aren't in 0.1.0.
+- **TAKX:** atak-reactive never cleared the set (its open question). `navVisible`, `radialMenuChanged` aren't in 0.2.0.
 - **Verify:** With nothing subscribed, click the map: no `mapClick`. Subscribe and click: one event.
 - **Refs:** JM-subscribe, JM-unsubscribe, EV-mapClick, EV-mapLongPress, EV-itemSelected, EV-selfLocationChanged
 
@@ -300,7 +301,7 @@ says how it differs from atak-reactive and why (an issue, or "as atak-reactive")
 - **Verify:** `__tests__/core.test.ts`.
 - **Refs:** JM-addMarker, JM-removeMarker
 
-## Not in 0.1.0
+## Not in 0.2.0
 
 | Clause | Title | Status |
 |---|---|---|

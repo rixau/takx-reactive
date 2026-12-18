@@ -275,7 +275,7 @@ Every domain relies on them. Terms:
     for the shape identity-check residual above if #48 has to record one.
   - **Everything else** (another plugin's items, TAKX user items, network CoT) can be read and, where the contract
     says so, restyled (`updateMarker`, `setMarkerIcon`, `setItemMeta*`), but not removed. `setGroupVisible` matches
-    any group, but changes only this plugin's items in it (TAKX groups have no visibility of their own, #47). 0.1.0
+    any group, but changes only this plugin's items in it (TAKX groups have no visibility of their own, #47). 0.2.0
     has no generic delete; atak-reactive's `removeMarker` was one (BHV-MI-10).
 - **Why:** atak-reactive tracked ownership per bridge instance, so anything that rebuilt the bridge orphaned the
   plugin's archived geometry, which its global-fallback delete then papered over. Ownership on the item survives
@@ -323,3 +323,29 @@ Every domain relies on them. Terms:
   a blocked call in one plugin while another plugin's synchronous call and the JavaFX thread answer);
   `AsyncBridgeSurfaceTest`; the Arsenal-shaped fixture's `long-call-async` and `async-call-keeps-panels-responsive`.
 - **Refs:** none: custom bridges are the plugin's own API, not the contract's
+
+### BHV-TX-13 — Only `@BridgeMethod` methods reach the page; the core bridge is optional (#187, #188)
+- **Rule:** For every bridge of a panel (the core bridge and each custom bridge registered with `addBridge`), the page
+  gets a frozen JS object, made again for each page, with one function per method marked
+  `dev.atakreactive.takx.runtime.BridgeMethod` (a mark on an interface or superclass method covers what implements or
+  overrides it), never the Java object: unmarked public methods, public fields and everything from `Object`
+  (`getClass()` included) are `undefined` from the page, and no result is a live Java object. A marked method must be
+  public and not static; two marked methods with one name (overloads) and a result type other than `String`, the
+  primitives and their boxes, `Number`, `Object`, `JSObject`, `void` or `char` are refused when the bridge is
+  registered; an `Object` result that is another Java object throws in the page. A Java exception reaches the page
+  as a JS `Error` whose message is the exception's `toString()`. A bridge with no marked method is logged when the panel
+  is built, and every panel logs each bridge's page-callable methods at its first page load. The core bridge
+  (`.bridge(new TakxBridge(...))`, `window._takx`) is optional: a panel without one gets `window._takxPanel`, its
+  custom bridges, `takxready` and every event on the channel (BHV-HO-04), and has no `window._takx` at all (not an empty
+  object); a panel with no bridge at all is allowed. In such a panel the SDK's host functions throw
+  `NoCoreBridgeError`, its hooks return their empty values and `isNative()` is `false`. The runtime's version check
+  (the bridge's major.minor against the runtime's, #9) then reads the version of the `takx-bridge` jar the plugin carries and shows the version error page on
+  another major.minor; a plugin without that jar isn't checked, and the runtime logs a warning saying so.
+- **TAKX:** new. atak-reactive's Android `@JavascriptInterface` already limited the page to marked methods; JavaFX's
+  `setMember` exposed every public method of the object, so 0.1 relied on package-private discipline (#151). A
+  required core bridge gave a page that only needs the plugin's own bridges the whole map, marker and CoT write API.
+- **Verify:** `BridgeSurfaceTest` (marked, inherited and interface marks; refusals with the reason; the no-marks
+  warning), `BridgeSecurityFxTest` (the page reaches only marked methods and no Java object), `CorelessPanelFxTest`
+  (no `window._takx`, everything else kept; a panel with no bridge; the bridge jar's version against the runtime's),
+  `noCoreBridge.test.tsx` (SDK); the Arsenal-shaped fixture's `unmarked-method-unreachable` and `core-bridge-absent`.
+- **Refs:** JM-getBridgeVersion

@@ -1,7 +1,7 @@
 # Geometry behaviour (BHV-GE)
 
 Clause ids and titles are atak-reactive's (`behavior/geometry.md` at 3fb707b); each **Rule** is the TAKX rule. In
-0.1.0: shapes, map groups and the coordinate display preference. Routes, navigation and geofences are deferred;
+0.2.0: shapes, map groups and the coordinate display preference. Routes, navigation and geofences are deferred;
 coordinate conversion and distance moved to the SDK (#28).
 
 ## Common
@@ -9,7 +9,7 @@ coordinate conversion and distance moved to the SDK (#28).
 ### BHV-GE-01 — String-encoded results
 - **Rule:** See BHV-TX-01. Creates return the uid or `'null'`; `updateShape`, `removeShape` and the map group writes
   return exactly `'true'`/`'false'`. Invalid JSON never throws: creates `'null'`, the others `'false'`.
-- **TAKX:** as atak-reactive (route and navigation methods aren't in 0.1.0).
+- **TAKX:** as atak-reactive (route and navigation methods aren't in 0.2.0).
 - **Verify:** Each method with `optionsJson = "{"`.
 - **Refs:** JM-addShape, JM-addCircle, JM-addEllipse, JM-addRectangle, JM-updateShape
 
@@ -209,7 +209,7 @@ line records the difference. `MapItemData.group` is unrelated: it is the item's 
 - **Verify:** As BHV-TX-10.
 - **Refs:** JM-addShape, JM-createMapGroup
 
-## Not in 0.1.0
+## Not in 0.2.0
 
 | Clause | Title | Status |
 |---|---|---|

@@ -41,12 +41,12 @@ Every same-repo PR that touches the example, the libraries or the runtime builds
 jar and a `SHA256SUMS` file. It uploads them as the workflow artifact `example-preview-pr<N>`, kept for 14 days.
 The PR's "Example preview" comment links it. You need to be signed in to GitHub to download it.
 
-To build them from any branch (for example `release/0.1.0`), use a dry run, which creates no release:
+To build them from any branch (for example `release/0.2.0`), use a dry run, which creates no release:
 
 ```sh
-gh workflow run publish-example.yml -R rixau/takx-reactive --ref release/0.1.0 -f dry-run=true
-gh run list -R rixau/takx-reactive -w publish-example.yml -b release/0.1.0 -L 1     # note the run id; wait for it to finish
-gh run download <run id> -R rixau/takx-reactive -n example-v0.1.0 -D takx-jars
+gh workflow run publish-example.yml -R rixau/takx-reactive --ref release/0.2.0 -f dry-run=true
+gh run list -R rixau/takx-reactive -w publish-example.yml -b release/0.2.0 -L 1     # note the run id; wait for it to finish
+gh run download <run id> -R rixau/takx-reactive -n example-v0.2.0 -D takx-jars
 ```
 
 In a browser, the same files are at Actions → **Publish example** → the run → **Artifacts**. Pass the downloaded
@@ -70,7 +70,7 @@ $env:TAKX_PLATFORM_JAR      = "$t\load\platform-5.8.0.jar"
 $env:TAKX_KERNEL_ENGINE_JAR = "$t\modules\gov\tak\kernel\main\takkernel-engine-9.11.5.jar"
 $env:TAKX_KERNEL_SHARED_JAR = "$t\modules\gov\tak\kernel\main\takkernel-shared-9.11.5.jar"
 .\gradlew.bat :runtime:jar :example:jar
-# then: -RuntimeJar runtime\build\libs\plugin.takx-reactive-runtime-0.1.0.jar -ExampleJar example\build\libs\plugin.takx-reactive-example-0.1.0.jar
+# then: -RuntimeJar runtime\build\libs\plugin.takx-reactive-runtime-0.2.0.jar -ExampleJar example\build\libs\plugin.takx-reactive-example-0.2.0.jar
 ```
 
 ## Run it
@@ -79,10 +79,10 @@ From the folder that holds `scripts\` (or wherever you saved the script):
 
 ```powershell
 # 1. See what it found and would do. Changes nothing in TAKX.
-powershell -ExecutionPolicy Bypass -File scripts\windows-smoke.ps1 -JarDir C:\Users\me\Downloads\example-v0.1.0.zip -DryRun
+powershell -ExecutionPolicy Bypass -File scripts\windows-smoke.ps1 -JarDir C:\Users\me\Downloads\example-v0.2.0.zip -DryRun
 
 # 2. The run (about 5 minutes; the cap is 15).
-powershell -ExecutionPolicy Bypass -File scripts\windows-smoke.ps1 -JarDir C:\Users\me\Downloads\example-v0.1.0.zip
+powershell -ExecutionPolicy Bypass -File scripts\windows-smoke.ps1 -JarDir C:\Users\me\Downloads\example-v0.2.0.zip
 ```
 
 Check the dry run's lines for `TAKX:`, `your ProjectData:` and the two jars. If the TAKX folder or ProjectData is wrong

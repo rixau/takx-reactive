@@ -1,4 +1,4 @@
-# Performance: React panel vs a native Swing panel in TAKX (0.1.0)
+# Performance: React panel vs a native Swing panel in TAKX (measured on 0.1.0)
 
 Measured for #106 with the #103 harness (`example/PERF.md`, #103). Every number here is
 in `perf-results/0.1.0/tables.md`, which `perf-results/regen.sh` regenerates from the committed raw JSON next to it.
@@ -25,6 +25,24 @@ slow one, and no longer soak test was run.
 **Startup.** The runtime jar is **86 MB**. JavaFX copies **108 MiB** of native libraries into `~/.openjfx/cache`.
 Loading them takes **about 0.5 s the first time TAKX opens a React panel, and about 0.9 s on every later start**: the
 cache makes later starts slower, because OpenJFX hashes the cached copy to check it.
+
+## What changed in 0.2.0
+
+These figures are 0.1.0's; 0.2.0 hasn't been measured again. What 0.2.0 changed on the paths measured here, and why
+the figures should still hold (expected, not verified):
+
+- **Event delivery** (#185): every event is now a `takx:<name>` `CustomEvent` on `window` instead of a call to
+  `window.__atakBridge.emit`. One more DOM dispatch per event; a batched stream sends one event per batch (about
+  one per 100 ms), next to the ~103 ms batching and WebKit's frames that make up the latency above.
+- **Bridge calls** (#187, #190): the page calls frozen JS functions that forward to the marked Java methods, and every
+  synchronous call is timed by the slow-call watchdog (about 40 ns on a call of about 5 µs). The bridge round trips
+  below took 1 to 20 ms, so neither should show.
+- **While the panel is hidden** (#186), events are queued instead of dropped. These measurements are of a panel on
+  screen, where nothing is queued; the built-in streams this harness drives still skip delivery while hidden.
+- **The runtime jar** is 86.2 MB (`plugin.takx-reactive-runtime-0.2.0.jar` from `release/0.2.0`, 86 199 579 bytes),
+  against 0.1.0's 86.1 MB; the bundled OpenJFX is the same, so the native libraries and startup figures are too.
+
+Re-running the harness (`example/PERF.md`) on 0.2.0 would replace this section with numbers.
 
 ## Setup
 

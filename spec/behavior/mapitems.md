@@ -1,7 +1,7 @@
 # Map items behaviour (BHV-MI)
 
 Clause ids and titles are atak-reactive's (`behavior/mapitems.md` at 3fb707b); each **Rule** is the TAKX rule.
-"Stream" is the page's map item stream (`startMapItemStream`). Every clause here is in 0.1.0 except BHV-MI-33.
+"Stream" is the page's map item stream (`startMapItemStream`). Every clause here is in 0.2.0 except BHV-MI-33.
 
 ## Marker writes
 
@@ -90,7 +90,7 @@ Clause ids and titles are atak-reactive's (`behavior/mapitems.md` at 3fb707b); e
   else (another plugin's item, a TAKX user item, network CoT, a shape, an unknown uid) it returns `'false'` and removes
   nothing. Ownership is the tag only, never "a uid this plugin once sent".
 - **TAKX:** **changed**: atak-reactive removed any map item by uid; it was the SDK's only generic delete. TAKX
-  follows the ownership rule #27 set for `removeShape` (BHV-GE-13) and #46's ticket. The cost: 0.1.0 has no way for a
+  follows the ownership rule #27 set for `removeShape` (BHV-GE-13) and #46's ticket. The cost: 0.2.0 has no way for a
   page to delete another plugin's items, TAKX user items or network CoT (#43; #46 adds
   the parity `behaviour` entry). The CoT half keeps #49's Test page `cleanup` possible.
 - **Verify:** `removeMarker(<TAKX user marker>)` → `'false'`, the marker stays; `sendCot(e,'internal')` then
@@ -348,7 +348,7 @@ Clause ids and titles are atak-reactive's (`behavior/mapitems.md` at 3fb707b); e
 - **Verify:** `setMarkerIcon` on a rendered item: `useMapItem` re-renders with the new `iconUri`.
 - **Refs:** EV-mapItemsChanged
 
-## Not in 0.1.0
+## Not in 0.2.0
 
 | Clause | Title | Status |
 |---|---|---|

@@ -2,7 +2,8 @@ domain: core
 interface: CoreBridge
 summary: >-
   The bridge core and the Java-to-page event transport. The runtime injects one bridge object per panel as
-  window._takx after the page's load event, then dispatches `takxready` (#25).
+  window._takx after the page's load event, then dispatches `takxready` (#25); a panel without a core bridge has none
+  (BHV-TX-13, #188), and the page reaches only its @BridgeMethod methods (#187).
   Every method runs on the JavaFX thread and is synchronous. Arguments and results cross as strings, numbers and
   booleans, with JSON text for structure (BHV-TX-01). Java pushes events on the runtime's channel, a
   CustomEvent("takx:<name>", {detail: JSON.parse("<json>")}) on window, on the JavaFX thread (#9, #185),
@@ -15,7 +16,7 @@ methods:
     signature: "getBridgeVersion(): string"
     kind: read
     params: []
-    returns: "The bridge jar's version from version.txt (e.g. '0.1.0'); 'unknown' in a build from source. The SDK mock returns 'mock'."
+    returns: "The bridge jar's version from version.txt (e.g. '0.2.0'); 'unknown' in a build from source. The SDK mock returns 'mock'."
     errors: "never throws; constant"
     threading: "any thread; constant, no EDT hop"
     takx_api: "none (BridgeInfo, stamped at build time from version.txt)"
