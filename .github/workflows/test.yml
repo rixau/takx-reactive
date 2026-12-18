@@ -641,7 +641,9 @@ jobs:
           if (-not (Test-Path -LiteralPath $jar -PathType Leaf)) { Fail "build printed '$jar', which is not a file" }
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $z = [IO.Compression.ZipFile]::OpenRead($jar); $names = @($z.Entries | ForEach-Object FullName); $z.Dispose()
-          foreach ($e in 'web/index.html', 'dev/wincheck/app/WinCheckPlugin.class', 'dev/atakreactive/takx/bridge/TakxBridge.class') {
+          # The runtime and bridge as the Gradle plugin bundles them, relocated into takxr.<plugin id, [.-] to _> (#303).
+          foreach ($e in 'web/index.html', 'dev/wincheck/app/WinCheckPlugin.class', 'takxr/dev_wincheck_app/bridge/TakxBridge.class',
+                         'takxr/dev_wincheck_app/runtime/ReactiveRuntime.class') {
             if ($names -notcontains $e) { Fail "$jar has no $e" }
           }
           Write-Host "ok: takx-reactive build on Windows: $jar ($($names.Count) entries)"
