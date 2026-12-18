@@ -3,14 +3,17 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, sym
 import { join, relative, sep } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { contentHash, MANIFEST_PATH, parseManifest } from '../src/init/manifest';
-import { migrateMarker, NEW_SUFFIX, planUpgrade, RETIRED_FILES } from '../src/init/upgrade';
+import { renderText } from '../src/init/scaffold';
+import { GRADLE_PLUGIN_ID, migrateMarker, NEW_SUFFIX, planUpgrade, RETIRED_FILES } from '../src/init/upgrade';
 import { cleanupAll, CLI_DIR, REPO_VERSION, runCli, tempDir, writeTree } from './testkit';
 
 // Re-running init in an existing project (#73). Runs the built CLI.
 afterAll(cleanupAll);
 
 const ACME = ['--name', 'Acme Map', '--package', 'com.acme.map', '--yes'];
-const TEMPLATE_GRADLE = readFileSync(join(CLI_DIR, 'src/templates/plugin/takx-reactive.gradle'));
+// A CLI-owned text file: the Gradle wrapper's properties (tsup copies the repo's wrapper into the templates).
+const PROPS = 'gradle/wrapper/gradle-wrapper.properties';
+const TEMPLATE_PROPS = readFileSync(join(CLI_DIR, '..', PROPS));
 // The TAKX jar list #88 shipped in every scaffold, retired by #140 (#112).
 // The tests stand in a synthetic list for it: the real one is private.
 const TAKX_JARS = 'gradle/takx-reactive/takx-jars-5.8.0.txt';
@@ -75,7 +78,8 @@ describe('init re-run: fresh project', () => {
     const generated = files(dir).filter((f) => f !== MANIFEST_PATH);
     expect(Object.keys(m.files).sort()).toEqual(generated.sort());
     for (const f of generated) expect(m.files[f]!.sha256, f).toBe(contentHash(readFileSync(join(dir, f))));
-    expect(m.files['takx-reactive.gradle']).toMatchObject({ owner: 'cli', template: 'plugin/takx-reactive.gradle' });
+    expect(m.files['takx-reactive.gradle']).toBeUndefined();
+    expect(m.files['settings.gradle']).toMatchObject({ owner: 'author', template: 'plugin/settings.gradle.tmpl' });
     expect(m.files['gradlew']).toMatchObject({ owner: 'cli', template: 'wrapper/gradlew' });
     expect(m.files[TAKX_JARS]).toBeUndefined();
     expect(existsSync(join(dir, 'gradle/takx-reactive'))).toBe(false);
@@ -108,7 +112,7 @@ describe('init re-run: fresh project', () => {
 describe('init re-run: template bump', () => {
   it('upgrades unedited CLI-owned files, leaves author files and build output alone, then is a no-op', () => {
     const dir = scaffold();
-    asIfOlderInitWrote(dir, 'takx-reactive.gradle', '// takx-reactive.gradle from an older template\n');
+    asIfOlderInitWrote(dir, 'gradlew.bat', '@rem gradlew.bat from an older template\r\n');
     asIfOlderInitWrote(dir, 'gradle/wrapper/gradle-wrapper.properties', 'distributionUrl=gradle-8.0-bin.zip\n');
     // Author files, even unedited ones, and what the build makes.
     writeTree(dir, {
@@ -124,38 +128,23 @@ describe('init re-run: template bump', () => {
     expect(r.status, r.stderr).toBe(0);
     expect(reportLines(r.stderr)).toEqual([
       '  upgrade  gradle/wrapper/gradle-wrapper.properties (unchanged since init wrote the 0.0.9 template)',
-      '  upgrade  takx-reactive.gradle (unchanged since init wrote the 0.0.9 template)',
+      '  upgrade  gradlew.bat (unchanged since init wrote the 0.0.9 template)',
       `  update   ${MANIFEST_PATH}`,
     ]);
-    expect(readFileSync(join(dir, 'takx-reactive.gradle'))).toEqual(TEMPLATE_GRADLE);
+    expect(readFileSync(join(dir, 'gradlew.bat'))).toEqual(readFileSync(join(CLI_DIR, '..', 'gradlew.bat')));
     expect(read(dir, 'gradle/wrapper/gradle-wrapper.properties')).toContain('gradle-8.14.3-');
     expect(manifestOf(dir).cliVersion).toBe(REPO_VERSION);
     const after = state(dir);
     for (const [f, s] of Object.entries(authorBefore)) {
-      if (!['takx-reactive.gradle', 'gradle/wrapper/gradle-wrapper.properties', MANIFEST_PATH].includes(f)) expect(after[f], f).toBe(s);
+      if (!['gradlew.bat', 'gradle/wrapper/gradle-wrapper.properties', MANIFEST_PATH].includes(f)) expect(after[f], f).toBe(s);
     }
-    expect(existsSync(join(dir, `takx-reactive.gradle${NEW_SUFFIX}`))).toBe(false);
+    expect(existsSync(join(dir, `gradlew.bat${NEW_SUFFIX}`))).toBe(false);
 
     const second = rerun(dir);
     expect(second.stderr).toContain('Already up to date');
     expect(state(dir)).toEqual(after);
   });
 
-  it('upgrades the takx-reactive.gradle init shipped before the TAKX jar manifest (#88), and writes no jar list', () => {
-    expect(createHash('sha256').update(PRE_88_GRADLE).digest('hex')).toBe(PRE_88_GRADLE_SHA256);
-    const dir = scaffold();
-    asIfOlderInitWrote(dir, 'takx-reactive.gradle', PRE_88_GRADLE.toString(), REPO_VERSION);
-
-    const r = rerun(dir);
-    expect(r.status, r.stderr).toBe(0);
-    expect(reportLines(r.stderr)).toEqual([
-      `  upgrade  takx-reactive.gradle (unchanged since init wrote the ${REPO_VERSION} template)`,
-      `  update   ${MANIFEST_PATH}`,
-    ]);
-    expect(readFileSync(join(dir, 'takx-reactive.gradle'))).toEqual(TEMPLATE_GRADLE);
-    expect(existsSync(join(dir, TAKX_JARS))).toBe(false);
-    expect(rerun(dir).stderr).toContain('Already up to date');
-  });
 
   it('keeps a customised web/vite.config.ts byte for byte (rixau/atak-reactive#5)', () => {
     const dir = scaffold();
@@ -181,7 +170,7 @@ export default defineConfig({
 });
 `;
     writeFileSync(join(dir, 'web/vite.config.ts'), custom);
-    asIfOlderInitWrote(dir, 'takx-reactive.gradle', '// older\n');
+    asIfOlderInitWrote(dir, PROPS, '# older\n');
     const r = rerun(dir);
     expect(r.status, r.stderr).toBe(0);
     expect(read(dir, 'web/vite.config.ts')).toBe(custom);
@@ -259,24 +248,176 @@ describe('init re-run: the retired TAKX jar list (#140)', () => {
   });
 
   it('knows the hash of the list #88 shipped (a hash only: the list itself is private)', () => {
-    expect(RETIRED_FILES.map((r) => r.path)).toEqual([TAKX_JARS]);
+    expect(RETIRED_FILES.map((r) => r.path)).toEqual([TAKX_JARS, 'takx-reactive.gradle']);
     expect(RETIRED_FILES[0]!.sha256).toEqual(['4c1e3fcf65f4634904060d9caefca93a46c4fe152e09171cbd957dfde974e84a']);
+  });
+});
+
+// A project 0.1.0's init made (#265): its build.gradle, settings.gradle, gradle.properties and takx-reactive.gradle
+// rendered from the v0.1.0 tag's templates (test/fixtures/scaffold-0.1.0), recorded in a 0.1.0 manifest.
+const V010 = join(CLI_DIR, 'test/fixtures/scaffold-0.1.0');
+const SCRIPT = 'takx-reactive.gradle';
+const SCRIPT_010 = readFileSync(join(V010, SCRIPT));
+const APPLY_FROM = "apply from: 'takx-reactive.gradle'";
+
+function as010(dir: string, opts: { local?: boolean; manifest?: boolean } = {}): void {
+  const values = { name: 'Acme Map', id: 'com.acme.map', package: 'com.acme.map', takxReactiveVersion: '0.1.0' };
+  const m = JSON.parse(read(dir, MANIFEST_PATH));
+  for (const f of ['build.gradle', 'settings.gradle', 'gradle.properties']) {
+    const text = renderText(read(V010, `${f}.tmpl`), values, { local: Boolean(opts.local) }, f);
+    writeFileSync(join(dir, f), text);
+    m.files[f].sha256 = contentHash(Buffer.from(text));
+  }
+  writeFileSync(join(dir, SCRIPT), SCRIPT_010);
+  m.files[SCRIPT] = { template: `plugin/${SCRIPT}`, owner: 'cli', sha256: contentHash(SCRIPT_010) };
+  m.cliVersion = '0.1.0';
+  if (opts.manifest === false) rmSync(join(dir, '.takx-reactive'), { recursive: true });
+  else writeFileSync(join(dir, MANIFEST_PATH), `${JSON.stringify(m, null, 2)}\n`);
+}
+
+/** What the current template renders for settings.gradle (a fresh scaffold's). */
+function currentSettings(extra: string[] = []): string {
+  return read(scaffold(extra), 'settings.gradle');
+}
+
+describe('init re-run: a 0.1 project moves to the Gradle plugin (#265)', () => {
+  it("knows 0.1.0's takx-reactive.gradle as one init wrote (and every earlier one)", () => {
+    expect(createHash('sha256').update(SCRIPT_010).digest('hex')).toBe('3eff51097a0135a8d381469e4da919ea67c02fa8a4e39ed30b9e4a3ef2f0f171');
+    expect(createHash('sha256').update(PRE_88_GRADLE).digest('hex')).toBe(PRE_88_GRADLE_SHA256);
+    const retired = RETIRED_FILES.find((r) => r.path === SCRIPT)!;
+    expect(retired.sha256).toContain(contentHash(SCRIPT_010));
+    expect(retired.sha256).toContain(PRE_88_GRADLE_SHA256);
+  });
+
+  it('removes the unedited takx-reactive.gradle, upgrades the unedited settings.gradle, and prints the build.gradle change', () => {
+    const dir = scaffold();
+    as010(dir);
+    const build = read(dir, 'build.gradle');
+    const r = rerun(dir);
+    expect(r.status, r.stderr).toBe(0);
+    expect(reportLines(r.stderr)).toEqual([
+      `  remove   ${SCRIPT} (unedited; the takx-reactive Gradle plugin (${GRADLE_PLUGIN_ID}) replaces it)`,
+      '  upgrade  settings.gradle (unedited since init wrote it; it now resolves the takx-reactive Gradle plugin)',
+      `  update   ${MANIFEST_PATH}`,
+    ]);
+    expect(existsSync(join(dir, SCRIPT))).toBe(false);
+    expect(read(dir, 'settings.gradle')).toBe(currentSettings());
+    // build.gradle is the author's: never rewritten, the exact lines to change are printed.
+    expect(read(dir, 'build.gradle')).toBe(build);
+    expect(r.stderr).toContain(
+      `⚠ build.gradle applies takx-reactive.gradle, which the takx-reactive Gradle plugin replaces (#265). In build.gradle,\n` +
+        `  add this line to the plugins { } block:\n        id '${GRADLE_PLUGIN_ID}'\n  and delete this line:\n    ${APPLY_FROM}`,
+    );
+    // 0.1.0 has no Gradle plugin: the version must move too.
+    expect(r.stderr).toContain(`gradle.properties builds against takx-reactive 0.1.0, which has no Gradle plugin`);
+    expect(r.stderr).toContain(`    takxReactive.version=${REPO_VERSION}\n`);
+    expect(manifestOf(dir).files[SCRIPT]).toBeUndefined();
+
+    // A second run changes nothing and repeats the advice; once the author makes the changes, it is quiet.
+    const after = state(dir);
+    const again = rerun(dir);
+    expect(reportLines(again.stderr)).toEqual([]);
+    expect(again.stderr).toContain(APPLY_FROM);
+    expect(state(dir)).toEqual(after);
+    writeFileSync(join(dir, 'build.gradle'), build.replace("    id 'java'\n", `    id 'java'\n    id '${GRADLE_PLUGIN_ID}'\n`).replace(`${APPLY_FROM}\n`, ''));
+    writeFileSync(join(dir, 'gradle.properties'), read(dir, 'gradle.properties').replace('takxReactive.version=0.1.0', `takxReactive.version=${REPO_VERSION}`));
+    const done = rerun(dir);
+    expect(done.stderr).toContain('Already up to date');
+    expect(done.stderr).not.toContain('⚠');
+  });
+
+  it('upgrades a local 0.1 project to the local settings.gradle (the plugin from ~/.m2)', () => {
+    const dir = scaffold();
+    const m = JSON.parse(read(dir, MANIFEST_PATH));
+    m.options.local = true;
+    writeFileSync(join(dir, MANIFEST_PATH), JSON.stringify(m));
+    as010(dir, { local: true });
+    const r = rerun(dir);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).toContain('upgrade  settings.gradle');
+    expect(read(dir, 'settings.gradle')).toContain("mavenLocal { content { includeGroupByRegex 'dev\\\\.atakreactive(\\\\..*)?' } }");
+    expect(read(dir, 'gradle.properties')).toMatch(/^takxReactive\.mavenLocal=true$/m);
+  });
+
+  it('without a manifest, still recognises the files 0.1 wrote', () => {
+    const dir = scaffold();
+    as010(dir, { manifest: false });
+    const r = rerun(dir);
+    expect(r.status, r.stderr).toBe(0);
+    expect(reportLines(r.stderr)).toEqual(
+      expect.arrayContaining([
+        `  remove   ${SCRIPT} (unedited; the takx-reactive Gradle plugin (${GRADLE_PLUGIN_ID}) replaces it)`,
+        '  upgrade  settings.gradle (unedited since init wrote it; it now resolves the takx-reactive Gradle plugin)',
+        `  create   ${MANIFEST_PATH}`,
+      ]),
+    );
+    expect(existsSync(join(dir, SCRIPT))).toBe(false);
+    // The name comes from the directory without a manifest ("Acme"), as for every file init renders then.
+    expect(read(dir, 'settings.gradle')).toBe(currentSettings().replace('// Acme Map:', '// Acme:'));
+  });
+
+  it('keeps an edited takx-reactive.gradle and an edited settings.gradle, with the lines to add', () => {
+    const dir = scaffold();
+    as010(dir);
+    const script = `${SCRIPT_010.toString()}\n// my tweak\n`;
+    const settings = "rootProject.name = 'com.acme.map'\ninclude 'tools'\n";
+    writeFileSync(join(dir, SCRIPT), script);
+    writeFileSync(join(dir, 'settings.gradle'), settings);
+    const before = state(dir);
+    const dry = rerun(dir, ['--dry-run']);
+    expect(state(dir)).toEqual(before);
+    const r = rerun(dir);
+    expect(r.status, r.stderr).toBe(0);
+    expect(reportLines(r.stderr)).toEqual(reportLines(dry.stderr));
+    expect(r.stderr).toContain(`⚠ keep     ${SCRIPT}: edited, so not removed, though the takx-reactive Gradle plugin (${GRADLE_PLUGIN_ID}) replaces it.`);
+    expect(r.stderr).toContain('delete takx-reactive.gradle: applied together, the two register the same tasks');
+    expect(read(dir, SCRIPT)).toBe(script);
+    expect(read(dir, 'settings.gradle')).toBe(settings);
+    // The block the template has, indented, ready to paste at the top of settings.gradle.
+    const want = currentSettings();
+    const block = want.slice(want.indexOf('pluginManagement {'), want.indexOf('\n}\n') + 2);
+    expect(r.stderr).toContain(
+      `settings.gradle doesn't resolve the takx-reactive Gradle plugin, and it isn't the file init wrote, so init left it as it is. Add this block at its top:\n${block.replace(/^/gm, '    ')}`,
+    );
+    expect(r.stderr).toContain(`    id '${GRADLE_PLUGIN_ID}' version takxReactiveVersion`);
+  });
+
+  it('build.gradle that applies both the plugin and the script: only the line to delete', () => {
+    const dir = scaffold();
+    writeFileSync(join(dir, 'build.gradle'), `${read(dir, 'build.gradle')}\n${APPLY_FROM}\n`);
+    const r = rerun(dir);
+    expect(r.stderr).toContain(`build.gradle applies both the takx-reactive Gradle plugin and takx-reactive.gradle. Delete this line:\n    ${APPLY_FROM}`);
+  });
+
+  it('a fresh 0.2 project gets no settings or build.gradle advice, and --dry-run reports the same as a real run', () => {
+    const dir = scaffold();
+    const r = rerun(dir);
+    expect(r.stderr).toContain('Already up to date');
+    expect(r.stderr).not.toContain('⚠');
+    as010(dir);
+    const before = state(dir);
+    const dry = rerun(dir, ['--dry-run']);
+    expect(state(dir)).toEqual(before);
+    const real = rerun(dir);
+    expect(reportLines(dry.stderr)).toEqual(reportLines(real.stderr));
+    const advice = (e: string) => e.split('\n').filter((l) => l.startsWith('⚠') || l.startsWith('    ') || l.startsWith('  add') || l.startsWith('  and'));
+    expect(advice(dry.stderr)).toEqual(advice(real.stderr));
   });
 });
 
 describe('init re-run: an edited CLI-owned file', () => {
   it('is kept, the template goes next to it, a warning says so, and a second run writes nothing', () => {
     const dir = scaffold();
-    const edited = `${TEMPLATE_GRADLE.toString()}\n// my tweak\n`;
-    writeFileSync(join(dir, 'takx-reactive.gradle'), edited);
+    const edited = `${TEMPLATE_PROPS.toString()}\n# my tweak\n`;
+    writeFileSync(join(dir, PROPS), edited);
     const r = rerun(dir);
     expect(r.status, r.stderr).toBe(0);
     expect(r.stderr).toContain(
-      `⚠ keep     takx-reactive.gradle: edited since init wrote it; the ${REPO_VERSION} template is in takx-reactive.gradle${NEW_SUFFIX}`,
+      `⚠ keep     ${PROPS}: edited since init wrote it; the ${REPO_VERSION} template is in ${PROPS}${NEW_SUFFIX}`,
     );
     expect(r.stderr).toContain('Kept 1 CLI-owned file you edited');
-    expect(read(dir, 'takx-reactive.gradle')).toBe(edited);
-    expect(readFileSync(join(dir, `takx-reactive.gradle${NEW_SUFFIX}`))).toEqual(TEMPLATE_GRADLE);
+    expect(read(dir, PROPS)).toBe(edited);
+    expect(readFileSync(join(dir, `${PROPS}${NEW_SUFFIX}`))).toEqual(TEMPLATE_PROPS);
 
     const before = state(dir);
     const again = rerun(dir);
@@ -285,35 +426,35 @@ describe('init re-run: an edited CLI-owned file', () => {
 
     // --force doesn't replace it.
     expect(rerun(dir, ['--force']).stderr).toContain('--force has no effect on a re-run');
-    expect(read(dir, 'takx-reactive.gradle')).toBe(edited);
+    expect(read(dir, PROPS)).toBe(edited);
   });
 
   it('is replaced only when named with --replace; author files cannot be named', () => {
     const dir = scaffold();
-    writeFileSync(join(dir, 'takx-reactive.gradle'), '// mine\n');
+    writeFileSync(join(dir, PROPS), '# mine\n');
     const bad = rerun(dir, ['--replace', 'build.gradle']);
     expect(bad.status).toBe(1);
     expect(bad.stderr).toContain('only CLI-owned files can be replaced');
-    expect(read(dir, 'takx-reactive.gradle')).toBe('// mine\n');
+    expect(read(dir, PROPS)).toBe('# mine\n');
 
-    const r = rerun(dir, ['--replace', 'takx-reactive.gradle']);
+    const r = rerun(dir, ['--replace', PROPS]);
     expect(r.status, r.stderr).toBe(0);
-    expect(r.stderr).toContain('replace  takx-reactive.gradle (named with --replace');
-    expect(readFileSync(join(dir, 'takx-reactive.gradle'))).toEqual(TEMPLATE_GRADLE);
+    expect(r.stderr).toContain(`replace  ${PROPS} (named with --replace`);
+    expect(readFileSync(join(dir, PROPS))).toEqual(TEMPLATE_PROPS);
   });
 
   it('--replace also removes the side file in the same run, so the next run is a no-op', () => {
     const dir = scaffold();
-    writeFileSync(join(dir, 'takx-reactive.gradle'), '// mine\n');
+    writeFileSync(join(dir, PROPS), '# mine\n');
     rerun(dir);
-    expect(existsSync(join(dir, `takx-reactive.gradle${NEW_SUFFIX}`))).toBe(true);
-    const dry = rerun(dir, ['--replace', 'takx-reactive.gradle', '--dry-run']);
+    expect(existsSync(join(dir, `${PROPS}${NEW_SUFFIX}`))).toBe(true);
+    const dry = rerun(dir, ['--replace', PROPS, '--dry-run']);
     expect(reportLines(dry.stderr)).toContain(
-      `  remove   takx-reactive.gradle${NEW_SUFFIX} (takx-reactive.gradle matches the ${REPO_VERSION} template now)`,
+      `  remove   ${PROPS}${NEW_SUFFIX} (${PROPS} matches the ${REPO_VERSION} template now)`,
     );
-    const r = rerun(dir, ['--replace', 'takx-reactive.gradle']);
+    const r = rerun(dir, ['--replace', PROPS]);
     expect(reportLines(r.stderr)).toEqual(reportLines(dry.stderr));
-    expect(existsSync(join(dir, `takx-reactive.gradle${NEW_SUFFIX}`))).toBe(false);
+    expect(existsSync(join(dir, `${PROPS}${NEW_SUFFIX}`))).toBe(false);
     const before = state(dir);
     expect(rerun(dir).stderr).toContain('Already up to date');
     expect(state(dir)).toEqual(before);
@@ -321,19 +462,19 @@ describe('init re-run: an edited CLI-owned file', () => {
 
   it('once the author takes the template, the side file is removed and upgrades apply again', () => {
     const dir = scaffold();
-    writeFileSync(join(dir, 'takx-reactive.gradle'), '// mine\n');
+    writeFileSync(join(dir, PROPS), '# mine\n');
     rerun(dir);
-    writeFileSync(join(dir, 'takx-reactive.gradle'), readFileSync(join(dir, `takx-reactive.gradle${NEW_SUFFIX}`)));
+    writeFileSync(join(dir, PROPS), readFileSync(join(dir, `${PROPS}${NEW_SUFFIX}`)));
     const r = rerun(dir);
-    expect(reportLines(r.stderr)).toEqual([`  remove   takx-reactive.gradle${NEW_SUFFIX} (takx-reactive.gradle matches the ${REPO_VERSION} template now)`]);
-    expect(existsSync(join(dir, `takx-reactive.gradle${NEW_SUFFIX}`))).toBe(false);
-    asIfOlderInitWrote(dir, 'takx-reactive.gradle', '// older\n');
-    expect(rerun(dir).stderr).toContain('upgrade  takx-reactive.gradle');
+    expect(reportLines(r.stderr)).toEqual([`  remove   ${PROPS}${NEW_SUFFIX} (${PROPS} matches the ${REPO_VERSION} template now)`]);
+    expect(existsSync(join(dir, `${PROPS}${NEW_SUFFIX}`))).toBe(false);
+    asIfOlderInitWrote(dir, PROPS, '# older\n');
+    expect(rerun(dir).stderr).toContain(`upgrade  ${PROPS}`);
   });
 
   it('a Windows checkout (CRLF) of an unedited file counts as unedited', () => {
     const dir = scaffold();
-    writeFileSync(join(dir, 'takx-reactive.gradle'), TEMPLATE_GRADLE.toString().replaceAll('\n', '\r\n'));
+    writeFileSync(join(dir, PROPS), TEMPLATE_PROPS.toString().replaceAll('\n', '\r\n'));
     const before = state(dir);
     expect(rerun(dir).stderr).toContain('Already up to date');
     expect(state(dir)).toEqual(before);
@@ -355,13 +496,14 @@ describe('init re-run: an edited CLI-owned file', () => {
   it("doesn't follow a symlinked CLI-owned file out of the project", () => {
     const dir = scaffold();
     const outside = join(tempDir(), 'outside.gradle');
+    const owned = 'gradlew.bat';
     writeFileSync(outside, 'outside\n');
-    rmSync(join(dir, 'takx-reactive.gradle'));
-    symlinkSync(outside, join(dir, 'takx-reactive.gradle'));
+    rmSync(join(dir, owned));
+    symlinkSync(outside, join(dir, owned));
     const r = rerun(dir);
     expect(r.status, r.stderr).toBe(0);
-    expect(r.stderr).toContain('skip     takx-reactive.gradle: takx-reactive.gradle is a symlink');
-    expect(read(dir, 'takx-reactive.gradle')).toBe('outside\n');
+    expect(r.stderr).toContain(`skip     ${owned}: ${owned} is a symlink`);
+    expect(read(dir, owned)).toBe('outside\n');
     expect(readFileSync(outside, 'utf-8')).toBe('outside\n');
   });
 });
@@ -394,13 +536,13 @@ describe('init re-run: no manifest', () => {
   it('treats every differing file as customised, keeps author files, and writes the manifest', () => {
     const dir = scaffold();
     rmSync(join(dir, '.takx-reactive'), { recursive: true });
-    writeFileSync(join(dir, 'takx-reactive.gradle'), '// hand-made\n');
+    writeFileSync(join(dir, PROPS), '# hand-made\n');
     rmSync(join(dir, 'web/src/pages/Home.tsx'));
     const r = rerun(dir);
     expect(r.status, r.stderr).toBe(0);
     expect(r.stderr).toContain(`No ${MANIFEST_PATH}`);
-    expect(r.stderr).toContain('keep     takx-reactive.gradle: no record of init writing it');
-    expect(read(dir, 'takx-reactive.gradle')).toBe('// hand-made\n');
+    expect(r.stderr).toContain(`keep     ${PROPS}: no record of init writing it`);
+    expect(read(dir, PROPS)).toBe('# hand-made\n');
     // Without a manifest a missing author file may have been deleted on purpose: not recreated.
     expect(existsSync(join(dir, 'web/src/pages/Home.tsx'))).toBe(false);
     const m = manifestOf(dir);
@@ -415,7 +557,7 @@ describe('init re-run: no manifest, invalid derived options', () => {
     rmSync(join(dir, '.takx-reactive'), { recursive: true });
     const marker = JSON.parse(read(dir, 'takx-reactive.json'));
     writeFileSync(join(dir, 'takx-reactive.json'), `${JSON.stringify({ ...marker, pluginId: 'takx-reactive-foo' }, null, 2)}\n`);
-    writeFileSync(join(dir, 'takx-reactive.gradle'), '// hand-made\n');
+    writeFileSync(join(dir, PROPS), '# hand-made\n');
     const before = state(dir);
     const r = rerun(dir);
     expect(r.status).toBe(1);
@@ -435,7 +577,7 @@ describe('init re-run: author settings', () => {
     const r = rerun(dir);
     expect(r.status, r.stderr).toBe(0);
     expect(read(dir, 'gradle.properties')).toMatch(/^takxReactive\.version=0\.0\.9\n\n# The web-build switch.*\ntakxReactive\.buildWeb=true\n$/);
-    expect(r.stderr).toContain("    apply from: 'takx-reactive.gradle'");
+    expect(r.stderr).toContain("build.gradle doesn't apply the takx-reactive Gradle plugin. Add this line to its plugins { } block:\n        id 'dev.atakreactive.takx-reactive'");
     expect(r.stderr).toContain('    takxReactive.javaPackage=com.acme.map');
     expect(r.stderr).toContain(`    takxReactive.version=${REPO_VERSION}`);
     expect(r.stderr).toContain("    base: './',");
@@ -452,7 +594,7 @@ describe('init re-run: author settings', () => {
 describe('init re-run: --dry-run', () => {
   it('prints exactly what the real run then does, and writes nothing', () => {
     const dir = scaffold();
-    asIfOlderInitWrote(dir, 'takx-reactive.gradle', '// older\n');
+    asIfOlderInitWrote(dir, PROPS, '# older\n');
     writeFileSync(join(dir, 'gradlew.bat'), '@rem mine\r\n');
     rmSync(join(dir, 'gradlew'));
     writeFileSync(join(dir, 'gradle.properties'), read(dir, 'gradle.properties').replace(/^takxReactive\.buildWeb=.*$/m, ''));
@@ -473,7 +615,7 @@ describe('init re-run: versions', () => {
     const dir = scaffold();
     const m = JSON.parse(read(dir, MANIFEST_PATH));
     writeFileSync(join(dir, MANIFEST_PATH), JSON.stringify({ ...m, cliVersion: '99.0.0' }));
-    writeFileSync(join(dir, 'takx-reactive.gradle'), '// older\n');
+    writeFileSync(join(dir, PROPS), '# older\n');
     const before = state(dir);
     const r = rerun(dir);
     expect(r.status).toBe(1);

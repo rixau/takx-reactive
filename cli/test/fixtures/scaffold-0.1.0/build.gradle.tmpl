@@ -1,0 +1,19 @@
+// {{name}}: a TAKX app plugin with a React UI, made with takx-reactive.
+//
+// This file is yours. The takx-reactive build logic (TAKX jars, the bridge and runtime dependencies, the web build
+// and the jar checks) is in takx-reactive.gradle, which the CLI owns and upgrades: keep the `apply from` line.
+//
+//   ./gradlew jar   ->  build/libs/plugin.{{id}}-<version>.jar
+plugins {
+    id 'java'
+}
+
+// The plugin's version: the jar name and @PluginSpecification's version (TakxReactiveBuildInfo.VERSION).
+version = '0.1.0'
+
+apply from: 'takx-reactive.gradle'
+
+dependencies {
+    // Your own dependencies. `implementation` ones are merged into the plugin jar. Never add JavaFX or TAKX jars:
+    // the takx-reactive runtime and TAKX provide them, and the jar task fails if they end up inside.
+}

@@ -1,1 +1,25 @@
+// {{name}}: Gradle settings.
+//
+// The build logic (TAKX's jars, the bridge and runtime dependencies, the web build and the jar checks) is the
+// takx-reactive Gradle plugin, dev.atakreactive.takx-reactive, applied in build.gradle. Its version is
+// takxReactive.version in gradle.properties: the plugin, the bridge and the runtime of one takx-reactive release go
+// together.
+pluginManagement {
+    def takxReactiveVersion = settings.providers.gradleProperty('takxReactive.version').orNull?.trim()
+    if (!takxReactiveVersion) {
+        throw new GradleException('takxReactive.version is not set in gradle.properties (the takx-reactive line to build against).')
+    }
+    repositories {
+        // Local mode (takx-reactive init --local): dev.atakreactive, this plugin included, from ~/.m2, installed by // @if:local
+        // ./gradlew publishToMavenLocal in a takx-reactive checkout. Once that version is on Maven Central, replace // @if:local
+        // these two lines with mavenCentral(). // @if:local
+        mavenLocal { content { includeGroupByRegex 'dev\\.atakreactive(\\..*)?' } } // @if:local
+        mavenCentral { content { excludeGroupByRegex 'dev\\.atakreactive(\\..*)?' } } // @if:local
+        mavenCentral() // @if:published
+    }
+    plugins {
+        id 'dev.atakreactive.takx-reactive' version takxReactiveVersion
+    }
+}
+
 rootProject.name = '{{id}}'

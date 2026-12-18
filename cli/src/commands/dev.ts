@@ -59,7 +59,7 @@ export const dev = defineCommand({
     '${XDG_STATE_HOME:-~/.local/state}/takx-reactive/replaced/<UTC time>/; --restore-runtime puts it back.',
     '',
     'The plugin jar is rebuilt (-PtakxReactiveDevJar=true: no web build) and TAKX restarted only when the Java side',
-    'changed: src/main/**, the Gradle files, gradle.properties or takx-reactive.gradle (--rebuild forces it). A running',
+    'changed: src/main/**, the Gradle files or gradle.properties (--rebuild forces it). A running',
     'TAKX that already has this dev runtime, jar and dev URL is left alone. TAKX is stopped with SIGTERM after asking',
     '(--yes: no question; --force: SIGKILL a TAKX that ignores SIGTERM for 30 s).',
     '',

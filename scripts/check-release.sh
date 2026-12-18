@@ -15,7 +15,8 @@
 #   example-version  example/version.txt is valid semver
 #   sdk-dist         SDK_VERSION in sdk/dist (ESM and CJS) equals version.txt          needs: SDK built
 #   cli-dist         the built CLI's --version and banner equal version.txt              needs: CLI built
-#   scaffold         a non-local `init` scaffold references only published coordinates
+#   scaffold         a non-local `init` scaffold references only published coordinates, and builds with the
+#                    published takx-reactive Gradle plugin at takxReactive.version (#265)
 #                    at version.txt, and the SDK at exactly version.txt                  needs: CLI built
 #   readme-status    README.md's status line (`> **Status: ...**`, #148) names version.txt and doesn't call it
 #                    "not released"/"unreleased"/"not published" (README.md's status is what npm and GitHub show)
@@ -256,6 +257,16 @@ published_artifacts() {
   grep -hoE "^\s*artifactId\s*=\s*'[^']+'" "$ROOT"/*/build.gradle 2>/dev/null | sed -E "s/.*'([^']+)'/\1/" | sort -u
 }
 
+# The Gradle plugin ids the build publishes: `id = '<id>'` in the gradlePlugin { } block of a java-gradle-plugin
+# project (gradle-plugin/, #262).
+published_plugin_ids() {
+  local f
+  for f in "$ROOT"/*/build.gradle; do
+    grep -q "id 'java-gradle-plugin'" "$f" 2>/dev/null || continue
+    sed -nE "s/^\s*id\s*=\s*'([^']+)'.*/\1/p" "$f"
+  done | sort -u
+}
+
 check_scaffold() {
   need_cli || return
   local group; group=$(sed -nE "s/^\s*group = '([^']+)'.*/\1/p" "$ROOT/build.gradle" | head -1)
@@ -270,7 +281,8 @@ check_scaffold() {
     fail "takx-reactive init failed: $(tail -3 "$tmp/init.log" | paste -sd' ' -)"; rm -rf "$tmp"; return
   fi
 
-  # gradle.properties: the line the CLI-owned takx-reactive.gradle builds against, and no mavenLocal.
+  # gradle.properties: the line the scaffold builds against (the Gradle plugin, and through it the bridge and the
+  # runtime), and no mavenLocal.
   local prop; prop=$(sed -nE 's/^\s*takxReactive\.version\s*=\s*(\S*).*/\1/p' "$p/gradle.properties")
   [ "$prop" = "$V" ] || fail "the scaffold's gradle.properties has takxReactive.version=\"$prop\", expected \"$V\""
   grep -qE '^\s*takxReactive\.mavenLocal\s*=\s*true' "$p/gradle.properties" \
@@ -287,7 +299,7 @@ check_scaffold() {
     echo "$published" | grep -qx "$artifact" \
       || fail "the scaffold or CLI references dev.atakreactive:$artifact, which the build doesn't publish (publishes: $(echo "$published" | paste -sd' ' -))"
     case "$ver" in
-      # takx-reactive.gradle's takxReactive.version, and dev's init script reading the same setting (build.ts).
+      # dev's init script, reading the plugin's takxReactive.version (build.ts).
       ''|'${takxReactiveVersion}'|'\${v.toString().trim()}'|"$V") ;;
       *) fail "the scaffold or CLI references $coord, not version $V" ;;
     esac
@@ -322,19 +334,50 @@ check_scaffold() {
     done < "$gf"
   done < <(find "$p" -path "$p/web/node_modules" -prune -o -type f \( -name '*.gradle' -o -name '*.gradle.kts' -o -name 'gradle.properties' \) -print)
 
-  # ${takxReactiveVersion} and the dev init script's `v` are takxReactive.version, which is checked above.
-  grep -qE "^def takxReactiveVersion = setting\('takxReactive\.version', null\)" "$p/takx-reactive.gradle" \
-    || fail "the scaffold's takx-reactive.gradle doesn't define takxReactiveVersion as setting('takxReactive.version', null)"
+  # The build logic is the takx-reactive Gradle plugin (#265), not a script in the project: build.gradle applies it by
+  # id, settings.gradle resolves it at takxReactive.version (checked above), and the build publishes a plugin with
+  # that id. Any other dev.atakreactive plugin the scaffold names must be published too, at this version.
+  [ -e "$p/takx-reactive.gradle" ] && fail "the scaffold has takx-reactive.gradle: the takx-reactive Gradle plugin replaces it (#265)"
+  local plugin_ids main_id='dev.atakreactive.takx-reactive' pline pid pver
+  plugin_ids=$(published_plugin_ids)
+  echo "$plugin_ids" | grep -qx "$main_id" \
+    || fail "the build publishes no Gradle plugin $main_id (publishes: $(echo "$plugin_ids" | paste -sd' ' -))"
+  while IFS= read -r pline; do
+    pid=$(sed -nE "s/.*id[[:space:]]*\(?[[:space:]]*['\"](dev\.atakreactive[^'\"]*)['\"].*/\1/p" <<< "$pline")
+    pver=$(sed -nE "s/.*['\"][[:space:]]*\)?[[:space:]]+version[[:space:]]*\(?[[:space:]]*(['\"][^'\"]*['\"]|[A-Za-z_][A-Za-z0-9_.]*).*/\1/p" <<< "$pline" | tr -d "'\"")
+    echo "$plugin_ids" | grep -qx "$pid" \
+      || fail "the scaffold applies the Gradle plugin $pid, which the build doesn't publish (publishes: $(echo "$plugin_ids" | paste -sd' ' -))"
+    case "$pver" in
+      ''|takxReactiveVersion|"$V") ;;
+      *) fail "the scaffold resolves the Gradle plugin $pid at version \"$pver\", not $V" ;;
+    esac
+  done < <(find "$p" -path "$p/web/node_modules" -prune -o -type f \( -name '*.gradle' -o -name '*.gradle.kts' \) -print0 \
+             | xargs -0 cat | sed -E 's|//.*||' | grep -E "(^|[^A-Za-z0-9_])id[[:space:]]*\(?[[:space:]]*['\"]dev\.atakreactive")
+  grep -qE "^[[:space:]]*id[[:space:]]+'$main_id'[[:space:]]*$" "$p/build.gradle" \
+    || fail "the scaffold's build.gradle doesn't apply the Gradle plugin $main_id by id (plugins { id '$main_id' })"
+  grep -qE "^[[:space:]]*id[[:space:]]+'$main_id'[[:space:]]+version[[:space:]]+takxReactiveVersion[[:space:]]*$" "$p/settings.gradle" \
+    && grep -qF "def takxReactiveVersion = settings.providers.gradleProperty('takxReactive.version')" "$p/settings.gradle" \
+    || fail "the scaffold's settings.gradle doesn't resolve $main_id at takxReactive.version"
   if grep -qF 'dev.atakreactive:takx-runtime-dev:\${v.toString().trim()}' "$(cli_bin)"; then
-    grep -qF "def v = p.findProperty('takxReactive.version')" "$(cli_bin)" \
-      || fail "the CLI's dev runtime init script doesn't read v from takxReactive.version"
+    grep -qF "def v = takx != null ? takx.version.getOrNull() : p.findProperty('takxReactive.version')" "$(cli_bin)" \
+      || fail "the CLI's dev runtime init script doesn't read v from the plugin's takxReactive.version"
   fi
 
-  local need
-  for need in takx-bridge takx-runtime; do
-    grep -rqE "dev\.atakreactive:$need:" "$p" --exclude-dir=node_modules \
-      || fail "the scaffold doesn't depend on dev.atakreactive:$need"
-  done
+  # What the plugin adds to the build: every dev.atakreactive coordinate in its source is published, the bridge and the
+  # runtime among them, at the plugin's own version (version.txt) unless takxReactive.version says otherwise.
+  local psrc="$ROOT/gradle-plugin/src/main/java" pcoords need
+  if [ ! -d "$psrc" ]; then fail "gradle-plugin/src/main/java is missing"; else
+    pcoords=$(grep -rhoE '"dev\.atakreactive:[A-Za-z0-9._-]+:' "$psrc" | cut -d: -f2 | sort -u)
+    for artifact in $pcoords; do
+      echo "$published" | grep -qx "$artifact" \
+        || fail "the Gradle plugin references dev.atakreactive:$artifact, which the build doesn't publish (publishes: $(echo "$published" | paste -sd' ' -))"
+    done
+    for need in takx-bridge takx-runtime; do
+      echo "$pcoords" | grep -qx "$need" || fail "the Gradle plugin doesn't depend on dev.atakreactive:$need"
+    done
+  fi
+  grep -qE "^version = rootProject\.repoVersion$" "$ROOT/gradle-plugin/build.gradle" 2>/dev/null \
+    || fail "gradle-plugin/build.gradle doesn't take its version from version.txt (version = rootProject.repoVersion)"
 
   # web/package.json: the published SDK at exactly this version, not a local tarball.
   local sdkname dep

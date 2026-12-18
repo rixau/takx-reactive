@@ -12,7 +12,7 @@ import { join } from 'node:path';
  * - `src/main/**` (Java sources and resources);
  * - the Gradle files: `build.gradle(.kts)`, `settings.gradle(.kts)`, `gradle.properties`,
  *   `gradle/**` (the wrapper), `libs/**` (local jars);
- * - the CLI-owned build file `takx-reactive.gradle`;
+ * - `takx-reactive.gradle`, 0.1's build script, in a project that still has it (the Gradle plugin replaces it, #265);
  * - the plugin id from takx-reactive.json (it names the jar and the generated build info;
  *   `devPort` does not go into the jar, so changing it doesn't rebuild).
  * Each file counts by its path, whether it is executable, and its bytes (CRLF and LF differ:

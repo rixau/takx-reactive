@@ -224,7 +224,7 @@ base {
 
 // What TAKX itself ships, so that the jar task can refuse it inside the plugin jar: TAKX already loads it, and a second
 // copy in the plugin's module clashes (LinkageError, ClassCastException, natives loaded twice). Derived from TAKX, not
-// a list of package names (#88, #112):
+// a list of package names (docs/decisions/88-takx-jar-manifest.md, 112-takx-jar-list-private.md):
 // - the jars of the TAKX install found ($TAKX_HOME, /opt/TAKX: a folder with load/platform-<version>.jar), under load/
 //   and modules/, and the jars compiled against, are read entry by entry;
 // - a TAKX jar list (takxReactive.takxJarList, or TAKX_JAR_LIST), generated from a real install and kept private,
@@ -309,7 +309,7 @@ def takxGuard = {
             (takxJarGuard == 'no-install' ? '(not used: takxReactive.takxJarGuard=no-install)' : '($TAKX_HOME, /opt/TAKX)') +
             ' and no TAKX jar list. To check it, install TAKX ' + takxVersion + ' (or set TAKX_HOME to its folder), or ' +
             'point takxReactive.takxJarList (gradle.properties or -P) or the TAKX_JAR_LIST environment variable at a ' +
-            'TAKX jar list (#112).'
+            'TAKX jar list (takx-reactive docs/decisions/112-takx-jar-list-private.md).'
     }
     resolvedTakxGuard = [
         source: source,
