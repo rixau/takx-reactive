@@ -32,6 +32,10 @@ literal() { grep -hoE "^\s*$1\s*=\s*'[^']+'" "$2" | sed -E "s/.*'([^']+)'/\1/" |
 out=''
 shopt -s nullglob
 for f in "$ROOT"/*/build.gradle; do
+  # The JavaFX host (dev.atakreactive:takx-javafx, #301) has its own version (javafx-host/version.txt), not version.txt,
+  # and is released on its own schedule; it joins the release pipeline with #311. Until then it is not a coordinate
+  # here, and publish-maven.sh stage leaves it out.
+  [ "${f#"$ROOT"/}" = javafx-host/build.gradle ] && continue
   arts=$(literal artifactId "$f")
   ids=$(literal id "$f")
   if [ -z "$arts" ]; then

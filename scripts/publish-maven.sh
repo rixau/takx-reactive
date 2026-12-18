@@ -117,7 +117,8 @@ cmd_stage() {
   # publishToMavenLocal, not a Gradle file repository: #100's guard refuses every PublishToMavenRepository while the
   # license is PENDING, and a dry run must work then too. Strict verify (before any upload) does that job here.
   # It installs the Gradle plugin and its marker too (#268).
-  (cd "$ROOT" && ./gradlew --no-configuration-cache publishToMavenLocal \
+  # Not the JavaFX host (own version, not yet in the release pipeline: #311; scripts/publish-coords.sh).
+  (cd "$ROOT" && ./gradlew --no-configuration-cache publishToMavenLocal -x :javafx-host:publishToMavenLocal \
     "-Dmaven.repo.local=$DIR" "-PtakxReactiveCommit=$COMMIT")
   # Gradle's local-repository bookkeeping isn't part of a Central bundle.
   find "$DIR" -name 'maven-metadata-local*.xml' -delete
