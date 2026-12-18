@@ -698,9 +698,10 @@ jobs:
           javap -constants -cp "$JAR" dev.atakreactive.takx.example.ExampleBuildInfo | grep -F "String VERSION = \"${EXPECTED}\"" \
             || { echo "::error::ExampleBuildInfo.VERSION in $JAR is not ${EXPECTED}"; exit 1; }
 
-  # The Arsenal-shaped fixture (#184): a plugin built outside the root build and the `init` scaffold, against the
-  # artifacts `publishToMavenLocal` installs, with a web app in another directory and no SDK. Builds it, runs its bridge
-  # contract test and checks the bundle carries no SDK code (fixtures/arsenal-shaped/build.sh). takx-e2e runs it in TAKX.
+  # The Arsenal-shaped fixture (#184): a plugin built outside the root build and the `init` scaffold with the Gradle
+  # plugin (#266), against the artifacts `publishToMavenLocal` installs, with a web app in another directory and no SDK.
+  # Builds it, runs its bridge contract test, checks the bundle carries no SDK code and that the Gradle plugin's jar
+  # guard refuses a TAKX jar (fixtures/arsenal-shaped/build.sh). takx-e2e runs it in TAKX.
   arsenal-fixture-build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -723,7 +724,7 @@ jobs:
         run: ./scripts/download-takx-jar.sh
         env:
           GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
-      - name: Publish the bridge and the runtime to Maven local
+      - name: Publish the Gradle plugin, the bridge and the runtime to Maven local
         run: ./gradlew publishToMavenLocal
       # Against ~/.m2 as a third party does; build.sh checks the jars there are this checkout's (check-fresh.sh).
       - name: Build the fixture (web, plugin, contract test, no-SDK check)

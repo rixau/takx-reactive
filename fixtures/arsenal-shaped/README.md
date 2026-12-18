@@ -7,10 +7,13 @@ the check that proves it (#184, #159).
 
 What makes it different from the example:
 
-- **Built outside the `init` scaffold.** `plugin/` is its own Gradle build (not in the root `settings.gradle`, not
-  `cli/src/templates/plugin/takx-reactive.gradle`). It gets `dev.atakreactive:takx-bridge` and `:takx-runtime` from
-  the local Maven repository, as a third party does before or instead of Central. Its web app is in another directory,
-  `web/`, built on its own and copied into the jar's `web/`.
+- **Built outside the `init` scaffold, with the Gradle plugin.** `plugin/` is its own Gradle build (not in the root
+  `settings.gradle`, no `takx-reactive.json`) that applies the takx-reactive Gradle plugin,
+  `dev.atakreactive.takx-reactive` (#262, #266), as a third party does: `takxReactive { pluginId, javaPackage, webDir,
+  webDist, buildWeb = false }` in `plugin/build.gradle`. The plugin (from `settings.gradle`'s `pluginManagement`),
+  `dev.atakreactive:takx-bridge` and `:takx-runtime` all come from the local Maven repository, never the Gradle Plugin
+  Portal or Central, as a third party gets them before or instead of Central. Its web app is in another directory,
+  `web/`, built on its own (`build.sh`, so `buildWeb = false`) and copied into the jar's `web/`.
 - **Custom bridges only, no `@takx-reactive/sdk`.** The page talks to `window._authBridge` and `window._apiBridge`
   directly. `check-no-sdk.sh` checks that the web app doesn't depend on the SDK and that the bundle has none of the
   SDK's string markers (each marker is first checked to still be in `sdk/src`).
@@ -38,7 +41,8 @@ What makes it different from the example:
 
 | Path | What |
 |---|---|
-| `build.sh` | Builds the web app (npm), then the plugin and its unit test (Gradle), then checks the jar |
+| `build.sh` | Builds the web app (npm), then the plugin and its unit test (Gradle, with the Gradle plugin), then checks the jar and the jar guard (`check-jar-guard.sh`) |
+| `check-jar-guard.sh` | The Gradle plugin's jar guard still refuses: the fixture with a TAKX compile jar added as `implementation` must fail to build, with the guard's message (#266) |
 | `check-fresh.sh` | Fails unless a built jar was built from this checkout's sources as they are now, by content (#209) |
 | `source-hash.sh` | The content hash of a set of sources that the jars carry and `check-fresh.sh` recomputes |
 | `check-no-sdk.sh` | No SDK dependency and no SDK code in the bundle (`web/dist`, or a jar's `web/`) |
@@ -49,7 +53,8 @@ What makes it different from the example:
 ## Running it
 
 Node 20+ (22 as in `.nvmrc`), Java 17+, and the TAKX compile jars (`scripts/download-takx-jar.sh`, or an install at
-`/opt/TAKX` or `$TAKX_HOME`, only read).
+`/opt/TAKX` or `$TAKX_HOME`, only read). `build.sh` hands the Gradle plugin what `download-takx-jar.sh` put in `takx/`
+(the compile jars and the TAKX jar list for its jar guard) through their environment variables, unless they are set.
 
 ```sh
 fixtures/arsenal-shaped/build.sh       # publishToMavenLocal from this checkout into a scratch repo (build/fixture-m2), then the fixture
@@ -61,12 +66,13 @@ fixtures/arsenal-shaped/e2e/run.sh --no-build [--out DIR]   # with what is alrea
 ```
 
 `version.txt` stays the same for a whole release, so a jar's version can't tell an old build from a current one.
-`check-fresh.sh` compares content instead (#209). The bridge and runtime jars carry the content hash of the sources
+`check-fresh.sh` compares content instead (#209). The Gradle plugin, bridge and runtime jars carry the content hash of the sources
 they were built from in their manifests (`TAKX-Reactive-Source-Hash`, over the paths in `TAKX-Reactive-Sources`;
 the root `build.gradle`'s `takxSourceHash`), and `build.sh` stamps the fixture jar the same way.
 `check-fresh.sh` recomputes the hash from the checkout with `source-hash.sh`, so an edit, a deleted source, a branch
 switch or another worktree's publish into a shared `MAVEN_REPO_LOCAL` is caught, whatever the file times or where the
-checkout lives. `build.sh` checks the bridge and runtime jars it builds against, before and after the fixture's build,
+checkout lives. `build.sh` checks the Gradle plugin, bridge and runtime jars it builds with, before and after the fixture's build
+(a stale one is refused with "publish again"),
 and `run.sh` checks the dev runtime and the fixture jar before the session. Each says what to rebuild.
 
 `run.sh` runs `scripts/takx-session.sh --isolated --checks none` (10 minute cap) beside any TAKX you have open, never
@@ -118,8 +124,18 @@ Each was marked `WORKAROUND(#finding, removed by #ticket)` in the source; none i
 | Workaround | Where | Finding | Replaced by |
 |---|---|---|---|
 | An image that needs the plugin's session is fetched in Java and handed over as a base64 `data:` URI | `ApiBridge.fetchImage` (removed) | #149 | Replaced by #227/#230 |
+| The scaffold template's build logic reimplemented in the plugin's own `build.gradle` | `plugin/build.gradle` (removed) | #152 | Replaced by #262/#266 |
 
 Replaced so far:
+
+- **#152, build logic outside the scaffold (#262, #266).** 0.1's build logic lived only in the scaffold's
+  `takx-reactive.gradle`, so a plugin with its own layout copied it: `plugin/build.gradle` had its own TAKX jar lookup,
+  the `dev.atakreactive` and TAKX `compileOnly` dependencies, the Java settings, the web-bundle and root-absolute URL
+  checks and a JavaFX/runtime/TAKX jar check. Now it applies the Gradle plugin and keeps only what is the fixture's
+  own: the store items, the contract test, the source-hash stamp and its required-entries and no-nested-jar checks.
+  The jar's entries are the same, except the build-info class (`FixtureBuildInfo` is now the plugin's
+  `TakxReactiveBuildInfo`). `build.sh` checks the plugin jar's freshness like the bridge's and runtime's, and
+  `check-jar-guard.sh` that the plugin's jar guard still refuses a TAKX jar added as `implementation`.
 
 - **#149, sub-resources the plugin fetches (#227, #230).** 0.1 had no way for a page to load a resource that needs the
   plugin's credential, so `ApiBridge.fetchImage` fetched the icon in Java (async, #189) and resolved a base64 `data:`
