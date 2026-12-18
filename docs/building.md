@@ -107,10 +107,10 @@ installed or running, which is how CI runs them: `TAKX_HOME=/path/to/install scr
 
 ## Using the artifacts from a plugin outside this repo
 
-0.1.0 and 0.1.1 are on Maven Central and npm; 0.2.0 isn't published yet, and the Gradle plugin's channel (Maven Central
-with a plugin marker, or the Gradle Plugin Portal) is the owner's open decision
-([#267](https://github.com/rixau/takx-reactive/issues/267)). To build against 0.2.0 (or any unreleased branch),
-install the artifacts from a checkout (#71):
+0.1.0, 0.1.1 and 0.2.0 are on Maven Central and npm. From 0.2.0 the Gradle plugin is on Maven Central too, with its
+plugin marker under `dev.atakreactive` (not the Gradle Plugin Portal,
+[#267](https://github.com/rixau/takx-reactive/issues/267)), so a build adds `mavenCentral()` under
+`pluginManagement`. To build against an unreleased branch, install the artifacts from a checkout (#71):
 
 | Artifact | Coordinates | Use in an app plugin |
 |---|---|---|
@@ -210,9 +210,9 @@ Maven Central, and `takxReactive.repositories=false` adds no repository at all (
 
 A scaffold keeps its settings in `gradle.properties`, and its `settings.gradle` resolves the plugin at
 `takxReactive.version`, so one line sets the plugin's version, the bridge's and the runtime's. It resolves it from
-Maven Central (`init --local`: from `~/.m2`), the recommended channel; if the owner picks the Gradle Plugin Portal
-instead (#267), the `mavenCentral()` line there is no longer needed for the plugin, which Gradle finds in the Portal
-by default:
+Maven Central (`init --local`: from `~/.m2`), where the plugin is published with its marker (#267). Gradle looks for
+plugins only in the Gradle Plugin Portal unless told otherwise, so the `mavenCentral()` line under `pluginManagement`
+is needed:
 
 ```groovy
 // settings.gradle (init)

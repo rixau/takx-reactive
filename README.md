@@ -5,18 +5,15 @@ TAKX's map through a typed bridge, with Vite hot reload during development and t
 release. It is the TAKX counterpart of [atak-reactive](https://github.com/rixau/atak-reactive), with the same SDK API
 wherever TAKX supports the feature, so React code moves between ATAK and TAKX plugins by changing the import.
 
-> **Status: 0.2.0 in development; 0.1.1 is released.**
-> - **Released:** 0.1.0 and 0.1.1 are on npm (`@takx-reactive/sdk`, `@takx-reactive/cli`) and Maven Central
->   (`dev.atakreactive:takx-bridge`, `takx-runtime`, `takx-runtime-dev`), each with a
->   [GitHub release](https://github.com/rixau/takx-reactive/releases) and its `SHA256SUMS`. `npx @takx-reactive/cli`
->   runs the latest release ([Quick start](#quick-start)).
-> - **0.2.0** is being built on the `release/0.2.0` branch (roadmap [#159](https://github.com/rixau/takx-reactive/issues/159))
->   and isn't published. This README describes 0.2.0; the install steps mark what needs it **(0.2.0)**, such as
->   `takx-reactive install-runtime` ([Installing the runtime](#installing-the-runtime)) and the Gradle plugin. Moving a
->   0.1 plugin: [docs/migrating-0.1-to-0.2.md](docs/migrating-0.1-to-0.2.md).
-> - **The Gradle plugin's channel is still open** ([#267](https://github.com/rixau/takx-reactive/issues/267)): Maven
->   Central with a plugin marker (what the scaffold expects and the release dry run stages) or the Gradle Plugin
->   Portal. Until 0.2.0 is published, build against a checkout ([From a checkout](#from-a-checkout-contributors)).
+> **Status: 0.2.0, released.**
+> - **On npm:** `@takx-reactive/sdk` and `@takx-reactive/cli`. `npx @takx-reactive/cli` runs the latest release
+>   ([Quick start](#quick-start)).
+> - **On Maven Central:** `dev.atakreactive:takx-bridge`, `takx-runtime`, `takx-runtime-dev`, and the Gradle plugin
+>   `dev.atakreactive:takx-gradle-plugin` with its plugin marker for id `dev.atakreactive.takx-reactive` (new in 0.2.0;
+>   add `mavenCentral()` under `pluginManagement`, which the scaffold does, [#267](https://github.com/rixau/takx-reactive/issues/267)).
+> - **On GitHub:** the [GitHub release](https://github.com/rixau/takx-reactive/releases) with its assets and their
+>   `SHA256SUMS`. 0.1.0 and 0.1.1 stay on all three. Moving a 0.1 plugin:
+>   [docs/migrating-0.1-to-0.2.md](docs/migrating-0.1-to-0.2.md).
 > - Licensed like atak-reactive: the Java side **GPLv3**, the SDK, CLI and Gradle plugin **MIT** (see [License](#license)).
 > - **Linux** is tested in TAKX 5.8.0. **Windows** is untested in a real TAKX until the owner's smoke test ([#113](https://github.com/rixau/takx-reactive/issues/113)).
 > - TAKX **5.8.x** only.
@@ -43,7 +40,7 @@ Five parts, all versioned together from `version.txt`:
 - **SDK** (`sdk/`, `@takx-reactive/sdk`). Hooks, functions and stores over `window._takx`, ported from
   `@atak-reactive/sdk` 0.5.1.
 - **CLI** (`cli/`, `@takx-reactive/cli`). `init` scaffolds a plugin, `dev` runs it in TAKX with hot reload, `build`
-  makes the release jar, `install-runtime` (0.2.0) installs the runtime into TAKX, `preflight` checks the machine,
+  makes the release jar, `install-runtime` (new in 0.2.0) installs the runtime into TAKX, `preflight` checks the machine,
   `hook` drives a panel from a test ([the panel test hook](#end-to-end-tests-the-panel-test-hook)).
 - **Gradle plugin** (`gradle-plugin/`, `dev.atakreactive.takx-reactive`, artifact `dev.atakreactive:takx-gradle-plugin`;
   new in 0.2.0, #262). The build logic of an app plugin: TAKX's compile jars, the bridge and runtime dependencies,
@@ -90,8 +87,8 @@ This writes a standalone Gradle project (#72): a plugin class that docks a `Reac
 `web/` using `@takx-reactive/sdk`, and the Gradle wrapper. The build logic is the takx-reactive Gradle plugin,
 `dev.atakreactive.takx-reactive` (#262, #265): `build.gradle` applies it by id, and `settings.gradle` resolves it from
 Maven Central at `takxReactive.version` in `gradle.properties`, the same version as the bridge, the runtime and the
-SDK. Maven Central is the recommended channel for the plugin; the real one is the owner's open decision
-([#267](https://github.com/rixau/takx-reactive/issues/267)), and nothing of 0.2.0 is published yet. Its settings live in `gradle.properties` (`takxReactive.*`) or a `takxReactive { }` block in `build.gradle`
+SDK; the plugin is published there with its plugin marker
+([#267](https://github.com/rixau/takx-reactive/issues/267)). Its settings live in `gradle.properties` (`takxReactive.*`) or a `takxReactive { }` block in `build.gradle`
 ([docs/building.md](docs/building.md#the-takx-reactive-gradle-plugin)). TAKX tells apps apart by the Java package, so
 pass your own `--package`; without it `init` uses a placeholder and warns. Re-running `init` in the project upgrades
 the CLI-owned files (the Gradle wrapper) in place and never rewrites yours. `--dry-run` shows what it would do. A 0.1
@@ -144,7 +141,7 @@ changes nothing. On a TAKX without the runtime, it fails, and says how to fix it
 **4. Install into TAKX (Linux)**
 
 ```sh
-npx @takx-reactive/cli install-runtime        # (0.2.0) the runtime, once per TAKX and runtime version
+npx @takx-reactive/cli install-runtime        # the runtime, once per TAKX and runtime version
 npx @takx-reactive/cli build --install        # your plugin
 ```
 
@@ -283,7 +280,7 @@ new namespace was needed:
 | Bridge | `dev.atakreactive:takx-bridge` | `implementation`, merged into the plugin jar |
 | Runtime, release build | `dev.atakreactive:takx-runtime` | `compileOnly`; installed in TAKX as `plugin.takx-reactive-runtime-<v>.jar` |
 | Runtime, dev build | `dev.atakreactive:takx-runtime-dev` | installed **instead of** the release runtime, for `dev` only |
-| Gradle plugin (0.2.0) | id `dev.atakreactive.takx-reactive`, artifact `dev.atakreactive:takx-gradle-plugin` | `plugins { id 'dev.atakreactive.takx-reactive' }`; from Maven Central through its plugin marker, unless the owner picks the Gradle Plugin Portal (#267) |
+| Gradle plugin (from 0.2.0) | id `dev.atakreactive.takx-reactive`, artifact `dev.atakreactive:takx-gradle-plugin` | `plugins { id 'dev.atakreactive.takx-reactive' }`; from Maven Central through its plugin marker, with `mavenCentral()` under `pluginManagement` (#267) |
 
 **`takx-runtime-dev` must never be installed in a fielded TAKX.** It honours the dev-server override, which the
 release build ignores (#7), and it can open the panel test hook

@@ -6,8 +6,8 @@
 //
 // Published as dev.atakreactive:takx-gradle-plugin plus the plugin marker
 // (dev.atakreactive.takx-reactive:dev.atakreactive.takx-reactive.gradle.plugin). `./gradlew publishToMavenLocal`
-// installs both, and both are in the Maven Central bundle publish.yml stages (#268; which channel the plugin really
-// ships on is #267).
+// installs both, and both are in the Maven Central bundle publish.yml stages (#268). Maven Central is the plugin's only channel
+// (#267: no Gradle Plugin Portal).
 //
 // It runs inside Gradle, not TAKX: compiled against the Gradle API only (no TAKX jars, no other dependency), and its
 // functional tests (Gradle TestKit) build throwaway plugins against synthetic TAKX jars and a synthetic TAKX jar list.
