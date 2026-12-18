@@ -385,6 +385,18 @@ describe('init re-run: a 0.1 project moves to the Gradle plugin (#265)', () => {
     expect(r.stderr).toContain(`    id '${GRADLE_PLUGIN_ID}' version takxReactiveVersion`);
   });
 
+  it('without a manifest, keeps an edited settings.gradle (only the 0.1 one-liner counts as init\'s)', () => {
+    const dir = scaffold();
+    as010(dir, { manifest: false });
+    const settings = "rootProject.name = 'com.acme.map'\ninclude 'tools'\n";
+    writeFileSync(join(dir, 'settings.gradle'), settings);
+    const r = rerun(dir);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).not.toContain('upgrade  settings.gradle');
+    expect(read(dir, 'settings.gradle')).toBe(settings);
+    expect(r.stderr).toContain("settings.gradle doesn't resolve the takx-reactive Gradle plugin, and it isn't the file init wrote");
+  });
+
   it('build.gradle that applies both the plugin and the script: only the line to delete', () => {
     const dir = scaffold();
     writeFileSync(join(dir, 'build.gradle'), `${read(dir, 'build.gradle')}\n${APPLY_FROM}\n`);

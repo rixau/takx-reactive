@@ -230,6 +230,8 @@ expect_fail "the scaffold applies an unpublished plugin" scaffold "the scaffold 
 # T: the fresh fixture's templates (set after each fresh).
 fresh; T=$FX/cli/dist/templates/plugin; printf '// old\n' > "$T/takx-reactive.gradle"
 expect_fail "the scaffold still has takx-reactive.gradle" scaffold "the scaffold has takx-reactive.gradle"
+fresh; T=$FX/cli/dist/templates/plugin; sed -i "s|^\(        mavenLocal .*\) // @if:local$|\\1|" "$T/settings.gradle.tmpl"
+expect_fail "a non-local scaffold's settings.gradle uses ~/.m2 (the @if:local tag lost)" scaffold "a non-local scaffold's settings.gradle resolves from mavenLocal()"
 fresh; T=$FX/cli/dist/templates/plugin; sed -i "s/version takxReactiveVersion$/version '0.0.9'/" "$T/settings.gradle.tmpl"
 expect_fail "settings.gradle pins the plugin to another version" scaffold 'resolves the Gradle plugin dev.atakreactive.takx-reactive at version "0.0.9"'
 expect_fail "settings.gradle doesn't use takxReactive.version" scaffold "settings.gradle doesn't resolve dev.atakreactive.takx-reactive at takxReactive.version"

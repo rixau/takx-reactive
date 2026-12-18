@@ -287,6 +287,9 @@ check_scaffold() {
   [ "$prop" = "$V" ] || fail "the scaffold's gradle.properties has takxReactive.version=\"$prop\", expected \"$V\""
   grep -qE '^\s*takxReactive\.mavenLocal\s*=\s*true' "$p/gradle.properties" \
     && fail "a non-local scaffold sets takxReactive.mavenLocal=true"
+  # settings.gradle resolves the Gradle plugin: a published scaffold takes it from Maven Central, never ~/.m2 (#265).
+  grep -vE '^[[:space:]]*//' "$p/settings.gradle" | grep -qE 'mavenLocal' \
+    && fail "a non-local scaffold's settings.gradle resolves from mavenLocal()"
 
   # Every dev.atakreactive coordinate the scaffold or the CLI (dev's takx-runtime-dev) references: published, and
   # at takxReactive.version or version.txt.
