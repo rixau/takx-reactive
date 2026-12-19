@@ -21,17 +21,19 @@ import org.gradle.testkit.runner.GradleRunner;
 
 /**
  * A throwaway TAKX plugin project for one functional test, with everything it needs and nothing from this machine: a
- * synthetic Maven repository holding dev.atakreactive:takx-bridge and :takx-runtime, synthetic TAKX compile jars
- * (their real file names, made-up entries), and an environment without the caller's TAKX_* variables or display. The
- * default TAKX folder is pointed at a directory that doesn't exist, so the real /opt/TAKX is never read. Made-up jar
- * lists name made-up jars only (#112).
+ * synthetic Maven repository holding dev.atakreactive:takx-bridge, :takx-runtime and :takx-runtime-dev (small stand-ins
+ * compiled here, {@link Stubs}: the same package names and the kinds of class-name strings, resources and services
+ * files the real ones have, nothing of their code), synthetic TAKX compile jars (their real file names, made-up
+ * entries, plus the plugin annotations TAKX's API is known by), and an environment without the caller's TAKX_*
+ * variables or display. The default TAKX folder is pointed at a directory that doesn't exist, so the real /opt/TAKX
+ * is never read. Made-up jar lists name made-up jars only (#112).
  */
 final class Fixture
 {
     static final String VERSION = System.getProperty("takxReactive.pluginVersion");
     static final File TESTKIT_DIR = new File(System.getProperty("takxReactive.testkitDir"));
-    static final String BRIDGE_CLASS = "dev/atakreactive/takx/bridge/TakxBridge.class";
-    static final String RUNTIME_CLASS = "dev/atakreactive/takx/runtime/ReactiveRuntime.class";
+    static final String BRIDGE_CLASS = "bridge/TakxBridge.class";
+    static final String RUNTIME_CLASS = "runtime/ReactiveRuntime.class";
     static final String PLATFORM_CLASS = "gov/example/madeupplatform/Platform.class";
 
     final Path root;
@@ -50,9 +52,10 @@ final class Fixture
         this.takx = root.resolve("takx");
         this.project = root.resolve("plugin");
         Files.createDirectories(project);
-        publish("takx-bridge", BRIDGE_CLASS);
-        publish("takx-runtime", RUNTIME_CLASS);
-        jar(takx.resolve("platform-5.8.0.jar"), PLATFORM_CLASS);
+        publish("takx-bridge", Stubs.bridge(VERSION));
+        publish("takx-runtime", Stubs.runtime(VERSION, false));
+        publish("takx-runtime-dev", Stubs.runtime(VERSION, true));
+        Stubs.platform(takx.resolve("platform-5.8.0.jar"), PLATFORM_CLASS);
         jar(takx.resolve("takkernel-engine-9.11.5.jar"), "gov/example/madeupengine/Engine.class");
         jar(takx.resolve("takkernel-shared-9.11.5.jar"), "gov/example/madeupshared/Shared.class");
         System.getenv().forEach((k, v) -> {
@@ -69,7 +72,7 @@ final class Fixture
         properties.add("takxReactive.takxJarGuard=no-install");
         properties.add("takxReactive.defaultTakxHome=" + root.resolve("no-takx-here").toString().replace('\\', '/'));
         write("settings.gradle", "rootProject.name = 'fixture'\n");
-        write("src/main/java/com/example/app/App.java", "package com.example.app;\n\npublic class App {}\n");
+        write("src/main/java/com/example/app/App.java", Stubs.APP);
     }
 
     /** A scaffold-like project: takx-reactive.json, web/dist with a relative-URL index.html, buildWeb=false. */
@@ -115,13 +118,20 @@ final class Fixture
         return p;
     }
 
-    private void publish(String artifact, String entry) throws IOException
+    /** {@code dev.atakreactive:<artifact>:VERSION} in the fixture's Maven repository, holding {@code jar}. */
+    void publish(String artifact, Path jar) throws IOException
     {
-        Path dir = m2.resolve("dev/atakreactive/" + artifact + "/" + VERSION);
-        jar(dir.resolve(artifact + "-" + VERSION + ".jar"), entry);
-        write(dir.resolve(artifact + "-" + VERSION + ".pom"), "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        publish(artifact, VERSION, jar);
+    }
+
+    void publish(String artifact, String version, Path jar) throws IOException
+    {
+        Path dir = m2.resolve("dev/atakreactive/" + artifact + "/" + version);
+        Files.createDirectories(dir);
+        Files.copy(jar, dir.resolve(artifact + "-" + version + ".jar"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        write(dir.resolve(artifact + "-" + version + ".pom"), "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
             + "<project xmlns=\"http://maven.apache.org/POM/4.0.0\"><modelVersion>4.0.0</modelVersion>"
-            + "<groupId>dev.atakreactive</groupId><artifactId>" + artifact + "</artifactId><version>" + VERSION
+            + "<groupId>dev.atakreactive</groupId><artifactId>" + artifact + "</artifactId><version>" + version
             + "</version></project>\n");
     }
 
@@ -162,6 +172,20 @@ final class Fixture
             List<String> names = new ArrayList<>();
             z.stream().forEach(e -> names.add(e.getName()));
             return names;
+        }
+    }
+
+    /** Where the jar of plugin {@code pluginId} carries the runtime's or bridge's {@code entry} (e.g. "runtime/X.class"). */
+    static String relocated(String pluginId, String entry)
+    {
+        return Relocator.targetPackage(pluginId).replace('.', '/') + "/" + entry;
+    }
+
+    /** {@code com.example.app.App.probe()} ({@link Stubs#APP}) run from the built jar alone. */
+    static String probe(File jar) throws Exception
+    {
+        try (java.net.URLClassLoader cl = new java.net.URLClassLoader(new java.net.URL[] {jar.toURI().toURL()}, null)) {
+            return (String) cl.loadClass("com.example.app.App").getMethod("probe").invoke(null);
         }
     }
 

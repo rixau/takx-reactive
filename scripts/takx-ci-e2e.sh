@@ -5,12 +5,16 @@
 #
 #   TAKX_HOME=/path/to/install scripts/takx-ci-e2e.sh [--out DIR] [SUITE...]
 #
-# Suites (default: all four, in this order):
+# Suites (default: hook, hook-release, example-all, in this order; arsenal-fixture only when named, see below):
 #   hook            the example driven only through the dev runtime's panel test hook (example/e2e/run-hook-e2e.sh)
 #   hook-release    the release runtime refuses the hook (run-hook-e2e.sh --release)
 #   example-all     the example's own checks, `--checks all` (Test page, demo pages, panel lifecycle), release runtime
 #   arsenal-fixture the Arsenal-shaped fixture driven through the hook (fixtures/arsenal-shaped/e2e/run.sh, #184); its
-#                   jar must be built first (fixtures/arsenal-shaped/build.sh)
+#                   jar must be built first (fixtures/arsenal-shaped/build.sh). Not a default suite during the 0.3.0
+#                   split (#298): the fixture is built on the bundled model (#303: its own relocated runtime, a
+#                   dependency on the JavaFX host), while this session still installs the shared runtime and the
+#                   example on it, and two JavaFX owners can't share a TAKX. #309 moves the fixture, the example and
+#                   this suite to the host and makes it a default suite again.
 #
 # Public logs: a session's console lines are printed with every line that names something on the private TAKX jar
 # list removed ($TAKX_JAR_LIST, else takx/takx-jars-<v>.txt; scripts/download-takx-jar.sh --list-only). Without the
@@ -33,7 +37,10 @@ while [ $# -gt 0 ]; do
     *) echo "takx-ci-e2e: unknown argument '$1'" >&2; exit 64 ;;
   esac
 done
-[ ${#SUITES[@]} -gt 0 ] || SUITES=(hook hook-release example-all arsenal-fixture)
+if [ ${#SUITES[@]} -eq 0 ]; then
+  SUITES=(hook hook-release example-all)
+  echo "::notice title=arsenal-fixture e2e not run::The Arsenal-shaped fixture is on the bundled model (#303) while this session installs the shared runtime; #309 brings the suite back."
+fi
 [ -n "${TAKX_HOME:-}" ] && [ -x "$TAKX_HOME/TAKX" ] || { echo "takx-ci-e2e: TAKX_HOME must be a TAKX install (scripts/takx-ci-install.sh fetch)" >&2; exit 5; }
 if [ -z "$OUT" ]; then OUT=$(mktemp -d "${TMPDIR:-/tmp}/takx-ci-e2e.XXXXXX"); else mkdir -p "$OUT"; fi
 OUT=$(cd "$OUT" && pwd)

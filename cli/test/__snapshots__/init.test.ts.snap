@@ -567,8 +567,9 @@ import java.net.URL;
 
 /**
  * Acme Map: a TAKX app plugin that docks a {@link ReactivePanel} showing the React page bundled from {@code web/}.
- * The takx-reactive runtime plugin ({@code plugin.takx-reactive-runtime}, installed in TAKX next to this one)
- * provides the panel, the WebView and the page's asset server; this jar carries no JavaFX of its own.
+ * The takx-reactive runtime (the panel, the WebView, the page's asset server) and bridge are bundled into this jar,
+ * relocated into its own package by the Gradle plugin; JavaFX comes from the JavaFX host plugin
+ * ({@code plugin.takx-reactive-javafx}, installed in TAKX next to this one), so this jar carries no JavaFX of its own.
  *
  * <p>Two rules from TAKX's plugin indexer (Jandex): objects you hand to the page ({@code bridge(...)},
  * {@code addBridge(...)}) must be named public classes, never anonymous classes or lambdas, and don't declare an enum
@@ -585,7 +586,7 @@ import java.net.URL;
                 name = AcmeMapPlugin.TYPE,
                 description = "Acme Map",
                 longDescription = "Acme Map: a React UI in a docked TAKX panel."))
-@PluginDependency("plugin.takx-reactive-runtime")
+@PluginDependency("plugin.takx-reactive-javafx")
 public class AcmeMapPlugin extends AAppPlugin
 {
     /** TAKX tells apps apart by family and type: keep both unique to this plugin. */

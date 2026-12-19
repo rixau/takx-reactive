@@ -82,8 +82,26 @@ marker_deps() {
   printf '</dependencies>'
 }
 
+# deps_xml <dependency lines...>: a <dependencies> block, one "<g>:<a>:<v>[:<scope>]" per dependency.
+deps_xml() {
+  local dep g a v sc
+  printf '\n  <dependencies>'
+  for dep in "$@"; do
+    IFS=: read -r g a v sc <<< "$dep"
+    printf '<dependency><groupId>%s</groupId><artifactId>%s</artifactId><version>%s</version>%s</dependency>' "$g" "$a" "$v" "${sc:+<scope>$sc</scope>}"
+  done
+  printf '</dependencies>'
+}
+# The Gradle plugin's dependencies as Gradle writes them: its relocator's ASM (#303).
+ASM_DEPS=(org.ow2.asm:asm:9.8:runtime org.ow2.asm:asm-commons:9.8:runtime)
+# set_plugin_deps <dependency...>: rewrites the staged Gradle plugin POM's dependencies (none for none).
+set_plugin_deps() {
+  pom dev.atakreactive "$PLUGIN" MIT "$COMMIT" "$([ $# -gt 0 ] && deps_xml "$@")" > "$(plugin_dir)/$PLUGIN-$V.pom"
+}
+
 # make_bundle <dir> <license name> <scm tag>: what `stage` leaves, with stand-in jars: every jar artifact and the
-# Gradle plugin with a POM, jar, sources and javadoc, and the plugin marker as a POM depending on the plugin.
+# Gradle plugin with a POM, jar, sources and javadoc (the plugin's POM depending on ASM), and the plugin marker as a POM
+# depending on the plugin.
 make_bundle() {
   local dir=$1 license=$2 tag=$3 kind g a target d stamp
   rm -rf "$dir" "$dir.pubkey.asc"
@@ -99,7 +117,8 @@ make_bundle() {
     jar cfm "$d/$a-$V.jar" "$WORK/m/MANIFEST.MF" -C "$WORK/c" .
     jar cf "$d/$a-$V-sources.jar" -C "$WORK/c" .
     jar cf "$d/$a-$V-javadoc.jar" -C "$WORK/c" .
-    pom "$g" "$a" "$license" "$tag" > "$d/$a-$V.pom"
+    if [ "$kind" = gradle-plugin ]; then pom "$g" "$a" "$license" "$tag" "$(deps_xml "${ASM_DEPS[@]}")" > "$d/$a-$V.pom"
+    else pom "$g" "$a" "$license" "$tag" > "$d/$a-$V.pom"; fi
   done <<< "$COORDS"
 }
 signed_bundle() { make_bundle "$STAGE" "${1:-MIT}" "${2:-$COMMIT}" && "$MVN" sign --dir "$STAGE" --throwaway > /dev/null 2>&1; }
@@ -241,9 +260,22 @@ expect fail "a plugin jar carrying any nested jar fails" "bundles a jar \(lib/so
   "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
 make_bundle "$STAGE" MIT "$COMMIT"; plugin_jar_with javafx/scene/Node.class x
 expect fail "a plugin jar carrying JavaFX fails" "$PLUGIN-$V.jar bundles JavaFX classes" "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
-make_bundle "$STAGE" MIT "$COMMIT"
-sed -i 's|</scm>|</scm><dependencies><dependency><groupId>dev.atakreactive</groupId><artifactId>takx-bridge</artifactId></dependency></dependencies>|' "$(plugin_dir)/$PLUGIN-$V.pom"
-expect fail "a plugin POM with a dependency fails" "$PLUGIN: POM declares dependencies" "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
+make_bundle "$STAGE" MIT "$COMMIT"; set_plugin_deps "${ASM_DEPS[@]}" dev.atakreactive:takx-bridge:"$V"
+expect fail "a plugin POM with a dependency beside ASM fails" \
+  "$PLUGIN: the Gradle plugin's POM must declare exactly org.ow2.asm:asm, org.ow2.asm:asm-commons, but declares org.ow2.asm:asm:9.8, org.ow2.asm:asm-commons:9.8, dev.atakreactive:takx-bridge:$V" \
+  "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
+make_bundle "$STAGE" MIT "$COMMIT"; set_plugin_deps
+expect fail "a plugin POM without ASM fails" "$PLUGIN: the Gradle plugin's POM must declare exactly .*, but declares none" \
+  "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
+make_bundle "$STAGE" MIT "$COMMIT"; set_plugin_deps org.ow2.asm:asm:9.8 org.ow2.asm:asm-commons:'[9.0,10.0)'
+expect fail "a plugin POM with an ASM version range fails" "$PLUGIN: the Gradle plugin's ASM dependencies must share one fixed version" \
+  "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
+make_bundle "$STAGE" MIT "$COMMIT"; set_plugin_deps org.ow2.asm:asm:9.8:test org.ow2.asm:asm-commons:9.8
+expect fail "a plugin POM with a test-scoped ASM fails" "$PLUGIN: the Gradle plugin's ASM dependencies must be plain jar dependencies" \
+  "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
+make_bundle "$STAGE" MIT "$COMMIT"; sed -i 's|</scm>|</scm><dependencies><dependency><groupId>org.ow2.asm</groupId><artifactId>asm</artifactId><version>9.8</version></dependency></dependencies>|' "$(bridge_dir)/takx-bridge-$V.pom"
+expect fail "ASM is allowed in the Gradle plugin's POM only" "takx-bridge: POM declares dependencies \(org.ow2.asm:asm\)" \
+  "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
 make_bundle "$STAGE" MIT "$COMMIT"; rm "$(plugin_dir)/$PLUGIN-$V-javadoc.jar"
 expect fail "a plugin without its javadoc jar fails" "$PLUGIN: $PLUGIN-$V-javadoc.jar is missing" "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
 make_bundle "$STAGE" MIT "$COMMIT"; d="$STAGE/dev/atakreactive/takx-reactive"; mkdir -p "$d/stray/$V"; cp "$(marker_pom)" "$d/stray/$V/stray-$V.pom"
@@ -258,7 +290,7 @@ printf "gradlePlugin { plugins { x {\n  id = 'org.example.takx'\n} } }\nartifact
 OS="$WORK/outside-staging"; rm -rf "$OS"
 d="$OS/dev/atakreactive/$PLUGIN/$V"; mkdir -p "$d"
 for f in "$PLUGIN-$V.jar" "$PLUGIN-$V-sources.jar" "$PLUGIN-$V-javadoc.jar"; do jar cf "$d/$f" -C "$WORK/c" .; done
-pom dev.atakreactive "$PLUGIN" MIT "$COMMIT" > "$d/$PLUGIN-$V.pom"
+pom dev.atakreactive "$PLUGIN" MIT "$COMMIT" "$(deps_xml "${ASM_DEPS[@]}")" > "$d/$PLUGIN-$V.pom"
 d="$OS/org/example/takx/org.example.takx.gradle.plugin/$V"; mkdir -p "$d"
 pom org.example.takx org.example.takx.gradle.plugin MIT "$COMMIT" "$(marker_deps "dev.atakreactive:$PLUGIN:$V")" > "$d/org.example.takx.gradle.plugin-$V.pom"
 expect fail "a marker whose group is outside dev.atakreactive fails" 'org.example.takx:org.example.takx.gradle.plugin: the group is outside dev.atakreactive' \

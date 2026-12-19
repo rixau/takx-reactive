@@ -70,9 +70,10 @@ timeout 900 "$ROOT/gradlew" --no-daemon -q -p "$HERE/plugin" -Dmaven.repo.local=
 JAR=$HERE/plugin/build/libs/plugin.arsenal-shaped-fixture-0.1.0.jar
 [ -f "$JAR" ] || { echo "build.sh: no $JAR" >&2; exit 1; }
 "$HERE/check-no-sdk.sh" "$JAR"
-BRIDGE=$(java -cp "$JAR" dev.atakreactive.takx.bridge.BridgeInfo)
+# The bridge as the Gradle plugin relocated it (#303): takxr.<plugin id, [.-] to _>.bridge.
+BRIDGE=$(java -cp "$JAR" takxr.arsenal_shaped_fixture.bridge.BridgeInfo)
 grep -qx "bridge=$V" <<<"$BRIDGE" || { echo "build.sh: the bridge in $JAR reports: $BRIDGE" >&2; exit 1; }
 "$HERE/check-jar-guard.sh" "$M2" "$V" "$HERE/web/dist"
 check_m2
 "$HERE/check-fresh.sh" "run build.sh again (a source changed during the build)" "$JAR" fixture
-echo "build.sh: OK $JAR (bridge $V merged in, built from this checkout's sources)"
+echo "build.sh: OK $JAR (runtime and bridge $V bundled, relocated; built from this checkout's sources)"

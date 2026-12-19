@@ -244,8 +244,14 @@ jobs:
                    takx-reactive/dev.atakreactive.takx-reactive.gradle.plugin/$V/dev.atakreactive.takx-reactive.gradle.plugin-$V.pom; do
             [ -f "$D/$f" ] || { echo "::error::$f was not installed"; exit 1; }
           done
-          if grep -q '<dependency>' "$D/takx-gradle-plugin/$V/takx-gradle-plugin-$V.pom"; then
-            echo "::error::the Gradle plugin's POM declares dependencies"; exit 1
+          # Its only dependencies: the relocator's ASM (#303), asm and asm-commons at one version.
+          DEPS=$(python3 -c 'import sys, xml.etree.ElementTree as ET
+          ns = {"m": "http://maven.apache.org/POM/4.0.0"}
+          deps = ET.parse(sys.argv[1]).getroot().findall(".//m:dependencies/m:dependency", ns)
+          print(" ".join(sorted(d.findtext("m:groupId", "", ns) + ":" + d.findtext("m:artifactId", "", ns) for d in deps)))' \
+            "$D/takx-gradle-plugin/$V/takx-gradle-plugin-$V.pom")
+          if [ "$DEPS" != "org.ow2.asm:asm org.ow2.asm:asm-commons" ]; then
+            echo "::error::the Gradle plugin's POM must declare exactly org.ow2.asm:asm and org.ow2.asm:asm-commons, declares: ${DEPS:-none}"; exit 1
           fi
           unzip -p "$D/takx-gradle-plugin/$V/takx-gradle-plugin-$V.jar" META-INF/MANIFEST.MF | tr -d '\r' \
             | grep -q '^TAKX-Reactive-Source-Hash: ' || { echo "::error::the plugin jar has no TAKX-Reactive-Source-Hash"; exit 1; }
@@ -635,7 +641,9 @@ jobs:
           if (-not (Test-Path -LiteralPath $jar -PathType Leaf)) { Fail "build printed '$jar', which is not a file" }
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $z = [IO.Compression.ZipFile]::OpenRead($jar); $names = @($z.Entries | ForEach-Object FullName); $z.Dispose()
-          foreach ($e in 'web/index.html', 'dev/wincheck/app/WinCheckPlugin.class', 'dev/atakreactive/takx/bridge/TakxBridge.class') {
+          # The runtime and bridge as the Gradle plugin bundles them, relocated into takxr.<plugin id, [.-] to _> (#303).
+          foreach ($e in 'web/index.html', 'dev/wincheck/app/WinCheckPlugin.class', 'takxr/dev_wincheck_app/bridge/TakxBridge.class',
+                         'takxr/dev_wincheck_app/runtime/ReactiveRuntime.class') {
             if ($names -notcontains $e) { Fail "$jar has no $e" }
           }
           Write-Host "ok: takx-reactive build on Windows: $jar ($($names.Count) entries)"
@@ -854,10 +862,22 @@ jobs:
       # The Arsenal-shaped fixture (#184), built outside the root build against the artifacts in ~/.m2.
       - name: Build the Arsenal-shaped fixture
         if: steps.install.outputs.ready == 'true'
+        # The Gradle plugin's ASM (#303) is the one dependency this job fetches from Maven Central (its Gradle cache is
+        # read-only outside main, and has everything else). Central rate-limits the runners' shared addresses: this job
+        # starts fetching last, after its long downloads, and got 429 (Too Many Requests) for the whole of Gradle's
+        # ~1 minute of retries (gradle.properties) twice. So a 429, and only a 429, gets two more tries, 2 and 4 minutes
+        # later; any other failure fails at once.
         run: |
-          ./gradlew publishToMavenLocal
+          set -o pipefail
+          for wait in 120 240 0; do
+            rc=0; ./gradlew publishToMavenLocal 2>&1 | tee "$RUNNER_TEMP/publish-local.log" || rc=$?
+            [ "$rc" = 0 ] && break
+            if [ "$wait" = 0 ] || ! grep -q 'Received status code 429 from server' "$RUNNER_TEMP/publish-local.log"; then exit "$rc"; fi
+            echo "::warning title=Maven Central 429::Maven Central rate-limited this runner; trying again in ${wait}s"
+            sleep "$wait"
+          done
           MAVEN_REPO_LOCAL=$HOME/.m2/repository fixtures/arsenal-shaped/build.sh
-      - name: The runtime in TAKX (hook, hook-release, example-all, arsenal-fixture)
+      - name: The runtime in TAKX (hook, hook-release, example-all; arsenal-fixture after #309)
         if: steps.install.outputs.ready == 'true'
         run: scripts/takx-ci-e2e.sh
         env:

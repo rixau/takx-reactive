@@ -121,7 +121,9 @@ jar {
         def names = new java.util.zip.ZipFile(jarFile).withCloseable { z -> z.entries().collect { it.name } }
         def problems = []
         ['web/index.html', 'dev/atakreactive/takx/fixture/arsenal/ArsenalShapedPlugin.class', 'store/catalog.tsv',
-         'dev/atakreactive/takx/bridge/TakxBridge.class'].each { if (!names.contains(it)) problems << "missing ${it}" }
+         // The bridge and runtime as the Gradle plugin bundles them, relocated (#303).
+         'takxr/arsenal_shaped_fixture/bridge/TakxBridge.class',
+         'takxr/arsenal_shaped_fixture/runtime/ReactivePanel.class'].each { if (!names.contains(it)) problems << "missing ${it}" }
         def nested = names.findAll { it.endsWith('.jar') }
         if (nested) problems << "carries a jar: ${nested.take(5)}"
         if (problems) {

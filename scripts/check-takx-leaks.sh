@@ -18,6 +18,9 @@ ALLOWED=(
   lib/src/test/java/dev/atakreactive/takx/bridge/JandexIndexTest.java
   # builds atak-reactive's ATAK reference fixture: Android and ATAK names, not TAKX's
   sdk/src/__tests__/fixtures/geo-reference-gen/generate.sh
+  # import ASM (org.ow2.asm, Maven Central), the Gradle plugin's relocator dependency (#303)
+  gradle-plugin/src/main/java/dev/atakreactive/takx/gradle/PluginDependencies.java
+  gradle-plugin/src/main/java/dev/atakreactive/takx/gradle/Relocator.java
 )
 
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT

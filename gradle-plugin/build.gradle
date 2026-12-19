@@ -9,8 +9,10 @@
 // installs both, and both are in the Maven Central bundle publish.yml stages (#268). Maven Central is the plugin's only channel
 // (#267: no Gradle Plugin Portal).
 //
-// It runs inside Gradle, not TAKX: compiled against the Gradle API only (no TAKX jars, no other dependency), and its
-// functional tests (Gradle TestKit) build throwaway plugins against synthetic TAKX jars and a synthetic TAKX jar list.
+// It runs inside Gradle, not TAKX: compiled against the Gradle API and ASM (asm, asm-commons: the relocator that moves
+// the bundled runtime and bridge into each plugin's own package, #303; its only dependencies, in its POM), never TAKX
+// jars, and its functional tests (Gradle TestKit) build throwaway plugins against synthetic TAKX jars, a synthetic
+// TAKX jar list and a synthetic runtime and bridge compiled by the tests.
 plugins {
     id 'java-gradle-plugin'
     id 'maven-publish'
@@ -36,8 +38,8 @@ gradlePlugin {
             id = 'dev.atakreactive.takx-reactive'
             implementationClass = 'dev.atakreactive.takx.gradle.TakxReactivePlugin'
             displayName = 'takx-reactive'
-            description = 'Builds a TAKX app plugin with a React UI on takx-reactive: TAKX compile jars, the bridge and ' +
-                'runtime dependencies, the web build and the plugin jar checks.'
+            description = 'Builds a TAKX app plugin with a React UI on takx-reactive: TAKX compile jars, the runtime and ' +
+                'bridge bundled and relocated into the plugin, the web build and the plugin jar checks.'
         }
     }
 }
@@ -73,7 +75,12 @@ final class PluginBuildInfo
 }
 sourceSets.main.java.srcDir(generateBuildInfo)
 
+// The relocator's ASM (#303). The only dependencies of the published plugin: scripts/publish-maven.sh verify and the
+// gradle-plugin CI job accept exactly these two in its POM.
+def asmVersion = '9.8'
 dependencies {
+    implementation "org.ow2.asm:asm:${asmVersion}"
+    implementation "org.ow2.asm:asm-commons:${asmVersion}"
     testImplementation platform('org.junit:junit-bom:5.11.4')
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
