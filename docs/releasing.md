@@ -2,7 +2,7 @@
 
 `.github/workflows/publish.yml` publishes one version, in this order:
 
-1. the jars to Maven Central: `dev.atakreactive:takx-bridge`, `takx-runtime`, `takx-runtime-dev`, and the Gradle plugin `dev.atakreactive:takx-gradle-plugin` with its plugin marker (see "The Gradle plugin");
+1. the jars to Maven Central: `dev.atakreactive:takx-bridge`, `takx-runtime`, `takx-runtime-dev`, the Gradle plugin `dev.atakreactive:takx-gradle-plugin` with its plugin marker (see "The Gradle plugin"), and the JavaFX host `dev.atakreactive:takx-javafx` at its own version when Central doesn't have that version yet (see "The JavaFX host");
 2. then `@takx-reactive/sdk` and `@takx-reactive/cli` to npm, only once the jars are on Maven Central;
 3. then the `v<version>` tag and a GitHub release at the commit they were built from.
 
@@ -66,7 +66,7 @@ Then **delete the repository-level `NPM_TOKEN`**. A repository secret is availab
   ```sh
   gh workflow run publish.yml --ref main
   ```
-  Check that `maven-dry-run` lists the bundle (each artifact's POM, jar, sources, javadoc, the Gradle plugin's marker POM, and for every file its `.asc`, `.md5`, `.sha1`, `.sha256` and `.sha512`), that `build`'s "The JavaFX host sha256 the CLI pins" step prints the host jar's sha256 and `check-release.sh` passes `cli-pin` (#182, #307), that its "Release assets" step lists the five release assets and their `SHA256SUMS` (see "Release assets and checksums"), and that `npm-dry-run` shows both packages.
+  Check that `maven-dry-run` lists the bundle (each artifact's POM, jar, sources, javadoc, the Gradle plugin's marker POM, the JavaFX host at `javafx-host/version.txt` unless Central already holds that version byte-identical, and for every file its `.asc`, `.md5`, `.sha1`, `.sha256` and `.sha512`), that `build`'s "The JavaFX host against Maven Central" step says whether the bundle carries the host or skips it (see "The JavaFX host"), that its "The JavaFX host sha256 the CLI pins" step prints the host's sha256 and `check-release.sh` passes `cli-pin` (#182, #307, #311), that its "Release assets" step lists the three release assets and their `SHA256SUMS` (see "Release assets and checksums"), and that `npm-dry-run` shows both packages.
 - **With the real key (#110's check).** Also tick `release-key`:
   ```sh
   gh workflow run publish.yml --ref main -f release-key=true
@@ -76,10 +76,11 @@ Then **delete the repository-level `NPM_TOKEN`**. A repository secret is availab
   ```sh
   ./gradlew assemble
   (cd sdk && npm ci && npm run build) && (cd cli && npm ci && npm run build)
-  scripts/publish-maven.sh stage
-  # install-runtime's pin (#182): the CLI is built with the staged runtime jar's sha256
-  (cd cli && TAKX_REACTIVE_JAVAFX_HOST_SHA256=$(sha256sum ../javafx-host/build/libs/plugin.takx-reactive-javafx-$(tr -d '[:space:]' < ../javafx-host/version.txt).jar | cut -d' ' -f1) npm run build)
-  scripts/check-release.sh all cli-pin
+  scripts/publish-maven.sh stage                       # the JavaFX host too, at javafx-host/version.txt
+  scripts/publish-maven.sh own-versions --dry-run      # the host: carried, or skipped when Central holds it byte-identical
+  # install-runtime's pin (#182, #307): the CLI is built with the staged host jar's sha256 (#311)
+  (cd cli && TAKX_REACTIVE_JAVAFX_HOST_SHA256=$(../scripts/publish-release-assets.sh host-sha256 2>/dev/null) npm run build)
+  scripts/check-release.sh all cli-pin                 # compares with the staged host
   scripts/publish-maven.sh sign --throwaway
   scripts/publish-maven.sh upload --commit "$(git rev-parse HEAD)" --dry-run   # lists build/staging-deploy.bundle.zip
   scripts/publish-npm.sh pack && scripts/publish-npm.sh publish --dry-run      # tarballs in build/npm/
@@ -95,13 +96,31 @@ gh workflow run publish.yml --ref main -f dry-run=false
 Then, in the run:
 1. `plan` → `gates` → `build` run on their own, then `maven-publish` waits. Approve it. It signs with your key, uploads the bundle to the Central Portal (publishing type `AUTOMATIC`), waits until the Portal reports `PUBLISHED`, and then waits until repo1.maven.org serves every POM (up to 60 minutes).
 2. `npm-publish` waits. Approve it. It checks every jar is on Central, then publishes the SDK and then the CLI (dist-tag `latest`, or `next` for a pre-release such as `0.2.0-rc.1`).
-3. `release` tags `v<version>` at the built commit and creates the GitHub release. It attaches the three jars under the names TAKX needs, the npm tarballs and `SHA256SUMS` (next section).
+3. `release` tags `v<version>` at the built commit and creates the GitHub release. It attaches the JavaFX host under the name TAKX needs, the npm tarballs and `SHA256SUMS` (see "Release assets and checksums").
 
 **To look at the jars in the Portal before they go public**, set `central-release: manual`:
 ```sh
 gh workflow run publish.yml --ref main -f dry-run=false -f central-release=manual
 ```
 `maven-publish` then stops once the deployment is `VALIDATED`, and npm doesn't run. Press **Publish** at central.sonatype.com → Publishing → Deployments. Once the jars show on repo1.maven.org, finish with resume-npm (below).
+
+## The JavaFX host (#298, #311)
+
+Since 0.3 the one jar a TAKX user installs is the JavaFX host, `dev.atakreactive:takx-javafx`, installed as `plugin.takx-reactive-javafx-<hv>.jar`. It has its own version line, `javafx-host/version.txt` (1.0.0 first), not `version.txt`: it changes when OpenJFX or the host API does, and every takx-reactive plugin on a machine shares the one installed. The runtime and the bridge are libraries each plugin bundles; they go to Central at `version.txt` as before, but are no longer GitHub release assets.
+
+`scripts/publish-coords.sh` lists the host as kind `own-jar` at `javafx-host/version.txt`, and the pipeline treats it like this:
+
+| Host version on Central | What a run does |
+|---|---|
+| Not there yet | The bundle carries it with the other jars (POM, jar, sources, javadoc, signed). |
+| There, and Central's `.sha1` (and `.sha256`) equal this build's jar | Skipped: the upload leaves it out of the bundle. The host build is reproducible (#301), so an unchanged host gives the same bytes; this is the normal case for a takx-reactive release that doesn't touch the host. |
+| There with other bytes | The run stops, dry runs included (`publish-maven.sh own-versions` in `build`, and again in `upload`): Central never replaces a version, so bump `javafx-host/version.txt`. A PR that changes the host without a bump goes red in its publish dry run. Only a Central that doesn't answer clearly (a 5xx, a timeout) is a warning in a dry run. |
+
+The host's bytes include its manifest's source hash (`takxHostSources` in `javafx-host/build.gradle`), so a change to what it covers after a host version is published needs a host version bump; the publish dry run fails until it has one. Since #356 the hash covers `javafx-host/` (its sources, `api/`, `build.gradle`, `version.txt`, `openjfx.properties`) and the root `LICENSE`, so unrelated root changes don't affect the host, while an OpenJFX bump (`javafx-host/openjfx.properties`) does.
+
+The example kit (`build-example.sh`) and the Arsenal C2 host upload apply the same rule with `scripts/check-host-on-central.sh`: a host labelled with a version Central holds with other bytes never goes out.
+
+The CLI's `install-runtime` pins the host's sha256 (#307). `build` takes it from `scripts/publish-release-assets.sh host-sha256`: on a fresh run the staged jar (the bytes the upload carries, or that Central already holds), on `resume-npm` Central's own jar, downloaded and checked; never a jar a build left in `javafx-host/build/libs`. `check-release.sh cli-pin` compares the built CLI with that same value (`CLI_PIN_EXPECTED`). `published-maven` (before npm) requires the host at its version on Central too, so npm never ships a CLI pinning a host Central doesn't serve. `published-commit` (resume-npm) ignores the host, which an earlier release may have published from an earlier commit.
 
 ## The Gradle plugin (#262, #268)
 
@@ -123,24 +142,24 @@ From Maven Central, a consumer's `settings.gradle` needs `mavenCentral()` in `pl
 
 ## Release assets and checksums (#148)
 
-**On Maven Central**, every file of the bundle (POM, jar, sources, javadoc) carries a `.asc` signature and `.md5`, `.sha1`, `.sha256` and `.sha512` checksums (`publish-maven.sh sign` writes them, `verify` checks them, from 0.2.0 on; 0.1.0 and 0.1.1 have no `.sha256` or `.sha512`). Each checksum file is the bare lowercase hex digest. To pin the runtime by sha256:
+**On Maven Central**, every file of the bundle (POM, jar, sources, javadoc) carries a `.asc` signature and `.md5`, `.sha1`, `.sha256` and `.sha512` checksums (`publish-maven.sh sign` writes them, `verify` checks them, from 0.2.0 on; 0.1.0 and 0.1.1 have no `.sha256` or `.sha512`). Each checksum file is the bare lowercase hex digest. To pin the JavaFX host by sha256:
 ```
-https://repo1.maven.org/maven2/dev/atakreactive/takx-runtime/<v>/takx-runtime-<v>.jar.sha256
+https://repo1.maven.org/maven2/dev/atakreactive/takx-javafx/<hv>/takx-javafx-<hv>.jar.sha256
 ```
 
 **On the GitHub release `v<version>`**, `scripts/publish-release-assets.sh collect` gathers:
 
 | Asset | What |
 |---|---|
-| `plugin.takx-reactive-runtime-<v>.jar` | `dev.atakreactive:takx-runtime:<v>` (release build), the same bytes as on Central, renamed. TAKX resolves an app plugin's `@PluginDependency("plugin.takx-reactive-runtime")` by this file-name prefix, so this is the name to install it under, never `takx-runtime-<v>.jar`. |
-| `plugin.takx-reactive-runtime-<v>-dev.jar` | `dev.atakreactive:takx-runtime-dev:<v>` (dev build), renamed. Installed, it replaces the release runtime under the release runtime's name (`plugin.takx-reactive-runtime-<v>.jar`): two runtime jars make every dependent plugin fail. |
-| `takx-bridge-<v>.jar` | `dev.atakreactive:takx-bridge:<v>` (same name as on Central; app plugins compile it in). |
+| `plugin.takx-reactive-javafx-<hv>.jar` | `dev.atakreactive:takx-javafx:<hv>` (`hv` from `javafx-host/version.txt`), the same bytes as on Central, renamed. TAKX resolves a plugin's `@PluginDependency("plugin.takx-reactive-javafx")` by this file-name prefix, so this is the name to install it under, never `takx-javafx-<hv>.jar`. Every release carries the host its plugins run on, also when this release skipped uploading it (Central already had it). |
 | `takx-reactive-sdk-<v>.tgz`, `takx-reactive-cli-<v>.tgz` | The npm tarballs as published. |
-| `SHA256SUMS` | `sha256sum` output for all five, by their release names. `sha256sum -c SHA256SUMS` in a folder holding them checks them. |
+| `SHA256SUMS` | `sha256sum` output for all three, by their release names. `sha256sum -c SHA256SUMS` in a folder holding them checks them. |
 
-The sha256 of a jar is the same under both names: the `plugin.takx-reactive-runtime-<v>.jar` line of `SHA256SUMS` equals Central's `takx-runtime-<v>.jar.sha256`. `scripts/publish-release-assets.sh names` prints the mapping (`<artifactId> <Maven file> <release asset>`).
+From 0.3 on the runtime (`plugin.takx-reactive-runtime-<v>.jar` and its `-dev` jar) and the bridge (`takx-bridge-<v>.jar`) are no longer assets: each plugin bundles them, relocated, through the Gradle plugin, which resolves them from Central (#298, #311). 0.2 releases keep theirs.
 
-On a fresh run the jars are the staged bytes `maven-publish` uploaded. On `resume-npm` the run rebuilt them (not byte-identical), so `release` downloads them from repo1.maven.org instead and checks each against Central's `.sha1` and `.sha256`. Every dry run shows the asset list and `SHA256SUMS` in `build`'s "Release assets" step (made from the staged jars, never uploaded).
+The host's sha256 is the same under both names: the `plugin.takx-reactive-javafx-<hv>.jar` line of `SHA256SUMS` equals Central's `takx-javafx-<hv>.jar.sha256` and the CLI's pin. `scripts/publish-release-assets.sh names` prints the mapping (`<artifactId> <Maven file> <release asset>`); a jar the build publishes that is neither an asset nor a known library there fails it.
+
+On a fresh run the host is the staged bytes, which Central serves (uploaded by `maven-publish`, or already there byte-identical). On `resume-npm` `release` downloads it from repo1.maven.org instead and checks it against Central's `.sha1` and `.sha256`. Every dry run shows the asset list and `SHA256SUMS` in `build`'s "Release assets" step (made from the staged jar, never uploaded).
 
 ## Recovering from a partial publish
 

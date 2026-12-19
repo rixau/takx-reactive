@@ -1,12 +1,13 @@
 name: Publish example
 
-# Builds the example TAKX plugin jar, with the release runtime jar it installs with, for every PR that touches the
-# example, the bridge, the runtime or the SDK, and for example releases
+# Builds the example TAKX plugin jar, with the JavaFX host jar it runs on (#311; since 0.3 the example bundles its own
+# runtime, #309), for every PR that touches the example, the bridge, the runtime, the host or the SDK, and for example
+# releases
 # (#105), and publishes the example jar to Arsenal C2 (AC2), the way
 # rixau/atak-reactive publishes its example APK (#156).
 #
 # **While license.txt's java= is PENDING, nothing here creates a GitHub release of any kind** (orchestrator, PR #128
-# round 1; #100). The runtime bundles OpenJFX, WebKit, GStreamer and the MSVC runtime;
+# round 1; #100). The JavaFX host bundles OpenJFX, WebKit, GStreamer and the MSVC runtime;
 # #109 set the Java side to GPL-3.0-only and recorded what redistributing them needs (#109).
 # A PR gets a pre-release only when its base branch is licensed too, so the PR that sets the licence doesn't release
 # itself: pre-releases start with the PRs after it.
@@ -27,10 +28,12 @@ name: Publish example
 # - a push to main that bumps example/version.txt, or the owner's release run: `release`, `<version>`;
 # - a dispatch dry run: an AC2 dry run (`dryRun=1`) on `release`.
 # A run that may not create a GitHub release (licence PENDING here or on the PR's base, a dry run) is an AC2 dry run
-# too, and so is a PR whose base isn't main (until #311 stages the JavaFX host for the split-model example, #309),
-# and a real AC2 push first passes the license-gate job. ARSENAL_TOKEN is an environment secret of `arsenal-c2`, which only the ac2 job enters: the build never sees it. Until it exists the job skips with a notice.
-# The org is vars.ARSENAL_ORG, default user_rixau. The runtime jar is uploaded too only when vars.AC2_PUBLISH_RUNTIME
-# is 'true': AC2 refuses library jars until JAMMS-US/arsenal-c2#402 lands.
+# too, and a real AC2 push first passes the license-gate job. ARSENAL_TOKEN is an environment secret of `arsenal-c2`,
+# which only the ac2 job enters: the build never sees it. Until it exists the job skips with a notice.
+# The org is vars.ARSENAL_ORG, default user_rixau. The example needs the JavaFX host in TAKX (#298, #309), and AC2 has
+# no item for it: it refuses library jars until JAMMS-US/arsenal-c2#402 lands. So while vars.AC2_PUBLISH_HOST isn't
+# 'true', a checkout with javafx-host/ (the split model) is an AC2 dry run on every base: an example AC2 installs
+# without its host can't load (#311). With it 'true', the host jar is uploaded first and the example after it.
 #
 # Fork PRs never build or publish: they get no secrets, and the build compiles against the private TAKX jars
 # (#1). `pull_request`, never `pull_request_target`, so a fork's code never runs
@@ -47,6 +50,7 @@ on:
       - 'example/**'
       - 'lib/**'
       - 'runtime/**'
+      - 'javafx-host/**'
       - 'sdk/**'
       - 'build.gradle'
       - 'settings.gradle'
@@ -55,6 +59,9 @@ on:
       - 'license.txt'
       - 'scripts/build-example.sh'
       - 'scripts/check-example-preview.sh'
+      - 'scripts/check-host-on-central.sh'
+      - 'scripts/publish-maven.sh'
+      - 'scripts/publish-coords.sh'
       - 'scripts/publish-example-release.sh'
       - 'scripts/publish-example-ac2.sh'
       - 'scripts/download-takx-jar.sh'
@@ -114,7 +121,7 @@ jobs:
       ac2: ${{ steps.plan.outputs.ac2 }}
       ac2-channel: ${{ steps.plan.outputs.ac2-channel }}
       timestamp: ${{ steps.plan.outputs.timestamp }}
-      runtime-version: ${{ steps.plan.outputs.runtime-version }}
+      host-version: ${{ steps.plan.outputs.host-version }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -129,17 +136,17 @@ jobs:
           # The base a PR merges into, or the push's base; a bump is a version that differs from it. Never HEAD~1:
           # a push carrying the bump plus a follow-up commit would read as unchanged.
           BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
           REF: ${{ github.ref }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
           ACTOR: ${{ github.triggering_actor }}
           OWNER: ${{ github.repository_owner }}
           HAS_TOKEN: ${{ secrets.CI_SDK_TOKEN != '' }}
+          PUBLISH_HOST: ${{ vars.AC2_PUBLISH_HOST }}
         run: |
           set -euo pipefail
           SHA=$(git rev-parse HEAD)
           VERSION=$(tr -d '[:space:]' < example/version.txt)
-          # The example and runtime jars' licence: license.txt's java= line (#109).
+          # The example and host jars' licence: license.txt's java= line (#109).
           java_license() { sed -n 's/^java=//p' | head -1 | tr -d '[:space:]'; }
           LICENSE=$(java_license < license.txt 2>/dev/null || true)
           out() { echo "$1=$2" >> "$GITHUB_OUTPUT"; echo "$1=$2"; }
@@ -147,10 +154,11 @@ jobs:
           LICENSE_OUT=${LICENSE:-PENDING}
           RELEASE=false
           # Arsenal C2 (#156): AC2 is what AC2 does, CHANNEL where. The commit time
-          # orders pre-release names (atak-reactive's scheme); version.txt is the runtime's version.
+          # orders pre-release names (atak-reactive's scheme); javafx-host/version.txt is the host's version (#311).
           AC2=none; CHANNEL=""
+          HOST_VERSION=$(tr -d '[:space:]' < javafx-host/version.txt 2>/dev/null || true)
           out timestamp "$(git log -1 --format=%ct)"
-          out runtime-version "$(tr -d '[:space:]' < version.txt)"
+          out host-version "${HOST_VERSION:-none}"
           if [ "$EVENT" = pull_request ] && [ "$ACTION" = closed ]; then
             out mode cleanup; out tag "example-preview-pr$PR"; out release false; out ac2 none; exit 0
           fi
@@ -180,13 +188,7 @@ jobs:
                 RELEASE=true
               fi
               # The same gate as the pre-release: a PR whose licence (or base's) is PENDING is an AC2 dry run.
-              AC2=$([ "$RELEASE" = true ] && echo publish || echo dry-run)
-              # A PR into a release branch (release/0.3.0: the example on the JavaFX host, #309) is an AC2 dry run
-              # until #311: AC2 has no JavaFX host item and the kit still ships the runtime, so the example can't load.
-              if [ "$AC2" = publish ] && [ "$BASE_REF" != main ]; then
-                echo "::notice title=Arsenal C2 dry run::This PR's base is $BASE_REF, not main: its example needs the JavaFX host, which Arsenal C2 can't install yet (#311), so the upload is a dry run."
-                AC2=dry-run
-              fi ;;
+              AC2=$([ "$RELEASE" = true ] && echo publish || echo dry-run) ;;
             workflow_dispatch)
               out tag "example-v$VERSION"; out mode release
               CHANNEL=release; AC2=dry-run
@@ -212,11 +214,17 @@ jobs:
               fi ;;
             *) echo "::error::unexpected event $EVENT"; exit 1 ;;
           esac
+          # The split model (#298, #309): the example needs the JavaFX host, and AC2 can't deliver it until it hosts
+          # library jars (JAMMS-US/arsenal-c2#402; then vars.AC2_PUBLISH_HOST=true). An example AC2 installs without its
+          # host doesn't load, so until then every upload is a dry run, whatever the base branch (#311).
+          if [ "$AC2" = publish ] && [ -n "$HOST_VERSION" ] && [ "$PUBLISH_HOST" != true ]; then
+            echo "::notice title=Arsenal C2 dry run::The example needs the JavaFX host (plugin.takx-reactive-javafx-$HOST_VERSION.jar), which Arsenal C2 can't install yet (it hosts no library jars), so the upload is a dry run (#311)."
+            AC2=dry-run
+          fi
           # Both versions end up in file names, release names and form fields: x.y.z only.
           SEMVER='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
-          RUNTIME_VERSION=$(tr -d '[:space:]' < version.txt)
-          if [ "$AC2" != none ] && { ! [[ "$VERSION" =~ $SEMVER ]] || ! [[ "$RUNTIME_VERSION" =~ $SEMVER ]]; }; then
-            echo "::warning title=Arsenal C2 skipped::example/version.txt or version.txt is not MAJOR.MINOR.PATCH."
+          if [ "$AC2" != none ] && { ! [[ "$VERSION" =~ $SEMVER ]] || ! [[ "$HOST_VERSION" =~ $SEMVER ]]; }; then
+            echo "::warning title=Arsenal C2 skipped::example/version.txt or javafx-host/version.txt is not MAJOR.MINOR.PATCH."
             AC2=none
           fi
           out license "$LICENSE_OUT"; out release "$RELEASE"; out ac2 "$AC2"; out ac2-channel "$CHANNEL"
@@ -247,9 +255,9 @@ jobs:
         run: ./scripts/download-takx-jar.sh
         env:
           GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
-      # Builds, stages example + runtime + SHA256SUMS in preview/, and runs check-example-preview.sh on it, which
+      # Builds, stages example + JavaFX host + SHA256SUMS in preview/, and runs check-example-preview.sh on it, which
       # also fails if any file, in any jar at any depth, contains the token.
-      - name: Build the example and runtime jars
+      - name: Build the example and JavaFX host jars
         run: ./scripts/build-example.sh preview
         env:
           EXAMPLE_VERSION_SUFFIX: ${{ needs.plan.outputs.suffix }}
@@ -262,7 +270,7 @@ jobs:
           # Exactly the checked files; takx/ is never matched.
           path: |
             preview/plugin.takx-reactive-example-*.jar
-            preview/plugin.takx-reactive-runtime-*.jar
+            preview/plugin.takx-reactive-javafx-*.jar
             preview/SHA256SUMS
           if-no-files-found: error
           retention-days: 14
@@ -337,14 +345,9 @@ jobs:
               echo "Not a release. Replaced on every push to the PR and deleted when it closes."
             fi
             echo
-            EX_JAR=$(ls preview/plugin.takx-reactive-example-*.jar)
-            if unzip -p "$EX_JAR" META-INF/MANIFEST.MF | tr -d '\r' | grep -qx 'TAKX-Reactive-Model: bundled'; then
-              # The 0.3 split (#309): the example carries its own runtime and needs the JavaFX host, which this kit
-              # doesn't stage yet (#311).
-              echo "**This example needs the JavaFX host, not the runtime jar below.** It carries its own takx-reactive runtime and runs on \`plugin.takx-reactive-javafx-<version>.jar\` (built from this repo's \`javafx-host/\`, \`./gradlew :javafx-host:jar\`), which this kit doesn't include yet (#311). Install the example jar and the host jar into TAKX's \`plugins/\` folder, remove any \`plugin.takx-reactive-runtime-*\` jar, then restart TAKX."
-            else
-              echo "Install both jars into TAKX's \`plugins/\` folder (replacing any \`plugin.takx-reactive-example-*\` and \`plugin.takx-reactive-runtime-*\` jar already there), then restart TAKX. The runtime jar holds OpenJFX for Linux and Windows."
-            fi
+            # The 0.3 split (#309, #311): the example carries its own runtime and runs on the JavaFX host.
+            HOST_JAR=$(basename "$(ls preview/plugin.takx-reactive-javafx-*.jar)")
+            echo "Install both jars into TAKX's \`plugins/\` folder, then restart TAKX: the example and \`$HOST_JAR\`, the JavaFX host it runs on (OpenJFX for Linux and Windows, once per TAKX). The example carries its own takx-reactive runtime. Remove any older \`plugin.takx-reactive-example-*\` and \`plugin.takx-reactive-javafx-*\` jar first, and any \`plugin.takx-reactive-runtime-*\` jar (takx-reactive 0.1/0.2: beside the host TAKX would load JavaFX twice; plugins built on it need rebuilding on 0.3)."
             echo
             echo '```'
             cat preview/SHA256SUMS
@@ -388,11 +391,11 @@ jobs:
       COMMIT_TIME: ${{ needs.plan.outputs.timestamp }}
       EXAMPLE_VERSION: ${{ needs.plan.outputs.version }}
       FULL_VERSION: ${{ needs.plan.outputs.version }}${{ needs.plan.outputs.suffix }}
-      RUNTIME_VERSION: ${{ needs.plan.outputs.runtime-version }}
+      HOST_VERSION: ${{ needs.plan.outputs.host-version }}
       SHA: ${{ needs.plan.outputs.sha }}
       PR: ${{ github.event.pull_request.number }}
       ARSENAL_ORG: ${{ vars.ARSENAL_ORG || 'user_rixau' }}
-      PUBLISH_RUNTIME: ${{ vars.AC2_PUBLISH_RUNTIME }}
+      PUBLISH_HOST: ${{ vars.AC2_PUBLISH_HOST }}
       HAS_TOKEN: ${{ secrets.ARSENAL_TOKEN != '' }}
     steps:
       - name: Skip while ARSENAL_TOKEN is unset
@@ -432,14 +435,18 @@ jobs:
           [ "$AC2" = publish ] || ARGS+=(--dry-run)
           if [ -n "$PR" ]; then NOTE=" (preview of #$PR, $SHA)"; else NOTE=" ($SHA)"; fi
           # Off until AC2 hosts library jars and installs them under their own file name (JAMMS-US/arsenal-c2#402).
-          # Then vars.AC2_PUBLISH_RUNTIME=true is all it takes; the runtime goes first, so the example never lands
-          # on a channel without it.
-          if [ "$PUBLISH_RUNTIME" = true ]; then
-            ARSENAL_NOTES="takx-reactive runtime $RUNTIME_VERSION$NOTE" \
-              ./scripts/publish-example-ac2.sh "preview/plugin.takx-reactive-runtime-$RUNTIME_VERSION.jar" \
-                --version "$RUNTIME_VERSION" "${ARGS[@]}" | tee ac2.log
+          # Then vars.AC2_PUBLISH_HOST=true is all it takes (plan stops making every upload a dry run); the host goes
+          # first, so the example never lands on a channel without it (#311).
+          : > ac2.log
+          if [ "$PUBLISH_HOST" = true ]; then
+            # Never a host Central holds under this version with other bytes (#311); strict before a real upload.
+            if [ "$AC2" = publish ]; then ./scripts/check-host-on-central.sh "preview/plugin.takx-reactive-javafx-$HOST_VERSION.jar"
+            else ./scripts/check-host-on-central.sh "preview/plugin.takx-reactive-javafx-$HOST_VERSION.jar" --dry-run; fi
+            ARSENAL_NOTES="takx-reactive JavaFX host $HOST_VERSION$NOTE" \
+              ./scripts/publish-example-ac2.sh "preview/plugin.takx-reactive-javafx-$HOST_VERSION.jar" \
+                --version "$HOST_VERSION" "${ARGS[@]}" | tee ac2.log
           fi
-          ARSENAL_NOTES="takx-reactive example $FULL_VERSION$NOTE. Needs the takx-reactive runtime $RUNTIME_VERSION: see the README's example section." \
+          ARSENAL_NOTES="takx-reactive example $FULL_VERSION$NOTE. Runs on the takx-reactive JavaFX host $HOST_VERSION (plugin.takx-reactive-javafx-$HOST_VERSION.jar): see the README's example section." \
             ./scripts/publish-example-ac2.sh "preview/plugin.takx-reactive-example-$EXAMPLE_VERSION.jar" \
               --version "$EXAMPLE_VERSION" "${ARGS[@]}" | tee -a ac2.log
           # One line for the sticky PR comment, reduced to plain characters.
@@ -496,7 +503,7 @@ jobs:
               *) echo "- Arsenal C2: $AC2_RESULT, see the run's \`ac2\` job." ;;
             esac
             echo
-            echo "Unzip, then install both jars into TAKX's \`plugins/\` folder. Replaced on every push."
+            echo "Unzip, then install both jars (the example and the JavaFX host it runs on) into TAKX's \`plugins/\` folder. Replaced on every push."
           } > comment.md
           ID=$(gh api "repos/$GH_REPO/issues/$PR/comments" --paginate \
             --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- publish-example -->"))) | .id' | head -1)

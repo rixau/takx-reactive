@@ -1,7 +1,9 @@
 name: Publish
 
 # Publishes a release: the jars to Maven Central, then the SDK and CLI to npm, then the v<version> tag and GitHub
-# release (#104; the owner's steps are in docs/releasing.md).
+# release (#104; the owner's steps are in docs/releasing.md). The JavaFX host (dev.atakreactive:takx-javafx) has its own
+# version, javafx-host/version.txt (#298): the bundle carries it only when Central doesn't have that version yet, and a
+# host Central holds with other bytes stops a real run (bump javafx-host/version.txt; #311).
 #
 # Only a workflow_dispatch with dry-run unticked, fired by the repository owner from main or a release/* branch, can
 # publish, and every job that holds a publishing secret runs in the `release` environment, which needs the owner's
@@ -51,6 +53,7 @@ on:
       - lib/build.gradle
       - runtime/build.gradle
       - gradle-plugin/build.gradle
+      - javafx-host/**
       - gradle/**
       - version.txt
       - license.txt
@@ -72,6 +75,7 @@ on:
       - lib/build.gradle
       - runtime/build.gradle
       - gradle-plugin/build.gradle
+      - javafx-host/**
       - version.txt
       - license.txt
       - LICENSE
@@ -207,6 +211,7 @@ jobs:
     env:
       COMMIT: ${{ needs.plan.outputs.commit }}
       MODE: ${{ needs.plan.outputs.mode }}
+      DRY: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry-run == false) && 'false' || 'true' }}
     steps:
       # This run's own commit (as trusted as this file) first, to re-check plan's outputs with its scripts.
       - uses: actions/checkout@v7
@@ -245,35 +250,55 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
       # assemble builds every jar (example included, for check-release's example-jar); checkBuildStamps checks the
-      # release/dev runtime stamps and the bundled OpenJFX. test.yml ran the tests on this commit's branch.
+      # release/dev runtime stamps; checkHostJar the JavaFX host users install: its lib/ (OpenJFX for linux and the
+      # Windows overlay), natives, notices and manifest versions (#102, #301, #311). test.yml ran the tests on this commit's branch.
       - name: Build the jars
-        run: ./gradlew assemble :runtime:checkBuildStamps
-      # Staged before the CLI is built (#182).
+        run: ./gradlew assemble :runtime:checkBuildStamps :javafx-host:checkHostJar
+      # Staged before the CLI is built (#182). The bundle holds the JavaFX host at javafx-host/version.txt (#311).
       - name: Stage the Maven bundle (unsigned) and check it
         run: |
           scripts/publish-maven.sh stage --commit "$COMMIT"
           scripts/publish-maven.sh verify --unsigned --commit "$COMMIT"
-      # install-runtime's pin (#182; the JavaFX host since 0.3, #307): the sha256 of plugin.takx-reactive-javafx-<hv>.jar,
-      # hv from javafx-host/version.txt. Until the release pipeline stages the host (#311), the jar `assemble` built
-      # above; the host build is reproducible, so a rebuild in resume-npm gives the same bytes.
+      # The host on its own version line (#311): not on Central yet, the bundle carries it; on Central with these
+      # bytes (the host build is reproducible, #301), the upload skips it; with other bytes, a real run stops here
+      # (bump javafx-host/version.txt), and so does a dry run, so a PR that changes the host (or anything in its source
+      # hash) without a bump goes red here. A dry run only warns when Central doesn't answer clearly. The upload
+      # decides again, right before it zips the bundle.
+      # resume-npm uploads nothing to Central, so there is nothing to decide.
+      - name: The JavaFX host against Maven Central (carry, skip, or stop)
+        if: env.MODE == 'fresh'
+        run: |
+          if [ "$DRY" = true ]; then scripts/publish-maven.sh own-versions --dry-run
+          else scripts/publish-maven.sh own-versions; fi
+      # install-runtime's pin (#182; the JavaFX host since 0.3, #307): the sha256 of takx-javafx-<hv>.jar as Central
+      # serves it (#311). fresh: the staged jar, the bytes the upload carries or Central already holds (own-versions
+      # above stops a real run otherwise). resume-npm: Central's own jar, downloaded and checked against its checksums,
+      # never a rebuild. check-release.sh cli-pin compares the built CLI with this same value (CLI_PIN_EXPECTED).
       - name: The JavaFX host sha256 the CLI pins
         run: |
           HV=$(tr -d '[:space:]' < javafx-host/version.txt)
-          PIN=$(sha256sum "javafx-host/build/libs/plugin.takx-reactive-javafx-$HV.jar" | cut -d' ' -f1)
+          if ! PIN=$(scripts/publish-release-assets.sh host-sha256 --mode "$MODE"); then
+            # A dry resume of a version that isn't on Central (plan warned already) pins the staged jar instead.
+            [ "$DRY" = true ] && [ "$MODE" = resume-npm ] || exit 1
+            echo "::warning::takx-javafx-$HV.jar isn't on Maven Central: a real resume-npm would stop here. This dry run pins the staged jar."
+            PIN=$(scripts/publish-release-assets.sh host-sha256 --mode fresh)
+          fi
+          [[ "$PIN" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::host-sha256 printed no sha256"; exit 1; }
           echo "install-runtime pins plugin.takx-reactive-javafx-$HV.jar to $PIN ($MODE)"
           echo "TAKX_REACTIVE_JAVAFX_HOST_SHA256=$PIN" >> "$GITHUB_ENV"
-          if [ "$MODE" = resume-npm ]; then echo "CLI_PIN_EXPECTED=$PIN" >> "$GITHUB_ENV"; fi
+          echo "CLI_PIN_EXPECTED=$PIN" >> "$GITHUB_ENV"
       - name: Build the SDK and the CLI
         run: |
           (cd sdk && npm ci && npm run build)
           (cd cli && npm ci && npm run build)
-      # cli-pin: the CLI's pin equals the built JavaFX host's sha256 (#307).
+      # cli-pin: the CLI's pin equals the sha256 above, the host Central serves (#307, #311).
       - name: Release-readiness check (versions, stamps, scaffold, npm contents, the CLI's JavaFX host pin)
         run: scripts/check-release.sh all cli-pin
       - name: Pack the npm tarballs
         run: scripts/publish-npm.sh pack
-      # What the release job attaches to the GitHub release (from these same bytes on a fresh run), shown on every run.
-      # Not uploaded: the release job collects them again.
+      # What the release job attaches to the GitHub release (from these same bytes on a fresh run), shown on every run:
+      # the JavaFX host as plugin.takx-reactive-javafx-<hv>.jar, the npm tarballs and SHA256SUMS; the runtime and the
+      # bridge are libraries now, not assets (#298, #311). Not uploaded: the release job collects them again.
       - name: Release assets and SHA256SUMS (what the release job attaches)
         run: scripts/publish-release-assets.sh collect --mode fresh --out "$RUNNER_TEMP/release-assets"
       # The exact bytes the publishing jobs sign and upload. No TAKX jar: verify refused any nested in the bundle.
@@ -571,9 +596,9 @@ jobs:
             [ "$AT" = "$COMMIT" ] || { echo "::error::Release $TAG exists at $AT, not $COMMIT."; exit 1; }
             echo "Release $TAG already exists at $COMMIT (a re-run)."; exit 0
           fi
-          # The jars under the names TAKX needs (plugin.takx-reactive-runtime-<v>.jar, ...), the npm tarballs and
-          # SHA256SUMS (#148). fresh: the bytes uploaded to Central. resume-npm rebuilt the jars (not byte-identical),
-          # so they are downloaded from Central and checked against its checksums.
+          # The JavaFX host under the name TAKX needs (plugin.takx-reactive-javafx-<hv>.jar), the npm tarballs and
+          # SHA256SUMS (#148, #311). fresh: the staged bytes, which Central serves (uploaded now, or already there
+          # byte-identical). resume-npm: downloaded from Central and checked against its checksums.
           scripts/publish-release-assets.sh collect --mode "$MODE" --version "$VERSION" --out build/release-assets
           FILES=(build/release-assets/*)
           PRE=(); [[ "$VERSION" == *-* ]] && PRE=(--prerelease --latest=false)

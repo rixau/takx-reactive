@@ -77,6 +77,11 @@ fi
 FILE_VERSION=$(tr -d '[:space:]' < "$ROOT/version.txt")
 VERSION=${IN_VER:-$FILE_VERSION}
 valid_version "$VERSION" || die "version.txt (\"$VERSION\") is not a canonical version"
+# The JavaFX host is released on its own version line (#298, #311): its version goes into a Central path, a POM, the
+# release asset's file name and the CLI's pin, so it follows the same rule. (A resume builds the commit on Central,
+# whose javafx-host/version.txt the build job reads; this checks this run's own.)
+HOST_VERSION=$(tr -d '[:space:]' < "$ROOT/javafx-host/version.txt" 2>/dev/null)
+valid_version "$HOST_VERSION" || die "javafx-host/version.txt (\"$HOST_VERSION\") is not a canonical version"
 
 # The commits this run may build: this run's own commit, or (resume-npm) the one the jars on Central were built from.
 CENTRAL_COMMIT=''
@@ -110,6 +115,7 @@ if [ "$CMD" = plan ]; then
     {
       echo "### Publish $VERSION: $([ "$DRY" = true ] && echo 'DRY RUN, nothing is published' || echo 'REAL PUBLISH')"
       echo "mode \`$MODE\`, commit \`$COMMIT\`, event \`$EVENT\`, central release \`$CENTRAL\`$([ "$RELEASE_KEY" = true ] && echo ', signed with the release key')"
+      echo "JavaFX host \`$HOST_VERSION\` (javafx-host/version.txt): carried when Central doesn't have it yet, skipped when Central holds it byte-identical, a failure when Central holds other bytes (#311)"
     } >> "$GITHUB_STEP_SUMMARY"
   fi
   exit 0
