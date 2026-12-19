@@ -16,7 +16,7 @@ export interface CoreBridge {
   getBridgeVersion(): string;
   /** TAKX version the bridge was compiled against. The TAKX counterpart of atak-reactive's `getBridgeAtakVersion`. */
   getBridgeTakxVersion(): string;
-  /** Version of the shared takx-reactive runtime plugin the panel runs on. */
+  /** Version of the takx-reactive runtime the panel runs on: the copy bundled in the plugin's own jar (since 0.3), not the JavaFX host's. */
   getRuntimeVersion(): string;
   /** Version of the running TAKX. */
   getTakxVersion(): string;

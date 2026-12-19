@@ -339,7 +339,8 @@ Every domain relies on them. Terms:
   custom bridges, `takxready` and every event on the channel (BHV-HO-04), and has no `window._takx` at all (not an empty
   object); a panel with no bridge at all is allowed. In such a panel the SDK's host functions throw
   `NoCoreBridgeError`, its hooks return their empty values and `isNative()` is `false`. The runtime's version check
-  (the bridge's major.minor against the runtime's, #9) then reads the version of the `takx-bridge` jar the plugin carries and shows the version error page on
+  (the bridge's major.minor against the runtime's, #9; since 0.3 a backstop, because the Gradle plugin bundles both at
+  one version, #303, #304) then reads the version of the `takx-bridge` jar the plugin carries and shows the version error page on
   another major.minor; a plugin without that jar isn't checked, and the runtime logs a warning saying so.
 - **TAKX:** new. atak-reactive's Android `@JavascriptInterface` already limited the page to marked methods; JavaFX's
   `setMember` exposed every public method of the object, so 0.1 relied on package-private discipline (#151). A

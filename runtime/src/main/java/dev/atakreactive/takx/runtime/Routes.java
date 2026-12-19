@@ -349,7 +349,7 @@ final class Routes
 
     /**
      * One request handed to a route thread. Answered exactly once: by the handler, its timeout, or removal. Static, not
-     * an inner class: TAKX's Jandex 2.4.3 can't write an index with this inner class and refuses the runtime jar.
+     * an inner class: TAKX's Jandex 2.4.3 can't write an index with this inner class and refuses the plugin jar it is in.
      */
     private static final class Call implements Runnable
     {

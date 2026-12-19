@@ -46,11 +46,12 @@ Then **delete the repository-level `NPM_TOKEN`**. A repository secret is availab
 
 ## Before a release
 
-1. Every component in `license.txt` must have a real licence. Today: `java=GPL-3.0-only` (the bridge and runtime jars, text in `LICENSE`), `sdk=MIT` and `cli=MIT` (texts in `sdk/LICENSE`, `cli/LICENSE`; `cli=` also covers the Gradle plugin); see #109. `scripts/check-license.sh` must pass (CI runs it strictly). To change one: `scripts/set-license.sh <component> <SPDX id>`, then put that licence's text in its file. If any component says `PENDING`, a real run fails at the `gates` job and nothing is built.
+1. Every component in `license.txt` must have a real licence. Today: `java=GPL-3.0-only` (the bridge, runtime and JavaFX host jars, text in `LICENSE`), `sdk=MIT` and `cli=MIT` (texts in `sdk/LICENSE`, `cli/LICENSE`; `cli=` also covers the Gradle plugin); see #109. `scripts/check-license.sh` must pass (CI runs it strictly). To change one: `scripts/set-license.sh <component> <SPDX id>`, then put that licence's text in its file. If any component says `PENDING`, a real run fails at the `gates` job and nothing is built.
 2. `version.txt`, both `package.json` and both lockfiles must agree; `scripts/check-release.sh` checks this, and CI runs it.
 3. **README.md's status line** says the version is released: `> **Status: <version>, released.**` in place of
-   `> **Status: <version> in development; <previous> is released.**`, with its bullets saying what is now on npm, Maven
-   Central and the GitHub release (#183). `scripts/check-release.sh` checks the line names `version.txt` on every run
+   `> **Status: <version> in development; <previous> is the latest release.**`, with its bullets saying what is now on
+   npm, Maven Central (the JavaFX host with its version, if this release carries a new one) and the GitHub release
+   (#183). `scripts/check-release.sh` checks the line names `version.txt` on every run
    (`readme-status`), and a publish run's registry checks fail while it still says "in development" (`readme-released`,
    so `gates` stops a real run and warns on a dry run).
 4. **The Gradle plugin goes to Maven Central** (#267, decided 2026-12-18). `publish.yml` stages the plugin and its
@@ -135,14 +136,14 @@ The bundle carries the Gradle plugin `dev.atakreactive.takx-reactive` the same w
 
 From Maven Central, a consumer's `settings.gradle` needs `mavenCentral()` in `pluginManagement { repositories { ... } }`: Gradle looks for plugins only in the Gradle Plugin Portal unless told otherwise.
 
-**The channel is Maven Central (#267, the owner's decision of 2026-12-18).** The plugin and its marker are published under `dev.atakreactive` with the other jars, from 0.2.0 on; there is no Gradle Plugin Portal publish. For the record, the alternative considered was the **Gradle Plugin Portal** (plugins.gradle.org), which Gradle searches by default, so consumers would need no `pluginManagement` repository. Switching to it later (the plugin id would stay the same) would change:
+**The channel is Maven Central (#267, the owner's decision of 2026-12-18).** The plugin and its marker are published under `dev.atakreactive` with the other jars, from 0.3.0 on (the first release that carries them; 0.2.0 was skipped, #273); there is no Gradle Plugin Portal publish. For the record, the alternative considered was the **Gradle Plugin Portal** (plugins.gradle.org), which Gradle searches by default, so consumers would need no `pluginManagement` repository. Switching to it later (the plugin id would stay the same) would change:
 - the build: apply `com.gradle.plugin-publish` in `gradle-plugin/build.gradle` (with `website`, `vcsUrl` and `tags`), and publish with its `publishPlugins` task instead of staging the plugin into the Central bundle (`publish-coords.sh` would then leave it out);
 - publishing: a Portal account and its API key and secret (`GRADLE_PUBLISH_KEY`, `GRADLE_PUBLISH_SECRET`), owner-only secrets in the `release` environment like the Central token; the Portal reviews a new plugin id before it goes public;
 - the Portal doesn't require a GPG signature, and serves the plugin from its own repository, not repo1.maven.org, so `wait-central` and `published-commit` would no longer cover it.
 
 ## Release assets and checksums (#148)
 
-**On Maven Central**, every file of the bundle (POM, jar, sources, javadoc) carries a `.asc` signature and `.md5`, `.sha1`, `.sha256` and `.sha512` checksums (`publish-maven.sh sign` writes them, `verify` checks them, from 0.2.0 on; 0.1.0 and 0.1.1 have no `.sha256` or `.sha512`). Each checksum file is the bare lowercase hex digest. To pin the JavaFX host by sha256:
+**On Maven Central**, every file of the bundle (POM, jar, sources, javadoc) carries a `.asc` signature and `.md5`, `.sha1`, `.sha256` and `.sha512` checksums (`publish-maven.sh sign` writes them, `verify` checks them, from 0.3.0 on; 0.1.0 and 0.1.1 have no `.sha256` or `.sha512`). Each checksum file is the bare lowercase hex digest. To pin the JavaFX host by sha256:
 ```
 https://repo1.maven.org/maven2/dev/atakreactive/takx-javafx/<hv>/takx-javafx-<hv>.jar.sha256
 ```
@@ -155,7 +156,7 @@ https://repo1.maven.org/maven2/dev/atakreactive/takx-javafx/<hv>/takx-javafx-<hv
 | `takx-reactive-sdk-<v>.tgz`, `takx-reactive-cli-<v>.tgz` | The npm tarballs as published. |
 | `SHA256SUMS` | `sha256sum` output for all three, by their release names. `sha256sum -c SHA256SUMS` in a folder holding them checks them. |
 
-From 0.3 on the runtime (`plugin.takx-reactive-runtime-<v>.jar` and its `-dev` jar) and the bridge (`takx-bridge-<v>.jar`) are no longer assets: each plugin bundles them, relocated, through the Gradle plugin, which resolves them from Central (#298, #311). 0.2 releases keep theirs.
+From 0.3 on the runtime (`plugin.takx-reactive-runtime-<v>.jar` and its `-dev` jar) and the bridge (`takx-bridge-<v>.jar`) are no longer assets: each plugin bundles them, relocated, through the Gradle plugin, which resolves them from Central (#298, #311). The 0.1.1 release keeps its runtime jar (under its Maven name); 0.1.0 has none.
 
 The host's sha256 is the same under both names: the `plugin.takx-reactive-javafx-<hv>.jar` line of `SHA256SUMS` equals Central's `takx-javafx-<hv>.jar.sha256` and the CLI's pin. `scripts/publish-release-assets.sh names` prints the mapping (`<artifactId> <Maven file> <release asset>`); a jar the build publishes that is neither an asset nor a known library there fails it.
 

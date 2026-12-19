@@ -32,7 +32,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Headless checks for the shared runtime (#6), written through the results channel of scripts/takx-session.sh
+ * Headless checks for the runtime the example bundles (#6, #309), written through the results channel of scripts/takx-session.sh
  * (scripts/README.md). Runs only when {@code TAKX_REACTIVE_RESULTS_DIR} is set; otherwise does nothing.
  * Every wait is a condition with a deadline, never a fixed sleep. Runs on its own thread: it waits on the EDT
  * (never the other way round) and never on the JavaFX thread.

@@ -8,7 +8,9 @@ summary: >-
   booleans, with JSON text for structure (BHV-TX-01). Java pushes events on the runtime's channel, a
   CustomEvent("takx:<name>", {detail: JSON.parse("<json>")}) on window, on the JavaFX thread (#9, #185),
   and queues them (bounded) while the panel is paused, delivering them on resume (BHV-TX-07). This domain also owns the version handshake and the panel
-  visibility event.
+  visibility event. Since 0.3 the runtime is not a shared TAKX plugin: each app plugin bundles its own copy of the
+  runtime and the bridge, relocated into its own package, on the one JavaFX host per TAKX (#298, #304), so the
+  versions reported here are the plugin's own; the JavaFX host's version is not part of this interface.
 ticket: "#9 (done)"
 
 methods:
@@ -16,7 +18,7 @@ methods:
     signature: "getBridgeVersion(): string"
     kind: read
     params: []
-    returns: "The bridge jar's version from version.txt (e.g. '0.2.0'); 'unknown' in a build from source. The SDK mock returns 'mock'."
+    returns: "The bridge jar's version from version.txt (e.g. '0.3.0'); 'unknown' in a build from source. The SDK mock returns 'mock'."
     errors: "never throws; constant"
     threading: "any thread; constant, no EDT hop"
     takx_api: "none (BridgeInfo, stamped at build time from version.txt)"
@@ -42,10 +44,10 @@ methods:
     signature: "getRuntimeVersion(): string"
     kind: read
     params: []
-    returns: "Version of the shared takx-reactive runtime plugin the panel runs on, or 'unknown'."
+    returns: "Version of the takx-reactive runtime the panel runs on, or 'unknown': since 0.3 (#298, #304) the runtime copy bundled in the plugin's own jar, which the Gradle plugin keeps at the bridge's version (so it equals getBridgeVersion() in a jar it built). Not the JavaFX host's version."
     errors: "never throws"
     threading: "any thread"
-    takx_api: "none (runtime VERSION resource)"
+    takx_api: "none (ReactiveRuntime.version(): RuntimeBuildInfo.VERSION, stamped from version.txt, of the plugin's relocated runtime copy)"
     sdk: [getVersionInfo]
     behaviors: [BHV-HO-12]
     fixture: methods/getRuntimeVersion.json
