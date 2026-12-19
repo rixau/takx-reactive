@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -130,6 +132,51 @@ class BundleFunctionalTest
         contains(f.fail("jar"), "The takx-reactive runtime and bridge must be the same version, takxReactive.version "
             + Fixture.VERSION + ": resolved takx-runtime " + Fixture.VERSION + " and takx-bridge 0.3.99.");
         assertFalse(f.jarFile("dev.test.versions").exists(), "the jar an earlier build left is removed");
+
+        // A rule that moves both to one other version (#331): they agree with each other but not with
+        // takxReactive.version, so the jar would be stamped with one version while bundling another.
+        f.buildGradle("");
+        f.build("jar");
+        f.publish("takx-runtime", "0.3.99", Stubs.runtime("0.3.99", false));
+        f.buildGradle("configurations.takxReactiveBundle.resolutionStrategy.eachDependency { d ->\n"
+            + "    if (d.requested.group == 'dev.atakreactive') d.useVersion('0.3.99')\n}\n");
+        contains(f.fail("jar"), "The takx-reactive runtime and bridge must be the same version, takxReactive.version "
+            + Fixture.VERSION + ": resolved takx-runtime 0.3.99 and takx-bridge 0.3.99.");
+        assertFalse(f.jarFile("dev.test.versions").exists(), "the jar an earlier build left is removed");
+    }
+
+    /**
+     * A jar nested in the plugin jar is never relocated, so the leftover scan opens it and refuses a reference to the
+     * old packages there, naming the nested jar and its entry (#331).
+     */
+    @Test
+    void nestedJarsAreScannedForLeftovers() throws Exception
+    {
+        Fixture f = new Fixture(tmp).scaffold("dev.test.nested");
+        // A helper compiled against the bridge, packed (compressed) under lib/.
+        Path classes = Stubs.compile(tmp.resolve("helper-classes"), Map.of("com/acme/helper/Helper.java",
+            "package com.acme.helper;\npublic final class Helper {\n"
+                + "    public static String v() { return dev.atakreactive.takx.bridge.BridgeInfo.version(); }\n}\n"),
+            List.of(Stubs.bridge(Fixture.VERSION)));
+        Path helper = Stubs.jar(tmp.resolve("helper.jar"), classes, Map.of(), null);
+        f.write("src/main/resources/lib/helper.jar", "");
+        Files.copy(helper, f.project.resolve("src/main/resources/lib/helper.jar"), StandardCopyOption.REPLACE_EXISTING);
+        contains(f.fail("jar"), "plugin.dev.test.nested-0.1.0.jar: 1 entries still name the runtime's or the bridge's own "
+            + "package after relocation (the plugin would reach another copy, or none): "
+            + "[lib/helper.jar!/com/acme/helper/Helper.class (names dev.atakreactive.takx.bridge; nested jars are not "
+            + "relocated)]");
+        assertFalse(f.jarFile("dev.test.nested").exists(), "the bad jar is removed");
+
+        // A nested jar that names neither package builds, and is packed as it was.
+        Path clean = Stubs.jar(tmp.resolve("clean.jar"), Stubs.compile(tmp.resolve("clean-classes"),
+            Map.of("com/acme/helper/Helper.java", "package com.acme.helper;\npublic final class Helper { }\n"), List.of()),
+            Map.of(), null);
+        Files.copy(clean, f.project.resolve("src/main/resources/lib/helper.jar"), StandardCopyOption.REPLACE_EXISTING);
+        f.build("jar");
+        try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(f.jarFile("dev.test.nested"))) {
+            assertTrue(java.util.Arrays.equals(Files.readAllBytes(clean), z.getInputStream(z.getEntry("lib/helper.jar")).readAllBytes()),
+                "a nested jar is never rewritten");
+        }
     }
 
     @Test

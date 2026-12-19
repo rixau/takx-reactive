@@ -115,4 +115,79 @@ class RelocatorTest
         // Fixture.jar writes "made up: <entry>" into each entry: a.txt names nothing.
         assertEquals(List.of("dev/atakreactive/takx/bridge/Stale.class (its path)"), Relocator.leftovers(jar.toFile()));
     }
+
+    /** A jar holding {@code entries} (name to bytes), compressed. */
+    private static byte[] zip(Map<String, byte[]> entries) throws Exception
+    {
+        java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+        try (java.util.zip.ZipOutputStream z = new java.util.zip.ZipOutputStream(buf)) {
+            for (Map.Entry<String, byte[]> e : entries.entrySet()) {
+                z.putNextEntry(new java.util.zip.ZipEntry(e.getKey()));
+                z.write(e.getValue());
+                z.closeEntry();
+            }
+        }
+        return buf.toByteArray();
+    }
+
+    private static byte[] utf8(String s)
+    {
+        return s.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void leftoversInsideNestedJarsNameTheJarAndTheEntry() throws Exception
+    {
+        // The text repeated so it compresses: its raw bytes no longer say it.
+        String names = "impl=dev.atakreactive.takx.runtime.ReactiveRuntime\n".repeat(20);
+        byte[] inner = zip(new java.util.LinkedHashMap<>(Map.of("conf.properties", utf8(names))));
+        java.util.Map<String, byte[]> helper = new java.util.LinkedHashMap<>();
+        helper.put("com/acme/A.txt", utf8(names));
+        helper.put("dev/atakreactive/takx/bridge/Copy.class", utf8("x"));
+        helper.put("META-INF/maven/dev.atakreactive/takx-bridge/pom.properties", utf8(names));
+        helper.put("lib/inner.jar", inner);
+        helper.put("ok.txt", utf8("nothing"));
+        java.util.Map<String, byte[]> outer = new java.util.LinkedHashMap<>();
+        outer.put("lib/helper.jar", zip(helper));
+        outer.put("lib/clean.jar", zip(Map.of("a.txt", utf8("nothing"))));
+        // Not a zip: read as bytes, as before.
+        outer.put("lib/notazip.jar", utf8("dev/atakreactive/takx/bridge/X"));
+        outer.put("web/lib/w.jar", zip(Map.of("a.txt", utf8(names))));
+        Path jar = tmp.resolve("n.jar");
+        Files.write(jar, zip(outer));
+        assertTrue(!new String(Files.readAllBytes(jar), java.nio.charset.StandardCharsets.ISO_8859_1)
+            .contains("dev.atakreactive.takx.runtime"), "the fixture hides the text from a raw scan");
+
+        assertEquals(List.of(
+            "lib/helper.jar!/com/acme/A.txt (names dev.atakreactive.takx.runtime; nested jars are not relocated)",
+            "lib/helper.jar!/dev/atakreactive/takx/bridge/Copy.class (its path; nested jars are not relocated)",
+            "lib/helper.jar!/lib/inner.jar!/conf.properties (names dev.atakreactive.takx.runtime; nested jars are not relocated)",
+            "lib/notazip.jar (names dev.atakreactive.takx.bridge)"), Relocator.leftovers(jar.toFile()));
+
+        // The relocator copies a nested jar as it is.
+        r.relocate(jar.toFile());
+        try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(jar.toFile())) {
+            assertTrue(java.util.Arrays.equals(outer.get("lib/helper.jar"), z.getInputStream(z.getEntry("lib/helper.jar")).readAllBytes()));
+        }
+    }
+
+    @Test
+    void jarsNestedDeeperThanTheScanOpensAreRefused() throws Exception
+    {
+        byte[] b = zip(Map.of("x.txt", utf8("dev.atakreactive.takx.bridge.X\n".repeat(20))));
+        String path = "";
+        for (int i = 0; i < Relocator.MAX_NESTING; i++) {
+            b = zip(Map.of("j.jar", b));
+            path += "j.jar!/";
+        }
+        Path jar = tmp.resolve("deep.jar");
+        Files.write(jar, b);
+        // MAX_NESTING jars deep: opened, and the reference found.
+        assertEquals(List.of(path + "x.txt (names dev.atakreactive.takx.bridge; nested jars are not relocated)"),
+            Relocator.leftovers(jar.toFile()));
+        // One more: not opened, so refused as it is.
+        Files.write(jar, zip(Map.of("j.jar", b)));
+        assertEquals(List.of(path + "j.jar (a jar nested more than " + Relocator.MAX_NESTING + " deep, which the scan does "
+            + "not open)"), Relocator.leftovers(jar.toFile()));
+    }
 }
