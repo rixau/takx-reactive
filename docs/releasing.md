@@ -16,21 +16,31 @@ Two things start a real run, and only when you (`rixau`) do them:
 - **A push to `main` that changes `version.txt`** (#320), as in atak-reactive. Normally that is merging the PR (or the `release/*` branch) that bumps the version. "Changes" means `version.txt` differs from the push's base (`github.event.before`, which for a merge is `main`'s previous head), so a bump followed by other commits in the same push still counts, and a merge whose `version.txt` matches `main`'s is a dry run. The pusher must be you: whoever merges the PR, or pushes, is the run's `github.actor`. Anyone else's push is a dry run.
 - **A `workflow_dispatch` of Publish with `dry-run` unticked**, fired by you from `main` or a `release/*` branch.
 
-A re-run of a real run must also be started by you (`github.triggering_actor`), or it is refused. The jobs that hold a secret (`maven-publish`, `npm-publish`) run in the `release` environment, and each one waits for your approval, so **a real run still asks you twice**, whichever way it started: once before the upload to Central, and once before npm. Nothing is uploaded until you approve.
+A re-run of a real run must also be started by you (`github.triggering_actor`), or it is refused.
+
+**A real run publishes without stopping.** The jobs that hold a secret (`maven-publish`, `npm-publish`) run in the `release` environment, which has no required reviewer: once `plan` decides a run is real, it goes on to Central, npm and the GitHub release without asking you. What stops a run that shouldn't publish is:
+- `scripts/publish-plan.sh` (`plan`, and `check` again in every later job): only you, as `github.actor` and `github.triggering_actor`; only from `main` or a `release/*` branch; a push only when it changes `version.txt`. Anything else is a dry run, or refused.
+- `gates`, before anything is built: every licence real (not `PENDING`), no `v<version>` tag yet, the version not yet on Central or npm, README's status line saying the version is released (`readme-released`), and, on a real fresh run, the Test workflow green on the commit being published (below).
+
+So check a release with a dry run first (see "Before a release"): nothing after `gates` waits for you.
 
 Everything else is a dry run, and a dry run can't publish:
 - every pull request (forks included) and every other push that touches the publishing files, including pushes to `release/*` that change `version.txt`;
 - any dispatch left on `dry-run`.
 
-A real run of a version that is already on Maven Central or npm, or whose `v<version>` tag exists, stops in the `gates` job before anything is built (`check-release.sh unpublished`, the tag check). So does one with a `PENDING` licence. That is a failed run, and nothing was published.
+A real run of a version that is already on Maven Central or npm, or whose `v<version>` tag exists, stops in the `gates` job before anything is built (`check-release.sh unpublished`, the tag check). So does one with a `PENDING` licence, or with README's status line still "in development". That is a failed run, and nothing was published.
+
+**A real run waits for Test.** A push to `main` starts Test and Publish together, and no reviewer waits for Test any more, so a real fresh run's `gates` waits for the Test workflow's newest run on the commit it publishes (`scripts/ci-wait.sh --run`, up to 60 minutes) and stops unless it is green. It also stops when no Test run for that commit appears within 5 minutes. If Test failed on a flake, re-run Test, then **Re-run failed jobs** on the Publish run. A `resume-npm` run doesn't wait: its jars are already on Central.
 
 A dry run builds, stages, signs (with a throwaway key generated in the job) and checks everything. It stops before the upload and runs `npm publish --dry-run`. Where a real run would stop (a licence in `license.txt` set back to `PENDING`, `"private": true`, a version already on Central or npm, an existing tag), it warns and carries on.
 
 ## One-time setup (#110)
 
 The `release` environment already exists (Settings → Environments → `release`):
-- **Required reviewer:** `rixau`. Self-review is allowed, since you are also the one who fires the run.
-- **Deployment branches:** `main` and `release/*`. Pull-request refs can never use it.
+- **Required reviewers:** none. Publishing is automatic; the checks in "What can publish" stop a bad run.
+- **Deployment branches:** `main` and `release/*`. Pull-request refs and other branches can never use it.
+
+With no reviewer, the environment's secrets reach any workflow run on `main` or a `release/*` branch, whatever its files say. Today you are the only collaborator, so only you can push those branches. Before you give anyone else write access, protect them (a ruleset that lets only you create, update or push `main` and `release/*`), or add a required reviewer back: `publish-plan.sh` can't stop someone who can change it on a branch the environment admits.
 
 Check that it still looks like that, then add these **environment secrets** to it (not repository secrets):
 
@@ -41,7 +51,7 @@ Check that it still looks like that, then add these **environment secrets** to i
 | `GPG_PASSPHRASE` | Its passphrase. |
 | `NPM_TOKEN` | An npm **granular access token** with publish rights on `@takx-reactive/sdk` and `@takx-reactive/cli` (or the `@takx-reactive` scope). |
 
-Then **delete the repository-level `NPM_TOKEN`**. A repository secret is available to any workflow job that names it, including jobs in a same-repo pull request. An environment secret is only available to jobs that pass the `release` environment's approval.
+Then **delete the repository-level `NPM_TOKEN`**. A repository secret is available to any workflow job that names it, including jobs in a same-repo pull request. An environment secret is only available to jobs in the `release` environment, which only `main` and `release/*` can use.
 
 **npm trusted publishing (optional, instead of `NPM_TOKEN`).** Use this if npm refuses the token because of 2FA. It works only once each package exists on npm, so the first publish still needs the token.
 1. On npmjs.com, open each package → Settings → Trusted publishing → GitHub Actions.
@@ -65,12 +75,12 @@ Then **delete the repository-level `NPM_TOKEN`**. A repository secret is availab
    unless that changes.
 5. **The JavaFX host's version.** If the host jar's bytes changed since its version went to Central, bump
    `javafx-host/version.txt`; if they didn't, leave it. See "When the JavaFX host needs a version bump".
-6. Do a dry run first (next section) on the branch you'll merge, e.g. `gh workflow run publish.yml --ref release/0.3.0`. The PR's own CI also runs one whenever it touches `version.txt` or the publishing files.
-7. Merge the version bump into `main`. That starts the real run (see "The real publish"). To publish from a `release/*` branch instead, dispatch by hand; merging that branch into `main` afterwards then starts a run that stops in `gates`, because the version is already out (see "Recovering").
+6. Do a dry run first (next section) on the branch you'll merge, e.g. `gh workflow run publish.yml --ref release/0.3.0`, and check it before you merge: the real run won't stop for you to look. The PR's own CI also runs one whenever it touches `version.txt` or the publishing files.
+7. Merge the version bump into `main`. That starts the real run, which publishes without asking (see "The real publish"). To publish from a `release/*` branch instead, dispatch by hand; merging that branch into `main` afterwards then starts a run that stops in `gates`, because the version is already out (see "Recovering").
 
 ## Dry run
 
-- **Without approvals.** Actions → Publish → Run workflow, choose the branch, leave `dry-run` ticked. With the `gh` CLI:
+- **With a throwaway key.** Actions → Publish → Run workflow, choose the branch, leave `dry-run` ticked. With the `gh` CLI:
   ```sh
   gh workflow run publish.yml --ref main
   ```
@@ -79,7 +89,7 @@ Then **delete the repository-level `NPM_TOKEN`**. A repository secret is availab
   ```sh
   gh workflow run publish.yml --ref main -f release-key=true
   ```
-  Approve `maven-publish`. Its "Sign with the release key" step must print `signing with key 7EC852574A5DA8D5`, and the upload step must say `DRY RUN ... Nothing was uploaded`.
+  `maven-publish` runs without waiting. Its "Sign with the release key" step must print `signing with key 7EC852574A5DA8D5`, and the upload step must say `DRY RUN ... Nothing was uploaded`. Since no reviewer guards the key any more, `publish-plan.sh` refuses `release-key` unless you started the run (`github.actor` and `github.triggering_actor`) from `main` or a `release/*` branch.
 - **Locally**, without TAKX in the loop (the TAKX jars are needed to compile):
   ```sh
   ./gradlew assemble
@@ -104,14 +114,15 @@ Then **delete the repository-level `NPM_TOKEN`**. A repository secret is availab
 gh workflow run publish.yml --ref main -f dry-run=false
 ```
 
-Either way, in the run:
-1. `plan` → `gates` → `build` run on their own, then `maven-publish` waits. Approve it. It signs with your key, uploads the bundle to the Central Portal (publishing type `AUTOMATIC`), waits until the Portal reports `PUBLISHED`, and then waits until repo1.maven.org serves every POM (up to 60 minutes).
-2. `npm-publish` waits. Approve it. It checks every jar is on Central, then publishes the SDK and then the CLI (dist-tag `latest`, or `next` for a pre-release such as `0.2.0-rc.1`).
-3. `release` tags `v<version>` at the built commit and creates the GitHub release. It attaches the JavaFX host under the name TAKX needs, the npm tarballs and `SHA256SUMS` (see "Release assets and checksums").
+Either way, the run goes from start to finish without stopping for you:
+1. `plan` → `gates` → `build`. `gates` stops the run on a licence, tag, version or README problem, and (fresh runs) waits for Test to pass on the commit (see "What can publish").
+2. `maven-publish` signs with your key, uploads the bundle to the Central Portal (publishing type `AUTOMATIC`), waits until the Portal reports `PUBLISHED`, and then waits until repo1.maven.org serves every POM (up to 60 minutes).
+3. `npm-publish` checks every jar is on Central, then publishes the SDK and then the CLI (dist-tag `latest`, or `next` for a pre-release such as `0.2.0-rc.1`).
+4. `release` tags `v<version>` at the built commit and creates the GitHub release. It attaches the JavaFX host under the name TAKX needs, the npm tarballs and `SHA256SUMS` (see "Release assets and checksums").
 
 **If the bump's run was cancelled, failed before `plan`, or never started** (e.g. a push whose base couldn't be read, or a bump pushed by someone else), nothing publishes by itself later: the next push to `main` compares with a base that already has the bump and plans a dry run. Dispatch it by hand (`gh workflow run publish.yml --ref main -f dry-run=false`). Two real runs never publish at once: `maven-publish`, `npm-publish` and `release` share one concurrency group, so a second real run waits there.
 
-**A version bump that landed on `main` by mistake:** reject the pending `maven-publish` deployment (the run's "Review deployments" → **Reject**, or just let it wait and cancel the run). Nothing is uploaded before that approval. Then revert or fix `version.txt` on `main`; a later push that changes `version.txt` again (also the revert) starts another real run, whose approval you reject the same way, or which stops in `gates` if that version is already out. If you approved `maven-publish` but not `npm-publish`, the jars are on Central: see "Recovering from a partial publish".
+**A version bump that landed on `main` by mistake:** there is no approval to reject, so **cancel the Publish run at once** (`gh run cancel <id>`, or the run's **Cancel workflow**). Until `maven-publish` starts its upload, nothing is public; `gates` waiting for Test gives you that long at least. Then revert or fix `version.txt` on `main`; a later push that changes `version.txt` again (also the revert) starts another real run, which publishes the version it finds unless `gates` stops it (e.g. that version is already out), so cancel that one too if you don't want it. If the run got past `maven-publish`, the jars are on Central: see "Recovering from a partial publish". To look at the jars before they go public, use `central-release: manual` (below) instead of relying on a stop.
 
 **To look at the jars in the Portal before they go public**, set `central-release: manual` (dispatch only; the automatic run always uses `automatic`):
 ```sh
@@ -185,7 +196,7 @@ On a fresh run the host is the staged bytes, which Central serves (uploaded by `
 | `maven-publish` failed before the upload, or Central reported `FAILED` | Nothing went public. Check the Portal (Publishing → Deployments) and drop any deployment left there. Fix the problem and fire again with the same version. |
 | Only some of the jars are on Central | The Portal publishes a bundle as a whole, so this shouldn't happen. If it does, it can't be resumed (#101): bump `version.txt` and publish fresh. |
 | The jars are on Central and `npm-publish` failed, in a run younger than 30 days | **Re-run failed jobs** on that run. That reuses the same commit and the same tarballs. A package that already went out from those tarballs (e.g. the SDK, before the CLI failed) is recognised by its integrity and skipped. A token you fixed in the environment is picked up. |
-| The jars are on Central, npm isn't, and re-running isn't an option (run too old, workflow needed a fix) | Fire `mode: resume-npm`: `gh workflow run publish.yml --ref main -f dry-run=false -f mode=resume-npm`. `plan` reads the commit the jars were built from out of their POMs on Central (`<scm><tag>`) and builds npm **from that commit**, never from the branch's newer HEAD. `gates` checks that every jar is on Central and npm is free (`check-release.sh … published-maven unpublished-npm`). If `version.txt` on the branch has moved on, add `-f version=<the version to finish>`. Only `npm-publish` asks for approval. |
+| The jars are on Central, npm isn't, and re-running isn't an option (run too old, workflow needed a fix) | Fire `mode: resume-npm`: `gh workflow run publish.yml --ref main -f dry-run=false -f mode=resume-npm`. `plan` reads the commit the jars were built from out of their POMs on Central (`<scm><tag>`) and builds npm **from that commit**, never from the branch's newer HEAD. `gates` checks that every jar is on Central and npm is free (`check-release.sh … published-maven unpublished-npm`). If `version.txt` on the branch has moved on, add `-f version=<the version to finish>`. It publishes npm without stopping. |
 | Only one npm package is out, and re-running isn't possible | resume-npm refuses this, because `unpublished-npm` needs both packages free. Publish the missing package by hand from the same commit (`scripts/publish-npm.sh pack`, then `npm publish build/npm/<tarball> --access public`), then run `release` by hand (below). |
 | `release` failed | Re-run it. It is idempotent: an existing release at the same commit counts as done. Or by hand, from a checkout of that commit: `scripts/publish-release-assets.sh collect --mode resume-npm --npm <folder with both tarballs> --out <empty folder>`, then `gh release create v<version> --target <commit> --generate-notes <folder>/*`. |
 

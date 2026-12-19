@@ -1498,7 +1498,8 @@ Windows (`scripts/windows-smoke.ps1`).
   would have to bundle and relocate the runtime and the bridge itself, which isn't supported from 0.3 on.
 - **Releasing:** [docs/releasing.md](docs/releasing.md). `publish.yml` publishes the jars to Maven Central (the JavaFX
   host only when Central doesn't hold its version yet), then the npm packages, then the tag; only the owner can start
-  a real run, and pull requests that touch the publishing files run it as a dry run (#104).
+  a real run, which publishes without an approval step, and pull requests that touch the publishing files run it as
+  a dry run (#104).
 - **Release assets:** from 0.3.0 a GitHub release carries the JavaFX host under the name TAKX needs
   (`plugin.takx-reactive-javafx-<hv>.jar`), the SDK and CLI tarballs, and their `SHA256SUMS`. The runtime and the
   bridge are libraries each plugin bundles, so they are on Maven Central only, no longer release assets (#311). The

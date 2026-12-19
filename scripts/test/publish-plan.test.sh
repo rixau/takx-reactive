@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests for scripts/publish-plan.sh (#104, review round 1 of PR #131): no input can inject plan's outputs, a real run
-# needs the owner as actor and triggering actor and main/release/*, a push to main publishes only when it changes
+# needs the owner as actor and triggering actor and main/release/*, so does a dry run with release-key=true (the
+# release environment has no reviewer), a push to main publishes only when it changes
 # version.txt (#320), and `check` refuses any plan output that doesn't match what it re-derives. Offline: Maven
 # Central is a file:// fixture, the pushes' history a git fixture.
 #
@@ -71,6 +72,15 @@ refused "a real run from release/ with odd characters is refused" IN_DRY_RUN=fal
 if run plan IN_RELEASE_KEY=true IN_DRY_RUN=false && [ "$(out release-key)" = false ]; then
   ok "release-key only applies to dry runs"; else bad "release-key on a real run"; fi
 refused "a malformed github.sha is refused" SHA=abc
+if run plan IN_RELEASE_KEY=true && outputs_safe && [ "$(out dry-run)" = true ] && [ "$(out release-key)" = true ]; then
+  ok "the owner's dry run can ask for the release key"; else bad "owner release-key dry run"; fi
+if run plan IN_RELEASE_KEY=true REF=refs/heads/release/0.3.0 && [ "$(out release-key)" = true ]; then
+  ok "... also from release/*"; else bad "owner release-key dry run on release/0.3.0"; fi
+# No reviewer guards the release environment any more: release-key=true reaches the real signing key.
+refused "release-key by another actor is refused" IN_RELEASE_KEY=true ACTOR=mallory TRIGGERING_ACTOR=mallory
+refused "release-key by another actor, re-run by the owner, is refused" IN_RELEASE_KEY=true ACTOR=mallory
+refused "release-key re-run by someone else (triggering_actor) is refused" IN_RELEASE_KEY=true TRIGGERING_ACTOR=mallory
+refused "release-key from a feature branch is refused" IN_RELEASE_KEY=true REF=refs/heads/loop/x
 
 echo "# push to main: real only when version.txt changed since the push's base (#320)"
 # History: A (an older version) -> B (bumps to $V) -> C (a follow-up, same version) on main; a release branch off A
@@ -163,6 +173,8 @@ check_refuses "check refuses a multi-line value" "${P[@]}" "PLAN_VERSION=$V${NL}
 check_refuses "check refuses mode=resume-npm on a fresh run" "${P[@]}" PLAN_MODE=resume-npm
 check_refuses "check refuses a missing output" "${P[@]}" PLAN_CENTRAL_RELEASE=
 check_refuses "check refuses a real plan re-run by someone else" "${P[@]}" PLAN_DRY_RUN=false IN_DRY_RUN=false TRIGGERING_ACTOR=mallory
+check_refuses "check refuses a release-key plan re-run by someone else" "${P[@]}" PLAN_RELEASE_KEY=true IN_RELEASE_KEY=true TRIGGERING_ACTOR=mallory
+if run check "${P[@]}" PLAN_RELEASE_KEY=true IN_RELEASE_KEY=true; then ok "check accepts the owner's release-key plan"; else bad "check owner release-key"; fi
 PP=("${PUSH[@]}" PLAN_DRY_RUN=false PLAN_MODE=fresh PLAN_COMMIT="$B" PLAN_VERSION="$V" PLAN_RELEASE_KEY=false
     PLAN_CENTRAL_RELEASE=automatic BEFORE="$A" SHA="$B")
 if run check "${PP[@]}"; then ok "check accepts a real plan of the owner's bump on main"; else bad "check real push"; fi
