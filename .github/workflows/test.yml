@@ -718,7 +718,7 @@ jobs:
       - name: Build the example plugin jar
         run: ./gradlew :example:build
       - name: List the example jar
-        run: unzip -l example/build/libs/plugin.takx-reactive-example-*.jar
+        run: for j in example/build/libs/plugin.takx-reactive-example-*.jar; do unzip -l "$j"; done
       # The bridge a plugin actually ships is the copy inside its jar. Part of the release check (#101).
       - name: Example jar's bridge reports the version in version.txt
         run: scripts/check-release.sh example-jar

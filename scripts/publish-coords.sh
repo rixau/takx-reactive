@@ -36,6 +36,9 @@ for f in "$ROOT"/*/build.gradle; do
   # and is released on its own schedule; it joins the release pipeline with #311. Until then it is not a coordinate
   # here, and publish-maven.sh stage leaves it out.
   [ "${f#"$ROOT"/}" = javafx-host/build.gradle ] && continue
+  # build-logic/ is the repo's own build logic (#309: the in-repo example's bundling), an included build that is never
+  # published; its Gradle plugin id is for this repo's build only.
+  [ "${f#"$ROOT"/}" = build-logic/build.gradle ] && continue
   arts=$(literal artifactId "$f")
   ids=$(literal id "$f")
   if [ -z "$arts" ]; then
