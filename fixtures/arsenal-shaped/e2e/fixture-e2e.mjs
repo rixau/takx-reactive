@@ -156,7 +156,10 @@ async function drive() {
   await check('panel-shown', () => {
     // The example plugin is installed alongside (#189's responsiveness check) and docks in the same place, so the
     // fixture's panel may start hidden behind it, paused, with its events and async results queued for its show (#186).
-    // Show it, as a person's click on its dock button does; the checks below run with it showing.
+    // Show it, as a person's click on its dock button does; the checks below run with it showing. With the example's
+    // dev jar (EXAMPLE_HOOK=1, its own hook) wait for its panel first, so it can't dock over the fixture's after the show
+    // (seen in CI: the show answered, then the page never heard dropDownVisible: true).
+    if (process.env.EXAMPLE_HOOK === '1') ok(hook(['wait', EXAMPLE], 120_000), "wait for the example's panel before the show");
     const shown = ok(hook(['show', PANEL], 20_000), 'hook show');
     expect(shown.paused === false && shown.showing === true, `hook show: ${JSON.stringify(shown)}`);
     waitUntil(textIs('#diag-visible', 'true'), 'the page to hear dropDownVisible: true', 10_000);
