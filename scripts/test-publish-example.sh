@@ -149,6 +149,22 @@ central_host 'PK other bytes'; hcheck "host on Central with other bytes: refused
 hcheck "... in a preview (--dry-run) too" "fail:with other bytes" --dry-run
 cp "$HJ" "$T/plugin.takx-reactive-javafx-1.0.1.jar"
 hcheck "a host named for another version than javafx-host/version.txt: refused" "fail:is not plugin.takx-reactive-javafx-1.0.0.jar" "" "$T/plugin.takx-reactive-javafx-1.0.1.jar"
+# --require-on-central (#360, the Arsenal C2 host upload): only a host version Central already holds, byte-identical.
+hcheck_rc() { # name expected-exit message|'' args...
+    local name=$1 want=$2 msg=$3 log=$T/hc.log rc=0; shift 3
+    CENTRAL_REPO_URL="file://$HC" "$R/scripts/check-host-on-central.sh" "$HJ" "$@" > "$log" 2>&1 || rc=$?
+    if [ "$rc" = "$want" ] && { [ -z "$msg" ] || grep -qF -- "$msg" "$log"; }; then ok "$name"
+    else bad "$name: exit $rc, $(tail -2 "$log" | tr '\n' ' ')"; fi
+}
+rm -rf "$HC"; mkdir -p "$HC"
+hcheck_rc "--require-on-central: a host version not on Central is refused, exit 3" 3 "is not on Maven Central yet" --require-on-central
+hcheck_rc "... a dry run only warns" 0 "A real upload would stop here" --dry-run --require-on-central
+hcheck_rc "... options in either order" 0 "A real upload would stop here" --require-on-central --dry-run
+central_host 'PK host bytes'
+hcheck_rc "--require-on-central: the host on Central byte-identical passes" 0 "byte-identical" --require-on-central
+central_host 'PK other bytes'
+hcheck_rc "--require-on-central: other bytes on Central fail with exit 1, not 3" 1 "with other bytes" --require-on-central
+hcheck_rc "an unknown option is refused" 2 "unknown argument --bogus" --bogus
 
 # --- publish-example-release.sh against a stub gh -------------------------------------------------------------------
 # State: $S/tags/<tag> holds its commit; $S/rel/<tag>/ holds the assets. Every call is logged to $S/calls.

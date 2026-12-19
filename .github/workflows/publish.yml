@@ -3,7 +3,8 @@ name: Publish
 # Publishes a release: the jars to Maven Central, then the SDK and CLI to npm, then the v<version> tag and GitHub
 # release (#104; the owner's steps are in docs/releasing.md). The JavaFX host (dev.atakreactive:takx-javafx) has its own
 # version, javafx-host/version.txt (#298): the bundle carries it only when Central doesn't have that version yet, and a
-# host Central holds with other bytes stops a real run (bump javafx-host/version.txt; #311).
+# host Central holds with other bytes stops a real run (bump javafx-host/version.txt; #311). Every job builds on the
+# exact Temurin patch javafx-host/jdk-version.txt pins, and `build` checks it (#360; docs/releasing.md).
 #
 # Only a workflow_dispatch with dry-run unticked, fired by the repository owner from main or a release/* branch, can
 # publish, and every job that holds a publishing secret runs in the `release` environment, which needs the owner's
@@ -42,6 +43,7 @@ on:
     paths:
       - .github/workflows/publish.yml
       - scripts/publish-*.sh
+      - scripts/check-jdk-pin.sh
       - scripts/test/publish*.test.sh
       - scripts/test/fake-registry.mjs
       - scripts/check-release.sh
@@ -69,6 +71,7 @@ on:
     paths:
       - .github/workflows/publish.yml
       - scripts/publish-*.sh
+      - scripts/check-jdk-pin.sh
       - scripts/check-release.sh
       - scripts/check-license.sh
       - build.gradle
@@ -169,7 +172,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version-file: javafx-host/jdk-version.txt
       - uses: gradle/actions/setup-gradle@v6
       - uses: actions/setup-node@v7
         with:
@@ -234,7 +237,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version-file: javafx-host/jdk-version.txt
       - uses: gradle/actions/setup-gradle@v6
       - uses: actions/setup-node@v7
         with:
@@ -244,6 +247,10 @@ jobs:
             sdk/package-lock.json
             cli/package-lock.json
             example/web/package-lock.json
+      # The host's bytes depend on the JDK, and Central's copy was built with the pinned one (#360): a build on any other
+      # JDK would find "other bytes" on Central (or publish a host the next release can't rebuild), so it stops here.
+      - name: The JDK is the pinned Temurin patch (javafx-host/jdk-version.txt)
+        run: scripts/check-jdk-pin.sh
       # Into the gitignored takx/ folder; never uploaded (the artifact below lists its paths explicitly).
       - name: Download the TAKX jars
         run: ./scripts/download-takx-jar.sh
@@ -340,7 +347,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version-file: javafx-host/jdk-version.txt
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc

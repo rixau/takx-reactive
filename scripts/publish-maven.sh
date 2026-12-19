@@ -36,6 +36,9 @@
 #       that project's version.txt), with --dry-run too, so a PR that changes the host without a bump goes red. With
 #       --dry-run a Central that doesn't answer clearly (5xx, timeout, unreadable checksum) is only a warning and the
 #       bundle carries it. Says which, per artifact ("... the bundle carries it" or "... skipped").
+#       --require-on-central (scripts/check-host-on-central.sh, before an Arsenal C2 host upload, #360): a version not
+#       on Central yet fails too, with exit 3, so nothing ships a host Central doesn't hold yet; with --dry-run it is
+#       a warning.
 #   scripts/publish-maven.sh upload  [--dir DIR] --commit SHA (--dry-run | --publish) [--manual]
 #       Verifies (--strict when publishing), decides own-versions (as above; --dry-run passes its --dry-run on), zips
 #       the bundle without the skipped artifacts and, with --publish, uploads it to the Central Portal
@@ -75,7 +78,7 @@ say() { echo "publish-maven: $*"; }
 [ $# -ge 1 ] || { sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; exit 2; }
 CMD=$1; shift
 DIR="$ROOT/build/staging-deploy"
-COMMIT='' THROWAWAY=0 UNSIGNED=0 STRICT=0 MODE='' MANUAL=0 TIMEOUT=60 V=''
+COMMIT='' THROWAWAY=0 UNSIGNED=0 STRICT=0 MODE='' MANUAL=0 TIMEOUT=60 V='' REQUIRE_ON_CENTRAL=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --dir) DIR=$(realpath -m "$2"); shift 2 ;;
@@ -88,11 +91,13 @@ while [ $# -gt 0 ]; do
     --manual) MANUAL=1; shift ;;
     --timeout) TIMEOUT=$2; shift 2 ;;
     --version) V=$2; shift 2 ;;
+    --require-on-central) REQUIRE_ON_CENTRAL=1; shift ;;
     -h|--help) sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; exit 0 ;;
     *) die "unknown argument $1 (see --help)" ;;
   esac
 done
 
+[ "$REQUIRE_ON_CENTRAL" = 0 ] || [ "$CMD" = own-versions ] || die "--require-on-central is for own-versions only"
 [ -n "$V" ] || V=$(tr -d '[:space:]' < "$ROOT/version.txt")
 [ -n "$V" ] || die "version.txt is empty"
 # What the Gradle build publishes (scripts/publish-coords.sh, the list check-release.sh uses too): one line per
@@ -418,7 +423,14 @@ decide_own_versions() {
     problem='' differs=0
     st=$(central_get "$base.pom" "$tmp/pom")
     case "$st" in
-      absent) say "$g:$a:$cv is not on Central yet: the bundle carries it"; continue ;;
+      absent)
+        if [ "$REQUIRE_ON_CENTRAL" = 0 ]; then say "$g:$a:$cv is not on Central yet: the bundle carries it"; continue; fi
+        # --require-on-central (#360): only a version Central already holds may go out elsewhere.
+        problem="$g:$a:$cv is not on Maven Central yet, and only a version Central holds may go out here"
+        if [ "$dry" = 1 ]; then warn "$problem. A real upload would stop here."; continue; fi
+        rm -rf "$tmp"
+        if [ -n "${GITHUB_ACTIONS:-}" ]; then echo "::error title=publish-maven::$problem"; else echo "publish-maven: $problem" >&2; fi
+        exit 3 ;;
       present) ;;
       *) problem="couldn't ask $CENTRAL_REPO_URL whether $g:$a:$cv is there ($st)" ;;
     esac
