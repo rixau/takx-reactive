@@ -352,15 +352,28 @@ class DockGuardFxTest
     void dockingAgainReplacesTheGuard() throws Exception
     {
         final Dock d = dock();
-        final DockGuard[] guards = onEdt(() -> {
+        // The guards on the panel are read inside the dock calls' own EDT task, so nothing queued has run yet. The
+        // second guard re-docks once and, staying in the flap window, settles two placed checks later (#351), all on
+        // the EDT: a read in a later task would race that chain against the test thread (#363).
+        final Object[] at = onEdt(() -> {
             final DockGuard first = d.dock();
+            final List<DockGuard> afterFirst = guardsOn(d.panel);
             d.loadQueued();
-            return new DockGuard[] {first, d.dock()};
+            final DockGuard second = d.dock();
+            return new Object[] {first, afterFirst, second, guardsOn(d.panel), second.armed()};
         });
-        assertFalse(guards[0].armed(), "the earlier dock call's guard is gone");
-        assertEquals(1, onEdt(() -> countListeners(d.panel)), "one hierarchy listener left on the panel");
+        final DockGuard first = (DockGuard) at[0];
+        final DockGuard second = (DockGuard) at[2];
+        assertEquals(List.of(first), at[1], "the first dock call's guard listens");
+        assertFalse(first.armed(), "the earlier dock call's guard is gone");
+        assertEquals(List.of(second), at[3], "the second dock call's guard is the only one listening");
+        assertEquals(true, at[4], "and it is armed");
         drainEdt();
         assertEquals(1, d.redocks.get(), "one guard, one re-dock");
+        assertEquals(1, second.redocks());
+        assertEquals(0, first.redocks());
+        assertFalse(second.armed(), "settled after staying in the re-dock's window");
+        assertEquals(List.of(), onEdt(() -> guardsOn(d.panel)), "no listener left once it settled");
     }
 
     @Test
@@ -641,10 +654,11 @@ class DockGuardFxTest
         assertFalse(onEdt(() -> DockGuard.guarding(never.panel)), "destroyed: no longer guarded");
     }
 
-    private static int countListeners(JComponent panel)
+    /** EDT. The guards listening on {@code panel}, in the order they were added. */
+    private static List<DockGuard> guardsOn(JComponent panel)
     {
-        int n = 0;
-        for (Object l : panel.getHierarchyListeners()) if (l instanceof DockGuard) n++;
-        return n;
+        final List<DockGuard> guards = new ArrayList<>();
+        for (Object l : panel.getHierarchyListeners()) if (l instanceof DockGuard) guards.add((DockGuard) l);
+        return guards;
     }
 }
