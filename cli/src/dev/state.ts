@@ -8,7 +8,7 @@ import { stateDir } from '../takx/backup';
  * (the #78 contract: a hand-over session points XDG_STATE_HOME into its output):
  *
  * - `<key>.json`, one per (project, TAKX install): what `dev` last installed and started, so
- *   a run that finds TAKX already running with the same dev runtime, plugin jar and dev URL
+ *   a run that finds TAKX already running with the same dev jar and dev URL
  *   doesn't restart it, and a run whose Java side didn't change doesn't rebuild.
  * - `consent/<project key>.json`: the author's answer to the auto-start question, per
  *   project (#76).
@@ -33,10 +33,6 @@ export interface DevState {
   fingerprint: string | null;
   /** The plugin's dev jar as installed. */
   pluginJar: JarRecord | null;
-  /** The dev runtime as installed. */
-  runtimeJar: JarRecord | null;
-  /** Where the runtime it replaced went (#74's backup folder), for `--restore-runtime`. */
-  runtimeBackup: string | null;
   /** The TAKX JVM `dev` started, with the dev URL it was given. */
   takx: { pid: number; devUrl: string } | null;
   /** The dev URL the installed dev jar needs (its page comes from there), kept across every TAKX restart. */

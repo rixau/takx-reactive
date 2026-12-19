@@ -5,6 +5,7 @@ import { inspectTakxInstall, type ResolvedTakxHome } from '../lib/takxHome';
 import type { Logger } from '../lib/log';
 import { moveFile, openBackup, restoreHint, type Backup, type BackupRecord, type MoveFile } from './backup';
 import { checkSessionLock, start as startTakx } from './process';
+import { HOST_ID, HOST_JAR } from '../preflight/host';
 import { RUNTIME_JAR } from '../preflight/runtime';
 
 /**
@@ -18,8 +19,10 @@ import { RUNTIME_JAR } from '../preflight/runtime';
  * Every function takes the TAKX home explicitly.
  */
 
-/** The runtime's plugin id: `plugin.takx-reactive-runtime-<v>.jar`, release and dev builds alike (#71). */
+/** The 0.1/0.2 shared runtime's plugin id: `plugin.takx-reactive-runtime-<v>.jar`, release and dev builds alike (#71). */
 export const RUNTIME_ID = 'takx-reactive-runtime';
+/** The JavaFX host's plugin id (0.3, #298): `plugin.takx-reactive-javafx-<host version>.jar`. */
+export { HOST_ID };
 
 /**
  * A version as it ends a plugin jar's name, by Gradle/semver rules: at least major.minor,
@@ -31,11 +34,12 @@ export const RUNTIME_ID = 'takx-reactive-runtime';
 const VERSION_SUFFIX = String.raw`\d+\.\d+(?:\.\d+)*(?:[-+._~][0-9A-Za-z]+)*`;
 
 /**
- * Every jar TAKX would take for the runtime: it resolves `@PluginDependency("plugin.takx-reactive-runtime")` by
- * this prefix (#6), and preflight counts runtimes the same way. The prefix is ours alone,
- * so installing a runtime moves all of them: there must only ever be one.
+ * Every jar TAKX would take for the runtime or the host: it resolves `@PluginDependency("plugin.takx-reactive-runtime")`
+ * and `@PluginDependency("plugin.takx-reactive-javafx")` by these prefixes (#6), and preflight counts them the same
+ * way. The prefixes are ours alone, so installing the host moves every host jar: there must only ever be one.
  */
-export { RUNTIME_JAR };
+export { HOST_JAR, RUNTIME_JAR };
+const BY_PREFIX: Record<string, RegExp> = { [RUNTIME_ID]: RUNTIME_JAR, [HOST_ID]: HOST_JAR };
 
 function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -54,10 +58,11 @@ export function parseJarName(name: string, id: string): { id: string; version: s
 
 /**
  * Whether a file in `plugins/` belongs to `id`: the one rule for what installing `id` moves out and what
- * restoring a backup of `id` may put back. For the runtime, every `plugin.takx-reactive-runtime-*.jar`.
+ * restoring a backup of `id` may put back. For the runtime, every `plugin.takx-reactive-runtime-*.jar`; for the host,
+ * every `plugin.takx-reactive-javafx-*.jar`.
  */
 export function ownsJar(name: string, id: string): boolean {
-  return (id === RUNTIME_ID ? RUNTIME_JAR : jarPattern(id)).test(name);
+  return (BY_PREFIX[id] ?? jarPattern(id)).test(name);
 }
 
 /** Jars of `id` in `pluginsDir` (any version), sorted. */
@@ -90,13 +95,13 @@ export function checkPluginsWritable(pluginsDir: string): void {
 export interface InstallOptions {
   /** The TAKX install (from `resolveTakxHome`). */
   takx: ResolvedTakxHome;
-  /** The id the jar's name must carry (the project's plugin id, or {@link RUNTIME_ID}). */
+  /** The id the jar's name must carry (the project's plugin id, or {@link HOST_ID}). */
   id: string;
-  /** Install under this file name instead of the jar's own (e.g. the runtime from ~/.m2). */
+  /** Install under this file name instead of the jar's own (e.g. the host downloaded under its Maven name). */
   as?: string;
   /**
    * Other files in `plugins/`, by name, to move into the same backup folder before the jar goes in (`install-runtime`:
-   * the runtime under its Maven Central name, #182). Each must be a plain file name in `plugins/`.
+   * a 0.1/0.2 runtime, and the host or runtime under its Maven Central name, #182, #307). Each must be a plain file name in `plugins/`.
    */
   alsoMove?: string[];
   env?: NodeJS.ProcessEnv;
@@ -209,7 +214,7 @@ function undoMoves(backup: Backup, pd: string, move: MoveFile, why: string): Cli
   );
 }
 
-/** How many jars of `id` `plugins/` holds (for the runtime, any `plugin.takx-reactive-runtime-*.jar`); 0 if it can't be read. */
+/** How many jars of `id` `plugins/` holds (for the runtime or the host, any jar with its prefix); 0 if it can't be read. */
 export function countJarsOf(pluginsDir: string, id: string): number {
   try {
     return jarsOf(pluginsDir, id).length;
@@ -235,7 +240,7 @@ export async function restartAfterInstall(opts: {
   id: string;
   /** Jars of `id` in `plugins/` before the install ({@link countJarsOf}). */
   before: number;
-  /** What `id` is, for the messages: "runtime", "plugin". */
+  /** What `id` is, for the messages: "JavaFX host", "plugin". */
   what: string;
   log: Logger;
   env: NodeJS.ProcessEnv;

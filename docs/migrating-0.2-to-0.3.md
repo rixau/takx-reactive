@@ -35,3 +35,35 @@ With `dev.atakreactive.takx-reactive` 0.3 (see [building.md](building.md#the-tak
   repository only must reach Central (or a mirror of it) there too, for `org.ow2.asm`.
 - **New manifest entries:** `TAKX-Reactive-Model: bundled`, `TAKX-Reactive-Runtime-Build`, `TAKX-Reactive-Package`
   and `TAKX-Reactive-JavaFX-Api` (the lowest JavaFX host API level the plugin needs).
+
+## TAKX: install the JavaFX host, not the runtime (#307)
+
+TAKX needs one shared jar now, the JavaFX host `plugin.takx-reactive-javafx-<host version>.jar` (OpenJFX and its
+once-per-process setup; it has its own version, starting at 1.0.0). The runtime is no longer a TAKX plugin.
+
+```sh
+npx @takx-reactive/cli@0.3 preflight          # what is installed, and what is in the way
+npx @takx-reactive/cli@0.3 install-runtime    # the JavaFX host this CLI pins
+```
+
+- **`install-runtime` installs the host.** It downloads `dev.atakreactive:takx-javafx` from Maven Central, checks it
+  against the sha256 pinned in the CLI (`--sha256` for a CLI built without a pin, or for another `--version`), and
+  installs it as the only host. Older hosts, the host under its Maven name (`takx-javafx-*.jar`) and the runtime under
+  its Maven name (`takx-runtime-*.jar`) are moved to `replaced/<UTC time>/`, with the commands to move them back.
+- **A 0.1/0.2 runtime is moved aside, not kept.** `plugin.takx-reactive-runtime-*.jar` carries its own OpenJFX, and TAKX
+  can't load two. `install-runtime` lists the plugins built for it (rebuild these on 0.3), asks, and moves it to
+  `replaced/<UTC time>/` (`--yes` answers; without a terminal the answer is no). Those plugins don't load on the host
+  until they are rebuilt on 0.3.
+- **`preflight` checks the split model.** It fails with no host, with more than one, with a 0.1/0.2 runtime beside the
+  host, and when the host's API level is below what an installed plugin's `TAKX-Reactive-JavaFX-Api` asks for. It warns
+  on 0.1/0.2 plugins, on dev-built plugins (they carry the panel test hook), and on a `takx-runtime-*.jar` in
+  `plugins/` (a library, not a TAKX plugin). The checks `runtime.present`, `runtime.compatible`, `runtime.build`,
+  `runtime.mavenName` and `plugins.bridgeVersion` are gone; `host.present`, `host.mavenName`, `host.api`,
+  `runtime.legacy`, `runtime.library`, `plugins.legacy` and `plugins.devBuild` replace them (`preflight --json`).
+- **`dev` no longer swaps the runtime.** The dev jar bundles the dev runtime, so `dev` installs only your plugin's dev
+  jar, and needs the host installed. `dev --restore-runtime` only prints that it is retired; to go back to a release
+  build, run `build --install`.
+- **`build --install`** checks the host instead of the runtime, and refuses a jar that needs a higher host API level
+  than the installed host has.
+- **For a release pipeline:** the CLI's pin is set at build time from `TAKX_REACTIVE_JAVAFX_HOST_SHA256` (the host
+  version comes from `javafx-host/version.txt`). The 0.2 variable `TAKX_REACTIVE_RUNTIME_SHA256` now fails the build.

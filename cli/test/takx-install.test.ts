@@ -8,7 +8,7 @@ import { CliError } from '../src/lib/errors';
 import { createLogger, type Logger } from '../src/lib/log';
 import { resolveTakxHome, TEST_ROOT_ENV } from '../src/lib/takxHome';
 import { backupId, backupRoot, listBackups, moveFile, moveFile as moveFileReal, restoreHint, stateDir } from '../src/takx/backup';
-import { countJarsOf, install, jarPattern, parseJarName, restartAfterInstall, restoreBackup, RUNTIME_ID } from '../src/takx/install';
+import { countJarsOf, HOST_ID, install, jarPattern, parseJarName, restartAfterInstall, restoreBackup, RUNTIME_ID } from '../src/takx/install';
 import { checkSessionLock, findRunning, launcherArgs, start, stop, systemdRun, SYSTEMD_RUN_ENV, unitEnvNames } from '../src/takx/process';
 import { cleanupAll, makeFakeTakx, tempDir, waitFor } from './testkit';
 
@@ -142,6 +142,17 @@ describe('install', () => {
     const r = install(newJar('takx-runtime-0.1.0.jar'), { takx, id: RUNTIME_ID, as: 'plugin.takx-reactive-runtime-0.1.0.jar', env });
     expect(fake.plugins()).toEqual(['plugin.takx-reactive-example-0.1.0.jar', 'plugin.takx-reactive-runtime-0.1.0.jar']);
     expect(r.moved.map((m) => m.name).sort()).toEqual([...odd].sort());
+  });
+
+  // #307: TAKX resolves @PluginDependency("plugin.takx-reactive-javafx") by prefix too, so the host is one jar the same way.
+  it('installing the JavaFX host moves every plugin.takx-reactive-javafx-*.jar, and leaves runtimes and plugins alone', () => {
+    const odd = ['plugin.takx-reactive-javafx-0.9.0.jar', 'plugin.takx-reactive-javafx-1.0.0 (1).jar', 'plugin.takx-reactive-javafx-dev.jar'];
+    const keep = { 'plugin.takx-reactive-runtime-0.2.0.jar': 'runtime', 'plugin.takx-reactive-example-0.3.0.jar': 'plugin' };
+    const { fake, env, takx } = setup({ ...Object.fromEntries(odd.map((n) => [n, n])), ...keep });
+    const r = install(newJar('takx-javafx-1.0.0.jar'), { takx, id: HOST_ID, as: 'plugin.takx-reactive-javafx-1.0.0.jar', env });
+    expect(fake.plugins()).toEqual(['plugin.takx-reactive-example-0.3.0.jar', 'plugin.takx-reactive-javafx-1.0.0.jar', 'plugin.takx-reactive-runtime-0.2.0.jar']);
+    expect(r.moved.map((m) => m.name).sort()).toEqual([...odd].sort());
+    expect(countJarsOf(fake.pluginsDir, HOST_ID)).toBe(1);
   });
 
   it('versions with digit-led qualifier parts are versions of the plugin', () => {

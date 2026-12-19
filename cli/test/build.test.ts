@@ -6,12 +6,12 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   APP_PLUGIN_CLASS,
+  bundledManifest,
   cleanupAll,
   makeBuildableProject,
   makeFakeTakx,
   makeProject,
   pluginJarEntries,
-  REPO_VERSION,
   runCli,
   type FakeTakx,
   waitFor,
@@ -30,14 +30,15 @@ const JAR = 'plugin.com.acme.map-0.1.0.jar';
  */
 const SPAWN_TEST_TIMEOUT_MS = 20_000;
 
-/** A fake TAKX with a compatible runtime installed (what `build --install` needs). */
+/** A fake TAKX with the JavaFX host installed (what `build --install` needs since 0.3, #307). */
 function takxWithRuntime(plugins: Record<string, string> = {}): FakeTakx {
   const t = makeFakeTakx({ plugins });
-  t.addRuntime(REPO_VERSION);
+  t.addHost();
   return t;
 }
+const HOST = 'plugin.takx-reactive-javafx-1.0.0.jar';
 
-/** HOME/XDG_STATE_HOME of a run, from the runtime's backup message. */
+/** HOME/XDG_STATE_HOME of a run, from the backup message. */
 function backupDirs(stderr: string): string[] {
   return [...stderr.matchAll(/-> (\S.*\/replaced\/[^/]+)\//g)].map((m) => m[1]!);
 }
@@ -101,7 +102,7 @@ describe('build', { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
     const r = runCli(['build', '--install'], { cwd: p.root, takx: t });
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout.trim()).toBe(join(p.root, 'build', 'libs', name));
-    expect(t.plugins()).toEqual([name, 'plugin.com.acme.map-extra-0.1.0.jar', `plugin.takx-reactive-runtime-${REPO_VERSION}.jar`].sort());
+    expect(t.plugins()).toEqual([name, 'plugin.com.acme.map-extra-0.1.0.jar', HOST].sort());
   });
 
   it("a version that doesn't start with major.minor builds, but --install says why it can't install it", () => {
@@ -186,9 +187,9 @@ describe('build --install', { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
     const p = makeBuildableProject();
     const r = runCli(['build', '--install'], { cwd: p.root, takx: t });
     expect(r.status, r.stderr).toBe(0);
-    expect(t.plugins()).toEqual([JAR, `plugin.takx-reactive-runtime-${REPO_VERSION}.jar`]);
+    expect(t.plugins()).toEqual([JAR, HOST]);
     expect(readFileSync(join(t.pluginsDir, JAR))).toEqual(readFileSync(join(p.root, 'build', 'libs', JAR)));
-    expect(r.stderr).toContain(`Runtime ${REPO_VERSION} installed, compatible with takx-reactive ${REPO_VERSION}`);
+    expect(r.stderr).toContain('JavaFX host 1.0.0 (API level 2) installed');
     expect(r.stderr).toContain('nothing was moved');
     expect(r.stderr).toContain('TAKX was not running');
     expect(t.events()).toEqual([]);
@@ -217,7 +218,7 @@ describe('build --install', { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
     const p = makeBuildableProject();
     const r = runCli(['build', '--install'], { cwd: p.root, takx: t });
     expect(r.status, r.stderr).toBe(0);
-    expect(t.plugins()).toEqual([JAR, 'plugin.com.acme.map-extra-0.1.0.jar', 'plugin.cotinspector-0.3.0.jar', `plugin.takx-reactive-runtime-${REPO_VERSION}.jar`]);
+    expect(t.plugins()).toEqual([JAR, 'plugin.com.acme.map-extra-0.1.0.jar', 'plugin.cotinspector-0.3.0.jar', HOST]);
     const [dir] = backupDirs(r.stderr);
     expect(dir).toMatch(/\/\.local\/state\/takx-reactive\/replaced\/\d{4}-\d\d-\d\dT\d\d-\d\d-\d\dZ$/);
     expect(readFileSync(join(dir!, 'plugin.com.acme.map-0.0.9.jar'), 'utf-8')).toBe('old');
@@ -238,35 +239,53 @@ describe('build --install', { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
       expect(r.stderr).toContain("isn't writable by this user, so plugins can't be installed");
       expect(r.stderr).toContain('Nothing was built or installed');
       expect(p.gradleCalls()).toEqual([]);
-      expect(t.plugins()).toEqual([`plugin.takx-reactive-runtime-${REPO_VERSION}.jar`]);
+      expect(t.plugins()).toEqual([HOST]);
     } finally {
       chmodSync(t.pluginsDir, 0o755);
     }
   });
 
-  it('no runtime, two runtimes, or another minor: fails, nothing installed', () => {
+  it('no host, two hosts, or a 0.1/0.2 runtime beside the host: fails before building, nothing installed (#307)', () => {
     const p = makeBuildableProject();
     const none = makeFakeTakx();
     let r = runCli(['build', '--install', '--yes'], { cwd: p.root, takx: none });
     expect(r.status).toBe(1);
-    expect(r.stderr).toContain('No plugin.takx-reactive-runtime-*.jar in');
-    expect(r.stderr).toContain('(preflight: runtime.present)');
+    expect(r.stderr).toContain('No plugin.takx-reactive-javafx-*.jar in');
+    expect(r.stderr).toContain('(preflight: host.present)');
     expect(p.gradleCalls()).toEqual([]);
     expect(none.plugins()).toEqual([]);
 
     const two = takxWithRuntime();
-    two.addRuntime(REPO_VERSION, { build: 'dev', name: `plugin.takx-reactive-runtime-${REPO_VERSION}-dev.jar` });
+    two.addHost({ version: '1.1.0' });
     r = runCli(['build', '--install', '--yes'], { cwd: p.root, takx: two });
     expect(r.status).toBe(1);
-    expect(r.stderr).toContain('2 runtime jars in');
+    expect(r.stderr).toContain('2 JavaFX host jars in');
     expect(two.plugins()).not.toContain(JAR);
 
-    const other = makeFakeTakx();
-    other.addRuntime('9.9.0');
-    r = runCli(['build', '--install', '--yes'], { cwd: p.root, takx: other });
+    const legacy = takxWithRuntime();
+    legacy.addRuntime('0.2.0');
+    r = runCli(['build', '--install', '--yes'], { cwd: p.root, takx: legacy });
     expect(r.status).toBe(1);
-    expect(r.stderr).toMatch(/Incompatible: the project's bridge is .* but the installed runtime is 9\.9\.0/);
-    expect(other.plugins()).not.toContain(JAR);
+    expect(r.stderr).toContain('(preflight: runtime.legacy)');
+    expect(r.stderr).toContain('TAKX would load two JavaFX');
+    expect(legacy.plugins()).not.toContain(JAR);
+    expect(p.gradleCalls()).toEqual([]);
+  });
+
+  it('a jar that needs a newer host than installed is refused; a jar without the 0.3 stamps is installed with a warning', () => {
+    const t = takxWithRuntime();
+    const p = makeBuildableProject({ manifest: bundledManifest('com.acme.map', 'release', 3) });
+    let r = runCli(['build', '--install', '--yes'], { cwd: p.root, takx: t });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(`Not installed: build/libs/${JAR} needs JavaFX host API level 3, but the installed host 1.0.0 provides 2.`);
+    expect(r.stderr).toContain('takx-reactive install-runtime');
+    expect(t.plugins()).toEqual([HOST]);
+
+    p.setJar(pluginJarEntries(), undefined, { 'Implementation-Title': 'com.acme.map', 'TAKX-Reactive-Version': '0.2.0' });
+    r = runCli(['build', '--install', '--yes'], { cwd: p.root, takx: t });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).toContain("isn't a takx-reactive 0.3 plugin (no TAKX-Reactive-Model: bundled)");
+    expect(t.plugins()).toEqual([JAR, HOST]);
   });
 
   it('TAKX running, not confirmed (no terminal, no --yes): TAKX untouched, nothing installed', async () => {
@@ -341,7 +360,7 @@ describe('build --install', { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
 
   it('an isolated session\'s copy (#150): stops the running TAKX with its renamed argv[0], installs, and starts it again', async () => {
     const t = makeFakeTakx({ isolated: true });
-    t.addRuntime(REPO_VERSION);
+    t.addHost();
     const pid = await t.start();
     const p = makeBuildableProject();
     const env = { TAKX_REACTIVE_START_TIMEOUT: '10000', TAKX_REACTIVE_STOP_TIMEOUT: '10000' };
@@ -357,7 +376,7 @@ describe('build --install', { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
 
   it('an isolated session\'s copy (#150): --start finds the TAKX it started', () => {
     const t = makeFakeTakx({ isolated: true });
-    t.addRuntime(REPO_VERSION);
+    t.addHost();
     const p = makeBuildableProject();
     const r = runCli(['build', '--install', '--start'], { cwd: p.root, takx: t, env: { TAKX_REACTIVE_START_TIMEOUT: '10000' } });
     expect(r.status, r.stderr).toBe(0);
@@ -394,15 +413,6 @@ describe('build --install', { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
     expect(readdirSync(join(state, 'takx-reactive', 'replaced'))).toHaveLength(1);
   });
 
-  it("the jar's own takx-reactive stamp is checked against the runtime too", () => {
-    const t = takxWithRuntime();
-    const p = makeBuildableProject({ manifest: { 'TAKX-Reactive-Version': '7.7.0' } });
-    const r = runCli(['build', '--install'], { cwd: p.root, takx: t });
-    expect(r.status).toBe(1);
-    expect(r.stderr).toMatch(/Not installed: the project's bridge is 7\.7\.0 but the installed runtime is/);
-    expect(t.plugins()).not.toContain(JAR);
-  });
-
   // Review round 1 on PR #93: a session's lock stops the install itself, not only the stop and start.
   it('a session holding the lock: nothing installed or moved, TAKX running or not', async () => {
     const t = takxWithRuntime({ 'plugin.com.acme.map-0.0.9.jar': 'old' });
@@ -419,7 +429,7 @@ describe('build --install', { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
         expect(r.stderr).toContain('Nothing was installed.');
         expect(r.stderr).not.toContain('was installed, but');
       }
-      expect(t.plugins()).toEqual(['plugin.com.acme.map-0.0.9.jar', `plugin.takx-reactive-runtime-${REPO_VERSION}.jar`]);
+      expect(t.plugins()).toEqual(['plugin.com.acme.map-0.0.9.jar', HOST]);
       expect(t.events()).toEqual([]);
     } finally {
       holder.kill('SIGKILL');

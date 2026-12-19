@@ -6,8 +6,8 @@ The command-line tool for [takx-reactive](https://github.com/rixau/takx-reactive
 npx @takx-reactive/cli init my-plugin --package com.acme.myplugin   # scaffold a TAKX plugin with a React UI
 cd my-plugin
 npx @takx-reactive/cli build                                         # the plugin jar, web bundle inside
-npx @takx-reactive/cli preflight                                     # check TAKX, JDK, Node, the runtime and installed plugins
-npx @takx-reactive/cli install-runtime                               # download, check and install the runtime plugin (Linux)
+npx @takx-reactive/cli preflight                                     # check TAKX, JDK, Node, the JavaFX host and installed plugins
+npx @takx-reactive/cli install-runtime                               # download, check and install the JavaFX host plugin (Linux)
 npx @takx-reactive/cli build --install                               # install the plugin into TAKX (Linux)
 npx @takx-reactive/cli dev                                           # run it in TAKX with hot reload (Linux)
 npx @takx-reactive/cli hook panels                                   # drive a panel from a test, through the dev runtime's test hook (Linux)

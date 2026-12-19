@@ -6,15 +6,8 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { runPreflight, type CheckResult, type PreflightOptions, type PreflightResult } from '../src/preflight';
 import { classFileStrings, classStringConstants, EntryTooLargeError, parseManifest, SMALL_ENTRY_MAX, withJar } from '../src/preflight/jar';
 import { resolveViteBase, rootAbsoluteUrls } from '../src/preflight/project';
-import {
-  checkCompatibility,
-  incompatiblePlugins,
-  listMavenRuntimeJars,
-  pluginsByBridgeLine,
-  readPluginBridge,
-  readRuntimeJar,
-  takxRuntimeName,
-} from '../src/preflight/runtime';
+import { classifyPlugin, classifyPlugins } from '../src/preflight/host';
+import { readPluginBridge } from '../src/preflight/runtime';
 import { parseJavaVersion } from '../src/preflight/toolchain';
 import { TEST_ROOT_ENV } from '../src/lib/takxHome';
 import {
@@ -23,6 +16,9 @@ import {
   deflateBomb,
   JAVAC_BRIDGE_BUILD_INFO_0_2_0,
   writeBridgePluginJar,
+  writeBundledPluginJar,
+  writeHostJar,
+  writeLegacyPluginJar,
   writePluginJar,
   writeRuntimeJar,
   zipBytes,
@@ -51,10 +47,10 @@ interface Machine {
   env: NodeJS.ProcessEnv;
 }
 
-/** A healthy machine: fake TAKX 5.8.0 with a release runtime 0.1.0, JDK 17 via JAVA_HOME, Node 22 on PATH. */
-function machine(o: { runtime?: boolean; jdk?: string; nodeBin?: string; env?: NodeJS.ProcessEnv } = {}): Machine {
+/** A healthy machine: fake TAKX 5.8.0 with the JavaFX host 1.0.0 (API level 2), JDK 17 via JAVA_HOME, Node 22 on PATH. */
+function machine(o: { host?: boolean; jdk?: string; nodeBin?: string; env?: NodeJS.ProcessEnv } = {}): Machine {
   const takx = makeFakeTakx();
-  if (o.runtime !== false) writeRuntimeJar(takx.pluginsDir);
+  if (o.host !== false) writeHostJar(takx.pluginsDir);
   writePluginJar(takx.pluginsDir, 'plugin.other-1.0.0.jar');
   const jdk = o.jdk ?? makeFakeJdk();
   const nodeBin = o.nodeBin ?? makeFakeNodeBin();
@@ -91,8 +87,6 @@ function check(r: PreflightResult, id: string): CheckResult {
 }
 
 const has = (r: PreflightResult, id: string) => r.checks.some((c) => c.id === id);
-/** Failed runtime and plugin checks (machine-independent, unlike `r.ok`). */
-const runtimeFails = (r: PreflightResult) => r.checks.filter((c) => c.status === 'fail' && /^(?:runtime|plugins)\./.test(c.id)).map((c) => c.id);
 
 describe('a healthy machine', () => {
   it.skipIf(POSIX_STUBS)('outside a project: machine checks only, all ok', async () => {
@@ -105,15 +99,12 @@ describe('a healthy machine', () => {
       'takx.plugins',
       'java',
       'node',
-      'runtime.present',
-      'runtime.compatible',
-      'runtime.build',
-      'plugins.bridgeVersion',
+      'host.present',
       'plugins.javafx',
     ]);
     expect(r.ok).toBe(true);
-    expect(r.runtime).toMatchObject({ version: '0.1.0', build: 'release', versionFrom: 'manifest' });
-    expect(check(r, 'runtime.compatible').message).toContain('not in a project');
+    expect(r.host).toMatchObject({ version: '1.0.0', apiLevel: 2 });
+    expect(r.legacyRuntimes).toEqual([]);
   });
 
   it.skipIf(POSIX_STUBS)('in a project (from a nested dir): project checks too, all ok', async () => {
@@ -247,7 +238,7 @@ describe('Java', () => {
     const r = await pf(m, { toolchain: false });
     expect(has(r, 'java')).toBe(false);
     expect(has(r, 'node')).toBe(false);
-    expect(check(r, 'runtime.present').status).toBe('ok');
+    expect(check(r, 'host.present').status).toBe('ok');
     expect(existsSync(ran)).toBe(false);
     expect(has(await pf(m), 'java')).toBe(true); // the default still probes (the same stubs, which now run)
     expect(readFileSync(ran, 'utf-8')).toMatch(/java/);
@@ -287,151 +278,196 @@ describe('Node', () => {
   });
 });
 
-describe('runtime plugin', () => {
-  it('none fails (none with --dev warns: dev installs one)', async () => {
-    const m = machine({ runtime: false });
-    const c = check(await pf(m), 'runtime.present');
-    expect(c.status).toBe('fail');
-    expect(c.fix).toContain('plugin.takx-reactive-runtime-');
-    expect(check(await pf(m, { dev: true }), 'runtime.present').status).toBe('warn');
-  });
-
-  it('two runtime jars fail, release + dev names included (#71: one install name)', async () => {
-    const m = machine();
-    writeRuntimeJar(m.takx.pluginsDir, { name: 'plugin.takx-reactive-runtime-0.1.0-dev.jar', build: 'dev' });
+describe('JavaFX host (#307)', () => {
+  it('none fails, with or without --dev (dev no longer installs anything shared); the fix is install-runtime', async () => {
+    const m = machine({ host: false });
     for (const dev of [false, true]) {
-      const r = await pf(m, { dev });
-      const c = check(r, 'runtime.present');
+      const c = check(await pf(m, { dev }), 'host.present');
       expect(c.status).toBe('fail');
-      expect(c.message).toContain('plugin.takx-reactive-runtime-0.1.0-dev.jar');
-      expect(c.message).toContain('plugin.takx-reactive-runtime-0.1.0.jar');
-      expect(has(r, 'runtime.compatible')).toBe(false);
-      expect(has(r, 'plugins.bridgeVersion')).toBe(false);
+      expect(c.message).toContain('No plugin.takx-reactive-javafx-*.jar');
+      expect(c.fix).toContain('takx-reactive install-runtime');
     }
   });
 
-  it('two runtime jars: the reason is the ambiguous @PluginDependency, and the fix is to replace, never add (#148)', async () => {
+  it('one host: ok, with its version, API level and OpenJFX version', async () => {
+    const r = await pf(machine());
+    expect(check(r, 'host.present')).toMatchObject({ status: 'ok', message: 'plugin.takx-reactive-javafx-1.0.0.jar (host 1.0.0, API level 2, OpenJFX 21.0.5)' });
+    expect(r.host).toMatchObject({ version: '1.0.0', apiLevel: 2, openjfx: '21.0.5', hostClasses: true });
+  });
+
+  it('two hosts fail: TAKX treats the prefix match as ambiguous', async () => {
     const m = machine();
-    writeRuntimeJar(m.takx.pluginsDir, { version: '0.1.1' });
-    const c = check(await pf(m), 'runtime.present');
+    writeHostJar(m.takx.pluginsDir, { version: '1.1.0' });
+    const r = await pf(m);
+    const c = check(r, 'host.present');
     expect(c.status).toBe('fail');
-    expect(c.message).toContain('@PluginDependency("plugin.takx-reactive-runtime")');
+    expect(c.message).toContain('2 JavaFX host jars');
+    expect(c.message).toContain('plugin.takx-reactive-javafx-1.0.0.jar, plugin.takx-reactive-javafx-1.1.0.jar');
     expect(c.message).toContain('ambiguous');
-    expect(c.message).toContain('every plugin that depends on the runtime fails to deploy');
-    expect(c.message).not.toContain('OpenJFX twice');
-    expect(c.fix).toContain('Replace a runtime, never add one beside it');
+    expect(r.host).toBeNull();
   });
 
-  it('a runtime file that is not a jar fails', async () => {
-    const m = machine({ runtime: false });
-    writeFileSync(join(m.takx.pluginsDir, 'plugin.takx-reactive-runtime-0.1.0.jar'), 'not a jar');
-    expect(check(await pf(m), 'runtime.present')).toMatchObject({ status: 'fail', message: expect.stringContaining("isn't a readable jar") });
+  it('a host jar that is not a jar, has no host classes, or no API level fails', async () => {
+    for (const [write, why] of [
+      [(d: string) => writeFileSync(join(d, 'plugin.takx-reactive-javafx-1.0.0.jar'), 'nope'), "isn't a readable jar"],
+      [(d: string) => writeHostJar(d, { classes: false }), 'no host classes'],
+      [(d: string) => writeHostJar(d, { apiLevel: null }), 'no TAKX-Reactive-JavaFX-Api-Level'],
+      [(d: string) => writeHostJar(d, { apiLevel: 'two' }), 'no TAKX-Reactive-JavaFX-Api-Level'],
+    ] as const) {
+      const m = machine({ host: false });
+      write(m.takx.pluginsDir);
+      expect(check(await pf(m), 'host.present')).toMatchObject({ status: 'fail', message: expect.stringContaining(why) });
+    }
   });
 
-  it('reads the version from RuntimeBuildInfo when the manifest has none', async () => {
-    const dir = tempDir();
-    const p = writeRuntimeJar(dir, { version: null, buildInfoVersion: '0.1.4', name: 'r.jar' });
-    expect(readRuntimeJar(p)).toMatchObject({ version: '0.1.4', versionFrom: 'RuntimeBuildInfo', build: 'release' });
-    const q = writeRuntimeJar(dir, { version: null, build: null, name: 'q.jar' });
-    expect(readRuntimeJar(q)).toMatchObject({ version: 'unknown', versionFrom: 'none', build: 'unknown' });
+  it('the host under its Maven name: fails as the only one (rename it), warns beside a TAKX-named one (remove it)', async () => {
+    const m = machine({ host: false });
+    writeHostJar(m.takx.pluginsDir, { name: 'takx-javafx-1.0.0.jar' });
+    writeHostJar(m.takx.pluginsDir, { name: 'takx-javafx-1.0.0-sources.jar' }); // a classifier: not the host
+    writeHostJar(m.takx.pluginsDir, { name: 'takx-javafx-0.9.0.jar', classes: false }); // no host classes: not the host
+    let r = await pf(m);
+    expect(check(r, 'host.present').message).toContain('takx-javafx-1.0.0.jar is there under its Maven Central name');
+    expect(check(r, 'host.mavenName')).toMatchObject({ status: 'fail', fix: expect.stringContaining('Rename takx-javafx-1.0.0.jar to plugin.takx-reactive-javafx-1.0.0.jar') });
+    expect(check(r, 'host.mavenName').message).not.toContain('sources');
+    writeHostJar(m.takx.pluginsDir);
+    r = await pf(m);
+    expect(check(r, 'host.present').status).toBe('ok');
+    expect(check(r, 'host.mavenName')).toMatchObject({ status: 'warn', fix: expect.stringContaining('Remove takx-javafx-1.0.0.jar') });
+    expect(has(await pf(machine()), 'host.mavenName')).toBe(false);
   });
 });
 
-describe('runtime under its Maven Central name (#148)', () => {
-  it('the only runtime: fails, says why, and the fix renames it to the TAKX name; --dev warns (dev installs one)', async () => {
-    const m = machine({ runtime: false });
-    writeRuntimeJar(m.takx.pluginsDir, { name: 'takx-runtime-0.1.0.jar' });
-    const r = await pf(m);
-    const c = check(r, 'runtime.mavenName');
-    expect(c.status).toBe('fail');
-    expect(c.message).toContain('takx-runtime-0.1.0.jar');
-    expect(c.message).toContain(`can't resolve @PluginDependency("plugin.takx-reactive-runtime")`);
-    expect(c.message).toContain('every plugin that depends on the runtime fails to deploy');
-    expect(c.fix).toBe("Rename takx-runtime-0.1.0.jar to plugin.takx-reactive-runtime-0.1.0.jar (move it, don't copy it), or run `takx-reactive install-runtime`, which installs the runtime under that name and moves takx-runtime-0.1.0.jar out.");
-    // runtime.present still fails, and points at the Maven-named file.
-    expect(check(r, 'runtime.present')).toMatchObject({ status: 'fail', message: expect.stringContaining('takx-runtime-0.1.0.jar is there under its Maven Central name') });
-    expect(r.ok).toBe(false);
-    expect(check(await pf(m, { dev: true }), 'runtime.mavenName').status).toBe('warn');
-  });
-
-  it('the dev runtime under its Maven name (takx-runtime-dev-<v>.jar) is caught too, and renamed to the same TAKX name', async () => {
-    const m = machine({ runtime: false });
-    writeRuntimeJar(m.takx.pluginsDir, { name: 'takx-runtime-dev-0.2.0.jar', version: '0.2.0', build: 'dev' });
-    const c = check(await pf(m), 'runtime.mavenName');
-    expect(c.status).toBe('fail');
-    expect(c.fix).toContain('Rename takx-runtime-dev-0.2.0.jar to plugin.takx-reactive-runtime-0.2.0.jar');
-  });
-
-  it('beside a correctly named runtime: warns (an unused module, ~86 MB unpacked on every start); the fix removes it, not renames it', async () => {
+describe('a 0.1/0.2 runtime (#307: no compatibility)', () => {
+  it('beside the host: fails (two JavaFX), names the plugins built for it, and the fix is install-runtime', async () => {
     const m = machine();
-    writeRuntimeJar(m.takx.pluginsDir, { name: 'takx-runtime-0.1.0.jar' });
+    writeRuntimeJar(m.takx.pluginsDir, { version: '0.2.0' });
+    writeLegacyPluginJar(m.takx.pluginsDir, 'plugin.old-1.0.0.jar', { bridge: '0.2.0' });
+    const c = check(await pf(m), 'runtime.legacy');
+    expect(c.status).toBe('fail');
+    expect(c.message).toContain('plugin.takx-reactive-runtime-0.2.0.jar');
+    expect(c.message).toContain('two JavaFX');
+    expect(c.message).toContain('Plugins built for it: plugin.old-1.0.0.jar.');
+    expect(c.fix).toContain('takx-reactive install-runtime');
+  });
+
+  it('without a host: warns (host.present fails on its own)', async () => {
+    const m = machine({ host: false });
+    writeRuntimeJar(m.takx.pluginsDir, { version: '0.1.0' });
+    writeRuntimeJar(m.takx.pluginsDir, { name: 'plugin.takx-reactive-runtime-0.2.0-dev.jar', build: 'dev' });
     const r = await pf(m);
-    const c = check(r, 'runtime.mavenName');
+    expect(check(r, 'runtime.legacy')).toMatchObject({ status: 'warn', message: expect.stringContaining('plugin.takx-reactive-runtime-0.1.0.jar, plugin.takx-reactive-runtime-0.2.0-dev.jar') });
+    expect(check(r, 'host.present').status).toBe('fail');
+    expect(r.legacyRuntimes).toEqual(['plugin.takx-reactive-runtime-0.1.0.jar', 'plugin.takx-reactive-runtime-0.2.0-dev.jar']);
+  });
+
+  it('the runtime as a library (takx-runtime-*.jar) in plugins/ warns: not a TAKX plugin; look-alikes are not reported', async () => {
+    const m = machine();
+    writeRuntimeJar(m.takx.pluginsDir, { name: 'takx-runtime-0.3.0.jar', version: '0.3.0', bundleJavafx: false });
+    writeRuntimeJar(m.takx.pluginsDir, { name: 'takx-runtime-0.3.0-sources.jar' });
+    writePluginJar(m.takx.pluginsDir, 'takx-runtime-0.2.0.jar'); // no runtime classes
+    const r = await pf(m);
+    const c = check(r, 'runtime.library');
     expect(c.status).toBe('warn');
-    expect(c.message).toContain('separate module nothing depends on');
-    expect(c.message).toContain('86 MB');
-    expect(c.fix).toContain('Remove takx-runtime-0.1.0.jar');
-    expect(c.fix).toContain("don't rename it");
-    expect(check(r, 'runtime.present').status).toBe('ok');
-    // It bundles OpenJFX like any runtime: not reported as another plugin bundling JavaFX.
-    expect(check(r, 'plugins.javafx').status).toBe('ok');
-    expect(runtimeFails(r)).toEqual([]); // not r.ok: on Windows the JDK and Node checks are the real ones
-  });
-
-  it('several Maven-named runtimes and no TAKX-named one: rename one, remove the others', async () => {
-    const m = machine({ runtime: false });
-    writeRuntimeJar(m.takx.pluginsDir, { name: 'takx-runtime-0.1.0.jar' });
-    writeRuntimeJar(m.takx.pluginsDir, { name: 'takx-runtime-0.1.1.jar' });
-    const c = check(await pf(m), 'runtime.mavenName');
-    expect(c.status).toBe('fail');
-    expect(c.message).toContain('takx-runtime-0.1.0.jar, takx-runtime-0.1.1.jar');
-    expect(c.fix).toContain('remove the others');
-  });
-
-  it('Maven classifier artifacts (-sources, -javadoc) and Maven-named files without the runtime classes are not the runtime (review #193)', async () => {
-    const m = machine({ runtime: false });
-    writePluginJar(m.takx.pluginsDir, 'takx-runtime-0.2.0-sources.jar', ['dev/atakreactive/takx/runtime/ReactiveRuntime.java']);
-    // Even holding the classes, a classifier name is never advised as a rename target.
-    writeRuntimeJar(m.takx.pluginsDir, { name: 'takx-runtime-0.2.0-javadoc.jar' });
-    writePluginJar(m.takx.pluginsDir, 'takx-runtime-0.3.0.jar'); // the runtime's name, not its classes
-    writeFileSync(join(m.takx.pluginsDir, 'takx-runtime-dev-0.3.0.jar'), 'not a jar');
-    const r = await pf(m);
-    expect(has(r, 'runtime.mavenName')).toBe(false);
-    expect(check(r, 'runtime.present').message).not.toContain('Maven Central name');
-    expect(listMavenRuntimeJars(m.takx.pluginsDir)).toEqual([]);
-    expect(takxRuntimeName('takx-runtime-0.2.0-sources.jar')).toBeNull();
-    expect(takxRuntimeName('takx-runtime-0.2.0-javadoc.jar')).toBeNull();
-    expect(takxRuntimeName('takx-runtime-dev-0.2.0-SNAPSHOT.jar')).toBe('plugin.takx-reactive-runtime-0.2.0-SNAPSHOT.jar');
-    // Beside them, the real one is still found alone.
-    writeRuntimeJar(m.takx.pluginsDir, { name: 'takx-runtime-0.2.0.jar' });
-    expect(listMavenRuntimeJars(m.takx.pluginsDir)).toEqual(['takx-runtime-0.2.0.jar']);
-    expect(check(await pf(m), 'runtime.mavenName').fix).toMatch(/^Rename takx-runtime-0\.2\.0\.jar to plugin\.takx-reactive-runtime-0\.2\.0\.jar \(move it, don't copy it\), or run `takx-reactive install-runtime`/);
-  });
-
-  it('not reported when there is none, nor for look-alikes', async () => {
-    const m = machine();
-    writePluginJar(m.takx.pluginsDir, 'takx-runtime-helper.jar');
-    writePluginJar(m.takx.pluginsDir, 'plugin.takx-runtime-0.1.0.jar');
-    expect(has(await pf(m), 'runtime.mavenName')).toBe(false);
+    expect(c.message).toMatch(/^takx-runtime-0\.3\.0\.jar in .* a library, not a TAKX plugin/);
+    expect(has(await pf(machine()), 'runtime.library')).toBe(false);
+    expect(has(r, 'runtime.legacy')).toBe(false);
   });
 });
 
-describe("other plugins' bridge against the installed runtime (#148)", () => {
+describe('plugins on the host (#307)', () => {
+  it('classifies by manifest, then class strings: bundled, legacy (dependency or merged bridge), none', () => {
+    const dir = tempDir();
+    expect(classifyPlugin(writeBundledPluginJar(dir, 'a.jar', { javafxApi: 2 }))).toMatchObject({ model: 'bundled', runtimeBuild: 'release', devBuild: false, javafxApi: 2, package: 'takxr.com_acme_map', takxReactiveVersion: '0.3.0' });
+    expect(classifyPlugin(writeBundledPluginJar(dir, 'b.jar', { runtimeBuild: 'dev', javafxApi: null }))).toMatchObject({ model: 'bundled', runtimeBuild: 'dev', devBuild: true, javafxApi: 1 });
+    // The test hook without the dev stamp still marks a dev build.
+    expect(classifyPlugin(writeBundledPluginJar(dir, 'c.jar', { testHook: true }))).toMatchObject({ runtimeBuild: 'release', devBuild: true });
+    expect(classifyPlugin(writeLegacyPluginJar(dir, 'd.jar'))).toMatchObject({ model: 'legacy', takxReactiveVersion: null });
+    expect(classifyPlugin(writeLegacyPluginJar(dir, 'e.jar', { bridge: '0.1.0', dependency: false }))).toMatchObject({ model: 'legacy', takxReactiveVersion: '0.1.0' });
+    expect(classifyPlugin(writeBridgePluginJar(dir, 'f.jar', { buildInfo: '0.2.0' }))).toMatchObject({ model: 'legacy', takxReactiveVersion: '0.2.0' });
+    expect(classifyPlugin(writePluginJar(dir, 'g.jar'))).toMatchObject({ model: 'none', devBuild: false, javafxApi: null });
+    // A plugin class that names the runtime in a string, not in @PluginDependency, isn't a dependency.
+    writeFileSync(join(dir, 'h.jar'), zipBytes({ 'com/acme/P.class': classWithStrings(['plugin.takx-reactive-runtime']) }));
+    expect(classifyPlugin(join(dir, 'h.jar')).model).toBe('none');
+    // A 0.3 version stamp without the bundled model (built outside the Gradle plugin): not legacy.
+    expect(classifyPlugin(writeBundledPluginJar(dir, 'i.jar', { unstamped: true })).model).toBe('none');
+    // A 0.1/0.2 stamp alone (the 0.1 scaffold's takx-reactive.gradle): legacy.
+    expect(classifyPlugin(writeBridgePluginJar(dir, 'j.jar', { manifestVersion: '0.2.0', bridgeClasses: false })).model).toBe('legacy');
+    expect(() => classifyPlugin(join(dir, 'missing.jar'))).toThrow();
+  });
+
+  it('classifyPlugins leaves out the host, 0.1/0.2 runtimes and the Maven-named jars; lists non-jars apart', () => {
+    const dir = tempDir();
+    writeHostJar(dir);
+    writeHostJar(dir, { name: 'takx-javafx-1.0.0.jar' });
+    writeRuntimeJar(dir);
+    writeRuntimeJar(dir, { name: 'takx-runtime-0.3.0.jar' });
+    writeBundledPluginJar(dir, 'plugin.a-1.jar');
+    writeFileSync(join(dir, 'plugin.broken-1.jar'), 'nope');
+    const { plugins, unreadable } = classifyPlugins(dir);
+    expect(plugins.map((p) => p.file.slice(dir.length + 1))).toEqual(['plugin.a-1.jar']);
+    expect(unreadable).toEqual(['plugin.broken-1.jar']);
+  });
+
+  it("host.api: ok when the host's level covers every 0.3 plugin; fails, listing each plugin that needs more", async () => {
+    const m = machine();
+    writeBundledPluginJar(m.takx.pluginsDir, 'plugin.one-1.0.0.jar', { javafxApi: 1 });
+    writeBundledPluginJar(m.takx.pluginsDir, 'plugin.two-1.0.0.jar', { javafxApi: 2 });
+    expect(check(await pf(m), 'host.api')).toMatchObject({ status: 'ok', message: expect.stringContaining('API level 2 covers every takx-reactive 0.3 plugin installed (2)') });
+    writeBundledPluginJar(m.takx.pluginsDir, 'plugin.three-1.0.0.jar', { javafxApi: 3 });
+    const c = check(await pf(m), 'host.api');
+    expect(c.status).toBe('fail');
+    expect(c.message).toBe('The JavaFX host 1.0.0 provides API level 2, below what this plugin needs: plugin.three-1.0.0.jar (needs 3). Its panel shows the "host too old" page.');
+    expect(c.fix).toContain('takx-reactive install-runtime');
+    // No 0.3 plugin, or no readable host: no check.
+    expect(has(await pf(machine()), 'host.api')).toBe(false);
+  });
+
+  it('plugins.legacy warns on 0.1/0.2 plugins (rebuild on 0.3), with the version when known', async () => {
+    const m = machine();
+    writeLegacyPluginJar(m.takx.pluginsDir, 'plugin.arsenal-like-1.0.0.jar', { bridge: '0.1.0' });
+    writeLegacyPluginJar(m.takx.pluginsDir, 'plugin.nobridge-1.0.0.jar');
+    const c = check(await pf(m), 'plugins.legacy');
+    expect(c.status).toBe('warn');
+    expect(c.message).toContain('2 installed plugins were built on takx-reactive 0.1/0.2');
+    expect(c.message).toContain('plugin.arsenal-like-1.0.0.jar (takx-reactive 0.1.0), plugin.nobridge-1.0.0.jar');
+    expect(c.fix).toContain('Rebuild them on takx-reactive 0.3');
+    expect(has(await pf(machine()), 'plugins.legacy')).toBe(false);
+  });
+
+  it("plugins.devBuild warns on a dev-built plugin; under --dev the project's own dev jar is expected", async () => {
+    const m = machine();
+    writeBundledPluginJar(m.takx.pluginsDir, 'plugin.test.plugin-0.1.0.jar', { runtimeBuild: 'dev' }); // the project's own (pluginId test.plugin)
+    writeBundledPluginJar(m.takx.pluginsDir, 'plugin.release-1.0.0.jar');
+    const root = await project({ version: '0.3.0' });
+    expect(check(await pf(m, { cwd: root }), 'plugins.devBuild')).toMatchObject({ status: 'warn', message: expect.stringMatching(/^plugin\.test\.plugin-0\.1\.0\.jar is a dev build/) });
+    expect(has(await pf(m, { cwd: root, dev: true }), 'plugins.devBuild')).toBe(false);
+    writeBundledPluginJar(m.takx.pluginsDir, 'plugin.other.dev-1.0.0.jar', { runtimeBuild: 'dev' });
+    expect(check(await pf(m, { cwd: root, dev: true }), 'plugins.devBuild').message).toMatch(/^plugin\.other\.dev-1\.0\.0\.jar is a dev build/);
+  });
+
+  it('the result lists the plugins, classified', async () => {
+    const m = machine();
+    writeBundledPluginJar(m.takx.pluginsDir, 'plugin.new-1.0.0.jar');
+    writeLegacyPluginJar(m.takx.pluginsDir, 'plugin.old-1.0.0.jar');
+    const r = await pf(m);
+    expect(r.plugins.map((p) => [p.file.slice(m.takx.pluginsDir.length + 1), p.model])).toEqual([
+      ['plugin.new-1.0.0.jar', 'bundled'],
+      ['plugin.old-1.0.0.jar', 'legacy'],
+      ['plugin.other-1.0.0.jar', 'none'],
+    ]);
+  });
+});
+
+describe('the 0.1/0.2 bridge a legacy plugin merges', () => {
   it('reads the bridge version: manifest (scaffold), else BridgeBuildInfo.VERSION (outside the scaffold), else unknown; no bridge is null', () => {
     const dir = tempDir();
     const scaffold = writeBridgePluginJar(dir, 'a.jar', { manifestVersion: '0.1.3' });
     expect(readPluginBridge(scaffold)).toEqual({ file: scaffold, version: '0.1.3', versionFrom: 'manifest', line: '0.1' });
-    // The manifest wins over the class.
     expect(readPluginBridge(writeBridgePluginJar(dir, 'b.jar', { manifestVersion: '0.2.1', buildInfo: '0.1.0' }))).toMatchObject({ version: '0.2.1', versionFrom: 'manifest' });
-    // TAKX_VERSION (5.8.0) comes first in the pool; VERSION is the field read.
     expect(readPluginBridge(writeBridgePluginJar(dir, 'c.jar', { buildInfo: '0.1.0' }))).toMatchObject({ version: '0.1.0', versionFrom: 'BridgeBuildInfo', line: '0.1' });
-    // Real javac output.
     expect(readPluginBridge(writeBridgePluginJar(dir, 'd.jar', { buildInfo: JAVAC_BRIDGE_BUILD_INFO_0_2_0 }))).toMatchObject({ version: '0.2.0', versionFrom: 'BridgeBuildInfo' });
-    // Bridge classes, no stamp anywhere (a source build): unknown.
     expect(readPluginBridge(writeBridgePluginJar(dir, 'e.jar'))).toMatchObject({ version: 'unknown', versionFrom: 'none', line: null });
-    // A malformed BridgeBuildInfo: unknown, not a throw.
     expect(readPluginBridge(writeBridgePluginJar(dir, 'f.jar', { buildInfo: Buffer.from('nope') }))).toMatchObject({ version: 'unknown' });
-    // A stamp alone counts as the bridge (the scaffold merges it).
     expect(readPluginBridge(writeBridgePluginJar(dir, 'g.jar', { manifestVersion: '0.1.0', bridgeClasses: false }))).toMatchObject({ version: '0.1.0' });
     expect(readPluginBridge(writePluginJar(dir, 'h.jar'))).toBeNull();
     expect(() => readPluginBridge(join(dir, 'missing.jar'))).toThrow();
@@ -442,173 +478,21 @@ describe("other plugins' bridge against the installed runtime (#148)", () => {
     expect(classStringConstants(classWithConstants({ VERSION: '1.2.3', TAKX_VERSION: '5.8.0' }, { poolOrder: ['TAKX_VERSION', 'VERSION'] }))).toEqual({ VERSION: '1.2.3', TAKX_VERSION: '5.8.0' });
     expect(() => classStringConstants(Buffer.from('nope'))).toThrow('not a class file');
   });
-
-  it('pluginsByBridgeLine groups bridge plugins by major.minor, skipping runtimes, plugins without the bridge and non-jars', () => {
-    const dir = tempDir();
-    writeRuntimeJar(dir);
-    writeRuntimeJar(dir, { name: 'takx-runtime-0.1.0.jar' });
-    writePluginJar(dir, 'plugin.plain-1.0.0.jar');
-    writeFileSync(join(dir, 'plugin.broken-1.jar'), 'nope');
-    writeBridgePluginJar(dir, 'plugin.a-1.jar', { manifestVersion: '0.1.3' });
-    writeBridgePluginJar(dir, 'plugin.b-1.jar', { buildInfo: '0.1.0' });
-    writeBridgePluginJar(dir, 'plugin.c-1.jar', { manifestVersion: '0.2.0' });
-    writeBridgePluginJar(dir, 'plugin.d-1.jar');
-    const g = pluginsByBridgeLine(dir);
-    const names = (k: string) => g.get(k)?.map((p) => p.file.slice(dir.length + 1));
-    expect([...g.keys()].sort()).toEqual(['0.1', '0.2', 'unknown']);
-    expect(names('0.1')).toEqual(['plugin.a-1.jar', 'plugin.b-1.jar']);
-    expect(names('0.2')).toEqual(['plugin.c-1.jar']);
-    expect(names('unknown')).toEqual(['plugin.d-1.jar']);
-    const inc = incompatiblePlugins(dir, '0.2.4');
-    expect(inc.mismatched.map((x) => x.plugin.version)).toEqual(['0.1.3', '0.1.0']);
-    expect(inc.compatible.map((x) => x.version)).toEqual(['0.2.0']);
-    expect(inc.skipped.map((x) => x.version)).toEqual(['unknown']);
-  });
-
-  it('warns, listing each installed plugin whose bridge major.minor differs from the runtime, scaffold-built or not', async () => {
-    const m = machine({ runtime: false });
-    writeRuntimeJar(m.takx.pluginsDir, { version: '0.2.0' });
-    writeBridgePluginJar(m.takx.pluginsDir, 'plugin.scaffold-1.0.0.jar', { manifestVersion: '0.1.3' });
-    writeBridgePluginJar(m.takx.pluginsDir, 'plugin.outside-1.0.0.jar', { buildInfo: '0.1.0' });
-    writeBridgePluginJar(m.takx.pluginsDir, 'plugin.fine-1.0.0.jar', { manifestVersion: '0.2.5' });
-    writeBridgePluginJar(m.takx.pluginsDir, 'plugin.source-1.0.0.jar');
-    const r = await pf(m);
-    const c = check(r, 'plugins.bridgeVersion');
-    expect(c.status).toBe('warn');
-    expect(c.message).toContain('plugin.outside-1.0.0.jar (bridge 0.1.0), plugin.scaffold-1.0.0.jar (bridge 0.1.3)');
-    expect(c.message).toContain('the installed runtime 0.2.0 (0.2.x)');
-    expect(c.message).not.toContain('plugin.fine-1.0.0.jar');
-    expect(c.message).not.toContain('plugin.other-1.0.0.jar'); // no bridge
-    expect(c.message).toContain('1 with an unknown bridge version skipped (plugin.source-1.0.0.jar)');
-    expect(c.fix).toContain('Rebuild those plugins against takx-reactive 0.2.x');
-    expect(runtimeFails(r)).toEqual([]); // a warning: other plugins don't stop this project's dev or install
-  });
-
-  it('ok when every bridge plugin matches, when none bundles it, or when the runtime version is unknown', async () => {
-    const m = machine();
-    expect(check(await pf(m), 'plugins.bridgeVersion')).toMatchObject({ status: 'ok', message: 'no other plugin bundles the bridge' });
-    writeBridgePluginJar(m.takx.pluginsDir, 'plugin.a-1.jar', { manifestVersion: '0.1.9' });
-    writeBridgePluginJar(m.takx.pluginsDir, 'plugin.b-1.jar', { buildInfo: '0.1.0' });
-    expect(check(await pf(m), 'plugins.bridgeVersion')).toMatchObject({ status: 'ok', message: expect.stringContaining('2 plugins bundle the bridge, all 0.1.x') });
-
-    const u = machine({ runtime: false });
-    writeRuntimeJar(u.takx.pluginsDir, { version: null, build: 'release' });
-    writeBridgePluginJar(u.takx.pluginsDir, 'plugin.a-1.jar', { manifestVersion: '0.9.0' });
-    expect(check(await pf(u), 'plugins.bridgeVersion')).toMatchObject({ status: 'ok', message: expect.stringContaining('runtime version unknown') });
-  });
-
-  it('under --dev in a project, compares against the runtime dev installs (the project version), not the one it replaces (review #193)', async () => {
-    const m = machine({ runtime: false });
-    writeRuntimeJar(m.takx.pluginsDir, { version: '0.1.0' });
-    writeBridgePluginJar(m.takx.pluginsDir, 'plugin.new-1.jar', { manifestVersion: '0.2.1' });
-    writeBridgePluginJar(m.takx.pluginsDir, 'plugin.old-1.jar', { manifestVersion: '0.1.0' });
-    const root = await project({ version: '0.2.0' });
-
-    const plain = check(await pf(m, { cwd: root }), 'plugins.bridgeVersion');
-    expect(plain.message).toContain('the installed runtime 0.1.0 (0.1.x)');
-    expect(plain.message).toContain('plugin.new-1.jar');
-    expect(plain.message).not.toContain('plugin.old-1.jar');
-
-    const dev = check(await pf(m, { cwd: root, dev: true }), 'plugins.bridgeVersion');
-    expect(dev.status).toBe('warn');
-    expect(dev.message).toContain("the dev runtime `dev` installs, 0.2.0 from the project's takxReactive.version (0.2.x)");
-    expect(dev.message).toContain('plugin.old-1.jar (bridge 0.1.0)');
-    expect(dev.message).not.toContain('plugin.new-1.jar');
-
-    // dev installs a runtime even when none (or two) is installed, so the check still runs.
-    const none = machine({ runtime: false });
-    writeBridgePluginJar(none.takx.pluginsDir, 'plugin.old-1.jar', { manifestVersion: '0.1.0' });
-    writeRuntimeJar(none.takx.pluginsDir, { name: 'plugin.takx-reactive-runtime-0.1.0.jar' });
-    writeRuntimeJar(none.takx.pluginsDir, { name: 'plugin.takx-reactive-runtime-0.1.1.jar', version: '0.1.1' });
-    expect(check(await pf(none, { cwd: root, dev: true }), 'plugins.bridgeVersion').message).toContain('plugin.old-1.jar');
-    // Without a project version, --dev falls back to the installed runtime.
-    expect(check(await pf(m, { dev: true }), 'plugins.bridgeVersion').message).toContain('the installed runtime 0.1.0');
-  });
-
-  it('not run without exactly one readable runtime', async () => {
-    const m = machine({ runtime: false });
-    writeBridgePluginJar(m.takx.pluginsDir, 'plugin.a-1.jar', { manifestVersion: '0.1.0' });
-    expect(has(await pf(m), 'plugins.bridgeVersion')).toBe(false);
-  });
-});
-
-describe('runtime compatibility with the project bridge', () => {
-  async function compat(runtime: Parameters<typeof writeRuntimeJar>[1], bridge: string, dev = false) {
-    const m = machine({ runtime: false });
-    writeRuntimeJar(m.takx.pluginsDir, { name: 'plugin.takx-reactive-runtime-x.jar', ...runtime });
-    return check(await pf(m, { cwd: await project({ version: bridge }), dev }), 'runtime.compatible');
-  }
-
-  it('same major.minor is ok, whatever the patch', async () => {
-    expect((await compat({ version: '0.1.0' }, '0.1.0')).status).toBe('ok');
-    expect((await compat({ version: '0.1.7' }, '0.1.0')).status).toBe('ok');
-    expect((await compat({ version: '0.1.0' }, '0.1.3')).status).toBe('ok');
-  });
-
-  it('a minor mismatch fails, naming both versions and the fix; with --dev it warns (dev installs a matching one)', async () => {
-    const c = await compat({ version: '0.1.4' }, '0.2.0');
-    expect(c.status).toBe('fail');
-    expect(c.message).toContain('0.2.0');
-    expect(c.message).toContain('0.1.4');
-    expect(c.fix).toContain('plugin.takx-reactive-runtime 0.2.x');
-    expect((await compat({ version: '0.1.4' }, '0.2.0', true)).status).toBe('warn');
-  });
-
-  it('unknown on either side warns', async () => {
-    expect((await compat({ version: null, build: 'release' }, '0.1.0')).status).toBe('warn');
-    expect((await compat({ version: 'unknown' }, '0.1.0')).status).toBe('warn');
-    const m = machine();
-    const root = await project();
-    writeFileSync(join(root, 'gradle.properties'), 'takxReactive.buildWeb=true\n');
-    const c = check(await pf(m, { cwd: root }), 'runtime.compatible');
-    expect(c).toMatchObject({ status: 'warn', fix: expect.stringContaining('takxReactive.version') });
-  });
-
-  it('mirrors RuntimeCompatibility.check', () => {
-    expect(checkCompatibility('0.1.0-rc.1', '0.1.0').status).toBe('compatible');
-    expect(checkCompatibility('1.2', '1.2.9').status).toBe('compatible');
-    expect(checkCompatibility('0.10.0', '0.1.0').status).toBe('incompatible');
-    expect(checkCompatibility('1.1.0', '0.1.0').status).toBe('incompatible');
-    expect(checkCompatibility('mock', '0.1.0').status).toBe('incompatible');
-    expect(checkCompatibility('1', '0.1.0').status).toBe('incompatible');
-    expect(checkCompatibility(null, '0.1.0').status).toBe('skipped');
-    expect(checkCompatibility('0.1.0', 'unknown').status).toBe('skipped');
-  });
-});
-
-describe('runtime build (release or dev)', () => {
-  async function build(stamp: string | null, dev: boolean) {
-    const m = machine({ runtime: false });
-    writeRuntimeJar(m.takx.pluginsDir, { build: stamp });
-    return check(await pf(m, { dev }), 'runtime.build');
-  }
-
-  it('release: ok, but --dev warns that dev will install the dev runtime', async () => {
-    expect((await build('release', false)).status).toBe('ok');
-    expect(await build('release', true)).toMatchObject({ status: 'warn', fix: expect.stringContaining('takx-reactive dev') });
-  });
-
-  it('dev: warns (never field it), ok with --dev', async () => {
-    expect(await build('dev', false)).toMatchObject({ status: 'warn', fix: expect.stringContaining('takx-reactive dev --restore-runtime') });
-    expect((await build('dev', true)).status).toBe('ok');
-  });
-
-  it('no stamp warns', async () => {
-    expect((await build(null, false)).status).toBe('warn');
-  });
 });
 
 describe('other plugins bundling JavaFX', () => {
-  it("warns for a plugin with javafx classes or a nested javafx jar, not for the runtime's own copy", async () => {
+  it("warns for a plugin with javafx classes or a nested javafx jar, not for the host's or a 0.2 runtime's own copy", async () => {
     const m = machine();
-    expect(check(await pf(m), 'plugins.javafx').status).toBe('ok'); // the runtime fixture bundles lib/javafx-*.jar
+    writeRuntimeJar(m.takx.pluginsDir, { name: 'takx-runtime-0.2.0.jar', version: '0.2.0' });
+    expect(check(await pf(m), 'plugins.javafx').status).toBe('ok'); // the host and runtime fixtures bundle lib/javafx-*.jar
     writePluginJar(m.takx.pluginsDir, 'plugin.fxy-1.0.0.jar', ['javafx/scene/Node.class', 'com/sun/javafx/Foo.class']);
     writePluginJar(m.takx.pluginsDir, 'plugin.nested-1.0.0.jar', ['lib/javafx-base-21.jar']);
     const c = check(await pf(m), 'plugins.javafx');
     expect(c.status).toBe('warn');
     expect(c.message).toContain('plugin.fxy-1.0.0.jar (javafx/scene/Node.class, +1 more)');
     expect(c.message).toContain('plugin.nested-1.0.0.jar');
-    expect(c.message).not.toContain('takx-reactive-runtime');
+    expect(c.message).not.toContain('takx-reactive-javafx');
+    expect(c.message).not.toContain('takx-runtime');
   });
 
   it('a .jar that is not a zip warns', async () => {
@@ -699,6 +583,7 @@ describe('read-only', () => {
   it('changes nothing in TAKX or the project, even with failures', async () => {
     const m = machine();
     writeRuntimeJar(m.takx.pluginsDir, { name: 'plugin.takx-reactive-runtime-0.1.0-dev.jar', build: 'dev' });
+    writeLegacyPluginJar(m.takx.pluginsDir, 'plugin.old-1.0.0.jar', { bridge: '0.1.0' });
     const root = await project({ files: { 'web/dist/index.html': '<script src="/a.js"></script>' } });
     const before = [snapshot(m.takx.home), snapshot(root)];
     const r = await pf(m, { cwd: root, dev: true });
@@ -727,9 +612,18 @@ describe('jar reader: bounded reads of other plugins (review #193)', () => {
     const s = join(dir, 'plugin.bomb-3.jar');
     writeFileSync(s, zipBytes({ 'META-INF/MANIFEST.MF': 'TAKX-Reactive-Version: 0.2.0\r\n\r\n', 'dev/atakreactive/takx/bridge/BridgeBuildInfo.class': { deflated: bomb, size: 300 } }));
     expect(readPluginBridge(s)).toMatchObject({ version: '0.2.0', versionFrom: 'manifest' });
-    // And through preflight: reported as skipped, nothing thrown.
-    const r = pluginsByBridgeLine(dir);
-    expect(r.get('unknown')?.length).toBe(2);
+    // And through preflight's classification: legacy plugins of unknown version, nothing thrown. A bomb class in the
+    // class-string scan is skipped too.
+    writeFileSync(join(dir, 'plugin.bomb-4.jar'), zipBytes({ 'com/acme/Plugin.class': { deflated: bomb, size: 300 } }));
+    const t1 = Date.now();
+    const { plugins } = classifyPlugins(dir);
+    expect(Date.now() - t1).toBeLessThan(10_000);
+    expect(plugins.map((x) => [x.file.slice(dir.length + 1), x.model, x.takxReactiveVersion])).toEqual([
+      ['plugin.bomb-1.jar', 'legacy', null],
+      ['plugin.bomb-2.jar', 'legacy', null],
+      ['plugin.bomb-3.jar', 'legacy', '0.2.0'],
+      ['plugin.bomb-4.jar', 'none', null],
+    ]);
   });
 
   it('declared sizes over the cap, or data past the end of the file, are refused before anything is allocated', () => {
@@ -781,40 +675,46 @@ describe('takx-reactive preflight (the built CLI)', () => {
     const json = JSON.parse(r.stdout) as PreflightResult;
     expect(json.ok).toBe(true);
     expect(json.takx?.version).toBe('5.8.0');
-    expect(json.checks.find((c) => c.id === 'runtime.present')?.status).toBe('ok');
+    expect(json.checks.find((c) => c.id === 'host.present')?.status).toBe('ok');
     expect(r.stderr).toContain('Not in a takx-reactive project: machine checks only.');
     expect(r.stderr).toContain('Preflight passed (0 failed, 0 warnings).');
   });
 
   it.skipIf(POSIX_STUBS)('exit 1 on a failure, with the fix printed; warnings alone exit 0', () => {
-    const m = machine({ runtime: false });
+    const m = machine({ host: false });
     const r = runCli(['preflight'], { takx: m.takx, env: cliEnv(m) });
     expect(r.status).toBe(1);
     expect(r.stdout).toBe('');
-    expect(r.stderr).toContain('✗ Runtime plugin: No plugin.takx-reactive-runtime-*.jar');
-    expect(r.stderr).toContain('  Fix: Install plugin.takx-reactive-runtime-');
+    expect(r.stderr).toContain('✗ JavaFX host: No plugin.takx-reactive-javafx-*.jar');
+    expect(r.stderr).toContain('  Fix: `takx-reactive install-runtime` downloads, checks and installs it (plugin.takx-reactive-javafx-');
     expect(r.stderr).toContain('Preflight failed (1 failed');
 
-    const w = runCli(['preflight', '--dev'], { takx: m.takx, env: cliEnv(m) });
+    writeHostJar(m.takx.pluginsDir);
+    writeLegacyPluginJar(m.takx.pluginsDir, 'plugin.old-1.0.0.jar', { bridge: '0.2.0' });
+    const w = runCli(['preflight'], { takx: m.takx, env: cliEnv(m) });
     expect(w.status, w.stderr).toBe(0);
-    expect(w.stderr).toContain('⚠ Runtime plugin');
+    expect(w.stderr).toContain('⚠ takx-reactive 0.1/0.2 plugins');
+    expect(w.stderr).toContain('Preflight passed (0 failed, 1 warning).');
   });
 
   // The built CLI is two process spawns: an explicit timeout, not the default (#175).
-  it.skipIf(POSIX_STUBS)('--json includes the new runtime checks; --help describes them (#148)', { timeout: 60_000 }, () => {
-    const m = machine({ runtime: false });
+  it.skipIf(POSIX_STUBS)('--json carries the split-model checks and the classified plugins; --help describes them (#307)', { timeout: 60_000 }, () => {
+    const m = machine();
     writeRuntimeJar(m.takx.pluginsDir, { version: '0.2.0' });
-    writeRuntimeJar(m.takx.pluginsDir, { name: 'takx-runtime-0.2.0.jar', version: '0.2.0' });
-    writeBridgePluginJar(m.takx.pluginsDir, 'plugin.old-1.0.0.jar', { manifestVersion: '0.1.0' });
+    writeLegacyPluginJar(m.takx.pluginsDir, 'plugin.old-1.0.0.jar', { bridge: '0.2.0' });
+    writeBundledPluginJar(m.takx.pluginsDir, 'plugin.devjar-1.0.0.jar', { runtimeBuild: 'dev' });
     const r = runCli(['preflight', '--json'], { takx: m.takx, env: cliEnv(m) });
-    expect(r.status, r.stderr).toBe(0);
+    expect(r.status, r.stderr).toBe(1);
     const json = JSON.parse(r.stdout) as PreflightResult;
-    expect(json.checks.find((c) => c.id === 'runtime.mavenName')).toMatchObject({ status: 'warn' });
-    expect(json.checks.find((c) => c.id === 'plugins.bridgeVersion')).toMatchObject({ status: 'warn', message: expect.stringContaining('plugin.old-1.0.0.jar (bridge 0.1.0)') });
+    expect(json.checks.find((c) => c.id === 'runtime.legacy')).toMatchObject({ status: 'fail' });
+    expect(json.checks.find((c) => c.id === 'plugins.legacy')).toMatchObject({ status: 'warn', message: expect.stringContaining('plugin.old-1.0.0.jar (takx-reactive 0.2.0)') });
+    expect(json.checks.find((c) => c.id === 'plugins.devBuild')).toMatchObject({ status: 'warn' });
+    expect(json.legacyRuntimes).toEqual(['plugin.takx-reactive-runtime-0.2.0.jar']);
+    expect(json.plugins.map((p) => p.model).sort()).toEqual(['bundled', 'legacy', 'none']);
 
     const h = runCli(['preflight', '--help']);
     expect(h.status).toBe(0);
-    for (const s of ['runtime.mavenName', 'plugins.bridgeVersion', 'never add one beside it', 'takx-runtime-<v>.jar']) expect(h.stdout).toContain(s);
+    for (const s of ['JavaFX host', 'TAKX-Reactive-Model: bundled', 'plugin.takx-reactive-runtime-*.jar', 'takx-runtime-*.jar', 'rebuild them on 0.3']) expect(h.stdout).toContain(s);
   });
 
   // A built-CLI spawn (these two also run on Windows): an explicit timeout, like the one above (#175).

@@ -15,7 +15,7 @@ import { restoreHint } from '../takx/backup';
 import { countJarsOf, install, restartAfterInstall } from '../takx/install';
 import { checkSessionLock, stop } from '../takx/process';
 import { runPreflight, type CheckResult, type PreflightResult } from '../preflight';
-import { checkCompatibility } from '../preflight/runtime';
+import { manifestValue } from '../preflight/host';
 
 export const build = defineCommand({
   name: 'build',
@@ -26,8 +26,8 @@ export const build = defineCommand({
     'checks the jar and prints its path on stdout.',
     '',
     '--install puts the jar into <TAKX>/plugins. Older versions of this plugin there are moved (never deleted) to',
-    '${XDG_STATE_HOME:-~/.local/state}/takx-reactive/replaced/<UTC time>/; other jars are left alone. A compatible',
-    'takx-reactive runtime must already be installed. A running TAKX is stopped first (after asking, unless --yes)',
+    '${XDG_STATE_HOME:-~/.local/state}/takx-reactive/replaced/<UTC time>/; other jars are left alone. The takx-reactive',
+    'JavaFX host must already be installed (takx-reactive install-runtime). A running TAKX is stopped first (after asking, unless --yes)',
     'with SIGTERM, so it saves its project, and started again afterwards. Linux only: on Windows, --install refuses',
     '(install the jar by hand with TAKX closed).',
   ],
@@ -44,7 +44,7 @@ export const build = defineCommand({
     if (flags.install) refuseOnWindows('build --install');
     const project = requireProject(cwd);
 
-    // With --install, check the TAKX install and its runtime (preflight) before a long build.
+    // With --install, check the TAKX install and its JavaFX host (preflight) before a long build.
     let takx: ResolvedTakxHome | undefined;
     let pf: PreflightResult | undefined;
     if (flags.install) {
@@ -64,15 +64,30 @@ export const build = defineCommand({
     log.out(jar);
 
     if (!flags.install || !takx || !pf) return;
-    // The jar's own stamp is what TAKX's runtime will check; preflight read gradle.properties.
-    const bridge = report.manifest['TAKX-Reactive-Version'];
-    if (pf.runtime && bridge && bridge !== pf.project?.bridgeVersion) {
-      const c = checkCompatibility(bridge, pf.runtime.version);
-      if (c.status === 'incompatible') throw new CliError(`Not installed: ${c.problem}.`, 1, `Install runtime ${c.bridgeLine ?? bridge}.x, or rebuild against ${pf.runtime.version}.`);
-    }
+    checkInstallableJar(relative(project.root, jar), report.manifest, pf, log);
     await installJar(jar, project, takx, { yes: flags.yes, force: flags.force, start: flags.start }, env, log);
   },
 });
+
+/**
+ * What the built jar needs from the TAKX it goes into (0.3, #307): a 0.3 plugin needs the JavaFX host at the API level
+ * its manifest names (the bundled runtime's own); a 0.1/0.2 plugin needs the shared runtime 0.3 replaced, and won't load.
+ */
+function checkInstallableJar(jar: string, manifest: Record<string, string>, pf: PreflightResult, log: Logger): void {
+  if (manifestValue(manifest, 'TAKX-Reactive-Model') !== 'bundled') {
+    log.warn(`${jar} isn't a takx-reactive 0.3 plugin (no TAKX-Reactive-Model: bundled): if it was built on takx-reactive 0.1/0.2 it needs the old shared runtime and won't load next to the JavaFX host. Rebuild it on 0.3 (docs/migrating-0.2-to-0.3.md).`);
+    return;
+  }
+  const needs = Number(manifestValue(manifest, 'TAKX-Reactive-JavaFX-Api') ?? '1');
+  const level = pf.host?.apiLevel;
+  if (level != null && Number.isInteger(needs) && needs > level) {
+    throw new CliError(
+      `Not installed: ${jar} needs JavaFX host API level ${needs}, but the installed host${pf.host?.version ? ` ${pf.host.version}` : ''} provides ${level}.`,
+      1,
+      'Install a newer JavaFX host: takx-reactive install-runtime (from a takx-reactive CLI as new as the plugin).',
+    );
+  }
+}
 
 function formatSize(n: number): string {
   return n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
@@ -101,20 +116,16 @@ export interface GradleBuildOptions {
   jar?: boolean;
   /** A dev jar (`-PtakxReactiveDevJar=true`): no web build and no bundle check, since its page comes from Vite (#76). */
   devJar?: boolean;
-  /** Resolve `dev.atakreactive:takx-runtime-dev` at `takxReactive.version` from the project's repositories (#76). */
-  devRuntime?: boolean;
 }
 
 export interface GradleBuildResult {
   jar?: string;
-  devRuntime?: string;
 }
 
 /**
- * One Gradle run in the project, for `build` and `dev`. Throw-away init scripts report the
- * `jar` task's exact archive file and, for `dev`, resolve the dev runtime with the project's
- * own repositories (`mavenLocal` in local mode, Maven Central otherwise); they change nothing
- * in the build. `--takx` is passed to Gradle as TAKX_HOME.
+ * One Gradle run in the project, for `build` and `dev`. A throw-away init script reports the
+ * `jar` task's exact archive file; it changes nothing in the build. `--takx` is passed to Gradle
+ * as TAKX_HOME. (Since 0.3 a dev jar bundles the dev runtime, so `dev` resolves no runtime of its own.)
  */
 export async function gradleBuild(
   project: Project,
@@ -132,10 +143,9 @@ export async function gradleBuild(
   // sets is found, and a stale jar of another version in build/libs is never picked. It changes nothing in the build.
   const tmp = mkdtempSync(join(tmpdir(), 'takx-reactive-build-'));
   const jarReport = join(tmp, 'jar-path');
-  const runtimeReport = join(tmp, 'dev-runtime-path');
   const initScript = join(tmp, 'report-jar.gradle');
-  writeFileSync(initScript, REPORT_JAR_INIT_SCRIPT + (what.devRuntime ? DEV_RUNTIME_INIT_SCRIPT : ''));
-  const tasks = [...(what.jar ? ['jar'] : []), ...(what.devRuntime ? [DEV_RUNTIME_TASK] : [])];
+  writeFileSync(initScript, REPORT_JAR_INIT_SCRIPT);
+  const tasks = what.jar ? ['jar'] : [];
   const props = what.devJar ? ['-PtakxReactiveDevJar=true'] : [];
   const args = [...tasks, ...props, '--init-script', initScript];
   // The takx-reactive Gradle plugin finds TAKX's jars through TAKX_HOME: --takx counts for the build too.
@@ -143,9 +153,8 @@ export async function gradleBuild(
     ...env,
     ...(takxFlag ? { TAKX_HOME: takxFlag } : {}),
     [JAR_REPORT_ENV]: jarReport,
-    ...(what.devRuntime ? { [DEV_RUNTIME_REPORT_ENV]: runtimeReport } : {}),
   };
-  const label = what.jar ? (what.devJar ? 'the dev jar' : 'the plugin jar') : 'the dev runtime';
+  const label = what.devJar ? 'the dev jar' : 'the plugin jar';
   log.step(`Building ${label}: ${formatCommand(win ? 'gradlew.bat' : './gradlew', [...tasks, ...props])}`);
   const readReport = (f: string) => {
     try {
@@ -178,11 +187,6 @@ export async function gradleBuild(
       }
       out.jar = jar;
     }
-    if (what.devRuntime) {
-      const rt = readReport(runtimeReport);
-      if (!rt || !existsSync(rt)) throw new CliError("Gradle finished, but didn't resolve the dev runtime (dev.atakreactive:takx-runtime-dev).");
-      out.devRuntime = rt;
-    }
     return out;
   } finally {
     rmSync(tmp, { recursive: true, force: true });
@@ -191,9 +195,6 @@ export async function gradleBuild(
 
 /** Env var naming the file the init script writes the jar path to (the test kit's stub gradlew honours it too). */
 export const JAR_REPORT_ENV = 'TAKX_REACTIVE_JAR_REPORT';
-/** Env var naming the file the dev-runtime init script writes the resolved jar's path to (the stub gradlew too). */
-export const DEV_RUNTIME_REPORT_ENV = 'TAKX_REACTIVE_DEV_RUNTIME_REPORT';
-export const DEV_RUNTIME_TASK = 'takxReactiveDevRuntime';
 
 const PLUGIN_HINT = "Does build.gradle apply the takx-reactive Gradle plugin (plugins { id 'dev.atakreactive.takx-reactive' })?";
 
@@ -205,34 +206,13 @@ gradle.taskGraph.whenReady { graph ->
 }
 `;
 
-// The runtime jar for `dev`: the dev build of the runtime (#71) at the takx-reactive version the plugin builds
-// against, resolved with the project's own repositories. That is the takx-reactive Gradle plugin's takxReactive.version
-// (a takxReactive { } block, then gradle.properties, then the plugin's own version, #265); in a 0.1 project built with
-// takx-reactive.gradle, gradle.properties' takxReactive.version. Nothing in the build changes.
-const DEV_RUNTIME_INIT_SCRIPT = `// Written by takx-reactive dev: resolves dev.atakreactive:takx-runtime-dev at takxReactive.version.
-gradle.rootProject { p ->
-    p.tasks.register('${DEV_RUNTIME_TASK}') {
-        doLast {
-            def takx = p.extensions.findByName('takxReactive')
-            def v = takx != null ? takx.version.getOrNull() : p.findProperty('takxReactive.version')
-            if (!v) throw new GradleException('takxReactive.version is not set (the takxReactive { } block or gradle.properties).')
-            def dep = p.dependencies.create("dev.atakreactive:takx-runtime-dev:\${v.toString().trim()}@jar")
-            def conf = p.configurations.detachedConfiguration(dep)
-            conf.transitive = false
-            def out = System.getenv('${DEV_RUNTIME_REPORT_ENV}')
-            if (out) new File(out).text = conf.singleFile.absolutePath
-        }
-    }
-}
-`;
-
 /**
- * Preflight's TAKX and runtime checks (#75), which `--install` needs: the install, its
- * version and writable plugins/, exactly one runtime, compatible with the project's
- * bridge. A failure stops before the build, with preflight's message. The toolchain and
- * web checks are left to the build itself, which fails on them with Gradle's own message.
+ * Preflight's TAKX and JavaFX host checks (#75, #307), which `--install` needs: the install, its
+ * version and writable plugins/, exactly one JavaFX host, no 0.1/0.2 runtime beside it, and a host API
+ * level every installed 0.3 plugin can use. A failure stops before the build, with preflight's message. The toolchain
+ * and web checks are left to the build itself, which fails on them with Gradle's own message.
  */
-const INSTALL_CHECKS = /^(?:takx\.|runtime\.)/;
+const INSTALL_CHECKS = /^(?:takx\.|host\.|runtime\.)/;
 
 async function installPreflight(cwd: string, takxFlag: string | undefined, env: NodeJS.ProcessEnv, log: Logger): Promise<PreflightResult> {
   // No toolchain probes: they'd start a JVM only to be ignored; the build fails on a bad JDK with Gradle's message (#257).
@@ -248,8 +228,8 @@ async function installPreflight(cwd: string, takxFlag: string | undefined, env: 
     throw new CliError(`Can't install into TAKX (preflight: ${fails.map((c) => c.id).join(', ')}). Nothing was built or installed.`, 1, 'Run "takx-reactive preflight" for the full report.');
   }
   for (const c of relevant.filter((c) => c.status === 'warn')) print(c, 'warn');
-  const rt = pf.runtime;
-  if (rt) log.done(`Runtime ${rt.version}${rt.build === 'dev' ? ' (dev build)' : ''} installed${pf.project?.bridgeVersion ? `, compatible with takx-reactive ${pf.project.bridgeVersion}` : ''}`);
+  const h = pf.host;
+  if (h) log.done(`JavaFX host ${h.version ?? 'unknown'} (API level ${h.apiLevel}) installed`);
   return pf;
 }
 

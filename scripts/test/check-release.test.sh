@@ -84,6 +84,7 @@ build_template() {
   local t="$TEMPLATE"
   mkdir -p "$t/example" "$t/lib" "$t/runtime" "$t/gradle-plugin" "$t/sdk" "$t/cli/src"
   cp "$REPO/version.txt" "$REPO/build.gradle" "$t/"
+  mkdir -p "$t/javafx-host" && cp "$REPO/javafx-host/version.txt" "$t/javafx-host/"
   [ -f "$REPO/license.txt" ] && cp "$REPO/license.txt" "$t/"
   cp "$REPO/LICENSE" "$t/"
   # README.md's status line (readme-status): the fixture's says version.txt is in development, as on a release branch.
@@ -216,24 +217,28 @@ fresh; rm "$FX/cli/dist/index.cjs"
 expect_fail "CLI not built" cli-dist 'cli/dist/index.cjs is missing'
 
 echo "cli-pin"
-# The pin is what tsup's define inlines (cli/tsup.config.ts, TAKX_REACTIVE_RUNTIME_SHA256); a release build has a hex.
-pin_cli() { sed -i -E "s/^var RUNTIME_SHA256_PIN = .*;/var RUNTIME_SHA256_PIN = $1;/" "$FX/cli/dist/index.cjs"; }
-stage_runtime() { # <content>: a staged takx-runtime-<v>.jar, as publish-maven.sh stage leaves it
-  mkdir -p "$FX/build/staging-deploy/dev/atakreactive/takx-runtime/$V"
-  printf '%s' "$1" > "$FX/build/staging-deploy/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar"
+# The pin is what tsup's define inlines (cli/tsup.config.ts, TAKX_REACTIVE_JAVAFX_HOST_SHA256); a release build has a hex.
+HV=$(tr -d '[:space:]' < "$REPO/javafx-host/version.txt")
+HOST_JAR=javafx-host/build/libs/plugin.takx-reactive-javafx-$HV.jar
+pin_cli() { sed -i -E "s/^var JAVAFX_HOST_SHA256_PIN = .*;/var JAVAFX_HOST_SHA256_PIN = $1;/" "$FX/cli/dist/index.cjs"; }
+built_host() { # <content>: the host jar as ./gradlew :javafx-host:jar leaves it
+  mkdir -p "$FX/javafx-host/build/libs"
+  printf '%s' "$1" > "$FX/$HOST_JAR"
 }
-STAGED_SUM=$(printf 'staged runtime' | sha256sum | cut -d' ' -f1)
-fresh; pin_cli null; stage_runtime 'staged runtime'
-expect_fail "a CLI built without a pin" cli-pin "the built CLI pins no sha256 for takx-runtime-$V.jar"
-fresh; pin_cli "\"$STAGED_SUM\""; stage_runtime 'staged runtime'
-expect_pass "a CLI pinned to the staged runtime's sha256" cli-pin
-fresh; pin_cli "\"$STAGED_SUM\""; stage_runtime 'another runtime'
-expect_fail "a CLI pinned to another jar's sha256" cli-pin "pins takx-runtime-$V.jar to $STAGED_SUM, but build/staging-deploy/"
-fresh; pin_cli "\"$STAGED_SUM\""
-expect_fail "no staged runtime and no CLI_PIN_EXPECTED" cli-pin 'is missing: stage the bundle first'
-fresh; pin_cli "\"$STAGED_SUM\""
-CLI_PIN_EXPECTED=$STAGED_SUM expect_pass "CLI_PIN_EXPECTED (resume-npm: Central's jar) equal to the pin" cli-pin
+BUILT_SUM=$(printf 'built host' | sha256sum | cut -d' ' -f1)
+fresh; pin_cli null; built_host 'built host'
+expect_fail "a CLI built without a pin" cli-pin "the built CLI pins no sha256 for plugin.takx-reactive-javafx-$HV.jar"
+fresh; pin_cli "\"$BUILT_SUM\""; built_host 'built host'
+expect_pass "a CLI pinned to the built host's sha256" cli-pin
+fresh; pin_cli "\"$BUILT_SUM\""; built_host 'another host'
+expect_fail "a CLI pinned to another jar's sha256" cli-pin "pins plugin.takx-reactive-javafx-$HV.jar to $BUILT_SUM, but $HOST_JAR is"
+fresh; pin_cli "\"$BUILT_SUM\""
+expect_fail "no built host and no CLI_PIN_EXPECTED" cli-pin 'is missing: build the host first'
+fresh; pin_cli "\"$BUILT_SUM\""
+CLI_PIN_EXPECTED=$BUILT_SUM expect_pass "CLI_PIN_EXPECTED (resume-npm) equal to the pin" cli-pin
 CLI_PIN_EXPECTED=$(printf x | sha256sum | cut -d' ' -f1) expect_fail "CLI_PIN_EXPECTED differs from the pin" cli-pin 'but $CLI_PIN_EXPECTED is'
+fresh; pin_cli "\"$BUILT_SUM\""; built_host 'built host'; rm "$FX/javafx-host/version.txt"
+expect_fail "no javafx-host/version.txt" cli-pin 'javafx-host/version.txt is missing or empty'
 
 echo "scaffold"
 PLUGIN_SRC=gradle-plugin/src/main/java/dev/atakreactive/takx/gradle/TakxReactivePlugin.java
@@ -281,8 +286,6 @@ fresh; T=$FX/cli/dist/templates/plugin; addep "configurations.all { resolutionSt
 expect_fail "a module substitution" scaffold "overrides dependency resolution"
 fresh; T=$FX/cli/dist/templates/plugin; addep "def g = 'dev.atakreactive'"
 expect_fail "an unreadable use of the group" scaffold "uses dev.atakreactive in a way this check can't read: def g = 'dev.atakreactive'"
-fresh; T=$FX/cli/dist/templates/plugin; sed -i "s/def v = takx != null ? takx.version.getOrNull() : p.findProperty('takxReactive.version')/def v = p.findProperty('other.version')/" "$FX/cli/dist/index.cjs"
-expect_fail "dev's init script reads another property" scaffold "the CLI's dev runtime init script doesn't read v from the plugin's takxReactive.version"
 fresh; T=$FX/cli/dist/templates/plugin; sed -i "/artifactId = 'takx-runtime-dev'/d" "$FX/runtime/build.gradle"
 expect_fail "the CLI's dev runtime isn't published" scaffold "references dev.atakreactive:takx-runtime-dev, which the build doesn't publish"
 fresh; T=$FX/cli/dist/templates/plugin; sed -i "s/group = 'dev.atakreactive'/group = 'dev.other'/" "$FX/build.gradle"

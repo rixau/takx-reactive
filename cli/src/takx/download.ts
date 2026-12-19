@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { CliError } from '../lib/errors';
 
 /**
- * Fetching the runtime from Maven Central for `install-runtime` (#182). The repository is
+ * Fetching the JavaFX host from Maven Central for `install-runtime` (#182, #307). The repository is
  * `https://repo1.maven.org/maven2` unless `TAKX_REACTIVE_CENTRAL_URL` names another one (tests serve a fake one, as
  * `CENTRAL_REPO_URL` does for scripts/publish-maven.sh). Allowed: `https:`, `file:`, and `http:` on a loopback host
  * only, so a `.sha256` is never fetched in the clear from another machine.
@@ -19,11 +19,12 @@ export const CENTRAL_URL_ENV = 'TAKX_REACTIVE_CENTRAL_URL';
 export const DOWNLOAD_TIMEOUT_ENV = 'TAKX_REACTIVE_DOWNLOAD_TIMEOUT';
 const DEFAULT_DOWNLOAD_TIMEOUT_MS = 600_000;
 const SMALL_TIMEOUT_MS = 60_000;
-/** Far above the runtime's size (OpenJFX for Linux and Windows is ~90 MB); a guard against an endless body. */
+/** Far above the host's size (OpenJFX for Linux and Windows is ~80 MB); a guard against an endless body. */
 export const MAX_JAR_BYTES = 512 * 1024 * 1024;
 const MAX_SUM_BYTES = 4096;
 
-export const RUNTIME_ARTIFACT_PATH = 'dev/atakreactive/takx-runtime';
+/** `dev.atakreactive:takx-javafx`, the JavaFX host (#301). */
+export const HOST_ARTIFACT_PATH = 'dev/atakreactive/takx-javafx';
 
 export interface CentralRepo {
   url: string;
@@ -47,9 +48,9 @@ export function centralRepo(env: NodeJS.ProcessEnv = process.env): CentralRepo {
   return { url, overridden: Boolean(raw) };
 }
 
-/** `<repo>/dev/atakreactive/takx-runtime/<v>/takx-runtime-<v>.jar` */
-export function runtimeJarUrl(repo: string, version: string): string {
-  return `${repo}/${RUNTIME_ARTIFACT_PATH}/${version}/takx-runtime-${version}.jar`;
+/** `<repo>/dev/atakreactive/takx-javafx/<v>/takx-javafx-<v>.jar` */
+export function hostJarUrl(repo: string, version: string): string {
+  return `${repo}/${HOST_ARTIFACT_PATH}/${version}/takx-javafx-${version}.jar`;
 }
 
 export class NotFoundError extends Error {}
@@ -133,7 +134,7 @@ export async function download(url: string, dest: string, env: NodeJS.ProcessEnv
   const meter = new Transform({
     transform(chunk: Buffer, _enc, cb) {
       size += chunk.length;
-      if (size > MAX_JAR_BYTES) return cb(new CliError(`${url} is larger than ${MAX_JAR_BYTES / 1024 / 1024} MiB; that isn't the runtime.`));
+      if (size > MAX_JAR_BYTES) return cb(new CliError(`${url} is larger than ${MAX_JAR_BYTES / 1024 / 1024} MiB; that isn't the JavaFX host.`));
       hash.update(chunk);
       cb(null, chunk);
     },
