@@ -240,6 +240,64 @@ class RelocatorTest
         assertEquals(List.of("bin/tool.run!/conf.properties" + FOUND), scan(Map.of("bin/tool.run", b.toByteArray())));
     }
 
+    /** {@code parts} one after the other. */
+    private static byte[] cat(byte[]... parts)
+    {
+        java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+        for (byte[] p : parts) o.writeBytes(p);
+        return o.toByteArray();
+    }
+
+    @Test
+    void aJarWithBytesBeforeAndAfterItIsReadAsZipFileReadsIt() throws Exception
+    {
+        // #342 (#339's review, case N4): ZipFile, and so a class loader, opens a jar with a launcher in front and junk
+        // behind, when the end record's central directory and first local header are where it says.
+        byte[] jar = zip(Map.of("p/Evil.class", utf8(REF)));
+        byte[] stub = utf8("#!/bin/sh\nexit 0\n");
+        java.util.Map<String, byte[]> cases = new java.util.LinkedHashMap<>();
+        cases.put("N4 launcher + jar + junk", cat(stub, jar, utf8("GARBAGE")));
+        cases.put("jar + junk", cat(jar, utf8("GARBAGE")));
+        // As much junk as ZipFile looks past: its end record starts 64 KiB + 22 bytes from the end.
+        cases.put("launcher + jar + 64 KiB of junk", cat(stub, jar, new byte[0xFFFF]));
+        for (Map.Entry<String, byte[]> c : cases.entrySet()) {
+            assertTrue(javaReads(c.getValue()).containsAll(List.of("ZipFile p/Evil.class", "class loader p/Evil.class")),
+                c.getKey() + ": Java opens it: " + javaReads(c.getValue()));
+            assertTrue(Relocator.looksLikeZip(c.getValue()), c.getKey());
+            assertEquals(List.of("assets/data.zip!/p/Evil.class" + FOUND), scan(Map.of("assets/data.zip", c.getValue())), c.getKey());
+        }
+
+        // Not a zip: an end record with junk behind it whose central directory or first local header isn't where it
+        // says. ZipFile can't open them either, so they are data, scanned as bytes and not refused.
+        byte[] cenAt0 = new byte[22];
+        cenAt0[0] = 'P'; cenAt0[1] = 'K'; cenAt0[2] = 5; cenAt0[3] = 6;
+        java.util.Map<String, byte[]> data = new java.util.LinkedHashMap<>();
+        data.put("assets/sig.png", cat(utf8("\u0089PNG\r\n"), cenAt0, utf8("IEND" + "z".repeat(40))));
+        // A real zip with junk behind it, its central directory header's signature broken: ZipFile looks for it there.
+        byte[] noCentral = cat(utf8("xxxx"), jar, utf8("tail"));
+        noCentral[new String(noCentral, java.nio.charset.StandardCharsets.ISO_8859_1).lastIndexOf("PK\u0001\u0002")] = 'X';
+        data.put("assets/no-central.bin", noCentral);
+        // The same with its first local header's signature broken instead.
+        byte[] noLocal = cat(utf8("xxxx"), jar, utf8("tail"));
+        noLocal[4] = 'X';
+        data.put("assets/no-local.bin", noLocal);
+        data.forEach((k, v) -> {
+            try {
+                assertEquals(List.of(), javaReads(v), k + ": Java can't open it");
+            } catch (Exception x) {
+                throw new AssertionError(x);
+            }
+        });
+        assertEquals(List.of(), Relocator.leftovers(writeJar(data).toFile()));
+    }
+
+    private Path writeJar(Map<String, byte[]> outer) throws Exception
+    {
+        Path jar = Files.createTempFile(tmp, "w", ".jar");
+        Files.write(jar, zip(outer));
+        return jar;
+    }
+
     @Test
     void anUnreadableNestedEntryIsRefusedAndTheOthersAreStillScanned() throws Exception
     {

@@ -335,8 +335,9 @@ final class Relocator
      * <p>An entry that is itself a zip, whatever its name ({@code lib/helper.jar}, {@code .zip}, {@code .war}, none;
      * class loaders load jars under any name), is opened and its entries scanned the same way, down to
      * {@link #MAX_NESTING} levels, because its compressed bytes hide what it says (#331). It counts as a zip by its
-     * signature: a local file header at its start, or an end-of-central-directory record at its end (so a jar with a
-     * launcher script prepended counts too), and it is read through its central directory, as Java's class loaders
+     * signature, as {@code java.util.zip} finds it ({@link #looksLikeZip}): a local file header at its start, or an
+     * end-of-central-directory record that {@code ZipFile} accepts (so a jar with a launcher script prepended, or bytes
+     * appended, counts too), and it is read through its central directory, as Java's class loaders
      * read it, from a temp file in a folder made under {@code tmpRoot} and removed at the end. The relocator never
      * rewrites a nested jar, so a reference there is always reported, as {@code <jar>!/<entry>}; inside a nested jar
      * only its own {@code META-INF/maven/} is skipped. What the scan can't check is reported too, never trusted: a zip
@@ -374,19 +375,33 @@ final class Relocator
         + "(Deflate64, say) or holds no data; that guards against accidental leftovers, not code hidden on purpose";
 
     /**
-     * Whether {@code b} is a zip: a local file header at the start, or an end-of-central-directory record whose
-     * comment ends exactly at the end (a prefixed jar, an empty zip).
+     * Whether {@code b} is a zip that {@code java.util.zip} opens: a local file header at the start, which
+     * {@code ZipInputStream} reads, or an end-of-central-directory record that {@code ZipFile} (so {@code JarFile} and
+     * class loaders) accepts. {@code ZipFile} looks for that record in the last 64 KiB + 22 bytes and takes it when its
+     * comment ends exactly at the end (an empty zip, a jar with a launcher prepended), or, with bytes after it, when
+     * its central directory and the first local file header are where it says (#342: a launcher in front and junk
+     * behind). This does the same, a few bytes further back to be safe. Other bytes that merely hold the signature
+     * (a PNG, a font, wasm) are not a zip.
      */
     static boolean looksLikeZip(byte[] b)
     {
-        if (b.length >= 4 && b[0] == 'P' && b[1] == 'K' && b[2] == 3 && b[3] == 4) return true;
-        for (int p = b.length - 22; p >= 0 && p >= b.length - 22 - 0xFFFF; p--) {
-            if (b[p] == 'P' && b[p + 1] == 'K' && b[p + 2] == 5 && b[p + 3] == 6
-                && p + 22 + ((b[p + 20] & 0xFF) | (b[p + 21] & 0xFF) << 8) == b.length) {
-                return true;
-            }
+        if (signature(b, 0, 3, 4)) return true;
+        // ZipFile reads in 128-byte blocks and checks a whole block past its 64 KiB + 22 limit: search that far too.
+        for (int p = b.length - 22; p >= 0 && p >= b.length - 22 - 0xFFFF - 128; p--) {
+            if (!signature(b, p, 5, 6)) continue;
+            if (p + 22 + u16(b, p + 20) == b.length) return true;
+            long central = p - u32(b, p + 12);
+            long first = central - u32(b, p + 16);
+            if (central >= 0 && first >= 0 && signature(b, central, 1, 2) && signature(b, first, 3, 4)) return true;
         }
         return false;
+    }
+
+    /** Whether {@code b} holds the signature {@code PK<c><d>} at {@code p}. */
+    private static boolean signature(byte[] b, long p, int c, int d)
+    {
+        return p >= 0 && p + 4 <= b.length && b[(int) p] == 'P' && b[(int) p + 1] == 'K' && b[(int) p + 2] == c
+            && b[(int) p + 3] == d;
     }
 
     /**
