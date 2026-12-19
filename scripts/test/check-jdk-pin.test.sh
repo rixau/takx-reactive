@@ -13,9 +13,16 @@ PASS=0 FAILS=0
 ok() { PASS=$((PASS + 1)); echo "ok   $1"; }
 bad() { FAILS=$((FAILS + 1)); echo "FAIL $1"; sed 's/^/     | /' "$WORK/log" 2>/dev/null | tail -8; }
 
-PIN=$(tr -d '[:space:]' < "$REPO/javafx-host/jdk-version.txt")
-if [[ $PIN =~ ^17\.[0-9]+\.[0-9]+\+[0-9]+$ ]]; then ok "javafx-host/jdk-version.txt pins an exact Temurin 17 patch ($PIN)"
-else bad "javafx-host/jdk-version.txt is '$PIN', not an exact 17.x.y+b"; fi
+SEMVER=$(sed -n 1p "$REPO/javafx-host/jdk-version.txt" | tr -d '[:space:]')
+PIN=$(sed -n 2p "$REPO/javafx-host/jdk-version.txt" | tr -d '[:space:]')
+if [[ $SEMVER =~ ^17\.[0-9]+\.[0-9]+\+[0-9]+$ ]] && [[ $PIN =~ ^17\.[0-9]+\.[0-9]+(\.[0-9]+)?\+[0-9]+$ ]]; then
+  ok "javafx-host/jdk-version.txt pins an exact Temurin 17 build (setup-java $SEMVER, runtime $PIN)"
+else bad "javafx-host/jdk-version.txt is '$SEMVER' / '$PIN', not an exact 17 build"; fi
+# What setup-java reads from a version file that isn't .tool-versions or .sdkmanrc (src/util.ts,
+# getVersionFromFileContent): the first token of digits and non-spaces at the start or after whitespace or '-'.
+FIRST=$(python3 -c 'import re,sys; m = re.search(r"(?:^|(?<=\s)|(?<=-))(\d+\S*)(?:\s|$)", open(sys.argv[1]).read().strip()); print(m.group(1) if m else "")' \
+  "$REPO/javafx-host/jdk-version.txt")
+[ "$FIRST" = "$SEMVER" ] && ok "setup-java reads line 1 ($FIRST) as the exact version" || bad "setup-java would read '$FIRST', not '$SEMVER'"
 
 # A stand-in JDK: java -XshowSettings:properties -version prints the properties to stderr, as a real JDK does.
 fake_jdk() { # <dir> <java.runtime.version> <java.vendor>
@@ -56,10 +63,15 @@ check "a java that can't run is a usage error" 2 "couldn't run" -- "$WORK/missin
 
 # A malformed pin: a copy of the script beside its own javafx-host/jdk-version.txt.
 mkdir -p "$WORK/root/scripts" "$WORK/root/javafx-host"; cp "$REPO/scripts/check-jdk-pin.sh" "$WORK/root/scripts/"
-for p in 17 17.0 17.0.21 21.0.5+11 'latest'; do
-  echo "$p" > "$WORK/root/javafx-host/jdk-version.txt"
-  SCRIPT="$WORK/root/scripts/check-jdk-pin.sh" check "a pin of '$p' (not an exact 17 patch) is refused" 2 "not an exact Temurin 17 version" -- "$WORK/pinned/bin/java"
+for p in 17 17.0 17.0.21 21.0.5+11 'latest' '17.0.21.1+2' "$SEMVER|17|" "$SEMVER|$PIN|17.0.22+1"; do
+  printf '%s\n' "$p" | tr '|' '\n' > "$WORK/root/javafx-host/jdk-version.txt"
+  [[ $p == *'|'* ]] || printf '%s\n' "$PIN" >> "$WORK/root/javafx-host/jdk-version.txt"
+  SCRIPT="$WORK/root/scripts/check-jdk-pin.sh" check "a pin of '$p' (not exact, or not two lines) is refused" 2 "must be two lines" -- "$WORK/pinned/bin/java"
 done
+printf '17.0.20+101\n%s\n' "$PIN" > "$WORK/root/javafx-host/jdk-version.txt"
+SCRIPT="$WORK/root/scripts/check-jdk-pin.sh" check "two lines naming different releases are refused" 2 "different releases" -- "$WORK/pinned/bin/java"
+printf '%s\n%s\n' "$SEMVER" "$PIN" > "$WORK/root/javafx-host/jdk-version.txt"
+SCRIPT="$WORK/root/scripts/check-jdk-pin.sh" check "the copy with the real pin passes" 0 "the pinned JDK" -- "$WORK/pinned/bin/java"
 rm "$WORK/root/javafx-host/jdk-version.txt"
 SCRIPT="$WORK/root/scripts/check-jdk-pin.sh" check "no pin file is refused" 2 "no pin" -- "$WORK/pinned/bin/java"
 
