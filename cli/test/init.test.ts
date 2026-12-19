@@ -13,6 +13,7 @@ import {
   validateName,
   validatePackage,
 } from '../src/init/names';
+import { LOCAL_ARTIFACTS, localMavenRepo, mavenRepoProperties } from '../src/init/local';
 import { renderText } from '../src/init/scaffold';
 import { parseProjectConfig } from '../src/lib/project';
 import { cleanupAll, CLI_DIR, REPO_VERSION, runCli, tempDir, writeTree } from './testkit';
@@ -207,6 +208,14 @@ describe('init --self-check', () => {
     expect(read(dir, 'src/main/java/com/acme/map/TakxReactiveSelfCheck.java')).toContain('"dev-hmr"');
     expect(read(dir, 'src/main/java/com/acme/map/TakxReactiveSelfCheck.java')).toContain('"dev-reconnect"');
     expect(read(dir, 'src/main/java/com/acme/map/TakxReactiveSelfCheck.java')).toContain('"TAKX_REACTIVE_RESULTS_DIR"');
+    // #308: the runtime is this plugin's own relocated copy, on the JavaFX host. The expected class name must not be a
+    // string naming the runtime's package: the Gradle plugin relocates such strings too, and the check would pass on
+    // any runtime.
+    const selfCheck = read(dir, 'src/main/java/com/acme/map/TakxReactiveSelfCheck.java');
+    expect(selfCheck).toContain('check("runtime-bundled"');
+    expect(selfCheck).toContain('"takxr." + TakxReactiveBuildInfo.PLUGIN_ID.replaceAll("[.-]", "_")');
+    expect(selfCheck).toContain('panel.hostProblem()');
+    expect(selfCheck).not.toMatch(/"dev[./]atakreactive[./]takx[./]runtime/);
     // Apart from those lines, the plugin class is the normal scaffold's.
     const plain = scaffold().dir;
     const strip = (s: string) => s.split('\n').filter((l) => !/selfCheck|SelfCheck/.test(l)).join('\n');
@@ -366,6 +375,69 @@ describe('init --local', () => {
     expect(r.stderr).toContain(`./gradlew publishToMavenLocal in ${checkout}`);
   });
 
+  /** A local Maven repository holding the poms of `artifacts` at `version`. */
+  function fakeRepo(artifacts: readonly string[] = LOCAL_ARTIFACTS, version = REPO_VERSION): string {
+    const repo = tempDir('takx-cli-m2-');
+    for (const a of artifacts) writeTree(repo, { [`dev/atakreactive/${a}/${version}/${a}-${version}.pom`]: '<project/>\n' });
+    return repo;
+  }
+
+  it('without a repository in the environment: no systemProp line, and the warning names ~/.m2', () => {
+    const { dir, r } = scaffold([...ACME, '--local', fakeCheckout()]);
+    expect(r.status, r.stderr).toBe(0);
+    expect(read(dir, 'gradle.properties')).not.toMatch(/^systemProp\.maven\.repo\.local/m);
+    expect(r.stderr).toContain(`dev.atakreactive:takx-runtime-dev:${REPO_VERSION} is not in ~/.m2`);
+  });
+
+  // #308: with MAVEN_REPO_LOCAL set, init checked ~/.m2 and warned, though the build then found the jars.
+  it('honours $MAVEN_REPO_LOCAL: checks that repository, records it in gradle.properties, no false warning', () => {
+    const checkout = fakeCheckout();
+    const repo = fakeRepo();
+    const cwd = tempDir();
+    const r = runCli(['init', 'acme', ...ACME, '--local', checkout], { cwd, env: { MAVEN_REPO_LOCAL: repo } });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).not.toContain('is not in');
+    expect(r.stderr).toContain(`from ${repo} ($MAVEN_REPO_LOCAL, recorded in gradle.properties)`);
+    const dir = join(cwd, 'acme');
+    expect(read(dir, 'gradle.properties')).toMatch(new RegExp(`^systemProp\\.maven\\.repo\\.local=${repo.replaceAll('/', '\\/')}$`, 'm'));
+    // The line is this machine's, not the template's: the manifest keeps the template's hash, so a re-run is quiet.
+    const again = runCli(['init'], { cwd: dir });
+    expect(again.status, again.stderr).toBe(0);
+    expect(again.stderr).toContain('Already up to date');
+    expect(again.stderr).not.toContain('⚠');
+  });
+
+  it('warns about each artifact missing from $MAVEN_REPO_LOCAL by path, with the publish command for it', () => {
+    const checkout = fakeCheckout();
+    const repo = fakeRepo(['takx-bridge', 'takx-gradle-plugin']);
+    const cwd = tempDir();
+    const r = runCli(['init', 'acme', ...ACME, '--local', checkout], { cwd, env: { MAVEN_REPO_LOCAL: repo } });
+    expect(r.status, r.stderr).toBe(0);
+    for (const a of ['takx-runtime', 'takx-runtime-dev']) {
+      expect(r.stderr).toContain(`dev.atakreactive:${a}:${REPO_VERSION} is not in ${repo} ($MAVEN_REPO_LOCAL)`);
+    }
+    expect(r.stderr).not.toContain('takx-bridge:');
+    expect(r.stderr).toContain(`run ./gradlew -Dmaven.repo.local=${repo} publishToMavenLocal in ${checkout}`);
+  });
+
+  it('honours -Dmaven.repo.local in $GRADLE_OPTS, and a systemProp in the Gradle user home without writing it', () => {
+    const repo = fakeRepo();
+    const cwd = tempDir();
+    const r = runCli(['init', 'acme', ...ACME, '--local', fakeCheckout()], { cwd, env: { GRADLE_OPTS: `-Xmx1g -Dmaven.repo.local=${repo}` } });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).not.toContain('is not in');
+    expect(read(join(cwd, 'acme'), 'gradle.properties')).toContain(`systemProp.maven.repo.local=${repo}\n`);
+
+    const gradleHome = tempDir('takx-cli-gradle-home-');
+    writeFileSync(join(gradleHome, 'gradle.properties'), `org.gradle.daemon=false\nsystemProp.maven.repo.local=${repo}\n`);
+    const cwd2 = tempDir();
+    const r2 = runCli(['init', 'acme', ...ACME, '--local', fakeCheckout()], { cwd: cwd2, env: { GRADLE_USER_HOME: gradleHome } });
+    expect(r2.status, r2.stderr).toBe(0);
+    expect(r2.stderr).not.toContain('is not in');
+    // Gradle reads its own gradle.properties on every build: nothing to record in the project.
+    expect(read(join(cwd2, 'acme'), 'gradle.properties')).not.toMatch(/^systemProp\.maven\.repo\.local/m);
+  });
+
   it('takes the checkout from TAKX_REACTIVE_LOCAL, and builds against its version', () => {
     const checkout = fakeCheckout('9.8.7');
     const cwd = tempDir();
@@ -389,5 +461,43 @@ describe('template rendering', () => {
     expect(renderText(t, { x: '1' }, { on: true, off: false })).toBe('a=1\nkeep\n\nend');
     expect(() => renderText('{{y}}', {}, {})).toThrow(/unknown template variable/);
     expect(() => renderText('x // @if:nope', {}, {})).toThrow(/unknown @if flag/);
+  });
+});
+
+describe('init --local: the Maven repository (#308)', () => {
+  const HOME = '/home/u';
+  it('takes $MAVEN_REPO_LOCAL first, then -Dmaven.repo.local in $GRADLE_OPTS or $JAVA_OPTS, else ~/.m2', () => {
+    expect(localMavenRepo({ HOME }, '/w')).toEqual({ path: '/home/u/.m2/repository', source: '~/.m2', transient: false });
+    expect(localMavenRepo({ HOME, MAVEN_REPO_LOCAL: 'scratch/m2', GRADLE_OPTS: '-Dmaven.repo.local=/x' }, '/w')).toEqual({
+      path: '/w/scratch/m2',
+      source: '$MAVEN_REPO_LOCAL',
+      transient: true,
+    });
+    expect(localMavenRepo({ HOME, GRADLE_OPTS: '-Xmx1g "-Dmaven.repo.local=/a b/m2" -Dx=y' }, '/w').path).toBe('/a b/m2');
+    expect(localMavenRepo({ HOME, GRADLE_OPTS: '-Dmaven.repo.local="/d e/m2"' }, '/w').path).toBe('/d e/m2');
+    expect(localMavenRepo({ HOME, JAVA_OPTS: "-Dmaven.repo.local='/c/m2'" }, '/w')).toMatchObject({ path: '/c/m2', source: '-Dmaven.repo.local in $JAVA_OPTS' });
+    // -Dmaven.repo.localX is another property.
+    expect(localMavenRepo({ HOME, GRADLE_OPTS: '-Dmaven.repo.localX=/x' }, '/w').source).toBe('~/.m2');
+    // The default, named explicitly, needs no line in the project.
+    expect(localMavenRepo({ HOME, MAVEN_REPO_LOCAL: '/home/u/.m2/repository' }, '/w').transient).toBe(false);
+  });
+
+  it('writes a properties line only for a repository the environment names, escaping backslashes', () => {
+    expect(mavenRepoProperties({ path: '/home/u/.m2/repository', source: '~/.m2', transient: false })).toBe('');
+    const lines = mavenRepoProperties({ path: 'C:\\scratch\\m2', source: '$MAVEN_REPO_LOCAL', transient: true });
+    expect(lines).toMatch(/^systemProp\.maven\.repo\.local=C:\\\\scratch\\\\m2$/m);
+    expect(lines.split('\n').filter((l) => l && !l.startsWith('#'))).toHaveLength(1);
+  });
+});
+
+describe('init: what to do next', () => {
+  it('says the plugin bundles the runtime and needs the JavaFX host in TAKX', () => {
+    const { r } = scaffold();
+    expect(r.status, r.stderr).toBe(0);
+    const out = r.stdout + r.stderr;
+    expect(out).toContain('-> build/libs/plugin.com.acme.map-0.1.0.jar, with the takx-reactive runtime bundled in.');
+    expect(out).toContain('JavaFX host (plugin.takx-reactive-javafx)');
+    expect(out).toContain('takx-reactive install-runtime, then the plugin with takx-reactive build --install');
+    expect(out).not.toContain('next to the takx-reactive runtime');
   });
 });

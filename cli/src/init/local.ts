@@ -1,6 +1,6 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { CliError } from '../lib/errors';
 import { exec } from '../lib/exec';
 
@@ -39,13 +39,86 @@ export function readLocalCheckout(root: string): LocalCheckout {
   return { root, version: readFileSync(versionFile, 'utf-8').trim() };
 }
 
-/** Problems a local build will hit with ~/.m2 as it is now (warnings: the author can publish after init). */
-export function mavenLocalProblems(version: string, env: NodeJS.ProcessEnv): string[] {
-  const m2 = join(env.HOME || homedir(), '.m2', 'repository', 'dev', 'atakreactive');
-  // The bridge and the runtime, and the takx-reactive Gradle plugin that builds against them (#265).
-  return ['takx-bridge', 'takx-runtime', 'takx-gradle-plugin']
-    .filter((a) => !existsSync(join(m2, a, version, `${a}-${version}.pom`)))
-    .map((a) => `dev.atakreactive:${a}:${version} is not in ~/.m2`);
+/** A local Maven repository to build against, as Gradle's `mavenLocal()` would find it. */
+export interface MavenRepo {
+  /** Absolute path of the repository (the folder holding `dev/atakreactive/...`). */
+  path: string;
+  /** Where it came from, for messages: `~/.m2`, `$MAVEN_REPO_LOCAL`, `-Dmaven.repo.local in $GRADLE_OPTS`, ... */
+  source: string;
+  /**
+   * True when only this process knows the path (an environment variable): a later `./gradlew` run, or the CLI's own,
+   * may not see it, so a `--local` scaffold records it in its gradle.properties (`systemProp.maven.repo.local`).
+   */
+  transient: boolean;
+}
+
+/** The variable scripts in this repo (and the loop) use for a scratch Maven repository; Gradle itself ignores it. */
+export const MAVEN_REPO_LOCAL_ENV = 'MAVEN_REPO_LOCAL';
+
+// -Dmaven.repo.local=<path> as a shell would split it: the whole argument quoted, the value quoted, or neither.
+const REPO_PROPERTY = /(?:^|\s)(?:"-Dmaven\.repo\.local=([^"]*)"|'-Dmaven\.repo\.local=([^']*)'|-Dmaven\.repo\.local=(?:"([^"]*)"|'([^']*)'|(\S+)))/;
+
+/**
+ * The local Maven repository a `--local` build reads (#308), first match wins:
+ * `$MAVEN_REPO_LOCAL`; `-Dmaven.repo.local=` in `$GRADLE_OPTS` or `$JAVA_OPTS`; `systemProp.maven.repo.local` in
+ * `$GRADLE_USER_HOME/gradle.properties` (default `~/.gradle`), which Gradle applies to every build; else `~/.m2/repository`.
+ * (Maven's `settings.xml` `<localRepository>` is not read.) A relative path is taken from `cwd`.
+ */
+export function localMavenRepo(env: NodeJS.ProcessEnv, cwd: string): MavenRepo {
+  const home = env.HOME || homedir();
+  const m2 = join(home, '.m2', 'repository');
+  // Named in the environment: written into the scaffold, unless it is the default Gradle finds anyway.
+  const named = (p: string, source: string): MavenRepo => {
+    const path = resolve(cwd, p);
+    return { path, source, transient: path !== m2 };
+  };
+  const fromEnv = env[MAVEN_REPO_LOCAL_ENV]?.trim();
+  if (fromEnv) return named(fromEnv, `$${MAVEN_REPO_LOCAL_ENV}`);
+  for (const v of ['GRADLE_OPTS', 'JAVA_OPTS']) {
+    const m = REPO_PROPERTY.exec(env[v] ?? '');
+    const p = m && (m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5]);
+    if (p) return named(p, `-Dmaven.repo.local in $${v}`);
+  }
+  const gradleHome = env.GRADLE_USER_HOME?.trim() ? resolve(cwd, env.GRADLE_USER_HOME.trim()) : join(home, '.gradle');
+  const props = join(gradleHome, 'gradle.properties');
+  if (existsSync(props)) {
+    let text = '';
+    try {
+      text = readFileSync(props, 'utf-8');
+    } catch {
+      // unreadable: Gradle would fail on it too; fall through to ~/.m2
+    }
+    const m = /^\s*systemProp\.maven\.repo\.local\s*[=:]\s*(.*?)\s*$/m.exec(text);
+    if (m?.[1]) return { path: resolve(gradleHome, m[1].replaceAll('\\\\', '\\')), source: `systemProp.maven.repo.local in ${props}`, transient: false };
+  }
+  return { path: m2, source: '~/.m2', transient: false };
+}
+
+/** The gradle.properties lines that point a `--local` scaffold's builds at `repo` (none for one Gradle finds itself). */
+export function mavenRepoProperties(repo: MavenRepo): string {
+  if (!repo.transient) return '';
+  // A properties value: backslashes escaped (a Windows path), so Gradle reads the path back as written.
+  return (
+    `\n# Local mode: the Maven repository init --local found (${repo.source}), for every build of this project, the\n` +
+    '# takx-reactive CLI\'s included. Machine-specific: remove it with takxReactive.mavenLocal once the version is on\n' +
+    '# Maven Central.\n' +
+    `systemProp.maven.repo.local=${repo.path.replaceAll('\\', '\\\\')}\n`
+  );
+}
+
+/**
+ * The artifacts a local build needs: the bridge and the runtime (release and dev) the Gradle plugin bundles, and the
+ * plugin itself (#265, #303).
+ */
+export const LOCAL_ARTIFACTS = ['takx-bridge', 'takx-runtime', 'takx-runtime-dev', 'takx-gradle-plugin'] as const;
+
+/** Problems a local build will hit with the repository as it is now (warnings: the author can publish after init). */
+export function mavenLocalProblems(version: string, repo: MavenRepo): string[] {
+  const root = join(repo.path, 'dev', 'atakreactive');
+  const where = repo.source === '~/.m2' ? '~/.m2' : `${repo.path} (${repo.source})`;
+  return LOCAL_ARTIFACTS.filter((a) => !existsSync(join(root, a, version, `${a}-${version}.pom`))).map(
+    (a) => `dev.atakreactive:${a}:${version} is not in ${where}`,
+  );
 }
 
 /** The SDK tarball's file name for a version, as `npm pack` names it. */

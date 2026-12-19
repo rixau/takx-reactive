@@ -81,6 +81,15 @@ export const GRADLE_PLUGIN_ID = 'dev.atakreactive.takx-reactive';
 /** The first takx-reactive version that has the Gradle plugin: settings.gradle resolves it at takxReactive.version. */
 export const GRADLE_PLUGIN_SINCE = '0.2.0';
 
+/**
+ * The first takx-reactive version whose plugins bundle the runtime and run on the JavaFX host (#298): their plugin
+ * class depends on {@link HOST_PLUGIN}, not {@link LEGACY_RUNTIME_PLUGIN}.
+ */
+export const BUNDLED_SINCE = '0.3.0';
+export const HOST_PLUGIN = 'plugin.takx-reactive-javafx';
+/** The shared runtime of 0.1 and 0.2, which 0.3 retires (#298, #307). */
+export const LEGACY_RUNTIME_PLUGIN = 'plugin.takx-reactive-runtime';
+
 export const RETIRED_FILES: readonly RetiredFile[] = [
   {
     // #88 shipped it; #112's owner answer moved it out of the public repo and npm (#112).
@@ -362,6 +371,7 @@ function checkAuthorSettings(input: UpgradeInput, plan: UpgradePlan): void {
     }
   }
   planSettings(input, plan);
+  legacyDependencyAdvice(input, plan);
 
   const propsText = read('gradle.properties');
   if (propsText !== null) {
@@ -369,16 +379,24 @@ function checkAuthorSettings(input: UpgradeInput, plan: UpgradePlan): void {
     const version = props.get('takxReactive.version');
     if (version === undefined) {
       plan.advice.push(`gradle.properties has no takxReactive.version (the build fails without it). Add:\n    takxReactive.version=${cliVersion}`);
-    } else if (compareVersions(version, GRADLE_PLUGIN_SINCE) < 0) {
-      plan.advice.push(
-        `gradle.properties builds against takx-reactive ${version}, which has no Gradle plugin: settings.gradle resolves\n` +
-          `  ${GRADLE_PLUGIN_ID} at takxReactive.version, and it exists from ${GRADLE_PLUGIN_SINCE} on. Set\n` +
-          `    takxReactive.version=${cliVersion}\n  and web/package.json's "@takx-reactive/sdk" to ${cliVersion} (they must match).`,
-      );
     } else if (version !== cliVersion) {
+      const why =
+        compareVersions(version, GRADLE_PLUGIN_SINCE) < 0
+          ? `, which has no Gradle plugin: settings.gradle resolves\n  ${GRADLE_PLUGIN_ID} at takxReactive.version, and it exists from ${GRADLE_PLUGIN_SINCE} on.`
+          : compareVersions(version, BUNDLED_SINCE) < 0 && compareVersions(cliVersion, BUNDLED_SINCE) >= 0
+            ? `; this CLI's template is ${cliVersion}, which bundles the runtime\n` +
+              `  into the plugin and runs it on the JavaFX host (#298): a ${version} plugin doesn't load beside the host, so rebuild it on\n` +
+              `  ${cliVersion}.`
+            : `; this CLI's template is ${cliVersion}. To move to it,`;
+      const line = /^\s*takxReactive\.version\s*[=:\s].*$/m.exec(propsText)![0].trim();
       plan.advice.push(
-        `gradle.properties builds against takx-reactive ${version}; this CLI's template is ${cliVersion}. To move to it, set\n` +
-          `    takxReactive.version=${cliVersion}\n  and web/package.json's "@takx-reactive/sdk" to ${cliVersion} (they must match).`,
+        `gradle.properties builds against takx-reactive ${version}${why} Change this line in gradle.properties:\n` +
+          `    ${line}\n  to\n    takxReactive.version=${cliVersion}` +
+          (sdkAdvice(input, read) ?? `\n  and web/package.json's "@takx-reactive/sdk" to ${cliVersion} (they must match).`) +
+          (compareVersions(version, BUNDLED_SINCE) < 0 && compareVersions(cliVersion, BUNDLED_SINCE) >= 0
+            ? `\n  In TAKX, ${cliVersion} plugins need the JavaFX host (${HOST_PLUGIN}) instead of the takx-reactive runtime:\n` +
+              '  takx-reactive install-runtime installs it and moves the old runtime aside.'
+            : ''),
       );
     }
     if (!props.has('takxReactive.javaPackage')) {
@@ -410,6 +428,81 @@ function checkAuthorSettings(input: UpgradeInput, plan: UpgradePlan): void {
         "web/vite.config.ts doesn't set strictPort: Vite moves to another port when the dev port is taken, and TAKX keeps loading the old one. Add to server: { ... }:\n    strictPort: true,",
       );
     }
+  }
+}
+
+/**
+ * web/package.json's `@takx-reactive/sdk` line and what it becomes (the CLI's version, or a `--local` project's
+ * tarball of it), as advice text; null when the file or the line isn't there, or the line names no version.
+ */
+function sdkAdvice(input: UpgradeInput, read: (rel: string) => string | null): string | null {
+  const pkg = read('web/package.json');
+  const m = pkg === null ? null : /^(\s*"@takx-reactive\/sdk"\s*:\s*")([^"]*)(".*)$/m.exec(pkg);
+  if (!m || !/\d+\.\d+\.\d+/.test(m[2]!)) return null;
+  const want = input.options.local ? `file:vendor/takx-reactive-sdk-${input.cliVersion}.tgz` : input.cliVersion;
+  if (m[2] === want) return '';
+  return (
+    `\n  and this line in web/package.json (they must match):\n    ${m[0].trim()}\n  to\n    ${`${m[1]}${want}${m[3]}`.trim()}` +
+    (input.options.local
+      ? `\n  then pack that SDK into web/vendor/: npm pack --pack-destination <this project>/web/vendor in your takx-reactive\n` +
+        `  checkout's sdk/ (npm ci there first).`
+      : '')
+  );
+}
+
+/** How many files and bytes {@link legacyDependencyAdvice} reads at most: a project's own sources, not a monorepo. */
+const SCAN_MAX_FILES = 5000;
+const SCAN_MAX_BYTES = 2 * 1024 * 1024;
+const SCAN_SKIP_DIRS = new Set(['build', 'node_modules', '.git', '.gradle', 'dist']);
+
+/**
+ * From 0.3 on (#298), a plugin depends on the JavaFX host: every line of the project's Java sources under src/ that
+ * names {@link LEGACY_RUNTIME_PLUGIN} as a string gets the exact replacement, since the Gradle plugin fails the jar
+ * while any class keeps it (#303). Symlinks are not followed.
+ */
+function legacyDependencyAdvice(input: UpgradeInput, plan: UpgradePlan): void {
+  if (compareVersions(input.cliVersion, BUNDLED_SINCE) < 0) return;
+  const { root } = input;
+  const needle = `"${LEGACY_RUNTIME_PLUGIN}"`;
+  let files = 0;
+  const hits: string[] = [];
+  const walk = (rel: string) => {
+    let entries: string[];
+    try {
+      entries = readdirSync(abs(root, rel)).sort();
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (files >= SCAN_MAX_FILES) return;
+      const child = `${rel}/${e}`;
+      let st;
+      try {
+        st = lstatSync(abs(root, child));
+      } catch {
+        continue;
+      }
+      if (st.isDirectory()) {
+        if (!SCAN_SKIP_DIRS.has(e)) walk(child);
+      } else if (st.isFile() && e.endsWith('.java')) {
+        files++;
+        if (st.size > SCAN_MAX_BYTES) continue;
+        const lines = readFileSync(abs(root, child), 'utf-8').split(/\r?\n/);
+        lines.forEach((l, i) => {
+          if (l.includes(needle)) {
+            hits.push(`  ${child}:${i + 1}:\n    ${l.trim()}\n  to\n    ${l.trim().replaceAll(needle, `"${HOST_PLUGIN}"`)}`);
+          }
+        });
+      }
+    }
+  };
+  if (existsSync(abs(root, 'src')) && lstatSync(abs(root, 'src')).isDirectory()) walk('src');
+  if (hits.length) {
+    plan.advice.push(
+      `Your plugin depends on ${LEGACY_RUNTIME_PLUGIN}, the shared runtime of 0.1 and 0.2. From ${BUNDLED_SINCE} on it bundles its\n` +
+        `  runtime and depends on the JavaFX host instead, and the jar task fails while any class names the old one (#298).\n` +
+        `  Change ${hits.length > 1 ? 'these lines' : 'this line'}:\n${hits.join('\n')}`,
+    );
   }
 }
 

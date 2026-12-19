@@ -150,8 +150,8 @@ web/dist/
 ",
   "build.gradle": "// Acme Map: a TAKX app plugin with a React UI, made with takx-reactive.
 //
-// This file is yours. The takx-reactive build logic (TAKX jars, the bridge and runtime dependencies, the web build
-// and the jar checks) is the takx-reactive Gradle plugin applied below; settings.gradle resolves it at
+// This file is yours. The takx-reactive build logic (TAKX jars, the bundled runtime and bridge, the web build and
+// the jar checks) is the takx-reactive Gradle plugin applied below; settings.gradle resolves it at
 // takxReactive.version (gradle.properties). Its settings are in gradle.properties (takxReactive.*), or in a
 // takxReactive { } block here.
 //
@@ -164,16 +164,17 @@ plugins {
 version = '0.1.0'
 
 dependencies {
-    // Your own dependencies. \`implementation\` ones are merged into the plugin jar. Never add JavaFX or TAKX jars:
-    // the takx-reactive runtime and TAKX provide them, and the jar task fails if they end up inside.
+    // Your own dependencies. \`implementation\` ones are merged into the plugin jar. Never add JavaFX, TAKX jars or
+    // takx-reactive's runtime or bridge: the JavaFX host and TAKX provide the first two, the Gradle plugin bundles the
+    // others, and the jar task fails if they end up inside otherwise.
 }
 ",
   "gradle.properties": "# takx-reactive settings, read by the takx-reactive Gradle plugin (dev.atakreactive.takx-reactive). A takxReactive { }
 # block in build.gradle overrides them.
 
-# The takx-reactive line this plugin builds against: the Gradle plugin (settings.gradle), the bridge merged into the
-# jar, and the runtime it needs in TAKX (same major.minor). Keep web/package.json's @takx-reactive/sdk on the same
-# version.
+# The takx-reactive line this plugin builds against: the Gradle plugin (settings.gradle) and the runtime and bridge it
+# bundles into the jar, relocated into the plugin's own package. In TAKX the plugin needs only the JavaFX host
+# (takx-reactive install-runtime). Keep web/package.json's @takx-reactive/sdk on the same version.
 takxReactive.version=<version>
 
 # Package of the generated TakxReactiveBuildInfo class (the plugin's version and id as constants).

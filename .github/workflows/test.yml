@@ -376,8 +376,8 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: sdk/package-lock.json
-      # A plugin outside the repo builds against them: bridge `implementation`, runtime `compileOnly`, mavenLocal(),
-      # and a web app with the SDK as a `file:` dependency on its `npm pack` tarball.
+      # A plugin outside the repo builds against them with the Gradle plugin from mavenLocal() (the runtime and bridge
+      # bundled and relocated, #308), and a web app with the SDK as a `file:` dependency on its `npm pack` tarball.
       - name: Scratch plugin builds against the installed artifacts and the packed SDK
         run: ./scripts/check-local-consumer.sh
       # With the TAKX jars here, the tests also build the jars (bridge, runtime, example) and check META-INF/LICENSE.

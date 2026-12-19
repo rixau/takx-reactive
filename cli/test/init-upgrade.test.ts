@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { contentHash, MANIFEST_PATH, parseManifest } from '../src/init/manifest';
-import { renderText } from '../src/init/scaffold';
-import { GRADLE_PLUGIN_ID, migrateMarker, NEW_SUFFIX, planUpgrade, RETIRED_FILES } from '../src/init/upgrade';
+import { contentHash, entryFor, MANIFEST_PATH, parseManifest, serializeManifest } from '../src/init/manifest';
+import { devPortFor } from '../src/init/names';
+import { planScaffold, renderText, writeScaffold } from '../src/init/scaffold';
+import { GRADLE_PLUGIN_ID, HOST_PLUGIN, LEGACY_RUNTIME_PLUGIN, migrateMarker, NEW_SUFFIX, planUpgrade, RETIRED_FILES } from '../src/init/upgrade';
 import { cleanupAll, CLI_DIR, REPO_VERSION, runCli, tempDir, writeTree } from './testkit';
 
 // Re-running init in an existing project (#73). Runs the built CLI.
@@ -658,5 +659,220 @@ describe('init re-run: versions', () => {
     expect(rerun(dir).stderr).toContain('Already up to date');
     expect(state(dir)).toEqual(before);
     expect(manifestOf(dir).options.selfCheck).toBe(true);
+  });
+});
+
+// A project 0.2.0's init made (#308): every file rendered from the v0.2.0 templates (main at 7fb4895), kept in
+// test/fixtures/templates-0.2.0.json.gz with each file's git blob id pinned below, and the 0.2.0 manifest init wrote.
+// The Gradle wrapper (a CLI-owned layer tsup copies from the repo) is the same at 7fb4895 and now.
+const TEMPLATES_020: Record<string, Buffer> = Object.fromEntries(
+  Object.entries(
+    (JSON.parse(gunzipSync(readFileSync(join(CLI_DIR, 'test/fixtures/templates-0.2.0.json.gz'))).toString('utf-8')) as { files: Record<string, string> })
+      .files,
+  ).map(([k, v]) => [k, Buffer.from(v, 'base64')]),
+);
+// `git ls-tree -r 7fb4895 cli/src/templates`: the fixture is those bytes, nothing else.
+const BLOBS_020: Record<string, string> = {
+  'plugin/_gitignore': '823d1cad20797d715348ad329a3ce8746cf9ae7a',
+  'plugin/build.gradle.tmpl': '0f36b74f6546a4374167cc581f5054d8deb1c082',
+  'plugin/gradle.properties.tmpl': '7c7035966b531a8b171879a20441227997299c51',
+  'plugin/settings.gradle.tmpl': 'da5bc094665d4db59dcd29079b5d705f0d73e9cb',
+  'plugin/src/main/java/__packagePath__/__className__.java.tmpl': 'f90bfb59b0d4e60a70ca90735e01cd7c3a990c9e',
+  'plugin/src/main/resources/icons/plugin.png': 'afe8cd2178026df4f7ffdcfaa0e816e5d4701ea8',
+  'plugin/src/main/resources/icons/plugin_tab.png': '21c7fab63d7360522bc1ab86e1358263efa82e9c',
+  'plugin/takx-reactive.json.tmpl': 'b8f82dead9e486596542e275ccdda1fcd8b2ee88',
+  'plugin/web/index.html.tmpl': 'eff7cd3f9512c2407dc76bd63f291aa8c789b205',
+  'plugin/web/package.json.tmpl': '055adb4f5ca45e07b4258cb727a6a85842800c36',
+  'plugin/web/public/takxready-counter.js': '6c0c650ec8a8133b6824bd2b64846ab6e8278339',
+  'plugin/web/src/App.tsx.tmpl': '86c422cf119403a5033074d8b400d4d56219e6e0',
+  'plugin/web/src/connection.ts': '34ad66ee5f69c89e51d07bbf66c98337acf9bdf7',
+  'plugin/web/src/globals.d.ts': '98fac6fd2dc27bec11ef6c87b9d70d5ec9ca8f5c',
+  'plugin/web/src/index.css': 'fb7ec8f992b5e965b373cb8ffd65283422c71c88',
+  'plugin/web/src/main.tsx.tmpl': '0760ab14b61888588e6e9418322ce0aa4f93c5a0',
+  'plugin/web/src/pages/Home.tsx': '1901682f845f253fe344454d7fd4654df3ca7667',
+  'plugin/web/tsconfig.json': '51884775f47709e862fc4fdf46fa3239a1efec8d',
+  'plugin/web/vite.config.ts': '88f5092160122faa9a573820678b2dbc54b318aa',
+  'self-check/src/main/java/__packagePath__/TakxReactiveSelfCheck.java.tmpl': 'b39e6ef07c6bfe359c8a380f2319dba3adabf978',
+  'self-check/src/main/java/__packagePath__/TakxReactiveSelfCheckBridge.java.tmpl': '27cf9bc73c216e35db15951741c54c5fc0457749',
+  'self-check/web/src/selfCheck.ts': 'b22d3beb5ca4663259d0194582446c4633dbb19b',
+};
+const gitBlobId = (b: Buffer) => createHash('sha1').update(`blob ${b.length}\0`).update(b).digest('hex');
+
+const PLUGIN_CLASS = 'src/main/java/com/acme/map/AcmeMapPlugin.java';
+const OLD_DEP = `@PluginDependency("${LEGACY_RUNTIME_PLUGIN}")`;
+const NEW_DEP = `@PluginDependency("${HOST_PLUGIN}")`;
+
+/** A takx-reactive project exactly as 0.2.0's `init --name 'Acme Map' --package com.acme.map` wrote it. */
+function project020(opts: { local?: boolean; selfCheck?: boolean; manifest?: boolean } = {}): string {
+  const root = tempDir('takx-cli-templates-020-');
+  for (const [rel, content] of Object.entries(TEMPLATES_020)) {
+    mkdirSync(join(root, rel, '..'), { recursive: true });
+    writeFileSync(join(root, rel), content);
+  }
+  cpSync(join(CLI_DIR, 'dist/templates/wrapper'), join(root, 'wrapper'), { recursive: true });
+  const options = { name: 'Acme Map', package: 'com.acme.map', id: 'com.acme.map', local: Boolean(opts.local), selfCheck: Boolean(opts.selfCheck) };
+  const files = planScaffold(
+    {
+      names: { name: 'Acme Map', package: 'com.acme.map', id: 'com.acme.map', className: 'AcmeMapPlugin' },
+      takxReactiveVersion: '0.2.0',
+      devPort: devPortFor('com.acme.map'),
+      sdkDependency: opts.local ? 'file:vendor/takx-reactive-sdk-0.2.0.tgz' : '0.2.0',
+      local: options.local,
+      selfCheck: options.selfCheck,
+    },
+    root,
+  );
+  const dir = join(tempDir('takx-cli-project-020-'), 'acme-map');
+  writeScaffold(dir, files);
+  if (opts.manifest !== false) {
+    const manifest = serializeManifest({
+      schemaVersion: 1,
+      cliVersion: '0.2.0',
+      options,
+      files: Object.fromEntries(files.map((f) => [f.path, entryFor(f)])),
+    });
+    writeTree(dir, { [MANIFEST_PATH]: manifest });
+  }
+  return dir;
+}
+
+/** What 0.2.0's init wrote that this one leaves to the author: every file but the wrapper and the manifest. */
+const authorFiles = (dir: string) => Object.fromEntries(Object.entries(state(dir)).filter(([f]) => !f.startsWith('gradle/wrapper/') && f !== MANIFEST_PATH && !f.startsWith('gradlew')));
+
+/** Make the changes a run printed, by hand, as the author would. */
+function applyAdvice(dir: string, opts: { local?: boolean } = {}): void {
+  const sdk = opts.local ? `file:vendor/takx-reactive-sdk-${REPO_VERSION}.tgz` : REPO_VERSION;
+  const was = opts.local ? 'file:vendor/takx-reactive-sdk-0.2.0.tgz' : '0.2.0';
+  writeFileSync(join(dir, 'gradle.properties'), read(dir, 'gradle.properties').replace('takxReactive.version=0.2.0', `takxReactive.version=${REPO_VERSION}`));
+  writeFileSync(join(dir, 'web/package.json'), read(dir, 'web/package.json').replace(`"@takx-reactive/sdk": "${was}"`, `"@takx-reactive/sdk": "${sdk}"`));
+  writeFileSync(join(dir, PLUGIN_CLASS), read(dir, PLUGIN_CLASS).replace(OLD_DEP, NEW_DEP));
+}
+
+describe('init re-run: a 0.2 project moves to the split model (#308)', () => {
+  it('the fixture is the v0.2.0 templates byte for byte', () => {
+    expect(Object.keys(TEMPLATES_020).sort()).toEqual(Object.keys(BLOBS_020).sort());
+    for (const [rel, content] of Object.entries(TEMPLATES_020)) expect(gitBlobId(content), rel).toBe(BLOBS_020[rel]);
+    // And it is a 0.2 project: the class depends on the shared runtime, everything is at 0.2.0.
+    const dir = project020();
+    expect(read(dir, PLUGIN_CLASS)).toContain(OLD_DEP);
+    expect(read(dir, 'gradle.properties')).toMatch(/^takxReactive\.version=0\.2\.0$/m);
+    expect(JSON.parse(read(dir, 'web/package.json')).dependencies['@takx-reactive/sdk']).toBe('0.2.0');
+  });
+
+  it('never rewrites a file of the author\'s; prints the exact lines to change; quiet once they are made', () => {
+    const dir = project020();
+    const lineNo = read(dir, PLUGIN_CLASS).split('\n').findIndex((l) => l.includes(OLD_DEP)) + 1;
+    const before = authorFiles(dir);
+    const r = rerun(dir);
+    expect(r.status, r.stderr).toBe(0);
+    // The wrapper is unchanged since 0.2.0: only the manifest moves to this CLI.
+    expect(reportLines(r.stderr)).toEqual([`  update   ${MANIFEST_PATH}`]);
+    expect(manifestOf(dir).cliVersion).toBe(REPO_VERSION);
+    expect(authorFiles(dir)).toEqual(before);
+    expect(r.stderr).toContain(
+      `⚠ gradle.properties builds against takx-reactive 0.2.0; this CLI's template is ${REPO_VERSION}, which bundles the runtime\n` +
+        `  into the plugin and runs it on the JavaFX host (#298): a 0.2.0 plugin doesn't load beside the host, so rebuild it on\n` +
+        `  ${REPO_VERSION}. Change this line in gradle.properties:\n` +
+        `    takxReactive.version=0.2.0\n  to\n    takxReactive.version=${REPO_VERSION}\n` +
+        `  and this line in web/package.json (they must match):\n    "@takx-reactive/sdk": "0.2.0",\n  to\n    "@takx-reactive/sdk": "${REPO_VERSION}",\n` +
+        `  In TAKX, ${REPO_VERSION} plugins need the JavaFX host (${HOST_PLUGIN}) instead of the takx-reactive runtime:\n` +
+        '  takx-reactive install-runtime installs it and moves the old runtime aside.',
+    );
+    expect(r.stderr).toContain(
+      `⚠ Your plugin depends on ${LEGACY_RUNTIME_PLUGIN}, the shared runtime of 0.1 and 0.2.`,
+    );
+    expect(r.stderr).toContain(`  Change this line:\n  ${PLUGIN_CLASS}:${lineNo}:\n    ${OLD_DEP}\n  to\n    ${NEW_DEP}\n`);
+
+    // Every printed "to" line is what the current template has, so applying them gives a 0.3 project.
+    const fresh = scaffold();
+    expect(read(fresh, PLUGIN_CLASS)).toContain(NEW_DEP);
+    expect(read(fresh, 'gradle.properties')).toContain(`takxReactive.version=${REPO_VERSION}\n`);
+
+    // A second run writes nothing and repeats the advice; once the author made the changes, it is quiet.
+    const after = state(dir);
+    const again = rerun(dir);
+    expect(reportLines(again.stderr)).toEqual([]);
+    expect(again.stderr).toContain(OLD_DEP);
+    expect(state(dir)).toEqual(after);
+    applyAdvice(dir);
+    const done = rerun(dir);
+    expect(done.status, done.stderr).toBe(0);
+    expect(done.stderr).toContain('Already up to date');
+    expect(done.stderr).not.toContain('⚠');
+  });
+
+  it('--dry-run reports what the real run does and writes nothing', () => {
+    const dir = project020({ selfCheck: true });
+    const before = state(dir);
+    const dry = rerun(dir, ['--dry-run']);
+    expect(dry.status, dry.stderr).toBe(0);
+    expect(state(dir)).toEqual(before);
+    const real = rerun(dir);
+    expect(reportLines(dry.stderr)).toEqual(reportLines(real.stderr));
+    const warnings = (e: string) => e.slice(e.indexOf('⚠'), e.lastIndexOf('⚠')).split('\n');
+    expect(warnings(dry.stderr)).toEqual(warnings(real.stderr));
+  });
+
+  it('keeps an edited CLI-owned file and an edited plugin class byte for byte; the advice names the edited line', () => {
+    const dir = project020();
+    writeFileSync(join(dir, PROPS), `${read(dir, PROPS)}# my mirror\n`);
+    // The author's class, edited: the dependency on its own line among others, elsewhere in the file.
+    const edited = read(dir, PLUGIN_CLASS).replace(OLD_DEP, `@PluginDependency({ "plugin.acme-maps", "${LEGACY_RUNTIME_PLUGIN}" })`);
+    writeFileSync(join(dir, PLUGIN_CLASS), `// Acme's copy\n${edited}`);
+    const props = read(dir, PROPS);
+    const r = rerun(dir);
+    expect(r.status, r.stderr).toBe(0);
+    expect(read(dir, PROPS)).toBe(props);
+    expect(read(dir, PLUGIN_CLASS)).toBe(`// Acme's copy\n${edited}`);
+    expect(r.stderr).toContain(`⚠ keep     ${PROPS}: edited since init wrote it`);
+    expect(read(dir, PROPS + NEW_SUFFIX)).toBe(TEMPLATE_PROPS.toString());
+    const lineNo = read(dir, PLUGIN_CLASS).split('\n').findIndex((l) => l.includes('plugin.acme-maps')) + 1;
+    expect(r.stderr).toContain(
+      `  ${PLUGIN_CLASS}:${lineNo}:\n    @PluginDependency({ "plugin.acme-maps", "${LEGACY_RUNTIME_PLUGIN}" })\n` +
+        `  to\n    @PluginDependency({ "plugin.acme-maps", "${HOST_PLUGIN}" })`,
+    );
+  });
+
+  it('a 0.2 self-check project: the 0.2 self-check classes are the author\'s and stay as they were', () => {
+    const dir = project020({ selfCheck: true });
+    const before = authorFiles(dir);
+    const r = rerun(dir);
+    expect(r.status, r.stderr).toBe(0);
+    expect(authorFiles(dir)).toEqual(before);
+    expect(read(dir, 'src/main/java/com/acme/map/TakxReactiveSelfCheck.java')).not.toContain('runtime-bundled');
+  });
+
+  it('a local 0.2 project: the SDK line names the new tarball and says how to pack it', () => {
+    const dir = project020({ local: true });
+    const r = rerun(dir);
+    expect(r.status, r.stderr).toBe(0);
+    const tgz = `file:vendor/takx-reactive-sdk-${REPO_VERSION}.tgz`;
+    expect(r.stderr).toContain(`    "@takx-reactive/sdk": "file:vendor/takx-reactive-sdk-0.2.0.tgz",\n  to\n    "@takx-reactive/sdk": "${tgz}",\n`);
+    expect(r.stderr).toContain('npm pack --pack-destination <this project>/web/vendor');
+    applyAdvice(dir, { local: true });
+    const done = rerun(dir);
+    expect(done.stderr).toContain('Already up to date');
+    expect(done.stderr).not.toContain('⚠');
+  });
+
+  it('without a manifest: the same advice, and every file of the author\'s is left as it was', () => {
+    const dir = project020({ manifest: false });
+    const before = authorFiles(dir);
+    const r = rerun(dir);
+    expect(r.status, r.stderr).toBe(0);
+    expect(authorFiles(dir)).toEqual(before);
+    expect(r.stderr).toContain(`  create   ${MANIFEST_PATH}`);
+    expect(r.stderr).toContain(`    ${OLD_DEP}\n  to\n    ${NEW_DEP}`);
+    expect(r.stderr).toContain(`    takxReactive.version=0.2.0\n  to\n    takxReactive.version=${REPO_VERSION}`);
+  });
+
+  it("doesn't follow a symlink out of src/ when it looks for the old dependency", () => {
+    const dir = project020();
+    applyAdvice(dir);
+    const outside = tempDir('takx-cli-outside-');
+    writeTree(outside, { 'Other.java': `@PluginDependency("${LEGACY_RUNTIME_PLUGIN}")\nclass Other {}\n` });
+    symlinkSync(outside, join(dir, 'src/main/java/linked'));
+    const r = rerun(dir);
+    expect(r.stderr).not.toContain(LEGACY_RUNTIME_PLUGIN);
   });
 });
