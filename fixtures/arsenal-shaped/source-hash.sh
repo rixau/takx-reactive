@@ -20,19 +20,23 @@ if [ "${1:-}" = --paths ]; then LIST=1; shift; fi
 [ $# -gt 0 ] || { echo "usage: source-hash.sh [--root DIR] [--paths] SET|PATH..." >&2; exit 2; }
 
 BRIDGE=(lib/src/main lib/build.gradle build.gradle version.txt)
-RUNTIME=(runtime/src/main runtime/src/devOnly runtime/build.gradle build.gradle version.txt)
+# The runtime compiles against the host's OpenJFX (javafx-host/openjfx.properties, #356).
+RUNTIME=(runtime/src/main runtime/src/devOnly runtime/build.gradle build.gradle version.txt javafx-host/openjfx.properties)
 GRADLE_PLUGIN=(gradle-plugin/src/main gradle-plugin/build.gradle build.gradle version.txt)
 # The JavaFX host jar (#301), which the e2e installs in TAKX next to the fixture (#309).
-HOST=(javafx-host/src/main javafx-host/src/legal javafx-host/api javafx-host/build.gradle javafx-host/version.txt build.gradle)
+# Its own files and the root LICENSE it carries, never the root build.gradle (#356).
+HOST=(javafx-host/src/main javafx-host/src/legal javafx-host/api javafx-host/build.gradle javafx-host/version.txt
+  javafx-host/openjfx.properties LICENSE)
 # The example jars (#309): example/build.gradle's exampleSources.
 EXAMPLE=(example/src/main example/build.gradle example/version.txt example/web/src example/web/public example/web/index.html
   example/web/package.json example/web/package-lock.json example/web/vite.config.ts example/web/tsconfig.json sdk/src
   lib/src/main lib/build.gradle runtime/src/main runtime/src/devOnly runtime/build.gradle gradle-plugin/src/main
-  gradle-plugin/build.gradle build.gradle version.txt)
+  gradle-plugin/build.gradle build.gradle version.txt javafx-host/openjfx.properties)
 F=fixtures/arsenal-shaped
 # The fixture jars bundle the bridge and the runtime (release or dev, #303) and are built by the Gradle plugin (#266),
-# so their sources count too. The JavaFX host's don't: it is never in the jar, only installed beside it.
-FIXTURE=("${BRIDGE[@]}" runtime/src/main runtime/src/devOnly runtime/build.gradle gradle-plugin/src/main gradle-plugin/build.gradle
+# so their sources count too (with the OpenJFX version the runtime compiles against). The JavaFX host's sources
+# don't: it is never in the jar, only installed beside it.
+FIXTURE=("${BRIDGE[@]}" runtime/src/main runtime/src/devOnly runtime/build.gradle javafx-host/openjfx.properties gradle-plugin/src/main gradle-plugin/build.gradle
   "$F/plugin/src/main" "$F/plugin/src/storeItem" "$F/plugin/build.gradle" "$F/plugin/settings.gradle" "$F/plugin/gradle.properties"
   "$F/web/src" "$F/web/index.html" "$F/web/package.json" "$F/web/package-lock.json" "$F/web/vite.config.ts" "$F/web/tsconfig.json")
 case $1 in
