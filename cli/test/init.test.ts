@@ -539,9 +539,10 @@ describe('init --local: the Maven repository (#308)', () => {
     const gradleHome = tempDir('takx-cli-gradle-home-');
     writeFileSync(join(gradleHome, 'gradle.properties'), 'systemProp.maven.repo.local=/first\nsystemProp.maven.repo.local=/last');
     const env = { HOME, GRADLE_USER_HOME: gradleHome };
-    expect(localMavenRepo(env, '/w')).toMatchObject({ path: resolve('/last'), transient: false });
+    // A path in the Gradle home's file is taken from the Gradle home (on Windows, its drive).
+    expect(localMavenRepo(env, '/w')).toMatchObject({ path: resolve(gradleHome, '/last'), transient: false });
     const r = localMavenRepo({ ...env, MAVEN_REPO_LOCAL: '/mine' }, '/w');
-    expect(r).toMatchObject({ path: resolve('/last'), transient: false });
+    expect(r).toMatchObject({ path: resolve(gradleHome, '/last'), transient: false });
     expect(r.overridden).toContain(`$MAVEN_REPO_LOCAL (${resolve('/mine')}) is not what Gradle reads`);
     expect(localMavenRepo({ ...env, JAVA_OPTS: '-Dmaven.repo.local=/cmd' }, '/w').path).toBe(resolve('/cmd'));
   });
