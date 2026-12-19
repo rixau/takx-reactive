@@ -199,8 +199,8 @@ runtime, at the same version. Applied, it:
   `version`; the runtime's `TAKX-Reactive-Build` is not the jar's kind; a release jar contains the panel test hook;
   anything outside `web/` still names `dev.atakreactive.takx.runtime` or `.bridge` after relocation, including inside
   a jar nested in the plugin jar (a helper under `lib/`, say): nested jars are copied as they are, never relocated,
-  so the scan opens every entry that is a zip by its signature, whatever its name (`.jar`, `.zip`, `.war`, none; a
-  jar with a launcher script prepended too), four levels deep, and names the jar and the entry,
+  so the scan opens every entry that `java.util.zip` takes for a zip, whatever its name (`.jar`, `.zip`, `.war`,
+  none; a jar with a launcher script prepended or bytes appended too, #342), four levels deep, and names the jar and the entry,
   `lib/helper.jar!/com/acme/Helper.class` (#331). What it can't check fails the jar too: a zip nested deeper, a zip
   that can't be opened, a nested entry that can't be read (a directory entry's data is read too). The one exception
   is a data asset that no `java.util.zip` reader can read a byte from (#336): a nested zip in which **every** entry
