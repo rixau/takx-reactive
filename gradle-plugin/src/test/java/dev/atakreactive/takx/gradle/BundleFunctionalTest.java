@@ -200,8 +200,10 @@ class BundleFunctionalTest
             .orElseThrow(() -> new AssertionError("no line: " + through)).substring(through.length());
         assertTrue(Path.of(scanDir.substring(0, scanDir.indexOf(" ("))).getParent().toString()
             .endsWith(Path.of(f.project.getFileName().toString(), "build", "tmp", "jar").toString()), scanDir);
-        contains(r, "takx-reactive: assets/data.zip not checked for the runtime's or the bridge's package: every entry in "
-            + "it is encrypted or compressed with a method Java can't read (Deflate64, say), so no class loader can load from it");
+        contains(r, "takx-reactive: assets/data.zip not checked for the runtime's or the bridge's package: every entry "
+            + "header in it is encrypted, compressed with a method java.util.zip can't read (Deflate64, say) or holds no data, "
+            + "so no java.util.zip reader, class loaders included, reads a byte from it (a guard against accidental "
+            + "leftovers, not code hidden on purpose)");
         try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(jar)) {
             assertTrue(java.util.Arrays.equals(RelocatorTest.ZIPCRYPTO, z.getInputStream(z.getEntry("assets/data.zip")).readAllBytes()),
                 "packed as it is");

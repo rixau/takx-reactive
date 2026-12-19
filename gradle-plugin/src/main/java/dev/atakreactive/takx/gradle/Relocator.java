@@ -50,7 +50,7 @@ import org.objectweb.asm.commons.Remapper;
  * Entries under {@code web/} are copied byte for byte and never renamed. Nested jars are copied byte for byte too: they
  * are not relocated. Then {@link #scan} scans the whole jar, nested jars (any zip) included, and the build fails on any
  * reference to the old packages left outside {@link #ALLOWLIST}, and on anything it can't check, except a nested zip
- * no Java reader can load from (#336).
+ * no {@code java.util.zip} reader can read a byte from (#336).
  */
 final class Relocator
 {
@@ -320,8 +320,8 @@ final class Relocator
         /** Leftovers, and what the scan could not check: each fails the jar. */
         final List<String> found = new ArrayList<>();
         /**
-         * Nested zips that no Java reader can load anything from (#336, {@link #javaReadableEntry}), so their contents
-         * were not checked. Logged, never failed.
+         * Nested zips that no {@code java.util.zip} reader can read a byte from (#336, {@link #javaReadableEntry}), so
+         * their contents were not checked. Logged, never failed.
          */
         final List<String> unloadable = new ArrayList<>();
         /** The folder nested zips were read through (removed by now), or {@code null} when none was opened. */
@@ -343,11 +343,12 @@ final class Relocator
      * nested deeper than {@link #MAX_NESTING}, a zip that can't be opened, and a nested entry that can't be read. The
      * other entries of that nested jar are still scanned.
      *
-     * <p>One exception (#336): a nested zip that no Java reader can load anything from, because <em>every</em> entry
-     * in it is encrypted or compressed with a method Java can't inflate (Deflate64, say), is a data asset, not code.
-     * Java's class loaders refuse to open it at all, so it can't hide a reference they would follow. It goes to
-     * {@link Scanned#unloadable} instead; its raw bytes, entry names included, are still scanned. A zip with even one
-     * entry Java can read is refused as before ({@link #javaReadableEntry}).
+     * <p>One exception (#336): a nested zip that no {@code java.util.zip} reader can read a byte from, because every
+     * entry in it is encrypted, compressed with a method {@code java.util.zip} can't inflate (Deflate64, say) or holds
+     * no data ({@link #javaReadableEntry}), is treated as a data asset. Java's class loaders refuse to open it, and
+     * {@code ZipInputStream} stops at its first entry, so an accidental leftover in it can't be reached through them.
+     * It goes to {@link Scanned#unloadable} instead; its raw bytes, entry names included, are still scanned. A zip with
+     * even one entry {@code java.util.zip} can read is refused as before.
      */
     static Scanned scan(File jar, Path tmpRoot)
     {
@@ -368,8 +369,9 @@ final class Relocator
     static final int MAX_NESTING = 4;
     private static final String NESTED_NOTE = "; nested jars are not relocated";
     /** Says what a nested zip must be for the scan to let it through unopened (#336). */
-    static final String UNLOADABLE_RULE = "a zip is only let through unchecked when every entry in it is encrypted or "
-        + "compressed with a method Java can't read, such as Deflate64, so no class loader can load from it";
+    static final String UNLOADABLE_RULE = "a nested zip is only let through unchecked when no java.util.zip reader can "
+        + "read a byte from it: every entry header in it is encrypted, compressed with a method java.util.zip can't read "
+        + "(Deflate64, say) or holds no data; that guards against accidental leftovers, not code hidden on purpose";
 
     /**
      * Whether {@code b} is a zip: a local file header at the start, or an end-of-central-directory record whose
@@ -388,18 +390,28 @@ final class Relocator
     }
 
     /**
-     * An entry of zip {@code b} that a Java reader could load bytes from, described, or {@code null} when there is
-     * none: then no class loader can load anything from {@code b} (#336).
+     * An entry of zip {@code b} that a {@code java.util.zip} reader could read a byte from, described, or {@code null}
+     * when there is none (#336).
      *
-     * <p>It doesn't trust any one view of the zip. It looks at <em>every</em> zip entry header in the bytes: each
-     * central directory header (what {@code ZipFile}, {@code JarFile} and so class loaders read, whichever
-     * end-of-central-directory record a reader picks) and each local file header (what a stream reader such as
-     * {@code ZipInputStream} reads, front to back, including entries the central directory doesn't list). Every one
-     * must be encrypted (general purpose flag bit 0), or use a compression method other than stored (0) and deflated
-     * (8), the only two Java can read, or hold no bytes (a directory, an empty file). Java's readers refuse the rest: {@code ZipFile}
-     * won't open the zip, and {@code ZipInputStream} stops at the first such entry. A zip that mixes readable and
-     * unreadable entries is readable in part, so it is refused. Bytes in an entry's data that merely look like a
-     * header count too, which can only refuse more.
+     * <p>It doesn't trust any one view of the zip. It looks at <em>every</em> zip entry header in the bytes, and at the
+     * fields each kind of reader acts on:
+     * <ul>
+     * <li>each central directory header, which {@code ZipFile}, {@code JarFile} and so class loaders read (whichever
+     * end-of-central-directory record a reader picks): its flags, method and both sizes;</li>
+     * <li>each local file header, which {@code ZipInputStream} reads front to back, including entries the central
+     * directory doesn't list. It honours the flags and the method, takes a stored entry's length from the
+     * uncompressed size, and inflates a deflated entry's real data whatever the size fields say (it checks them only
+     * after handing the bytes over).</li>
+     * </ul>
+     * Every header must be encrypted (general purpose flag bit 0), or use a method other than stored (0) and deflated
+     * (8), the only two {@code java.util.zip} reads, or hold no data: stored with both sizes 0 (and, in a local header,
+     * no data descriptor), or, in a local header only, deflated data that inflates to nothing. A deflated central
+     * header never counts as empty: {@code ZipFile} feeds its inflater the compressed size plus a dummy byte, enough
+     * for a few bytes out. A zip that mixes readable and unreadable entries is readable in part, so it is refused.
+     * Bytes in an entry's data that merely look like a header count too, which can only refuse more.
+     *
+     * <p>This guards against accidental leftovers, not deliberate hiding: a plugin that reads such a zip with its own
+     * code (Commons Compress reads Deflate64, say) is not covered.
      */
     static String javaReadableEntry(byte[] b)
     {
@@ -416,19 +428,17 @@ final class Relocator
             if (p + fixed > b.length) return "a truncated " + kind + " header at byte " + p;
             int flag = u16(b, p + 6 + o);
             int method = u16(b, p + 8 + o);
-            long size = u32(b, p + 18 + o);
+            long compressed = u32(b, p + 18 + o);
+            long size = u32(b, p + 22 + o);
             int nameLength = u16(b, p + 26 + o);
             int extraLength = u16(b, p + 28 + o);
             if (p + fixed + nameLength > b.length) return "a truncated " + kind + " header at byte " + p;
             String name = new String(b, p + fixed, nameLength, StandardCharsets.UTF_8);
             headers++;
             if ((flag & 1) != 0 || (method != 0 && method != 8)) continue;
-            // An entry that holds no bytes (a directory, an empty file): stored with size 0, or deflated in at most 2
-            // bytes, too few for a block with a literal in it. A local header with a data descriptor (bit 3) has no
-            // size, so a deflated one is inflated to see.
-            boolean descriptor = local && (flag & 8) != 0;
-            if (!descriptor && size <= (method == 0 ? 0 : 2)) continue;
-            if (descriptor && method == 8 && inflatesToNothing(b, p + fixed + nameLength + extraLength)) continue;
+            // Holds no data (a directory, an empty file).
+            if (method == 0 && compressed == 0 && size == 0 && (!local || (flag & 8) == 0)) continue;
+            if (local && method == 8 && inflatesToNothing(b, p + fixed + nameLength + extraLength)) continue;
             return "entry " + name + " (" + (method == 0 ? "stored" : "deflated") + ", not encrypted, in a " + kind + " header)";
         }
         return headers == 0 ? "no zip entry headers" : null;
@@ -492,7 +502,7 @@ final class Relocator
                     found.add(where + " (its path" + note + ")");
                     continue;
                 }
-                if (e.isDirectory()) continue;
+                // Directories too: ZipFile hands over whatever data an entry named "x/" has.
                 byte[] b;
                 try {
                     b = read(z, e);

@@ -202,17 +202,19 @@ runtime, at the same version. Applied, it:
   so the scan opens every entry that is a zip by its signature, whatever its name (`.jar`, `.zip`, `.war`, none; a
   jar with a launcher script prepended too), four levels deep, and names the jar and the entry,
   `lib/helper.jar!/com/acme/Helper.class` (#331). What it can't check fails the jar too: a zip nested deeper, a zip
-  that can't be opened, a nested entry that can't be read. The one exception is a data asset no Java reader can load
-  from (#336): a nested zip in which **every** entry is encrypted (a password-protected zip, ZipCrypto or AES) or
-  compressed with a method Java can't read (Deflate64, which Windows Explorer writes for large archives and 7-Zip on
-  request), apart from entries that hold no bytes, such as directories. Java's class loaders refuse to open such a zip
-  at all, so it can't hide a reference they would follow; it is packed as it is, what its bytes say in the clear (entry
-  names included) is still scanned, and the jar task logs
-  `takx-reactive: <entry> not checked for the runtime's or the bridge's package: …` on every build. A zip with even one
-  entry Java can read (one file left unencrypted, say) is refused, since a stream reader reads that entry; the message
-  names it. There is no setting to skip the scan for a path. The scan reads nested zips through temp files under
-  `build/tmp/jar`, wherever the jar is written. Further failures: a plugin class
-  (`@AppPlugin` and the like) lacks `@PluginDependency("plugin.takx-reactive-javafx")`, or any class keeps
+  that can't be opened, a nested entry that can't be read (a directory entry's data is read too). The one exception
+  is a data asset that no `java.util.zip` reader can read a byte from (#336): a nested zip in which **every** entry
+  header, in the central directory and in front of each entry's data, is encrypted (a password-protected zip,
+  ZipCrypto or AES), or compressed with a method `java.util.zip` can't read (Deflate64, which Windows Explorer writes
+  for large archives and 7-Zip on request), or holds no data (a directory or an empty file, stored with both sizes 0).
+  `ZipFile`, `JarFile` and so the class loaders refuse to open such a zip, and `ZipInputStream` stops at its first
+  entry. It is packed as it is, what its bytes say in the clear (entry names included) is still scanned, and the jar
+  task logs `takx-reactive: <entry> not checked for the runtime's or the bridge's package: …` on every build. A zip
+  with even one entry a `java.util.zip` reader can read (one file left unencrypted, say) is refused, and the message
+  names that entry. This guards against accidental leftovers, not code hidden on purpose: a plugin that reads such a
+  zip with its own code (Commons Compress reads Deflate64, say) is not covered. There is no setting to skip the scan
+  for a path. The scan reads nested zips through temp files under `build/tmp/jar`, wherever the jar is written.
+  Further failures: a plugin class (`@AppPlugin` and the like) lacks `@PluginDependency("plugin.takx-reactive-javafx")`, or any class keeps
   `@PluginDependency("plugin.takx-reactive-runtime")`; the runtime or the bridge is missing; or it bundles JavaFX,
   the JavaFX host, or any jar TAKX ships, whole or unpacked. What TAKX ships comes from the TAKX install's own jars,
   and from a TAKX jar list where one is given; with neither, only the compile jars are checked and the build prints a
