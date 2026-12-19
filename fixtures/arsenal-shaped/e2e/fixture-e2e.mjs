@@ -108,6 +108,37 @@ async function logHas(line, ms = 10_000) {
   return false;
 }
 
+// #353: ReactiveDocking's startup guard re-docks a pinned panel TAKX's startup layout load dropped, and a re-dock (with
+// TAKX's moves of the panels on that side right after it) brings it to the front of its dock side, over a panel shown
+// just before. So a show right after startup waits until no panel's guard can still re-dock it (`dockGuarded` false in
+// `hook panels`) and every panel's pause and resume counts, and takx.log's re-dock lines, have held for QUIET_MS. The
+// example's release jar (ARSENAL_E2E_EXAMPLE_DEV=0) has no hook: its "panel docked" line in takx.log, and no new
+// re-dock line in the quiet time, stand in for its guard.
+const QUIET_MS = 2_000;
+const EXAMPLE_ID = EXAMPLE.split('/')[0];
+async function docksSettled(timeoutMs = 30_000) {
+  const t0 = Date.now();
+  if (process.env.EXAMPLE_HOOK !== '1') {
+    expect(await logHas(`${EXAMPLE_ID}: panel docked`, timeoutMs), `no "${EXAMPLE_ID}: panel docked" line in takx.log`);
+  }
+  let last = null;
+  let since = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    const list = ok(hook(['panels'], 10_000), 'hook panels');
+    const redocks = (takxLog().match(/: panel re-docked: /g) ?? []).length;
+    const state = JSON.stringify([redocks, list.map((p) => [p.plugin, p.panel, p.dockGuarded, p.pauses, p.resumes])]);
+    if (state !== last) {
+      last = state;
+      since = Date.now();
+    }
+    if (!list.some((p) => p.dockGuarded === true) && Date.now() - since >= QUIET_MS) {
+      return `docks settled after ${Date.now() - t0} ms (${redocks} re-dock(s) in takx.log)`;
+    }
+    await sleep(250);
+  }
+  throw new Error(`the docks did not settle within ${timeoutMs} ms: ${last}`);
+}
+
 async function check(id, fn) {
   const t0 = Date.now();
   try {
@@ -153,17 +184,19 @@ async function drive() {
     return `loaded ${r.location}`;
   });
 
-  await check('panel-shown', () => {
+  await check('panel-shown', async () => {
     // The example plugin is installed alongside (#189's responsiveness check) and docks in the same place, so the
     // fixture's panel may start hidden behind it, paused, with its events and async results queued for its show (#186).
-    // Show it, as a person's click on its dock button does; the checks below run with it showing. With the example's
-    // dev jar (EXAMPLE_HOOK=1, its own hook) wait for its panel first, so it can't dock over the fixture's after the show
-    // (seen in CI: the show answered, then the page never heard dropDownVisible: true).
+    // Show it, as a person's click on its dock button does; the checks below run with it showing. First wait for the
+    // example's panel (with its dev jar, EXAMPLE_HOOK=1, through its own hook), so it can't dock over the fixture's after
+    // the show, and for both panels' docks to settle (#353), so a startup re-dock can't cover it either (seen in CI:
+    // the show answered, then the page never heard dropDownVisible: true).
     if (process.env.EXAMPLE_HOOK === '1') ok(hook(['wait', EXAMPLE], 120_000), "wait for the example's panel before the show");
+    const settled = await docksSettled();
     const shown = ok(hook(['show', PANEL], 20_000), 'hook show');
     expect(shown.paused === false && shown.showing === true, `hook show: ${JSON.stringify(shown)}`);
     waitUntil(textIs('#diag-visible', 'true'), 'the page to hear dropDownVisible: true', 10_000);
-    return `showing, not paused (settled ${shown.settled})`;
+    return `showing, not paused (settled ${shown.settled}); ${settled}`;
   });
 
   await check('custom-bridges-present', () => {

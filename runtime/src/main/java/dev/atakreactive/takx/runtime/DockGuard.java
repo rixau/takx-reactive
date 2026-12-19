@@ -54,7 +54,8 @@ final class DockGuard implements HierarchyListener
     private Window redockWindow;
     /** A placed check after the latest re-dock found the panel in {@link #redockWindow}, and it hasn't left since. */
     private boolean stayedInRedockWindow;
-    private boolean armed = true;
+    /** Written on the EDT; volatile for {@link #guarding}, which the test hook calls from its own thread. */
+    private volatile boolean armed = true;
     private boolean checkQueued;
     private boolean placedCheckQueued;
     private int redocks;
@@ -91,6 +92,17 @@ final class DockGuard implements HierarchyListener
         panel.addHierarchyListener(g);
         g.observe();
         return g;
+    }
+
+    /**
+     * Whether a guard is still watching {@code panel}: it may yet re-dock it, which brings it to the front of its dock
+     * side. The dev runtime's panel test hook reports it ({@code dockGuarded}), so a test that shows a panel right
+     * after startup can first wait for every panel's guard to settle (#353). Any thread.
+     */
+    static boolean guarding(JComponent panel)
+    {
+        final Object g = panel.getClientProperty(KEY);
+        return g instanceof DockGuard && ((DockGuard) g).armed;
     }
 
     /** True until the panel has settled, was destroyed, docked again, or re-docked {@link #MAX_REDOCKS} times. */

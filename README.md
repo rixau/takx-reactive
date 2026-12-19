@@ -894,7 +894,11 @@ panel.destroy();
   settles: one EDT turn after it is placed (a load that drops it is normally queued by then; if TAKX queues it later,
   the panel falls back to its dock button). After a re-dock, it settles in
   TAKX's main window, in another window than the re-dock's, or once it has stayed in the re-dock's window for one
-  more EDT turn (#351). From then on a collapse, close or removal is left alone. Remove and `destroy()` a panel in
+  more EDT turn (#351). From then on a collapse, close or removal is left alone. A re-dock brings the panel to the
+  front of its dock side, as its dock did, so in the first seconds it can cover another panel on that side shown after
+  the dock (#353; startup only, cosmetic: the dock button brings that one back). A test that shows a panel right after
+  startup waits first until no panel is `dockGuarded` in `takx-reactive hook panels` (dev runtime) and nothing has
+  moved for a moment, as the Arsenal-shaped fixture's e2e does. Remove and `destroy()` a panel in
   the same EDT task, as the scaffold's `stop()` does. An unpinned panel isn't covered: its dock button brings it
   back.
 - **Gradle:** the takx-reactive Gradle plugin (`dev.atakreactive.takx-reactive`) adds `takx-bridge` with

@@ -19,7 +19,9 @@ import java.net.URL;
  * one EDT turn after it is placed (a load that drops it is normally queued by then; if TAKX queues it later, the panel
  * falls back to its dock button), or, after a re-dock, once it is in TAKX's main window, in another window than the
  * re-dock's, or has stayed in the re-dock's window for one more EDT turn (#351). After that, a collapse, close or
- * removal is left alone.
+ * removal is left alone. A re-dock brings the panel to the front of its dock side, as the dock did, so during startup it
+ * can cover a panel shown on that side after this call (#353); the dev runtime's test hook reports whether a panel is
+ * still guarded ({@code dockGuarded}) so a test can wait for that.
  */
 public final class ReactiveDocking
 {

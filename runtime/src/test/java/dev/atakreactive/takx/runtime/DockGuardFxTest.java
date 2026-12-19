@@ -604,6 +604,43 @@ class DockGuardFxTest
         assertEquals(null, d.window());
     }
 
+    @Test
+    void guardingSaysWhetherAGuardMayStillReDockThePanel() throws Exception
+    {
+        // #353: the dev runtime's test hook reports this (dockGuarded), so a test that shows a panel right after
+        // startup can wait until no guard can re-dock a panel over it.
+        final Dock d = dock();
+        assertFalse(onEdt(() -> DockGuard.guarding(d.panel)), "never docked: no guard");
+        d.redockThenMove(() -> d.into(d.main));
+        final Runnable redock = d.onRedock;
+        final List<Boolean> whileReDocking = new ArrayList<>();
+        d.onRedock = () -> {
+            whileReDocking.add(DockGuard.guarding(d.panel));
+            redock.run();
+        };
+        assertTrue(onEdt(() -> {
+            d.loadQueued();
+            d.dock();
+            return DockGuard.guarding(d.panel);
+        }), "just docked: guarded");
+        drainEdt();
+        assertEquals(1, d.redocks.get());
+        assertEquals(List.of(true), whileReDocking, "guarded while it re-docks");
+        assertSame(d.main, d.window());
+        assertFalse(onEdt(() -> DockGuard.guarding(d.panel)), "settled in the main window: no longer guarded");
+
+        final Dock never = dock();
+        onEdt(never::watch); // the dock didn't put it in any window: the guard waits for its first placement
+        drainEdt();
+        assertTrue(onEdt(() -> DockGuard.guarding(never.panel)), "not placed yet: still guarded");
+        never.destroyed.set(true);
+        onEdt(() -> {
+            never.into(never.flap); // any hierarchy change: the guard sees the panel was destroyed
+            return null;
+        });
+        assertFalse(onEdt(() -> DockGuard.guarding(never.panel)), "destroyed: no longer guarded");
+    }
+
     private static int countListeners(JComponent panel)
     {
         int n = 0;
