@@ -25,7 +25,7 @@ import java.util.function.LongSupplier;
  * ({@code PluginClaim.publishHostEvent}), which stamps {@code from}. Validation, canonical JSON, rate limits and pause
  * queues stay in this copy. The host holds registrations weakly, so this copy keeps every open one in its own strong
  * map ({@code hostRegistrations}) until the subscriber is removed: a Java subscription whose handle the plugin forgot
- * keeps working, as it did in 0.2. Proof across copies and the spec text are #305's.
+ * keeps working, as it did in 0.2. Proof across copies: {@code RuntimeCopiesFxTest} (#305).
  * <p>
  * <b>Registry threading.</b> {@code topic -> copy-on-write set of subscribers}. Pages subscribe and unsubscribe on
  * the JavaFX thread, Java handles on any thread, a panel's {@code destroy()} runs on the EDT. Add and remove go

@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -23,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * The runtime as a library on the JavaFX host (#304): several copies of it, each in a class loader of its own over the
  * one host and JavaFX, the shape TAKX gives two plugins that each bundle a runtime and depend on
- * {@code plugin.takx-reactive-javafx}. Every runtime class (and {@link CopyProbe}) is defined again per copy, child
+ * {@code plugin.takx-reactive-javafx}; and the host event bus across such copies (#305, BHV-HE-02/04). Every runtime class (and {@link CopyProbe}) is defined again per copy, child
  * first; the host, JavaFX and the JDK come from the test's loader. Needs a display: CI runs it under xvfb, agents
  * through {@code scripts/takx-session.sh --isolated --hand-over}.
  */
@@ -190,6 +191,106 @@ class RuntimeCopiesFxTest
         a.destroyPanel();
         b.destroyPanel();
         assertEquals(panelsBefore, TakxJavaFx.openPanels());
+    }
+
+    /** The host event envelopes {@code copy}'s page has received on {@code topic}, parsed. */
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> pageEvents(CopyControl copy, String topic)
+    {
+        final String json;
+        try
+        {
+            json = copy.pageHostEvents();
+        } catch (Exception e)
+        {
+            throw new AssertionError("reading the page's host events", e);
+        }
+        return ((List<Object>) Json.parse(json)).stream().map(o -> (Map<String, Object>) o)
+                .filter(e -> topic.equals(e.get("topic"))).toList();
+    }
+
+    /**
+     * Host events across runtime copies (#305, BHV-HE-02/04): plugin A's page, in one copy, publishes into plugin B's
+     * inbox; B's page and B's Java code, in another copy, get it stamped {@code from: A}, through the JavaFX host's
+     * table. The publishing copy's rules still apply (namespace, reserved), {@code self} holds across copies, a paused B
+     * queues the event in its own copy and gets it first on resume, and destroying the panels leaves nothing in the
+     * host's table.
+     */
+    @Test
+    void hostEventsReachAnotherCopysInboxThroughTheHost() throws Exception
+    {
+        final String idA = "copies-he-a";
+        final String idB = "copies-he-b";
+        final String inbox = idB + "/inbox/x";
+        final String news = idA + "/news";
+        final CopyControl a = newCopy("copy-he-a", null);
+        final CopyControl b = newCopy("copy-he-b", null);
+        try
+        {
+            assertNull(a.openPanel(idA));
+            assertNull(b.openPanel(idB));
+            a.showPanel();
+            b.showPanel();
+
+            b.subscribeHostEvent(inbox);
+            b.javaSubscribe(idB, inbox);
+            a.subscribeHostEvent(news);
+            b.subscribeHostEvent(news);
+            // Every subscriber is in the host's one table, and each copy holds its own registrations strongly.
+            assertEquals(2, TakxJavaFx.hostEventSubscribers(inbox));
+            assertEquals(2, TakxJavaFx.hostEventSubscribers(news));
+            assertEquals(1, a.hostRegistrations());
+            assertEquals(3, b.hostRegistrations());
+
+            // A -> B's inbox, across copies: B's page and B's Java code get it from A.
+            assertEquals("true", a.publishHostEvent(inbox, "{\"n\":1,\"from\":\"forged\"}"));
+            await("B's page gets A's event", () -> pageEvents(b, inbox).size() == 1);
+            final Map<String, Object> atB = pageEvents(b, inbox).get(0);
+            assertEquals(idA, atB.get("from"));
+            assertEquals("copiesweb", atB.get("panel"));
+            assertEquals(false, atB.get("self"));
+            assertEquals(Map.of("n", 1.0, "from", "forged"), atB.get("payload"));
+            await("B's Java listener", () -> b.javaHostEvents().size() == 1);
+            assertEquals(inbox + "|{\"n\":1,\"from\":\"forged\"}|" + idA + "|copiesweb|false|edt",
+                    b.javaHostEvents().get(0));
+            assertTrue(pageEvents(a, inbox).isEmpty(), "A never subscribed to B's inbox");
+
+            // self holds across copies: A's own page gets self: true, B's page self: false.
+            assertEquals("true", a.publishHostEvent(news, "\"hi\""));
+            await("A's echo and B's copy", () -> pageEvents(a, news).size() == 1 && pageEvents(b, news).size() == 1);
+            assertEquals(true, pageEvents(a, news).get(0).get("self"));
+            assertEquals(false, pageEvents(b, news).get(0).get("self"));
+            assertEquals(idA, pageEvents(b, news).get(0).get("from"));
+
+            // The publishing copy still validates: only B's inbox, never B's namespace, never takx/.
+            assertEquals("refused:namespace", a.publishHostEvent(idB + "/other", "1"));
+            assertEquals("refused:reserved", a.publishHostEvent("takx/x", "1"));
+            assertEquals("refused:namespace", b.publishHostEvent(news, "1"));
+
+            // B paused, in its own copy: A's event is queued there, not delivered, and comes first on resume.
+            b.setPaused(true);
+            assertEquals("true", a.publishHostEvent(inbox, "2"));
+            await("B queues it", () -> b.pausedQueueSize() == 1);
+            await("B's Java listener is not pause-gated", () -> b.javaHostEvents().size() == 2);
+            Thread.sleep(200);
+            assertEquals(1, pageEvents(b, inbox).size(), "a host event reached the paused page");
+            b.setPaused(false);
+            assertEquals("true", a.publishHostEvent(inbox, "3"));
+            await("B after resume", () -> pageEvents(b, inbox).size() == 3);
+            assertEquals(2.0, pageEvents(b, inbox).get(1).get("payload"), "the queued event, first");
+            assertEquals(3.0, pageEvents(b, inbox).get(2).get("payload"));
+            assertEquals(idA, pageEvents(b, inbox).get(1).get("from"));
+            assertEquals(0, b.pausedQueueSize());
+        } finally
+        {
+            a.destroyPanel();
+            b.destroyPanel();
+        }
+        // Destroy drops the pages' topics and closing B's handle its subscription: nothing left in the host's table.
+        assertEquals(0, TakxJavaFx.hostEventSubscribers(inbox));
+        assertEquals(0, TakxJavaFx.hostEventSubscribers(news));
+        assertEquals(0, a.hostRegistrations());
+        assertEquals(0, b.hostRegistrations());
     }
 
     /**
