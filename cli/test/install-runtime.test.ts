@@ -14,7 +14,7 @@ import { pinLine, runInstallRuntime } from '../src/commands/install-runtime';
 import { CliError } from '../src/lib/errors';
 import { createLogger } from '../src/lib/log';
 import { centralRepo, parseSha256File } from '../src/takx/download';
-import { hostJarBytes, writeBridgePluginJar, writeBundledPluginJar, writeHostJar, writeLegacyPluginJar, writeRuntimeJar } from './fixtures/runtimeJar';
+import { hostJarBytes, writeBridgePluginJar, writeBundledPluginJar, writeHostJar, writeLegacyPluginJar, writePluginJar, writeRuntimeJar } from './fixtures/runtimeJar';
 import { CLI_DIR, cleanupAll, makeFakeTakx, runCli, runCliAsync, TEMP_ROOT, tempDir, type FakeTakx, waitFor } from './testkit';
 
 /** The host version this CLI pins: javafx-host/version.txt. */
@@ -100,6 +100,27 @@ describe('install-runtime: verifying the download', () => {
     expect(json.restore).toHaveLength(3);
     expect(json.restore[0]).toMatch(/^mv .+\/replaced\/.+ '?.+\/plugins\/'?$/);
     expect(r.stderr).toContain('TAKX was not running');
+  });
+
+  it('look-alike Maven-named jars without our classes (takx-javafx-<v>.jar, takx-runtime-<v>.jar) stay in plugins/ (#337)', () => {
+    const t = makeFakeTakx();
+    // Named like the host and the runtime on Maven Central, but neither holds their classes.
+    writePluginJar(t.pluginsDir, 'takx-javafx-0.9.0.jar', ['com/acme/javafx/Thing.class']);
+    writePluginJar(t.pluginsDir, 'takx-runtime-0.3.0.jar', ['com/acme/runtime/Thing.class']);
+    writePluginJar(t.pluginsDir, 'takx-runtime-dev-0.3.0.jar', ['com/acme/runtime/Dev.class']);
+    writeFileSync(join(t.pluginsDir, 'takx-javafx-1.0.0.jar'), 'not even a jar');
+    const lookAlikes = snapshot(t);
+
+    const r = runCli(['install-runtime', '--json'], { takx: t, entry: pinnedEntry, env: central(fakeCentral({ [V]: { jar: GOOD } })) });
+    expect(r.status, r.stderr).toBe(0);
+    const json = JSON.parse(r.stdout);
+    expect(json.moved).toEqual([]);
+    expect(json.backupDir).toBeNull();
+    expect(r.stderr).toContain('nothing was moved');
+    // Each stays put, byte for byte, beside the new host.
+    const after = snapshot(t);
+    expect(Object.keys(after).sort()).toEqual([...Object.keys(lookAlikes), TARGET].sort());
+    for (const [n, h] of Object.entries(lookAlikes)) expect(after[n], n).toBe(h);
   });
 
   it('pin mismatch: refuses, and nothing in plugins/ changes (no partial file, no backup)', () => {
@@ -375,7 +396,7 @@ describe('install-runtime: TAKX running, sessions, Windows', () => {
       expect(err).toBeInstanceOf(CliError);
       expect(t.plugins()).toEqual([]); // no host, and no partial file
       expect(t.jvmPids()).toEqual([]); // stopped, and not started again
-      expect(lines.join('')).toMatch(/Stopped TAKX[^]*TAKX was not started again: the failed install moved 2 JavaFX host jars out of .+ and couldn't put them back, so TAKX would run without the JavaFX host\./);
+      expect(lines.join('')).toMatch(/Stopped TAKX[^]*TAKX was not started again: the failed install moved 2 jars out of .+ and couldn't put them back \(plugin\.takx-reactive-javafx-0\.9\.0\.jar, plugin\.takx-reactive-javafx-0\.9\.1\.jar\), so TAKX would run without the JavaFX host\./);
       expect(lines.join('')).not.toMatch(/Starting TAKX/);
       expect(err!.message).toMatch(/Can't copy .*ENOSPC.*moving 2 jars back into .* failed too/);
       const mv = err!.hint!.split('\n').slice(1).map((l) => l.trim());
@@ -411,6 +432,42 @@ describe('install-runtime: TAKX running, sessions, Windows', () => {
       expect(snapshot(t)).toEqual(before);
       await waitFor(() => t.jvmPids().length === 1, 5000, 'TAKX');
       expect(lines.join('')).toMatch(/Starting TAKX/);
+    });
+
+    it('only the 0.1/0.2 runtime fails to move back (the host did): TAKX is not started again, and the restore command is printed (#337)', async () => {
+      const t = makeFakeTakx();
+      t.addHost({ version: '0.9.0' });
+      t.addRuntime('0.2.0');
+      const lines: string[] = [];
+      const sink = { write: (s: string) => (lines.push(s), true) };
+      const log = createLogger(sink, sink, { NO_COLOR: '1' });
+      const env = { ...process.env, ...central(fakeCentral({ [V]: { jar: GOOD } })), TAKX_HOME: t.home, XDG_STATE_HOME: tempDir('takx-state-'), TAKX_LOCK_FILE: join(t.home, '..', 'none.lock') };
+      await t.start();
+      // Moving out works; the copy fails; the host moves back, the runtime doesn't.
+      const moveFile = (from: string, to: string) => {
+        if (to.startsWith(`${t.pluginsDir}/`) && from.endsWith('/plugin.takx-reactive-runtime-0.2.0.jar')) throw enospc();
+        renameSync(from, to);
+      };
+      let err: CliError | undefined;
+      try {
+        await runInstallRuntime({ env, log, pin: GOOD_SHA, pinnedVersion: V, yes: true, installFs: { moveFile, copyFile: () => { throw enospc(); } } });
+      } catch (e) {
+        err = e as CliError;
+      }
+      expect(err).toBeInstanceOf(CliError);
+      // As many hosts as before, but the runtime is still out: TAKX would run without it.
+      expect(t.plugins()).toEqual(['plugin.takx-reactive-javafx-0.9.0.jar']);
+      expect(t.jvmPids()).toEqual([]); // stopped, and not started again
+      const out = lines.join('');
+      expect(out).toMatch(/Stopped TAKX[^]*TAKX was not started again: the failed install moved 1 jar out of .+ and couldn't put it back \(plugin\.takx-reactive-runtime-0\.2\.0\.jar\), so TAKX would run without it\./);
+      expect(out).not.toMatch(/Starting TAKX/);
+      expect(err!.message).toMatch(/Can't copy .*ENOSPC.*moving a jar back into .* failed too/);
+      const mv = err!.hint!.split('\n').slice(1).map((l) => l.trim());
+      expect(mv).toHaveLength(1);
+      expect(mv[0]).toMatch(new RegExp(`^mv \\S+/replaced/[^/]+/plugin\\.takx-reactive-runtime-0\\.2\\.0\\.jar '${t.pluginsDir}/'$`));
+      // The printed command puts the runtime back.
+      expect(spawnSync('sh', ['-c', mv[0]!]).status).toBe(0);
+      expect(t.plugins()).toEqual(['plugin.takx-reactive-javafx-0.9.0.jar', 'plugin.takx-reactive-runtime-0.2.0.jar']);
     });
   });
 
