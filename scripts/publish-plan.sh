@@ -26,7 +26,11 @@
 #     previous head, so a release branch merged with its bump counts) (#320).
 # Both need github.actor AND github.triggering_actor to be the owner (a re-run by someone else keeps the original
 # actor). A push by anyone else, a push to any other branch, a push whose base can't be read and every pull_request
-# are dry runs. The `release` environment's approvals still stand between a real plan and any upload.
+# are dry runs. The `release` environment has no required reviewer: a real plan publishes without stopping, so this
+# script and `gates` are what stop a run that shouldn't publish.
+#
+# A dry run with release-key=true signs with the release environment's real key (in maven-publish, without uploading).
+# It used to wait for the owner's approval; it now needs the same owner and branch as a real run, or it is refused.
 
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -92,6 +96,15 @@ if [ "$EVENT" = workflow_dispatch ]; then
     [ "$MODE" = resume-npm ] || die "input version is for mode resume-npm only"
   fi
   [ "$DRY" = true ] || RELEASE_KEY=false
+fi
+
+# The real signing key is the release environment's secret, and no reviewer stands in front of it any more: a dry run
+# that asks for it must be the owner's, from main or release/*, like a real run.
+if [ "$RELEASE_KEY" = true ]; then
+  [ "$ACTOR" = "$OWNER" ] || die "only $OWNER can sign with the release key (github.actor is $ACTOR)"
+  [ "$TRIGGERING_ACTOR" = "$OWNER" ] || die "only $OWNER can sign with the release key (this run was started by $TRIGGERING_ACTOR)"
+  [[ "$REF" == refs/heads/main || "$REF" =~ ^refs/heads/release/[A-Za-z0-9._/-]+$ ]] \
+    || die "a run with the release key runs from main or a release/* branch, not $REF"
 fi
 
 # A push to main that changes version.txt publishes (#320), when the owner pushed it; anyone else's is a dry run.

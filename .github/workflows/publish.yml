@@ -10,11 +10,15 @@ name: Publish
 #   - a push to main that changes version.txt (compared with the push's base, github.event.before), like
 #     rixau/atak-reactive (#320): merging a version bump into main starts the release;
 #   - a workflow_dispatch with dry-run unticked, from main or a release/* branch.
-# Every job that holds a publishing secret runs in the `release` environment, which needs the owner's approval: that
-# is the safety stop for both. Everything else (pull requests, other pushes, pushes by anyone else, dispatches left on
-# dry-run) is a dry run: the same jobs and scripts up to the upload, with the jars signed by a throwaway key made in
-# the job, `npm publish --dry-run`, and no credentials. A dry run warns where a real run would stop (a licence
-# PENDING, version already used) and carries on. A real run of a version already on Central or npm stops in `gates`.
+# A real run publishes without stopping: the `release` environment, where every job that holds a publishing secret
+# runs, admits only main and release/* and has no required reviewer. What stops a run that shouldn't publish is
+# scripts/publish-plan.sh (`plan`, re-checked in every job: the owner only, main/release/* only, a push only when it
+# bumps version.txt) and `gates` (the licence, the tag, the version not yet on Central or npm, README's status line
+# saying released, and the Test workflow green on the commit). Everything else (pull requests, other pushes, pushes
+# by anyone else, dispatches left on dry-run) is a dry run: the same jobs and scripts up to the upload, with the jars
+# signed by a throwaway key made in the job, `npm publish --dry-run`, and no credentials. A dry run warns where a real
+# run would stop (a licence PENDING, version already used) and carries on. A dry run with release-key signs with the
+# real key, so publish-plan.sh holds it to the owner and main/release/* like a real run.
 
 on:
   workflow_dispatch:
@@ -34,7 +38,7 @@ on:
         options: [automatic, manual]
         default: automatic
       release-key:
-        description: 'Dry run only: sign with the release environment''s real key (needs your approval). Still uploads nothing.'
+        description: 'Dry run only: sign with the release environment''s real key (owner only, from main or release/*). Still uploads nothing.'
         type: boolean
         default: false
       version:
@@ -153,13 +157,16 @@ jobs:
         id: plan
         run: scripts/publish-plan.sh plan
 
-  # Gates first, before anything is built for publishing: the license (#100), the tag, and whether the version is free
-  # on Central and npm (#101, rixau/atak-reactive#7). A real run stops at the first problem; a dry run warns.
+  # Gates first, before anything is built for publishing: the license (#100), the tag, whether the version is free
+  # on Central and npm (#101, rixau/atak-reactive#7), README's status line, and (a real fresh run) the Test workflow
+  # green on the commit. A real run stops at the first problem; a dry run warns. With no reviewer on the `release`
+  # environment, these and publish-plan.sh are the last stop before the upload.
   gates:
     needs: plan
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read  # the Test workflow's run on this commit
     env:
       DRY: ${{ ((github.event_name == 'workflow_dispatch' && inputs.dry-run == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && needs.plan.outputs.dry-run == 'false')) && 'false' || 'true' }}
       MODE: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode == 'resume-npm') && 'resume-npm' || 'fresh' }}
@@ -217,6 +224,37 @@ jobs:
           if ! env -u GITHUB_ACTIONS scripts/check-release.sh "${CHECKS[@]}"; then
             echo "::warning::check-release.sh ${CHECKS[*]} failed (see the log): a real run would stop here."
           fi
+      # A real fresh run starts on the same push as Test (or a dispatch after it) and no reviewer waits for Test any
+      # more, so it waits here, before the build, for the Test workflow's newest run on the commit it publishes, and
+      # stops unless that run is green (scripts/ci-wait.sh; skipped jobs count as green). No Test run within 5
+      # minutes, a failure, or 60 minutes without an end stops the run: nothing is built or uploaded. Re-run Test, then
+      # re-run this run's failed jobs. Dry runs don't wait (a PR's own checks show Test); resume-npm builds a commit
+      # whose jars are already on Central.
+      - name: Test passed on this commit (real fresh runs wait for it)
+        if: env.DRY == 'false' && env.MODE == 'fresh'
+        timeout-minutes: 70
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::plan's commit isn't a commit SHA"; exit 1; }
+          RUN=''
+          for _ in $(seq 10); do
+            RUN=$(gh api "repos/$GH_REPO/actions/workflows/test.yml/runs?head_sha=$COMMIT&per_page=100" \
+                  --jq '[.workflow_runs[]] | max_by(.id) | .id // empty') || RUN=''
+            [ -n "$RUN" ] && break
+            sleep 30
+          done
+          [[ "$RUN" =~ ^[0-9]+$ ]] || { echo "::error::No Test run for $COMMIT within 5 minutes: nothing is published until Test passes on it."; exit 1; }
+          echo "Waiting for Test run $RUN on $COMMIT"
+          rc=0; scripts/ci-wait.sh --run "$RUN" --timeout 3600 -R "$GH_REPO" || rc=$?
+          case $rc in
+            0) echo "Test is green on $COMMIT." ;;
+            1) echo "::error::Test failed on $COMMIT (run $RUN): nothing is published. Fix it, or re-run Test if it was a flake, then re-run this run's failed jobs."; exit 1 ;;
+            2) echo "::error::Test run $RUN didn't finish within 60 minutes: nothing is published. Re-run this run's failed jobs once it has."; exit 1 ;;
+            *) echo "::error::Couldn't read Test run $RUN (ci-wait.sh exit $rc): nothing is published."; exit 1 ;;
+          esac
 
   # Builds and stages everything that will be published, from the planned commit, with no publishing secret: the
   # signing key and the registry tokens never meet Gradle, npm install or the build's dependencies.
@@ -272,7 +310,8 @@ jobs:
           GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
       # assemble builds every jar (example included, for check-release's example-jar); checkBuildStamps checks the
       # release/dev runtime stamps; checkHostJar the JavaFX host users install: its lib/ (OpenJFX for linux and the
-      # Windows overlay), natives, notices and manifest versions (#102, #301, #311). test.yml ran the tests on this commit's branch.
+      # Windows overlay), natives, notices and manifest versions (#102, #301, #311). test.yml runs the tests on this
+      # commit; a real fresh run's `gates` waited for it to pass.
       - name: Build the jars
         run: ./gradlew assemble :runtime:checkBuildStamps :javafx-host:checkHostJar
       # Staged before the CLI is built (#182). The bundle holds the JavaFX host at javafx-host/version.txt (#311).
@@ -420,7 +459,8 @@ jobs:
   maven-publish:
     needs: [plan, build]
     # Real fresh runs (the owner's dispatch, or the owner's push to main that changes version.txt), and dry runs asked
-    # to sign with the real key (which then stop before the upload too).
+    # to sign with the real key (which then stop before the upload too; publish-plan.sh refuses those unless the owner
+    # started them from main or release/*). No reviewer: the `release` environment only admits main and release/*.
     if: >-
       (github.event_name == 'workflow_dispatch' && inputs.mode != 'resume-npm' &&
        (inputs.dry-run == false || inputs.release-key == true)) ||
