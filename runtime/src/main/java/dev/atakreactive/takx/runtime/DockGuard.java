@@ -23,13 +23,12 @@ import javax.swing.SwingUtilities;
  * it first opens it in a flap window, and a panel docked next can push it out of that window before TAKX's own
  * queued move puts it into the main window.
  *
- * <p>The panel has <i>settled</i> once it is showing in a {@link Frame} (TAKX's main window) or in a window other
- * than the first it was put in, or once it is still in a window one EDT turn after it was placed: TAKX's layout load
- * is queued by then, so a panel it left alone stays alone (a back tab that never shows, a panel in a window of its
- * own). After a re-dock it settles only in the main window (shown or not) or another window than its first. From
- * then on the guard is gone, so it never undoes a collapse, close or removal by the person or the plugin. It also
- * stops when the panel is destroyed, after {@link #MAX_REDOCKS} re-docks, or when the panel is docked again (that
- * call gets a guard of its own).
+ * <p>The panel has <i>settled</i> once it is still in a window one EDT turn after it was placed: TAKX's layout load
+ * is queued by then, so a panel it left alone stays alone (shown, a back tab that never shows, or in a window of its
+ * own). After a re-dock it settles only in a {@link Frame} (TAKX's main window, shown or not) or in a window other
+ * than the one the re-dock put it in. From then on the guard is gone, so it never undoes a collapse, close or
+ * removal by the person or the plugin. It also stops when the panel is destroyed, after {@link #MAX_REDOCKS}
+ * re-docks, or when the panel is docked again (that call gets a guard of its own).
  *
  * <p>Pinned panels only (#333's case): an unpinned (flap) panel's first window is its flap, which it shares with
  * other panels, so a drop there can't be told from a collapse. Kept free of the TAKX API so the runtime's tests can
@@ -49,7 +48,9 @@ final class DockGuard implements HierarchyListener
     private final BooleanSupplier destroyed;
     private final Runnable redock;
     private final Log log;
-    private Window firstWindow;
+    private boolean placed;
+    /** The window the latest re-dock put the panel in (TAKX's flap window). */
+    private Window redockWindow;
     private boolean armed = true;
     private boolean checkQueued;
     private boolean placedCheckQueued;
@@ -123,7 +124,7 @@ final class DockGuard implements HierarchyListener
         if (w == null)
         {
             // Never placed yet (the dock didn't take it): nothing to put back.
-            if (firstWindow != null && !checkQueued)
+            if (placed && !checkQueued)
             {
                 checkQueued = true;
                 // After everything already queued on the EDT, TAKX's own pending moves of this panel included.
@@ -131,12 +132,8 @@ final class DockGuard implements HierarchyListener
             }
             return;
         }
-        if (firstWindow == null) firstWindow = w;
-        if (panel.isShowing() && (w instanceof Frame || w != firstWindow))
-        {
-            disarm();
-            return;
-        }
+        placed = true;
+        if (redocks > 0 && redockWindow == null) redockWindow = w;
         if (!placedCheckQueued)
         {
             placedCheckQueued = true;
@@ -150,8 +147,8 @@ final class DockGuard implements HierarchyListener
      * (TAKX queues it while the plugins' dock tasks run). The guard then has nothing left to do: it never re-docks a
      * panel closed or collapsed later, also one that never shows (a back tab) or opens in a window of its own (popped
      * out). After a re-dock, being placed is not enough: the panel is back in the flap window, where the next panel's
-     * re-dock can push it out again, so the guard waits until it is in TAKX's main window (shown or not) or another
-     * window than its first.
+     * re-dock can push it out again, so the guard waits until it is in TAKX's main window (shown or not) or a window
+     * other than the one the re-dock put it in.
      */
     private void placedCheck()
     {
@@ -159,7 +156,7 @@ final class DockGuard implements HierarchyListener
         if (!armed) return;
         final Window w = SwingUtilities.getWindowAncestor(panel);
         if (w == null) return; // dropped or pushed out: check() decides
-        if (redocks == 0 || w instanceof Frame || w != firstWindow) disarm();
+        if (redocks == 0 || w instanceof Frame || w != redockWindow) disarm();
     }
 
     private void check()
@@ -181,6 +178,7 @@ final class DockGuard implements HierarchyListener
         redocks++;
         log.redocking(redocks);
         redock.run();
+        redockWindow = SwingUtilities.getWindowAncestor(panel);
         observe();
     }
 

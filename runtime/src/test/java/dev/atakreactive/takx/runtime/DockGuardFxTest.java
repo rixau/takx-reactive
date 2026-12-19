@@ -399,6 +399,14 @@ class DockGuardFxTest
         drainEdt();
         assertEquals(2, d.redocks.get(), "pushed out again before it settled: re-docked again");
         onEdt(() -> {
+            d.out(); // moved out and back within one EDT turn: not a drop
+            d.into(d.flap);
+            return null;
+        });
+        drainEdt();
+        assertEquals(2, d.redocks.get(), "back in a window by the check: no re-dock");
+        assertTrue(d.guard.armed());
+        onEdt(() -> {
             final JPanel tab = new JPanel(new BorderLayout());
             tab.setVisible(false);
             d.out();
@@ -409,6 +417,99 @@ class DockGuardFxTest
         });
         drainEdt();
         assertFalse(d.guard.armed(), "in the main window, even behind another tab: settled");
+    }
+
+    @Test
+    void afterAReDockAnotherWindowSettlesIt() throws Exception
+    {
+        // A re-docked panel that TAKX then puts in a window other than its flap (popped out by the layout) settles,
+        // and a later close is left alone.
+        final Dock d = dock();
+        onEdt(() -> {
+            d.loadQueued();
+            return d.dock();
+        });
+        drainEdt();
+        assertEquals(1, d.redocks.get());
+        onEdt(() -> {
+            final JDialog own = new JDialog(d.main, "dock guard test: popped out after a re-dock");
+            own.setSize(200, 200);
+            windows.add(own);
+            own.setVisible(true);
+            d.into(own);
+            return null;
+        });
+        drainEdt();
+        assertFalse(d.guard.armed(), "in another window than its first: settled");
+        onEdt(() -> {
+            d.out();
+            return null;
+        });
+        drainEdt();
+        assertEquals(1, d.redocks.get(), "a close after settling is never re-docked");
+    }
+
+    @Test
+    void aPanelFirstPlacedInTheMainWindowSettlesThereAgainAfterAReDock() throws Exception
+    {
+        // The panel's first window is TAKX's main window, the load drops it, the re-dock opens it in the flap, and
+        // TAKX moves it back into the main window behind another tab: the main window settles it, although it was
+        // its first window too.
+        final Dock d = dock();
+        onEdt(() -> {
+            d.loadQueued();
+            d.into(d.main);
+            return d.watch();
+        });
+        drainEdt();
+        assertEquals(1, d.redocks.get());
+        assertSame(d.flap, d.window());
+        assertTrue(d.guard.armed());
+        onEdt(() -> {
+            final JPanel tab = new JPanel(new BorderLayout());
+            tab.setVisible(false);
+            d.out();
+            d.main.getContentPane().add(tab, BorderLayout.CENTER);
+            tab.add(d.holder, BorderLayout.CENTER);
+            d.main.validate();
+            return null;
+        });
+        drainEdt();
+        assertFalse(d.guard.armed(), "back in the main window: settled");
+    }
+
+    @Test
+    void aReDockStraightIntoTheMainWindowSettlesThere() throws Exception
+    {
+        // If the re-dock itself puts the panel in TAKX's main window (behind another tab), that is where it belongs:
+        // settled, and a later collapse is left alone.
+        final Dock d = dock();
+        final JPanel tab = onEdt(() -> {
+            final JPanel t = new JPanel(new BorderLayout());
+            t.setVisible(false);
+            d.main.getContentPane().add(t, BorderLayout.CENTER);
+            d.main.validate();
+            return t;
+        });
+        d.onRedock = () -> {
+            d.out();
+            tab.add(d.holder, BorderLayout.CENTER);
+            d.main.validate();
+        };
+        onEdt(() -> {
+            d.loadQueued();
+            return d.dock();
+        });
+        drainEdt();
+        assertEquals(1, d.redocks.get());
+        assertSame(d.main, d.window());
+        assertFalse(d.guard.armed(), "re-docked into the main window: settled");
+        onEdt(() -> {
+            d.out();
+            return null;
+        });
+        drainEdt();
+        assertEquals(1, d.redocks.get(), "a collapse after settling is never re-docked");
     }
 
     private static int countListeners(JComponent panel)
