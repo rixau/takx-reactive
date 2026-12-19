@@ -424,7 +424,7 @@ describe('stop and start', () => {
     await expect(restartAfterInstall({ failure, stopped: true, start: false, takx, id: RUNTIME_ID, before, what: 'runtime', log, env })).rejects.toBe(failure);
     expect(fake.jvmPids()).toEqual([]);
     expect(fake.events()).toEqual([]);
-    expect(text()).toContain(`TAKX was not started again: the failed install moved 1 runtime jar out of ${fake.pluginsDir} and couldn't put it back, so TAKX would run without the runtime.`);
+    expect(text()).toContain(`TAKX was not started again: the failed install moved 1 jar out of ${fake.pluginsDir} and couldn't put it back (plugin.takx-reactive-runtime-0.1.0.jar), so TAKX would run without the runtime.`);
     expect(failure!.hint).toMatch(/To put it back, run:\n {2}mv .*plugin\.takx-reactive-runtime-0\.1\.0\.jar /);
   });
 

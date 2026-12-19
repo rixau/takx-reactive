@@ -186,6 +186,22 @@ export function install(jar: string, opts: InstallOptions): InstallResult {
 }
 
 /**
+ * A failed install that couldn't move back every jar it had moved out of `plugins/` (#201, #337): `plugins/` is not as it
+ * was, so TAKX must not be started again until the user has put them back with the commands in the hint.
+ */
+export class MoveBackError extends CliError {
+  constructor(
+    message: string,
+    hint: string,
+    /** The jars still in the backup folder, by name. */
+    readonly left: string[],
+  ) {
+    super(message, 1, hint);
+    this.name = 'MoveBackError';
+  }
+}
+
+/**
  * A failed install moves back the jars it already moved out (best effort, #201). Returns the error to throw: it says
  * whether `plugins/` is as it was, and otherwise gives the exact commands that put back what is still in the backup.
  */
@@ -207,10 +223,10 @@ function undoMoves(backup: Backup, pd: string, move: MoveFile, why: string): Cli
     return new CliError(`${why}. Nothing was installed: the ${n} jar${n > 1 ? 's' : ''} moved out of ${pd} ${n > 1 ? 'were' : 'was'} moved back.`);
   }
   const cmds = restoreHint({ dir, pluginsDir: pd, jars: left });
-  return new CliError(
+  return new MoveBackError(
     `${why}. Nothing was installed, and moving ${left.length > 1 ? `${left.length} jars` : 'a jar'} back into ${pd} failed too (${reason}).`,
-    1,
     [`They are kept in ${dir}. To put ${left.length > 1 ? 'them' : 'it'} back, run:`, ...cmds].join('\n  '),
+    left,
   );
 }
 
@@ -224,11 +240,30 @@ export function countJarsOf(pluginsDir: string, id: string): number {
 }
 
 /**
+ * Whether TAKX must stay stopped after a failed install: the install couldn't move back a jar it had moved out
+ * ({@link MoveBackError}), so TAKX would run without it (#201, #337). If so, logs why, naming the jars; the caller then
+ * rethrows the failure, whose hint gives the commands that put them back. Every caller that stopped TAKX for an
+ * install (`restartAfterInstall`, `dev`) asks this before starting it again.
+ */
+export function keepTakxStopped(failure: unknown, o: { pluginsDir: string; id: string; before: number; what: string; log: Logger }): boolean {
+  const left = failure instanceof MoveBackError ? failure.left : [];
+  if (!left.length) return false;
+  const them = left.length > 1 ? 'them' : 'it';
+  const lost = o.before > 0 && countJarsOf(o.pluginsDir, o.id) === 0;
+  o.log.error(
+    `TAKX was not started again: the failed install moved ${left.length} jar${left.length > 1 ? 's' : ''} out of ${o.pluginsDir} and couldn't put ${them} back` +
+      ` (${left.join(', ')}), so TAKX would run without ${lost ? `the ${o.what}` : them}. Put ${them} back first (the error below gives the commands), then start TAKX.`,
+  );
+  return true;
+}
+
+/**
  * After `install()` (`build --install` and `install-runtime` alike): start TAKX again if it was stopped for the
- * install or `--start` asked for it, then rethrow the install's failure, if any. A failed install that left fewer jars
- * of `id` in `plugins/` than were there before it (it moved some out and couldn't put them back) doesn't start TAKX,
- * which would run without them, and says so (#201). A failed first install (none before) starts TAKX as before.
- * Returns the started TAKX's pid, or null.
+ * install or `--start` asked for it, then rethrow the install's failure, if any. A failed install that couldn't move
+ * back a jar it had moved out ({@link MoveBackError}: an older jar of `id`, or one of `alsoMove`, such as a 0.1/0.2
+ * runtime) doesn't start TAKX, which would run without it; it says so, and the error it rethrows gives the commands
+ * that put the jars back (#201, #337). A failed install that moved nothing, or moved everything back, starts TAKX as
+ * before. Returns the started TAKX's pid, or null.
  */
 export async function restartAfterInstall(opts: {
   failure: unknown;
@@ -249,14 +284,7 @@ export async function restartAfterInstall(opts: {
   let started: number | null = null;
   if (opts.stopped || opts.start) {
     const pd = inspectTakxInstall(takx, undefined, env).pluginsDir;
-    const now = failure ? countJarsOf(pd, opts.id) : opts.before;
-    if (now < opts.before) {
-      const gone = opts.before - now;
-      log.error(
-        `TAKX was not started again: the failed install moved ${gone} ${opts.what} jar${gone > 1 ? 's' : ''} out of ${pd} and couldn't put ${gone > 1 ? 'them' : 'it'} back` +
-          `${now === 0 ? `, so TAKX would run without the ${opts.what}` : ''}. Put ${gone > 1 ? 'them' : 'it'} back first (the error below gives the commands), then start TAKX.`,
-      );
-    } else {
+    if (!keepTakxStopped(failure, { pluginsDir: pd, id: opts.id, before: opts.before, what: opts.what, log })) {
       try {
         started = await startTakx({ takx, log, env });
       } catch (e) {
