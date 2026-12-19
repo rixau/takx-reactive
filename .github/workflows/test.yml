@@ -862,10 +862,22 @@ jobs:
       # The Arsenal-shaped fixture (#184), built outside the root build against the artifacts in ~/.m2.
       - name: Build the Arsenal-shaped fixture
         if: steps.install.outputs.ready == 'true'
+        # The Gradle plugin's ASM (#303) is the one dependency this job fetches from Maven Central (its Gradle cache is
+        # read-only outside main, and has everything else). Central rate-limits the runners' shared addresses: this job
+        # starts fetching last, after its long downloads, and got 429 (Too Many Requests) for the whole of Gradle's
+        # ~1 minute of retries (gradle.properties) twice. So a 429, and only a 429, gets two more tries, 2 and 4 minutes
+        # later; any other failure fails at once.
         run: |
-          ./gradlew publishToMavenLocal
+          set -o pipefail
+          for wait in 120 240 0; do
+            rc=0; ./gradlew publishToMavenLocal 2>&1 | tee "$RUNNER_TEMP/publish-local.log" || rc=$?
+            [ "$rc" = 0 ] && break
+            if [ "$wait" = 0 ] || ! grep -q 'Received status code 429 from server' "$RUNNER_TEMP/publish-local.log"; then exit "$rc"; fi
+            echo "::warning title=Maven Central 429::Maven Central rate-limited this runner; trying again in ${wait}s"
+            sleep "$wait"
+          done
           MAVEN_REPO_LOCAL=$HOME/.m2/repository fixtures/arsenal-shaped/build.sh
-      - name: The runtime in TAKX (hook, hook-release, example-all, arsenal-fixture)
+      - name: The runtime in TAKX (hook, hook-release, example-all; arsenal-fixture after #309)
         if: steps.install.outputs.ready == 'true'
         run: scripts/takx-ci-e2e.sh
         env:
