@@ -6,7 +6,7 @@
 #
 # Settings go in the environment, as TAKX_REACTIVE_PERF_<NAME> (PerfConfig.java): ITEMS, HZ, PHASE_MS, CHURN_MS,
 # COMPARE_MS, PING_MS, SAMPLE_MS, RUNS, ROUND_TRIPS, COMPARE_REPS, SETTLE_MS, LEAK_RSS_MB. Build the jars first, the
-# example with the harness in it: ./gradlew :runtime:jar :example:jar -PexamplePerf=true (a plain example jar has no
+# example with the harness in it: ./gradlew :javafx-host:jar :example:jar -PexamplePerf=true (a plain example jar has no
 # Perf page; its session fails perf-build). For release numbers use the release runtime jar (the default build).
 # Several sessions of one cell: pass all their perf-run*.json to example/web/scripts/perf-table.ts to pool them. One session must stay within takx-session.sh's
 # 10-minute cap: split long measurements into several sessions (for example perf-scenario, then perf-compare per load).
@@ -24,17 +24,18 @@ while [ $# -gt 0 ]; do
     *) echo "usage: $0 [--checks perf|perf-scenario|perf-compare] [--out DIR] [-- takx-session args]" >&2; exit 64 ;;
   esac
 done
-VERSION=$(tr -d '[:space:]' < "$ROOT/version.txt")
+HOST_VERSION=$(tr -d '[:space:]' < "$ROOT/javafx-host/version.txt")
 EXAMPLE_VERSION=$(tr -d '[:space:]' < "$ROOT/example/version.txt")
-RUNTIME_JAR="$ROOT/runtime/build/libs/plugin.takx-reactive-runtime-$VERSION.jar"
+# The JavaFX host and the example, which bundles its own runtime (#309).
+HOST_JAR="$ROOT/javafx-host/build/libs/plugin.takx-reactive-javafx-$HOST_VERSION.jar"
 EXAMPLE_JAR="$ROOT/example/build/libs/plugin.takx-reactive-example-$EXAMPLE_VERSION.jar"
-for j in "$RUNTIME_JAR" "$EXAMPLE_JAR"; do
-  [ -f "$j" ] || { echo "no $j: run ./gradlew :runtime:jar :example:jar -PexamplePerf=true" >&2; exit 64; }
+for j in "$HOST_JAR" "$EXAMPLE_JAR"; do
+  [ -f "$j" ] || { echo "no $j: run ./gradlew :javafx-host:jar :example:jar -PexamplePerf=true" >&2; exit 64; }
 done
 [ -n "$OUT" ] || OUT="/tmp/takx-reactive-sessions/perf-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 
 set +e
-"$ROOT/scripts/takx-session.sh" --jar "$RUNTIME_JAR" --jar "$EXAMPLE_JAR" \
+"$ROOT/scripts/takx-session.sh" --jar "$HOST_JAR" --jar "$EXAMPLE_JAR" \
   --app 'dev.atakreactive.takx.example/takx-reactive Example' --expect takx-reactive-example \
   --checks "$CHECKS" --out "$OUT" "${EXTRA[@]}"
 code=$?

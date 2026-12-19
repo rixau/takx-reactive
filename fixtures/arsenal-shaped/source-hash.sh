@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # source-hash.sh: the content hash of a set of sources (#209), the same one the root build.gradle's takxSourceHash
-# stamps into the bridge and runtime jars (TAKX-Reactive-Source-Hash) and build.sh into the fixture jar: sha256 of
+# stamps into the bridge, runtime, Gradle plugin and JavaFX host jars (TAKX-Reactive-Source-Hash) and build.sh into the
+# fixture jars: sha256 of
 # `<sha256 of file>  <path>` lines, one per regular file under PATHS (relative to ROOT; a missing path adds nothing),
 # sorted by path in byte order. File times and where the checkout lives play no part.
 #
 #   fixtures/arsenal-shaped/source-hash.sh [--root DIR] --paths SET   the repo-root-relative paths of SET, one line
 #   fixtures/arsenal-shaped/source-hash.sh [--root DIR] SET|PATH...   the hash of SET (bridge, runtime, gradle-plugin,
-#                                                                      fixture) or PATHs
-# ROOT defaults to this checkout (two levels up). Keep the bridge, runtime and gradle-plugin lists in step with
-# lib/build.gradle, runtime/build.gradle and gradle-plugin/build.gradle: check-fresh.sh refuses a jar whose TAKX-Reactive-Sources differs from the list here.
+#                                                                      host, example, fixture) or PATHs
+# ROOT defaults to this checkout (two levels up). Keep the bridge, runtime, gradle-plugin, host and example lists in
+# step with lib/build.gradle, runtime/build.gradle, gradle-plugin/build.gradle, javafx-host/build.gradle and
+# example/build.gradle: check-fresh.sh
+# refuses a jar whose TAKX-Reactive-Sources differs from the list here.
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 if [ "${1:-}" = --root ]; then ROOT=$(cd "${2:?--root needs a directory}" && pwd); shift 2; fi
@@ -19,9 +22,16 @@ if [ "${1:-}" = --paths ]; then LIST=1; shift; fi
 BRIDGE=(lib/src/main lib/build.gradle build.gradle version.txt)
 RUNTIME=(runtime/src/main runtime/src/devOnly runtime/build.gradle build.gradle version.txt)
 GRADLE_PLUGIN=(gradle-plugin/src/main gradle-plugin/build.gradle build.gradle version.txt)
+# The JavaFX host jar (#301), which the e2e installs in TAKX next to the fixture (#309).
+HOST=(javafx-host/src/main javafx-host/src/legal javafx-host/api javafx-host/build.gradle javafx-host/version.txt build.gradle)
+# The example jars (#309): example/build.gradle's exampleSources.
+EXAMPLE=(example/src/main example/build.gradle example/version.txt example/web/src example/web/public example/web/index.html
+  example/web/package.json example/web/package-lock.json example/web/vite.config.ts example/web/tsconfig.json sdk/src
+  lib/src/main lib/build.gradle runtime/src/main runtime/src/devOnly runtime/build.gradle gradle-plugin/src/main
+  gradle-plugin/build.gradle build.gradle version.txt)
 F=fixtures/arsenal-shaped
-# The fixture jar merges in the bridge, compiles against the runtime and is built by the Gradle plugin (#266), so their
-# sources count too.
+# The fixture jars bundle the bridge and the runtime (release or dev, #303) and are built by the Gradle plugin (#266),
+# so their sources count too. The JavaFX host's don't: it is never in the jar, only installed beside it.
 FIXTURE=("${BRIDGE[@]}" runtime/src/main runtime/src/devOnly runtime/build.gradle gradle-plugin/src/main gradle-plugin/build.gradle
   "$F/plugin/src/main" "$F/plugin/src/storeItem" "$F/plugin/build.gradle" "$F/plugin/settings.gradle" "$F/plugin/gradle.properties"
   "$F/web/src" "$F/web/index.html" "$F/web/package.json" "$F/web/package-lock.json" "$F/web/vite.config.ts" "$F/web/tsconfig.json")
@@ -29,6 +39,8 @@ case $1 in
   bridge) set -- "${BRIDGE[@]}" ;;
   runtime) set -- "${RUNTIME[@]}" ;;
   gradle-plugin) set -- "${GRADLE_PLUGIN[@]}" ;;
+  host) set -- "${HOST[@]}" ;;
+  example) set -- "${EXAMPLE[@]}" ;;
   fixture) set -- "${FIXTURE[@]}" ;;
 esac
 if [ "$LIST" = 1 ]; then printf '%s\n' "$@"; exit 0; fi

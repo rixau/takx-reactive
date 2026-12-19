@@ -562,7 +562,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
       - name: Build the example plugin jar (with its tests), the release runtime jar and the JavaFX host jar on Windows
-        run: ./gradlew :example:build :runtime:jar :javafx-host:jar
+        run: scripts/gradlew-429.sh :example:build :runtime:jar :javafx-host:jar
       - name: The example's results file works on Windows paths
         run: |
           R=example/build/test-results/test/TEST-dev.atakreactive.takx.example.ResultsFileTest.xml
@@ -716,9 +716,9 @@ jobs:
           GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
       # The jar task fails if web/index.html or the plugin class is missing.
       - name: Build the example plugin jar
-        run: ./gradlew :example:build
+        run: scripts/gradlew-429.sh :example:build
       - name: List the example jar
-        run: unzip -l example/build/libs/plugin.takx-reactive-example-*.jar
+        run: for j in example/build/libs/plugin.takx-reactive-example-*.jar; do unzip -l "$j"; done
       # The bridge a plugin actually ships is the copy inside its jar. Part of the release check (#101).
       - name: Example jar's bridge reports the version in version.txt
         run: scripts/check-release.sh example-jar
@@ -833,10 +833,11 @@ jobs:
             echo "installing: $missing"
             sudo apt-get update -q && sudo apt-get install -y --no-install-recommends $missing
           fi
-      - name: Build the runtime (release and dev), the example and the CLI
+      # The JavaFX host and the example's release and dev jars, each with its own runtime bundled (#309).
+      - name: Build the JavaFX host, the example (release and dev) and the CLI
         if: steps.install.outputs.ready == 'true'
         run: |
-          ./gradlew :runtime:jar :runtime:devJar :example:jar
+          scripts/gradlew-429.sh :javafx-host:jar :example:jar :example:devJar
           (cd cli && npm ci && npm run build)
       # The Arsenal-shaped fixture (#184), built outside the root build against the artifacts in ~/.m2.
       - name: Build the Arsenal-shaped fixture
@@ -856,7 +857,7 @@ jobs:
             sleep "$wait"
           done
           MAVEN_REPO_LOCAL=$HOME/.m2/repository fixtures/arsenal-shaped/build.sh
-      - name: The runtime in TAKX (no default suites while the example and the fixture move to the JavaFX host, #304 to #309)
+      - name: The runtime in TAKX (hook, hook-release, example-all and arsenal-fixture, on the JavaFX host)
         if: steps.install.outputs.ready == 'true'
         run: scripts/takx-ci-e2e.sh
         env:
