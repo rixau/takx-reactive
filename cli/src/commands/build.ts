@@ -75,7 +75,7 @@ export const build = defineCommand({
  */
 function checkInstallableJar(jar: string, manifest: Record<string, string>, pf: PreflightResult, log: Logger): void {
   if (manifestValue(manifest, 'TAKX-Reactive-Model') !== 'bundled') {
-    log.warn(`${jar} isn't a takx-reactive 0.3 plugin (no TAKX-Reactive-Model: bundled): if it was built on takx-reactive 0.1/0.2 it needs the old shared runtime and won't load next to the JavaFX host. Rebuild it on 0.3 (docs/migrating-0.2-to-0.3.md).`);
+    log.warn(`${jar} isn't a takx-reactive 0.3 plugin (no TAKX-Reactive-Model: bundled): if it was built on takx-reactive 0.1/0.2 it needs the old shared runtime and won't load next to the JavaFX host. Rebuild it on 0.3 (docs/migrating-to-0.3.md).`);
     return;
   }
   const needs = Number(manifestValue(manifest, 'TAKX-Reactive-JavaFX-Api') ?? '1');
