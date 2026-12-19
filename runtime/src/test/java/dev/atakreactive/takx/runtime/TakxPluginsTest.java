@@ -482,7 +482,9 @@ class TakxPluginsTest
         final Path link = Files.createSymbolicLink(plugins.resolve("plugin.b-1.0.jar"), outside);
         assertRefusedWithoutTakx(api.loadJars(List.of(link), LONG), Status.REFUSED, "symbolic link");
         assertRefusedWithoutTakx(api.loadJars(List.of(jar("plugin.takx-reactive-runtime-0.3.0.jar")), LONG),
-                Status.REFUSED, "install-runtime");
+                Status.REFUSED, "Rebuild the plugins that need it on takx-reactive 0.3");
+        assertRefusedWithoutTakx(api.loadJars(List.of(jar("plugin.takx-reactive-javafx-1.0.0.jar")), LONG),
+                Status.REFUSED, "JavaFX host");
         assertRefusedWithoutTakx(api.loadJars(List.of(plugins.resolve("nope-1.0.jar")), LONG), Status.REFUSED,
                 "not a regular file");
         // one bad jar refuses the whole call
@@ -634,7 +636,10 @@ class TakxPluginsTest
     void aRenamedCopyOfTheRuntimeIsRefusedByItsContent() throws Exception
     {
         final Path copy = zip(plugins.resolve("plugin.zz-1.0.jar"), "META-INF/MANIFEST.MF", PluginJars.RUNTIME_MARKER);
-        assertRefusedWithoutTakx(api.loadJars(List.of(copy), LONG), Status.REFUSED, "contains the takx-reactive runtime");
+        assertRefusedWithoutTakx(api.loadJars(List.of(copy), LONG), Status.REFUSED, "unrelocated takx-reactive runtime");
+        final Path host = zip(plugins.resolve("plugin.yy-1.0.jar"), "META-INF/MANIFEST.MF",
+                PluginJars.HOST_PACKAGE + "TakxJavaFx.class");
+        assertRefusedWithoutTakx(api.loadJars(List.of(host), LONG), Status.REFUSED, "holds the takx-reactive JavaFX host");
         final Path notAJar = Files.writeString(plugins.resolve("plugin.text-1.0.jar"), "not a zip");
         assertRefusedWithoutTakx(api.loadJars(List.of(notAJar), LONG), Status.REFUSED, "isn't a readable jar");
     }

@@ -44,7 +44,8 @@ import java.util.regex.Pattern;
  * TAKX's plugin jars, for a plugin that installs or updates plugins (a store) (#229, #153): the calling plugin's own
  * jar, the jars TAKX has deployed, and hot-loading jars the plugin put in TAKX's {@code plugins/} folder, through
  * TAKX's own load call. One maintained copy of the reflection into TAKX's internals, in the runtime, so that a store
- * doesn't carry its own and {@code install-runtime} can update it when TAKX's internals move.
+ * doesn't carry its own and a takx-reactive release can fix it when TAKX's internals move (a plugin gets the fix when
+ * it is rebuilt on that release: since 0.3 each plugin bundles its own runtime, #298).
  *
  * <h2>Threads</h2>
  * Every method throws {@link IllegalStateException} when called on the EDT or the JavaFX thread. Call it from a
@@ -80,9 +81,14 @@ import java.util.regex.Pattern;
  * <ul>
  * <li>a path that isn't a regular {@code .jar} file directly in TAKX's {@code plugins/} folder
  * ({@code user.dir/plugins}, compared by real path), or is a symbolic link;</li>
- * <li>a takx-reactive runtime jar, by name ({@code plugin.takx-reactive-runtime*}, {@code takx-runtime*}) or by
- * content (a jar holding the runtime's {@code ReactiveRuntime} class, whatever it is called): the runtime is changed
- * with {@code takx-reactive install-runtime} and a restart (#182);</li>
+ * <li>a takx-reactive runtime that no plugin build relocated, by name ({@code plugin.takx-reactive-runtime*},
+ * {@code takx-runtime*}) or by content (a class under {@code dev/atakreactive/takx/runtime/}, whatever the jar is
+ * called): a 0.1/0.2 shared runtime, which would bring a second OpenJFX beside the JavaFX host, or the 0.3 runtime
+ * library, which isn't a TAKX plugin. Since 0.3 each plugin bundles its own runtime, relocated; plugins that need a
+ * shared runtime are rebuilt on 0.3 (#298, #371);</li>
+ * <li>the JavaFX host, by name ({@code plugin.takx-reactive-javafx*}, {@code takx-javafx-<v>.jar}) or by content (a
+ * class under {@code dev/atakreactive/takx/javafx/}): it is installed with {@code takx-reactive install-runtime} and a
+ * restart (#301, #307);</li>
  * <li>more than {@link #MAX_JARS} jars, or more than {@link #MAX_LOAD_BYTES} (256 MiB) in all: each jar is hashed
  * again on the EDT, and TAKX's window doesn't respond while it is;</li>
  * <li>a jar whose bytes changed between the checks and TAKX's load (it is hashed again on the EDT just before);</li>
