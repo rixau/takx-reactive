@@ -162,7 +162,8 @@ class BundleFunctionalTest
         f.write("src/main/resources/lib/helper.jar", "");
         Files.copy(helper, f.project.resolve("src/main/resources/lib/helper.jar"), StandardCopyOption.REPLACE_EXISTING);
         contains(f.fail("jar"), "plugin.dev.test.nested-0.1.0.jar: 1 entries still name the runtime's or the bridge's own "
-            + "package after relocation, or cannot be checked for it (the plugin would reach another copy, or none): "
+            + "package after relocation, or cannot be checked for it (the plugin would reach another copy, or none; "
+            + Relocator.UNLOADABLE_RULE + "): "
             + "[lib/helper.jar!/com/acme/helper/Helper.class (names dev.atakreactive.takx.bridge; nested jars are not "
             + "relocated)]");
         assertFalse(f.jarFile("dev.test.nested").exists(), "the bad jar is removed");
@@ -177,6 +178,50 @@ class BundleFunctionalTest
             assertTrue(java.util.Arrays.equals(Files.readAllBytes(clean), z.getInputStream(z.getEntry("lib/helper.jar")).readAllBytes()),
                 "a nested jar is never rewritten");
         }
+    }
+
+    @Test
+    void aZipNoJavaReaderCanLoadFromIsLoggedNotRefused() throws Exception
+    {
+        Fixture f = new Fixture(tmp).scaffold("dev.test.assets");
+        // The jar written outside build/: the scan's temp files still go under build/tmp (#336).
+        f.buildGradle("jar { destinationDirectory = layout.projectDirectory.dir('out') }\n");
+        File jar = f.project.resolve("out/plugin.dev.test.assets-0.1.0.jar").toFile();
+        // A real password-protected zip: every file in it is encrypted, so no class loader can load from it.
+        Files.createDirectories(f.project.resolve("src/main/resources/assets"));
+        Files.createDirectories(f.project.resolve("src/main/resources/lib"));
+        Files.write(f.project.resolve("src/main/resources/assets/data.zip"), RelocatorTest.ZIPCRYPTO);
+        // And a jar the scan opens, so it does make temp files.
+        Files.write(f.project.resolve("src/main/resources/lib/clean.jar"),
+            RelocatorTest.zip(Map.of("a.txt", "nothing".getBytes(java.nio.charset.StandardCharsets.UTF_8))));
+        BuildResult r = f.build("jar", "--info");
+        String through = "takx-reactive: the leftover scan read nested zips through ";
+        String scanDir = r.getOutput().lines().filter(l -> l.startsWith(through)).findFirst()
+            .orElseThrow(() -> new AssertionError("no line: " + through)).substring(through.length());
+        assertTrue(Path.of(scanDir.substring(0, scanDir.indexOf(" ("))).getParent().toString()
+            .endsWith(Path.of(f.project.getFileName().toString(), "build", "tmp", "jar").toString()), scanDir);
+        contains(r, "takx-reactive: assets/data.zip not checked for the runtime's or the bridge's package: every entry in "
+            + "it is encrypted or compressed with a method Java can't read (Deflate64, say), so no class loader can load from it");
+        try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(jar)) {
+            assertTrue(java.util.Arrays.equals(RelocatorTest.ZIPCRYPTO, z.getInputStream(z.getEntry("assets/data.zip")).readAllBytes()),
+                "packed as it is");
+        }
+        try (java.util.stream.Stream<Path> out = Files.list(f.project.resolve("out"))) {
+            assertEquals(List.of(jar.toPath()), out.collect(java.util.stream.Collectors.toList()), "nothing else in out/");
+        }
+
+        // The same zip with one file readable to Java: refused, and the message says what would be let through.
+        byte[] mixed = RelocatorTest.zip(new LinkedHashMap<>(Map.of(
+            "data/conf.properties", "impl=dev.atakreactive.takx.runtime.X\n".repeat(20).getBytes(java.nio.charset.StandardCharsets.UTF_8),
+            "data/secret.bin", new byte[] { 1, 2, 3 })));
+        Files.write(f.project.resolve("src/main/resources/assets/data.zip"),
+            RelocatorTest.patch(mixed, "data/secret.bin", true, true, 1, -1));
+        BuildResult bad = f.fail("jar");
+        contains(bad, "plugin.dev.test.assets-0.1.0.jar: 1 entries still name the runtime's or the bridge's own package after "
+            + "relocation, or cannot be checked for it (the plugin would reach another copy, or none; " + Relocator.UNLOADABLE_RULE
+            + "): [assets/data.zip (looks like a zip but cannot be read, so it was not checked: ");
+        contains(bad, "and this one has entry data/conf.properties (deflated, not encrypted, in a local header))]");
+        assertFalse(jar.exists(), "the bad jar is removed");
     }
 
     @Test
@@ -234,7 +279,8 @@ class BundleFunctionalTest
         // Text resources are not rewritten: one that names a runtime class is a leftover.
         f.write("src/main/resources/config/panel.properties", "impl=dev.atakreactive.takx.runtime.ReactiveRuntime\n");
         contains(f.fail("jar"), "plugin.dev.test.left-0.1.0.jar: 1 entries still name the runtime's or the bridge's own "
-            + "package after relocation, or cannot be checked for it (the plugin would reach another copy, or none): "
+            + "package after relocation, or cannot be checked for it (the plugin would reach another copy, or none; "
+            + Relocator.UNLOADABLE_RULE + "): "
             + "[config/panel.properties (names dev.atakreactive.takx.runtime)]");
         assertFalse(f.jarFile("dev.test.left").exists(), "the bad jar is removed");
 
