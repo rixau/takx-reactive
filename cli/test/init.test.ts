@@ -590,12 +590,12 @@ describe('init --local: the Maven repository (#308)', () => {
       `-Dmaven.repo.local in $JAVA_OPTS (${resolve('/j')}) is not what Gradle reads: ${wins}`,
       `$MAVEN_REPO_LOCAL (${resolve('/mine')}) is not what Gradle reads: ${wins}`,
     ]);
-    // Above a project's own line too.
+    // Above a project's own line too. (A rooted path is on the project's drive on Windows, as the build's JVM reads it.)
     const project = tempDir('takx-cli-project-');
     writeFileSync(join(project, 'gradle.properties'), 'systemProp.maven.repo.local=/project\n');
     expect(localMavenRepo(env, '/w', project)).toMatchObject({
-      path: resolve('/last'),
-      overridden: [`systemProp.maven.repo.local in ${join(project, 'gradle.properties')} (${resolve('/project')}) is not what Gradle reads: ${wins}`],
+      path: resolve(project, '/last'),
+      overridden: [`systemProp.maven.repo.local in ${join(project, 'gradle.properties')} (${resolve(project, '/project')}) is not what Gradle reads: ${wins}`],
     });
     // A relative path is the build's: taken from the project directory, not the Gradle home.
     writeFileSync(homeProps, 'systemProp.maven.repo.local=rel/m2\n');
