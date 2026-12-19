@@ -46,7 +46,7 @@ public final class HiddenXmlDomScenario
     /** Runs {@code script} in the panel's page on the FX thread and waits for it. */
     private static void fxScript(ReactivePanel p, String script) throws Exception
     {
-        final FutureTask<Object> task = new FutureTask<>(() -> p.webView().getEngine().executeScript(script));
+        final FutureTask<Object> task = new FutureTask<>(() -> PanelFx.webView(p).getEngine().executeScript(script));
         javafx.application.Platform.runLater(task);
         task.get(10, TimeUnit.SECONDS);
     }

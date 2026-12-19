@@ -105,7 +105,7 @@ class HardeningFxTest
         assertTrue(bridge.events.contains("attempt {\"how\":\"open\",\"result\":\"null\"}"), "window.open gave a window");
         assertEquals(List.of(), outsideHits, "requests left the panel");
         assertEquals(1, panel.injections(), "the page was replaced at some point");
-        assertTrue(fx(() -> panel.webView().getEngine().getHistory().getEntries().size()) == 1, "history grew");
+        assertTrue(fx(() -> PanelFx.webView(panel).getEngine().getHistory().getEntries().size()) == 1, "history grew");
     }
 
     /** The CSP: fetch/XHR, scripts, styles and images from another origin, and inline or eval'd script, are refused. */
@@ -508,7 +508,7 @@ class HardeningFxTest
     /** The panel shows its own page, which still holds the bridge and answers events. */
     private static void stillOnItsPage(String after) throws Exception
     {
-        assertEquals(panel.pageUrl(), fx(() -> panel.webView().getEngine().getLocation()), "location after " + after);
+        assertEquals(panel.pageUrl(), fx(() -> PanelFx.webView(panel).getEngine().getLocation()), "location after " + after);
         assertEquals(panel.pageUrl(), panel.bridgeLocation(), "bridge after " + after);
         final String marker = "{\"after\":" + Js.string(after) + "}";
         panel.emit("echo", marker);
@@ -560,7 +560,7 @@ class HardeningFxTest
     private static Object js(ReactivePanel p, String script) throws Exception
     {
         return fx(() -> {
-            final WebView v = p.webView();
+            final WebView v = PanelFx.webView(p);
             return v == null ? null : v.getEngine().executeScript(script);
         });
     }

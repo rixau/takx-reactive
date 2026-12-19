@@ -65,8 +65,7 @@ sourceSets.main.java.srcDir(generateBuildInfo)
 // apart from KNOWN_BUILD_ONLY_DIFFERENCES (build stamps and build paths), or the build fails. JavaFX then picks its
 // platform itself, as it does from the classpath: glass and prism choose by os.name, and NativeLibLoader extracts
 // System.mapLibraryName(name) (libglass.so or glass.dll) from the module's resources. Nothing Windows-specific is ever
-// loaded on Linux. (Moved here from runtime/build.gradle, which keeps its copy until the runtime stops bundling OpenJFX,
-// #304.)
+// loaded on Linux. (Moved here from runtime/build.gradle; the runtime no longer bundles OpenJFX, #304.)
 def openjfxWinOverlayDir = layout.buildDirectory.dir('openjfx-win-overlay')
 def winOverlayName = { String m -> "javafx-${m}-${rootProject.openjfxVersion}-win-overlay.jar".toString() }
 // Entries both jars have whose bytes differ only by when or where OpenJFX built them (checked for 21.0.5):
@@ -153,6 +152,9 @@ def openjfxWinOverlayJars = files(openjfxWinOverlayDir.map { d -> project.fileTr
 dependencies {
     testRuntimeOnly openjfxWinOverlayJars
 }
+// The runtime's tests run on the same OpenJFX set as the host's (#304): runtime/build.gradle adds these to its test
+// runtime classpath.
+ext.openjfxWinOverlayJars = openjfxWinOverlayJars
 
 // The API level in the jar's manifest, for tools that read the jar without loading it (preflight): the highest level
 // in api/host-api.txt, which HostApiSignatureTest ties to TakxJavaFx.apiLevel().

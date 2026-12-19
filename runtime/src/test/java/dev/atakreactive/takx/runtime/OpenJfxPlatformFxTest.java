@@ -109,13 +109,13 @@ class OpenJfxPlatformFxTest
     void webKitNativesLoadAndRunScript() throws Exception
     {
         final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (fx(() -> panel.webView()) == null)
+        while (fx(() -> PanelFx.webView(panel)) == null)
         {
             if (System.nanoTime() > deadline) throw new AssertionError("no WebView after 30 s");
             Thread.sleep(20);
         }
-        assertEquals(2, ((Number) fx(() -> panel.webView().getEngine().executeScript("1 + 1"))).intValue());
-        final String ua = fx(() -> panel.webView().getEngine().getUserAgent());
+        assertEquals(2, ((Number) fx(() -> PanelFx.webView(panel).getEngine().executeScript("1 + 1"))).intValue());
+        final String ua = fx(() -> PanelFx.webView(panel).getEngine().getUserAgent());
         assertTrue(ua.contains(Os.current() == Os.WINDOWS ? "Windows" : "Linux"), ua);
     }
 }

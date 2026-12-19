@@ -75,7 +75,7 @@ class ThemeFxTest
 
     private static Object page(String script) throws Exception
     {
-        return fx(() -> panel.webView().getEngine().executeScript(script));
+        return fx(() -> PanelFx.webView(panel).getEngine().executeScript(script));
     }
 
     private static String token(String name) throws Exception
@@ -155,7 +155,7 @@ class ThemeFxTest
         await("the new background in the page", () -> pageHas("--takx-color-background", DarkTestLaf.BACKGROUND));
         assertEquals("#fedcba", token("--takx-color-foreground"));
         // The user style sheet (what a reload paints first with) follows too.
-        final String sheet = String.valueOf(fx(() -> panel.webView().getEngine().getUserStyleSheetLocation()));
+        final String sheet = String.valueOf(fx(() -> PanelFx.webView(panel).getEngine().getUserStyleSheetLocation()));
         assertEquals(ThemeWatcher.current().styleSheetUrl(), sheet);
         assertEquals("\"Monospaced\", sans-serif", token("--takx-font-family"));
         assertEquals("15px", token("--takx-font-size"));

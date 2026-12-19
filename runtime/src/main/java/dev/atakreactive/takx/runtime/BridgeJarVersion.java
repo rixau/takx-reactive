@@ -14,11 +14,24 @@ import java.lang.reflect.Modifier;
  */
 final class BridgeJarVersion
 {
-    /** The bridge jar's build-identity class ({@code lib/}); public, with a public {@code VERSION}. */
-    static final String BRIDGE_INFO_CLASS = "dev.atakreactive.takx.bridge.BridgeInfo";
+    /**
+     * The bridge jar's build-identity class ({@code lib/}); public, with a public {@code VERSION}. The Gradle plugin
+     * relocates the runtime to {@code <p>.runtime} and the bridge to {@code <p>.bridge} (#303), so the name is built
+     * from this class's own package at run time: it survives relocation even if a string constant were missed (#300).
+     */
+    static final String BRIDGE_INFO_CLASS = bridgeInfoClass(BridgeJarVersion.class.getPackageName());
 
     private BridgeJarVersion()
     {
+    }
+
+    /** The bridge's {@code BridgeInfo} next to a runtime in {@code runtimePackage} ({@code <p>.runtime}). */
+    static String bridgeInfoClass(String runtimePackage)
+    {
+        final String suffix = ".runtime";
+        final String base = runtimePackage.endsWith(suffix)
+                ? runtimePackage.substring(0, runtimePackage.length() - suffix.length()) : runtimePackage;
+        return base + ".bridge.BridgeInfo";
     }
 
     /**

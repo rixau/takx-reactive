@@ -29,7 +29,8 @@ class RuntimeCompatibilityTest
         final RuntimeCompatibility.Result r = check("0.2.0", "0.1.4");
         assertEquals(INCOMPATIBLE, r.status());
         assertTrue(r.problem().contains("0.2.0") && r.problem().contains("0.1.4"), r.problem());
-        assertTrue(r.problem().contains("plugin.takx-reactive-runtime 0.2.x"), r.problem());
+        // Since 0.3 the runtime is bundled with the bridge (#304): the fix is a rebuild, not another shared runtime.
+        assertTrue(r.problem().contains("Rebuild the plugin with the takx-reactive Gradle plugin"), r.problem());
         assertEquals(INCOMPATIBLE, check("0.1.0", "0.2.0").status());
         assertEquals(INCOMPATIBLE, check("1.1.0", "0.1.0").status());
         assertEquals(INCOMPATIBLE, check("0.10.0", "0.1.0").status());

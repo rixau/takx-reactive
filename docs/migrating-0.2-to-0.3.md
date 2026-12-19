@@ -67,3 +67,19 @@ npx @takx-reactive/cli@0.3 install-runtime    # the JavaFX host this CLI pins
   than the installed host has.
 - **For a release pipeline:** the CLI's pin is set at build time from `TAKX_REACTIVE_JAVAFX_HOST_SHA256` (the host
   version comes from `javafx-host/version.txt`). The 0.2 variable `TAKX_REACTIVE_RUNTIME_SHA256` now fails the build.
+
+## Runtime: a library on the JavaFX host (#304)
+
+- **The runtime jar is a library, not a TAKX plugin**: it no longer carries OpenJFX, and the Gradle plugin bundles it
+  into your jar (see the TAKX section above for installing the host).
+- **A host that is too old** shows "JavaFX host too old: needs API N, installed M, run `takx-reactive install-runtime`"
+  in place of your page (`ReactivePanel.hostProblem()` returns the same text; it is null when the panel runs). Your
+  plugin's minimum is in its manifest as `TAKX-Reactive-JavaFX-Api`.
+- **Plugin ids are claimed per TAKX.** A panel's owner and a `ReactiveRuntime.hostEvents(id)` handle claim their id
+  from the host before first use. Two plugins with the same id in one TAKX are refused (`IllegalStateException`), as
+  are a missing or too-old host. A plugin that stops and starts again in the same TAKX keeps its claim.
+- **Counts and diagnostics are TAKX-wide.** `ReactiveRuntime.openPanels()` and `liveWebViews()` count every plugin's
+  panels, as before, now through the host; `ReactiveRuntime.diagnostics()` reports the host's figures (one JavaFX
+  setup per TAKX, `initCount` 1) and your runtime's `version`.
+- **A bridge/runtime version mismatch** (a jar not built by the Gradle plugin) now says to rebuild the plugin, since
+  there is no shared runtime to install.

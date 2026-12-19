@@ -24,7 +24,7 @@ check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 checkout() {
   local c=$1 f=$1/fixtures/arsenal-shaped
   mkdir -p "$f/e2e" "$f/plugin/src/main/java" "$f/web/src" "$c/lib/src/main/java/b" "$c/runtime/src/main/java/r" \
-    "$c/runtime/src/devOnly/java" "$c/runtime/src/legal" "$c/runtime/build/libs" "$c/cli/dist" "$c/scripts" \
+    "$c/runtime/src/devOnly/java" "$c/runtime/build/libs" "$c/cli/dist" "$c/scripts" \
     "$c/gradle-plugin/src/main/java/g"
   cp "$REPO/fixtures/arsenal-shaped/"{check-fresh.sh,source-hash.sh,build.sh,check-jar-guard.sh} "$f/"
   cp "$REPO/fixtures/arsenal-shaped/e2e/run.sh" "$f/e2e/"
@@ -40,7 +40,6 @@ checkout() {
   echo 'gradle plugin build' >"$c/gradle-plugin/build.gradle"
   echo 'class G {}' >"$c/gradle-plugin/src/main/java/g/G.java"
   echo 'class Hook {}' >"$c/runtime/src/devOnly/java/Hook.java"
-  echo 'notices' >"$c/runtime/src/legal/NOTICES"
   echo 'class P {}' >"$f/plugin/src/main/java/P.java"
   echo 'plugin build' >"$f/plugin/build.gradle"
   echo 'app' >"$f/web/src/main.ts"

@@ -241,7 +241,7 @@ class EventChannelFxTest
 
     private static String fxScript(String script) throws Exception
     {
-        final FutureTask<String> t = new FutureTask<>(() -> String.valueOf(panel.webView().getEngine().executeScript(script)));
+        final FutureTask<String> t = new FutureTask<>(() -> String.valueOf(PanelFx.webView(panel).getEngine().executeScript(script)));
         javafx.application.Platform.runLater(t);
         return t.get(10, TimeUnit.SECONDS);
     }

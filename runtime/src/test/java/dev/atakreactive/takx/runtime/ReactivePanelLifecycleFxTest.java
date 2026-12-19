@@ -427,7 +427,7 @@ class ReactivePanelLifecycleFxTest
         p.emit("for-old-page", "1");
         await("queued", () -> p.pausedQueueSize() == 1);
         onFx(() -> {
-            p.webView().getEngine().reload();
+            PanelFx.webView(p).getEngine().reload();
             return null;
         });
         await("the reloaded page", () -> b.ready.size() == 2 && p.injections() == 2);
@@ -525,7 +525,7 @@ class ReactivePanelLifecycleFxTest
         final JFrame[] f = new JFrame[1];
         final int panelsBefore = ReactiveRuntime.openPanels();
         final ReactivePanel p = shownPanel("lc-destroy", b, f);
-        final WeakReference<Object> webView = new WeakReference<>(p.webView());
+        final WeakReference<Object> webView = new WeakReference<>(PanelFx.webView(p));
         assertTrue(webView.get() != null);
         assertEquals(1, AssetServers.leases("lc-destroy"));
         assertEquals(panelsBefore + 1, ReactiveRuntime.openPanels());
@@ -708,7 +708,7 @@ class ReactivePanelLifecycleFxTest
         Platform.runLater(fx::countDown);
         assertTrue(fx.await(10, TimeUnit.SECONDS));
         assertTrue(p.isDestroyed());
-        assertTrue(p.webView() == null);
+        assertTrue(PanelFx.webView(p) == null);
         assertFalse(p.holdsBridge());
     }
 

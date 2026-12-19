@@ -93,4 +93,20 @@ class BridgeJarVersionTest
                     ReactivePanel.checkCompatibility("jar-check", null, TEST).status());
         }
     }
+
+    /**
+     * #304 (relocation spike #300): the bridge's BridgeInfo is found next to the runtime's own package at run time,
+     * {@code <p>.bridge} beside {@code <p>.runtime}, so a relocated copy reads its own relocated bridge even if a string
+     * constant naming the class were missed; likewise the panel test hook.
+     */
+    @Test
+    void classNamesComeFromTheRuntimesOwnPackage()
+    {
+        assertEquals("takxr.my_plugin.bridge.BridgeInfo", BridgeJarVersion.bridgeInfoClass("takxr.my_plugin.runtime"));
+        assertEquals("dev.atakreactive.takx.bridge.BridgeInfo",
+                BridgeJarVersion.bridgeInfoClass(BridgeJarVersion.class.getPackageName()));
+        assertEquals(BridgeJarVersion.bridgeInfoClass(BridgeJarVersion.class.getPackageName()),
+                BridgeJarVersion.BRIDGE_INFO_CLASS);
+        assertEquals(TestHookGate.class.getPackageName() + ".PanelTestHook", TestHookGate.IMPL);
+    }
 }

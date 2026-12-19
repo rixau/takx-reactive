@@ -308,48 +308,26 @@ jobs:
       # first; the release build below (the default) runs every test again and proves they are ignored there.
       - name: Test the runtime's dev build
         run: xvfb-run -a ./gradlew :runtime:test -PtakxReactiveDevBuild=true
-      - name: Build and test the runtime plugin jar (release build)
+      - name: Build and test the runtime library jar (release build)
         run: xvfb-run -a ./gradlew :runtime:build
       - name: Runtime jar is a release build
         run: |
           JAR=runtime/build/libs/plugin.takx-reactive-runtime-$(tr -d '[:space:]' < version.txt).jar  # release; not -dev/-sources/-javadoc (#71)
           unzip -p "$JAR" META-INF/MANIFEST.MF | tr -d '\r' | grep -qx 'TAKX-Reactive-Build: release' \
             || { echo "::error::$JAR is not stamped as a release build"; exit 1; }
-      # One runtime jar for Linux and Windows (#102): lib/ is
-      # the six linux jars plus the Windows overlays of graphics, media and web, with each OS's natives, and nothing
-      # else (no TAKX jars). checkBuildStamps checks the same for both jars inside `build`; this checks the jars as
-      # shipped, release and dev.
-      - name: Runtime jars bundle OpenJFX for Linux and Windows
+      # The runtime is a library on the JavaFX host since #304: OpenJFX, its natives and notices are the host's (the
+      # javafx-host job checks them). checkBuildStamps checks the same inside `build`; this checks the jars as shipped,
+      # release and dev: no lib/, no JavaFX or host classes, no natives, and the minimum host API stamped.
+      - name: Runtime jars are a library without JavaFX
         run: |
           V=$(tr -d '[:space:]' < version.txt)
-          FX=21.0.5
           for JAR in runtime/build/libs/plugin.takx-reactive-runtime-$V.jar runtime/build/libs/plugin.takx-reactive-runtime-$V-dev.jar; do
-            EXPECTED=$( (for m in base graphics controls media web swing; do echo "lib/javafx-$m-$FX-linux.jar"; done
-                         for m in graphics media web; do echo "lib/javafx-$m-$FX-win-overlay.jar"; done) | sort)
-            GOT=$(unzip -Z1 "$JAR" | grep '^lib/.' | sort)
-            [ "$GOT" = "$EXPECTED" ] || { echo "::error::$JAR lib/ is not the linux set plus the Windows overlays"; diff <(echo "$EXPECTED") <(echo "$GOT"); exit 1; }
-            has() { unzip -p "$JAR" "lib/$1" > /tmp/inner.jar && unzip -Z1 /tmp/inner.jar | grep -x "$2" > /dev/null \
-              || { echo "::error::$JAR: lib/$1 has no $2"; exit 1; }; }
-            for n in libglass.so libglassgtk3.so libprism_es2.so com/sun/glass/ui/gtk/GtkApplication.class; do has javafx-graphics-$FX-linux.jar $n; done
-            has javafx-media-$FX-linux.jar libjfxmedia.so
-            has javafx-web-$FX-linux.jar libjfxwebkit.so
-            for n in glass.dll prism_d3d.dll prism_sw.dll javafx_font.dll msvcp140.dll vcruntime140.dll com/sun/glass/ui/win/WinApplication.class com/sun/prism/d3d/D3DPipeline.class; do
-              has javafx-graphics-$FX-win-overlay.jar "$n"
-            done
-            has javafx-media-$FX-win-overlay.jar jfxmedia.dll
-            has javafx-web-$FX-win-overlay.jar jfxwebkit.dll
-            # The overlays hold only what the linux jars lack: no class or resource the linux jars already have.
-            for m in graphics media web; do
-              unzip -p "$JAR" lib/javafx-$m-$FX-linux.jar > /tmp/l.jar; unzip -p "$JAR" lib/javafx-$m-$FX-win-overlay.jar > /tmp/w.jar
-              DUP=$(comm -12 <(unzip -Z1 /tmp/l.jar | grep -v '/$' | sort) <(unzip -Z1 /tmp/w.jar | grep -v '/$' | grep -vx 'META-INF/MANIFEST.MF' | sort))
-              [ -z "$DUP" ] || { echo "::error::$JAR: the javafx-$m overlay repeats linux entries: $(echo "$DUP" | head -5)"; exit 1; }
-            done
+            BAD=$(unzip -Z1 "$JAR" | grep -E '^(lib/|javafx/|com/sun/(javafx|webkit|glass|prism)/|dev/atakreactive/takx/javafx/|META-INF/legal/)|\.(so|dll|dylib)$' || true)
+            [ -z "$BAD" ] || { echo "::error::$JAR carries JavaFX or host files: $(echo "$BAD" | head -5)"; exit 1; }
+            API=$(unzip -p "$JAR" META-INF/MANIFEST.MF | tr -d '\r' | sed -n 's/^TAKX-Reactive-JavaFX-Api: //p')
+            [ -n "$API" ] || { echo "::error::$JAR has no TAKX-Reactive-JavaFX-Api"; exit 1; }
             if unzip -Z1 "$JAR" | grep -qE '(platform|takkernel-(engine|shared))-[0-9.]+\.jar$'; then echo "::error::$JAR bundles a TAKX compile jar"; exit 1; fi
-            # Third-party notices for the bundled OpenJFX and its natives (checkBuildStamps checks every native is named).
-            for f in META-INF/THIRD-PARTY-NOTICES META-INF/legal/openjfx/javafx.web/webkit.md META-INF/legal/openjfx/javafx.media/gstreamer.md META-INF/legal/openjfx/javafx.base/LICENSE; do
-              unzip -Z1 "$JAR" | grep -x "$f" > /dev/null || { echo "::error::$JAR has no $f"; exit 1; }
-            done
-            echo "$JAR: $(( $(stat -c %s "$JAR") / 1048576 )) MB, OpenJFX for linux and win, with notices"
+            echo "$JAR: $(( $(stat -c %s "$JAR") / 1024 )) KB, no JavaFX, needs JavaFX host API $API"
           done
       # The runtime's version is the other half of the bridge/runtime compatibility check
       # (#9), for the release and the dev jar. Part of the release check (#101).
@@ -372,7 +350,7 @@ jobs:
               [ -f "$M2/$a/$V/$f" ] || { echo "::error::$f was not installed"; exit 1; }
             done
             POM=$M2/$a/$V/$a-$V.pom
-            # No TAKX jars and no JavaFX (bundled in the runtime, compileOnly elsewhere): no dependencies at all.
+            # No TAKX jars and no JavaFX or JavaFX host (provided in TAKX by the host, compileOnly here): no dependencies at all.
             if grep -q '<dependency>' "$POM"; then echo "::error::$a's POM declares dependencies"; cat "$POM"; exit 1; fi
             for tag in name description url license scm developer; do
               grep -q "<$tag>" "$POM" || { echo "::error::$a's POM has no <$tag>"; exit 1; }
@@ -386,11 +364,11 @@ jobs:
             || { echo "::error::takx-runtime is not a release build"; exit 1; }
           [ "$(stamp "$M2/takx-runtime-dev/$V/takx-runtime-dev-$V.jar")" = dev ] \
             || { echo "::error::takx-runtime-dev is not a dev build"; exit 1; }
+          # A library since #304: OpenJFX is the JavaFX host's, never in the runtime.
           for a in takx-runtime takx-runtime-dev; do
-            for f in lib/javafx-web-21.0.5-linux.jar lib/javafx-web-21.0.5-win-overlay.jar; do
-              unzip -Z1 "$M2/$a/$V/$a-$V.jar" | grep -x "$f" > /dev/null \
-                || { echo "::error::$a does not bundle $f (OpenJFX for Linux and Windows)"; exit 1; }
-            done
+            if unzip -Z1 "$M2/$a/$V/$a-$V.jar" | grep -qE '^(lib/|javafx/)'; then
+              echo "::error::$a bundles OpenJFX (it belongs to the JavaFX host)"; exit 1
+            fi
           done
       # The scratch plugin's web app installs the SDK from its `npm pack` tarball.
       - uses: actions/setup-node@v7
@@ -878,7 +856,7 @@ jobs:
             sleep "$wait"
           done
           MAVEN_REPO_LOCAL=$HOME/.m2/repository fixtures/arsenal-shaped/build.sh
-      - name: The runtime in TAKX (hook, hook-release, example-all; arsenal-fixture after #309)
+      - name: The runtime in TAKX (no default suites while the example and the fixture move to the JavaFX host, #304 to #309)
         if: steps.install.outputs.ready == 'true'
         run: scripts/takx-ci-e2e.sh
         env:

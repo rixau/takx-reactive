@@ -75,12 +75,12 @@ class UiZoomFxTest
 
     private static double webViewZoom(ReactivePanel p) throws Exception
     {
-        return (Double) fx(() -> p.webView() == null ? Double.NaN : p.webView().getZoom());
+        return (Double) fx(() -> PanelFx.webView(p) == null ? Double.NaN : PanelFx.webView(p).getZoom());
     }
 
     private static String fontSizeToken(ReactivePanel p) throws Exception
     {
-        return String.valueOf(fx(() -> p.webView().getEngine()
+        return String.valueOf(fx(() -> PanelFx.webView(p).getEngine()
                 .executeScript("getComputedStyle(document.documentElement).getPropertyValue('--takx-font-size').trim()")));
     }
 
