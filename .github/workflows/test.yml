@@ -125,6 +125,11 @@ jobs:
       - name: Test download-takx-jar.sh (no network or TAKX needed)
         if: ${{ !cancelled() }}
         run: scripts/test/download-takx-jar.test.sh
+      # The one way agents wait for CI (#367): pending/green/failed, deadlines, grace, API errors, stale SHAs, on a stub gh.
+      - name: Test ci-wait.sh (no network needed)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: scripts/test/ci-wait.test.sh
 
   # The decision log is private (#161): nothing in the tree is, or links into, a decision log.
   decision-log-private:
