@@ -166,8 +166,19 @@ export const init = defineCommand({
     }
     printNames(log, names, devPort);
     if (checkout && repo) {
-      const where = repo.source === '~/.m2' ? '~/.m2' : `${repo.path} (${repo.source}${repoLines ? ', recorded in gradle.properties' : ''})`;
+      // --force keeps an existing gradle.properties: then the line is recorded only if the file already has it.
+      const propLine = repoLines.split('\n').find((l) => l.startsWith('systemProp.maven.repo.local=')) ?? '';
+      const recorded =
+        Boolean(propLine) &&
+        (!kept.includes('gradle.properties') ||
+          readFileSync(resolve(dir, 'gradle.properties'), 'utf-8').split(/\r?\n/).some((l) => l.trim() === propLine));
+      const note = !propLine ? '' : recorded ? ', recorded in gradle.properties' : ', not recorded: gradle.properties was kept';
+      const where = repo.source === '~/.m2' ? '~/.m2' : `${repo.path} (${repo.source}${note})`;
       log.info(`Local mode: dev.atakreactive:*:${takxReactiveVersion} from ${where}, the SDK from web/${VENDOR_DIR}/${tarball}.`);
+      if (propLine && !recorded) {
+        log.warn(`gradle.properties existed and was kept, so builds read ~/.m2 unless you add this line to it:\n    ${propLine}`);
+      }
+      if (repo.overridden) log.warn(`${repo.overridden}; init checked ${repo.path}.`);
       const publish = repo.source === '~/.m2' ? './gradlew publishToMavenLocal' : `./gradlew -Dmaven.repo.local=${repo.path} publishToMavenLocal`;
       for (const p of mavenLocalProblems(takxReactiveVersion, repo)) {
         log.warn(`${p}: run ${publish} in ${checkout.root} before building.`);

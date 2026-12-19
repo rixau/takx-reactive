@@ -333,12 +333,19 @@ function planRetired(input: UpgradeInput, plan: UpgradePlan): void {
   }
 }
 
-/** Simple `key=value` / `key: value` properties (no continuations), enough to see which keys are set. */
-function propertyKeys(text: string): Map<string, string> {
-  const out = new Map<string, string>();
+/**
+ * Simple `key=value` / `key: value` properties (no continuations), enough to see which keys are set. A repeated key
+ * keeps its last value, as Java reads it; `lines` has the line that set it.
+ */
+function propertyKeys(text: string): Map<string, string> & { lines: Map<string, string> } {
+  const out = Object.assign(new Map<string, string>(), { lines: new Map<string, string>() });
   for (const line of text.split(/\r?\n/)) {
-    const m = /^\s*([^#!\s=:][^=:\s]*)\s*[=:\s]\s*(.*?)\s*$/.exec(line);
-    if (m) out.set(m[1]!, m[2]!);
+    // A bare key (no separator, no value) is set to "".
+    const m = /^\s*([^#!\s=:][^=:\s]*)(?:\s*[=:\s]\s*(.*?))?\s*$/.exec(line);
+    if (m) {
+      out.set(m[1]!, m[2] ?? '');
+      out.lines.set(m[1]!, line.trim());
+    }
   }
   return out;
 }
@@ -388,7 +395,7 @@ function checkAuthorSettings(input: UpgradeInput, plan: UpgradePlan): void {
               `  into the plugin and runs it on the JavaFX host (#298): a ${version} plugin doesn't load beside the host, so rebuild it on\n` +
               `  ${cliVersion}.`
             : `; this CLI's template is ${cliVersion}. To move to it,`;
-      const line = /^\s*takxReactive\.version\s*[=:\s].*$/m.exec(propsText)![0].trim();
+      const line = props.lines.get('takxReactive.version') ?? `takxReactive.version=${version}`;
       plan.advice.push(
         `gradle.properties builds against takx-reactive ${version}${why} Change this line in gradle.properties:\n` +
           `    ${line}\n  to\n    takxReactive.version=${cliVersion}` +

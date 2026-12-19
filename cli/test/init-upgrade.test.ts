@@ -876,3 +876,33 @@ describe('init re-run: a 0.2 project moves to the split model (#308)', () => {
     expect(r.stderr).not.toContain(LEGACY_RUNTIME_PLUGIN);
   });
 });
+
+// Review round 1 on PR #345: gradle.properties is read as Java reads it.
+describe('init re-run: takxReactive.version as Java properties read it', () => {
+  it('a repeated key: the last line counts, and that is the line printed', () => {
+    const dir = project020();
+    const props = read(dir, 'gradle.properties');
+    writeFileSync(join(dir, 'gradle.properties'), `${props}\ntakxReactive.version: 0.2.1\n`);
+    const r = rerun(dir);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).toContain(`builds against takx-reactive 0.2.1`);
+    expect(r.stderr).toContain(`    takxReactive.version: 0.2.1\n  to\n    takxReactive.version=${REPO_VERSION}`);
+    // The other way round: the current version last, nothing to say about it.
+    writeFileSync(join(dir, 'gradle.properties'), `${props}\ntakxReactive.version=${REPO_VERSION}\n`);
+    expect(rerun(dir).stderr).not.toContain('builds against takx-reactive');
+  });
+
+  it('the key last in the file without a newline, with a value or bare, never throws', () => {
+    const dir = project020();
+    const props = read(dir, 'gradle.properties').replace(/^takxReactive\.version=.*\n/m, '');
+    writeFileSync(join(dir, 'gradle.properties'), `${props}takxReactive.version=0.2.0`);
+    const r = rerun(dir);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).toContain(`    takxReactive.version=0.2.0\n  to\n    takxReactive.version=${REPO_VERSION}`);
+    writeFileSync(join(dir, 'gradle.properties'), `${props}takxReactive.version`);
+    const bare = rerun(dir);
+    expect(bare.status, bare.stderr).toBe(0);
+    expect(bare.stderr).not.toContain('TypeError');
+    expect(bare.stderr).toContain(`    takxReactive.version\n  to\n    takxReactive.version=${REPO_VERSION}`);
+  });
+});
