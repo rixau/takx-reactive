@@ -127,8 +127,15 @@ says how it differs from atak-reactive and why (an issue, or "as atak-reactive")
 ### BHV-HO-12 — Version methods report real build versions
 - **Rule:** `getBridgeVersion()` returns the bridge jar's version from `version.txt`, `'unknown'` in a build from
   source. `getRuntimeVersion()` and `getTakxVersion()` return the runtime's and TAKX's versions or `'unknown'`.
-- **TAKX:** done in #9; CI checks the stamps.
-- **Verify:** On a release build, equals `version.txt`.
+  Since 0.3 (#298, #304) "the runtime" is the copy bundled, relocated, in the plugin's own jar, not a shared TAKX
+  plugin: two plugins in one TAKX can report different runtime versions, and neither reports the JavaFX host's
+  version. The Gradle plugin bundles the runtime and the bridge at one version, so in a jar it built
+  `getRuntimeVersion()` equals `getBridgeVersion()`.
+- **TAKX:** done in #9; CI checks the stamps. The 0.1/0.2 major.minor handshake between a plugin's bridge and the
+  installed runtime is now a build-time check (#303); the runtime keeps it only as a backstop for a jar put together
+  another way (#304).
+- **Verify:** On a release build, equals `version.txt`. With two plugins on different runtime versions in one TAKX,
+  each reports its own (`fixtures/multi-version`, `each-copy-its-own-version`, #312).
 - **Refs:** JM-getBridgeVersion, JM-getRuntimeVersion, JM-getTakxVersion
 
 ### BHV-HO-13 — getBridgeTakxVersion reports the TAKX the bridge was built against

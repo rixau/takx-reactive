@@ -65,19 +65,22 @@ copy's repo private and never upload the list anywhere public. A job that builds
 Then:
 
 ```sh
-./gradlew build                  # lib, runtime, gradle-plugin and example jars (example runs npm ci + the web build)
+./gradlew build                  # javafx-host, lib, runtime, gradle-plugin and example jars (example runs npm ci + the web build)
 ./gradlew :lib:build             # one project
 (cd sdk && npm ci && npm run typecheck && npm run build && npm test)
 (cd cli && npm ci && npm run typecheck && npm test)
 (cd example/web && npm ci && npm run build)
 ```
 
-`./gradlew :runtime:build` runs the runtime's tests, which start real JavaFX and need a display (`$DISPLAY`, or `xvfb-run -a ./gradlew :runtime:build`).
+`./gradlew :runtime:build` and `./gradlew :javafx-host:build` run tests that start real JavaFX and need a display (`$DISPLAY`, or `xvfb-run -a ./gradlew :runtime:build`).
 
-Jars land in `lib/build/libs/`, `runtime/build/libs/`, `gradle-plugin/build/libs/` and `example/build/libs/`
+Jars land in `javafx-host/build/libs/` (`plugin.takx-reactive-javafx-<hv>.jar`, the JavaFX host under the name TAKX
+needs; `hv` is `javafx-host/version.txt`), `lib/build/libs/`, `runtime/build/libs/` (the runtime library, still named
+`plugin.takx-reactive-runtime-<v>[-dev].jar` there although it is never installed in TAKX), `gradle-plugin/build/libs/`
+and `example/build/libs/`
 (`./gradlew :gradle-plugin:check` runs the Gradle plugin's TestKit tests, which need no TAKX install). The TAKX jars are compile-only and never bundled; the build fails if one ends up in a jar.
 
-**Licences** (#109): `license.txt` has one line per component: `java=GPL-3.0-only` for the bridge, runtime and example jars, and `sdk=MIT`, `cli=MIT` for the npm packages and the Gradle plugin (build tooling, like the CLI; #268). Every bridge, runtime and example jar (including sources and javadoc) carries the root `LICENSE` as `META-INF/LICENSE`, and the Gradle plugin's jars carry `cli/LICENSE`; the runtime jars also carry `META-INF/THIRD-PARTY-NOTICES` for the bundled OpenJFX. The npm packages ship their own `sdk/LICENSE` and `cli/LICENSE`. After a build, `scripts/check-license.sh` checks all of it.
+**Licences** (#109): `license.txt` has one line per component: `java=GPL-3.0-only` for the bridge, runtime, JavaFX host and example jars, and `sdk=MIT`, `cli=MIT` for the npm packages and the Gradle plugin (build tooling, like the CLI; #268). Every bridge, runtime, host and example jar (including sources and javadoc) carries the root `LICENSE` as `META-INF/LICENSE`, and the Gradle plugin's jars carry `cli/LICENSE`; the JavaFX host jar also carries `META-INF/THIRD-PARTY-NOTICES` and `META-INF/legal/openjfx/` for the bundled OpenJFX (the runtime has none since 0.3: it no longer bundles OpenJFX). The npm packages ship their own `sdk/LICENSE` and `cli/LICENSE`. After a build, `scripts/check-license.sh` checks all of it.
 
 ### Testing in TAKX
 
@@ -86,31 +89,37 @@ Jars land in `lib/build/libs/`, `runtime/build/libs/`, `gradle-plugin/build/libs
 The example's Test page, headless, with the jars built above:
 
 ```sh
-scripts/takx-session.sh --isolated --jar runtime/build/libs/plugin.takx-reactive-runtime-0.3.0.jar \
+scripts/takx-session.sh --isolated --jar javafx-host/build/libs/plugin.takx-reactive-javafx-1.0.0.jar \
   --jar example/build/libs/plugin.takx-reactive-example-0.2.0.jar \
   --app 'dev.atakreactive.takx.example/takx-reactive Example' --expect takx-reactive-example --checks test-page
 ```
 
-Driving a panel from outside, with no test code in the plugin, goes through the dev runtime's panel test hook
-([#150](https://github.com/rixau/takx-reactive/issues/150); README, "End-to-end tests: the panel test hook"). The
-example, driven only through the hook in an isolated session:
+The example jar bundles its own runtime (#309), so the session needs only the JavaFX host beside it, never a runtime
+jar.
+
+Driving a panel from outside, with no test code in the plugin, goes through the panel test hook of the dev runtime a
+plugin's dev jar bundles ([#150](https://github.com/rixau/takx-reactive/issues/150), one hook per plugin since
+[#306](https://github.com/rixau/takx-reactive/issues/306); README, "End-to-end tests: the panel test hook"). The
+example, driven only through the hook in an isolated session with the JavaFX host:
 
 ```sh
-example/e2e/run-hook-e2e.sh             # dev runtime: 14 checks through `takx-reactive hook`
-example/e2e/run-hook-e2e.sh --release   # release runtime: the hook is refused, nothing is opened
+example/e2e/run-hook-e2e.sh             # the example's dev jar: 16 checks through `takx-reactive hook`
+example/e2e/run-hook-e2e.sh --release   # the release jar: its runtime refuses the hook, nothing is opened
 ```
 
-Both, and the example's `--checks all`, also run on an install at any path (`TAKX_HOME`), with no TAKX of your own
-installed or running, which is how CI runs them: `TAKX_HOME=/path/to/install scripts/takx-ci-e2e.sh`
-([`scripts/README.md`](../scripts/README.md), "TAKX in CI").
+Both, the example's `--checks all`, the Arsenal-shaped fixture's e2e and the multi-version suite (two plugins on
+different runtime versions in one TAKX, [fixtures/multi-version](../fixtures/multi-version/README.md), #312) also run
+on an install at any path (`TAKX_HOME`), with no TAKX of your own installed or running, which is how CI runs them:
+`TAKX_HOME=/path/to/install scripts/takx-ci-e2e.sh` ([`scripts/README.md`](../scripts/README.md), "TAKX in CI").
 
 
 ## Using the artifacts from a plugin outside this repo
 
-0.1.0, 0.1.1 and 0.2.0 are on Maven Central and npm. From 0.2.0 the Gradle plugin is on Maven Central too, with its
-plugin marker under `dev.atakreactive` (not the Gradle Plugin Portal,
+0.1.0 and 0.1.1 are on Maven Central and npm; 0.2.0 was skipped and never published (#273). From 0.3.0 the Gradle
+plugin is on Maven Central too, with its plugin marker under `dev.atakreactive` (not the Gradle Plugin Portal,
 [#267](https://github.com/rixau/takx-reactive/issues/267)), so a build adds `mavenCentral()` under
-`pluginManagement`. To build against an unreleased branch, install the artifacts from a checkout (#71):
+`pluginManagement`, and so is the JavaFX host, `dev.atakreactive:takx-javafx`, at its own version. To build against an
+unreleased branch, install the artifacts from a checkout (#71):
 
 | Artifact | Coordinates | Use in an app plugin |
 |---|---|---|
@@ -122,7 +131,7 @@ plugin marker under `dev.atakreactive` (not the Gradle Plugin Portal,
 | SDK | `@takx-reactive/sdk` | `npm pack` tarball as a `file:` dependency |
 
 ```sh
-./gradlew publishToMavenLocal          # the three jars and the Gradle plugin (and its marker) into ~/.m2
+./gradlew publishToMavenLocal          # the bridge, both runtimes, the JavaFX host and the Gradle plugin (and its marker) into ~/.m2
 (cd sdk && npm ci && npm pack)         # sdk/takx-reactive-sdk-<v>.tgz (prepack builds dist/)
 ./scripts/check-local-consumer.sh      # optional: builds a scratch plugin with the Gradle plugin against ~/.m2 and the packed SDK, and checks its jar
 ```
@@ -145,26 +154,22 @@ takxReactive { pluginId = 'com.acme.app' }
 ```
 
 plus `takxReactive.mavenLocal=true` in `gradle.properties`, so the plugin takes the bridge and the runtime from `~/.m2`
-too. [The takx-reactive Gradle plugin](#the-takx-reactive-gradle-plugin) below has every setting. By hand instead,
-without the plugin's web build and jar checks, and (from 0.3) without its relocation of the runtime and the bridge
-into the plugin's own package (#303), which a by-hand build would have to do itself:
+too, and its web app's `package.json`: `"@takx-reactive/sdk": "file:<checkout>/sdk/takx-reactive-sdk-0.3.0.tgz"`.
+[The takx-reactive Gradle plugin](#the-takx-reactive-gradle-plugin) below has every setting; a layout other than the
+scaffold's (a monorepo, a web app elsewhere) is a `takxReactive { }` block, as the
+[Arsenal-shaped fixture](../fixtures/arsenal-shaped/README.md) shows.
 
-```groovy
-repositories {
-    mavenLocal { content { includeGroup 'dev.atakreactive' } }
-    mavenCentral()
-}
-dependencies {
-    implementation 'dev.atakreactive:takx-bridge:0.3.0'
-    compileOnly 'dev.atakreactive:takx-runtime:0.3.0'
-    compileOnly files(/* platform-5.8.0.jar, takkernel-engine/shared-9.11.5.jar from /opt/TAKX */)
-}
-jar { from({ configurations.runtimeClasspath.collect { zipTree(it) } }) { exclude 'META-INF/**' } }
-```
+**Without the Gradle plugin** (a plain `implementation` of the bridge and `compileOnly` of the runtime, as 0.2 plugins
+outside the scaffold did) a plugin no longer works from 0.3 on: the runtime isn't installed in TAKX any more, so the
+plugin has to bundle it, with the runtime and the bridge relocated into a package of the plugin's own (#298, #300).
+The Gradle plugin does that (#303), with the checks that go with it
+(no unrelocated reference left, one version, no test hook in a release jar, the right `@PluginDependency`). Doing it
+by hand isn't supported; use the Gradle plugin in any build layout.
 
-and its web app's `package.json`: `"@takx-reactive/sdk": "file:<checkout>/sdk/takx-reactive-sdk-0.3.0.tgz"`.
-
-In TAKX, install either runtime jar from `~/.m2` as `plugins/plugin.takx-reactive-runtime-<v>.jar`, never both: the dev build replaces the release one. Its manifest says `TAKX-Reactive-Build: dev` and TAKX logs it as a dev build at start.
+In TAKX, install the JavaFX host you built, `javafx-host/build/libs/plugin.takx-reactive-javafx-<hv>.jar` (or
+`takx-javafx-<hv>.jar` from `~/.m2`, renamed to that name), as the only host, and your plugin's jar beside it; never
+a runtime jar. A dev jar (`-PtakxReactiveDevJar=true`) bundles the dev runtime in place of the release one; its
+manifest says `TAKX-Reactive-Runtime-Build: dev`.
 
 ## The takx-reactive Gradle plugin
 
@@ -271,12 +276,14 @@ takxReactive {
 }
 ```
 
-0.1 projects built with `takx-reactive.gradle` instead: see the migration guide's
-[Build](migrating-0.1-to-0.2.md#build-the-takx-reactive-gradle-plugin-replaces-takx-reactivegradle-152) section.
+0.1 projects built with `takx-reactive.gradle` instead: see the 0.1 → 0.2 migration guide's
+[Build](migrating-0.1-to-0.2.md#build-the-takx-reactive-gradle-plugin-replaces-takx-reactivegradle-152) section, then
+the 0.2 → 0.3 guide's [Build](migrating-0.2-to-0.3.md#build-the-gradle-plugin-bundles-the-runtime-and-the-bridge-303)
+section for what bundling changes.
 
 ## CI
 
-`.github/workflows/test.yml` runs on every pull request and on pushes to `main` and every `release/**` branch. The SDK, CLI and example web jobs need nothing private. `runtime-compile` runs the runtime's JavaFX tests under `xvfb-run`. `javafx-host` builds and tests the JavaFX host jar (`plugin.takx-reactive-javafx`, [#301](https://github.com/rixau/takx-reactive/issues/301)) under `xvfb-run`, including its API signature test, and checks that a second clean build gives the same bytes; `runtime-windows` runs the host's tests on Windows too. `lib-compile`, `runtime-compile` and `example-build` download the TAKX jars with the `CI_SDK_TOKEN` secret, so they skip on fork PRs; `jar-jobs-deferred` reports the skip there. `takx-e2e` loads the runtime in a real TAKX (the panel test hook end to end and the example's own checks, in isolated sessions on Xvfb, [#150](https://github.com/rixau/takx-reactive/issues/150)); it needs a TAKX install the owner uploads to the same private release, and until one is pinned in `scripts/takx-ci-install.sh` it is skipped with a notice ([`scripts/README.md`](../scripts/README.md), "TAKX in CI").
+`.github/workflows/test.yml` runs on every pull request and on pushes to `main` and every `release/**` branch. The SDK, CLI and example web jobs need nothing private. `runtime-compile` runs the runtime's JavaFX tests under `xvfb-run`. `javafx-host` builds and tests the JavaFX host jar (`plugin.takx-reactive-javafx`, [#301](https://github.com/rixau/takx-reactive/issues/301)) under `xvfb-run`, including its API signature test, and checks that a second clean build gives the same bytes; `runtime-windows` runs the host's tests on Windows too. `lib-compile`, `runtime-compile` and `example-build` download the TAKX jars with the `CI_SDK_TOKEN` secret, so they skip on fork PRs; `jar-jobs-deferred` reports the skip there. `takx-e2e` runs the JavaFX host and plugins in a real TAKX, in isolated sessions on Xvfb ([#150](https://github.com/rixau/takx-reactive/issues/150)): the panel test hook end to end (dev and release), the example's own checks, the Arsenal-shaped fixture and the multi-version suite (two plugins on different runtime versions in one TAKX, #312). It needs a TAKX install the owner uploads to the same private release and pins in `scripts/takx-ci-install.sh`; without a pin it is skipped with a notice ([`scripts/README.md`](../scripts/README.md), "TAKX in CI").
 
 `gradle-plugin` runs the Gradle plugin's TestKit tests (no TAKX jars needed) and checks that it and its marker install
 into a scratch Maven repository; `runtime-compile` also builds a scaffold against them (`cli/test/scaffold-build.sh`),

@@ -1,7 +1,9 @@
-# takx-reactive bridge spec (0.2.0)
+# takx-reactive bridge spec (0.3.0)
 
 The contract between the takx-reactive Java bridge (`lib/`, `window._takx`), the runtime that carries it to the page
-(`runtime/`) and the SDK (`sdk/`), for exactly the 0.2.0 scope: every method of `NativeBridge`
+(`runtime/`) and the SDK (`sdk/`), for exactly the 0.3.0 scope (0.2.0's API, unchanged; 0.3.0 changes where the runtime
+lives, not what the page sees: each plugin bundles its own runtime and bridge on a shared JavaFX host, #298, and the
+host event bus spans those runtime copies, `behavior/hostevents.md`): every method of `NativeBridge`
 (`sdk/src/types/bridge.ts`), every event of `AtakEventMap` (`sdk/src/types/events.ts`) and the host event channel
 `__takxHostEvent`, plus the rules every bridge follows (`behavior/takx.md`). 0.1.0's Phase 3 tickets (#44–#52) built
 the Java side against it; its JUnit reads the golden fixtures in `fixtures/`.

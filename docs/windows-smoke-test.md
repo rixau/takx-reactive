@@ -18,7 +18,7 @@ what it didn't".
 - **Windows PowerShell 5.1**, which comes with Windows. PowerShell 7 works too. Nothing else needs installing.
 - **Permission to write `<TAKX>\plugins`.** If TAKX is under `C:\Program Files`, run PowerShell **as administrator**.
   The script checks this first and stops if it can't write there.
-- **About 1 GB free.** The JavaFX host jar is about 81 MB, and JavaFX unpacks about 108 MB of native libraries into
+- **About 1 GB free.** The JavaFX host jar is about 86 MB, and JavaFX unpacks about 108 MB of native libraries into
   `%USERPROFILE%\.openjfx\cache` on first start. That cache is kept, as on Linux. TAKX also expands the plugin jars into
   its temp folder at every start.
 - **TAKX closed, with your work saved.** The script won't start while TAKX is running, and it never stops your TAKX.
@@ -27,7 +27,7 @@ what it didn't".
 
 ## Get the jars
 
-You need the JavaFX host, `plugin.takx-reactive-javafx-<hv>.jar` (about 81 MB, OpenJFX for Linux and Windows, see
+You need the JavaFX host, `plugin.takx-reactive-javafx-<hv>.jar` (about 86 MB, OpenJFX for Linux and Windows, see
 #102), and `plugin.takx-reactive-example-<v>.jar`, built on takx-reactive 0.3, which carries its own runtime (#298).
 There is no runtime jar to install since 0.3: the script ignores one it finds among the jars, and sets aside any
 `plugin.takx-reactive-runtime-*` jar in `<TAKX>\plugins` for the run, since it would put a second JavaFX into TAKX.
@@ -43,13 +43,17 @@ Every same-repo PR that touches the example, the libraries or the runtime builds
 and a `SHA256SUMS` file (the preview ships the host from #311 on; an older preview's runtime jar can't be used). It uploads them as the workflow artifact `example-preview-pr<N>`, kept for 14 days.
 The PR's "Example preview" comment links it. You need to be signed in to GitHub to download it.
 
-To build them from any branch (for example `release/0.2.0`), use a dry run, which creates no release:
+To build them from any branch (for example `release/0.3.0`), use a dry run, which creates no release:
 
 ```sh
-gh workflow run publish-example.yml -R rixau/takx-reactive --ref release/0.2.0 -f dry-run=true
-gh run list -R rixau/takx-reactive -w publish-example.yml -b release/0.2.0 -L 1     # note the run id; wait for it to finish
+gh workflow run publish-example.yml -R rixau/takx-reactive --ref release/0.3.0 -f dry-run=true
+gh run list -R rixau/takx-reactive -w publish-example.yml -b release/0.3.0 -L 1     # note the run id; wait for it to finish
 gh run download <run id> -R rixau/takx-reactive -n example-v0.2.0 -D takx-jars
 ```
+
+The artifact is named for the example's own version (`example/version.txt`, still 0.2.0 on `release/0.3.0`), not
+takx-reactive's; `gh run view <run id>` lists it. Use a branch with `javafx-host/` (0.3 on): an older branch's kit has a
+runtime jar and no host, which the script refuses.
 
 In a browser, the same files are at Actions → **Publish example** → the run → **Artifacts**. Pass the downloaded
 `.zip` as it is; the script unpacks it. When `SHA256SUMS` is there, the script checks both jars against it.

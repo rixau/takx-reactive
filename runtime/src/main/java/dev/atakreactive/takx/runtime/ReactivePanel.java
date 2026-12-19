@@ -1297,7 +1297,8 @@ public final class ReactivePanel extends JPanel
          * takx-reactive bridge jar ({@code dev.atakreactive:takx-bridge}) in the plugin's own jar, read through the
          * class loader of the builder's anchor class. A different major.minor shows an error page instead of the
          * plugin's page ({@link ReactivePanel#compatibility()}). A plugin with neither is not checked (a warning says
-         * so).
+         * so). Since 0.3 the Gradle plugin bundles the runtime and the bridge at one version, so this is a backstop for a
+         * jar put together another way (#304).
          */
         public ReactivePanel build()
         {
