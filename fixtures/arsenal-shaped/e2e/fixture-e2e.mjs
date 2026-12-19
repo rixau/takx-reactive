@@ -189,14 +189,20 @@ async function drive() {
     // fixture's panel may start hidden behind it, paused, with its events and async results queued for its show (#186).
     // Show it, as a person's click on its dock button does; the checks below run with it showing. First wait for the
     // example's panel (with its dev jar, EXAMPLE_HOOK=1, through its own hook), so it can't dock over the fixture's after
-    // the show, and for both panels' docks to settle (#353), so a startup re-dock can't cover it either (seen in CI:
-    // the show answered, then the page never heard dropDownVisible: true).
+    // the show, and for both panels' docks to settle (#353), so a startup re-dock can't cover it either.
     if (process.env.EXAMPLE_HOOK === '1') ok(hook(['wait', EXAMPLE], 120_000), "wait for the example's panel before the show");
     const settled = await docksSettled();
+    // The page's own view of its visibility must match the runtime's before the show (#361): a show of a panel that is
+    // already showing changes nothing and sends no event, so a page that missed the last dropDownVisible at startup
+    // would never hear true. window._takxPanel.isVisible() is the value of the last event the runtime sent the page.
+    const agreeJs = `const e = document.querySelector('#diag-visible'); return !!e && !!window._takxPanel && e.textContent === String(window._takxPanel.isVisible())`;
+    const r = hook(['wait', PANEL, '--until', agreeJs], 5_000);
+    const agreed = evalJs(`return document.querySelector('#diag-visible')?.textContent + ' / _takxPanel.isVisible() ' + window._takxPanel?.isVisible()`, 'the page\'s visibility');
+    expect(r.status === 0, `the page's visibility disagrees with the runtime's before the show (page ${agreed}): it missed a dropDownVisible event`);
     const shown = ok(hook(['show', PANEL], 20_000), 'hook show');
     expect(shown.paused === false && shown.showing === true, `hook show: ${JSON.stringify(shown)}`);
     waitUntil(textIs('#diag-visible', 'true'), 'the page to hear dropDownVisible: true', 10_000);
-    return `showing, not paused (settled ${shown.settled}); ${settled}`;
+    return `showing, not paused (settled ${shown.settled}${shown.changed === false ? ', already showing' : ''}); page agreed before the show (${agreed}); ${settled}`;
   });
 
   await check('custom-bridges-present', () => {
