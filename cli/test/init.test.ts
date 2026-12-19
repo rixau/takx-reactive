@@ -446,8 +446,10 @@ describe('init --local', () => {
     const cwd2 = tempDir();
     writeTree(cwd2, { 'acme/gradle.properties': `${repoLine(repo)}\n` });
     const r2 = runCli(['init', 'acme', ...ACME, '--force', '--local', fakeCheckout()], { cwd: cwd2, env: { MAVEN_REPO_LOCAL: repo } });
-    expect(r2.stderr).toContain('recorded in gradle.properties');
+    expect(r2.status, r2.stderr).toBe(0);
+    expect(r2.stderr).toContain(`from ${repo} (systemProp.maven.repo.local in ${join(cwd2, 'acme', 'gradle.properties')})`);
     expect(r2.stderr).not.toContain('not recorded');
+    expect(r2.stderr).not.toContain('is not what Gradle reads');
   });
 
   it('warns when $GRADLE_OPTS names another repository than $MAVEN_REPO_LOCAL, and checks the one Gradle reads', () => {
@@ -462,6 +464,28 @@ describe('init --local', () => {
     expect(r.stderr).toContain(`$MAVEN_REPO_LOCAL (${mine}) is not what Gradle reads: -Dmaven.repo.local in $GRADLE_OPTS takes precedence; init checked ${repo}.`);
     expect(r.stderr).not.toContain('is not in');
     expect(read(join(cwd, 'acme'), 'gradle.properties')).not.toContain(mine);
+  });
+
+  // #348: the Gradle home's systemProp beats the launcher's -D, so init checks it and blames it, recording nothing.
+  it("checks the Gradle home's systemProp over -Dmaven.repo.local in $GRADLE_OPTS, and says which one Gradle reads", () => {
+    const repo = fakeRepo();
+    const other = tempDir('takx-cli-m2-unused-');
+    const gradleHome = tempDir('takx-cli-gradle-home-');
+    const homeProps = join(gradleHome, 'gradle.properties');
+    writeFileSync(homeProps, `${repoLine(repo)}\n`);
+    const cwd = tempDir();
+    const r = runCli(['init', 'acme', ...ACME, '--local', fakeCheckout()], {
+      cwd,
+      env: { GRADLE_USER_HOME: gradleHome, GRADLE_OPTS: `-Dmaven.repo.local=${other}`, MAVEN_REPO_LOCAL: other },
+    });
+    expect(r.status, r.stderr).toBe(0);
+    for (const loser of ['-Dmaven.repo.local in $GRADLE_OPTS', '$MAVEN_REPO_LOCAL']) {
+      expect(r.stderr).toContain(
+        `${loser} (${other}) is not what Gradle reads: systemProp.maven.repo.local in ${homeProps} takes precedence; init checked ${repo}.`,
+      );
+    }
+    expect(r.stderr).not.toContain('is not in');
+    expect(read(join(cwd, 'acme'), 'gradle.properties')).not.toMatch(/^systemProp\.maven\.repo\.local/m);
   });
 
   it('honours -Dmaven.repo.local in $GRADLE_OPTS, and a systemProp in the Gradle user home without writing it', () => {
@@ -510,22 +534,38 @@ describe('template rendering', () => {
 
 describe('init --local: the Maven repository (#308)', () => {
   const HOME = '/home/u';
-  it("follows Gradle's precedence: -Dmaven.repo.local in $GRADLE_OPTS/$JAVA_OPTS, the Gradle home, $MAVEN_REPO_LOCAL, ~/.m2", () => {
+  // The order measured on Gradle 8.14.3, with and without the daemon (#348): the Gradle home's systemProp, the
+  // project's, -D in $GRADLE_OPTS, -D in $JAVA_OPTS, then $MAVEN_REPO_LOCAL (init's own), else ~/.m2.
+  it("reads the environment's sources in Gradle's order: $GRADLE_OPTS, $JAVA_OPTS, $MAVEN_REPO_LOCAL, ~/.m2", () => {
     expect(localMavenRepo({ HOME }, '/w')).toEqual({ path: resolve('/home/u/.m2/repository'), source: '~/.m2', transient: false });
     expect(localMavenRepo({ HOME, MAVEN_REPO_LOCAL: 'scratch/m2' }, '/w')).toEqual({
       path: resolve('/w/scratch/m2'),
       source: '$MAVEN_REPO_LOCAL',
       transient: true,
     });
-    // The command line wins over $MAVEN_REPO_LOCAL, which Gradle never reads: said, not silently checked instead.
+    // -D in the JVM options wins over $MAVEN_REPO_LOCAL, which Gradle never reads: said, not silently checked instead.
     expect(localMavenRepo({ HOME, MAVEN_REPO_LOCAL: 'scratch/m2', GRADLE_OPTS: '-Dmaven.repo.local=/x' }, '/w')).toEqual({
       path: resolve('/x'),
       source: '-Dmaven.repo.local in $GRADLE_OPTS',
       transient: true,
-      overridden: `$MAVEN_REPO_LOCAL (${resolve('/w/scratch/m2')}) is not what Gradle reads: -Dmaven.repo.local in $GRADLE_OPTS takes precedence`,
+      overridden: [`$MAVEN_REPO_LOCAL (${resolve('/w/scratch/m2')}) is not what Gradle reads: -Dmaven.repo.local in $GRADLE_OPTS takes precedence`],
     });
     // The same path from both: nothing to say.
     expect(localMavenRepo({ HOME, MAVEN_REPO_LOCAL: '/x', GRADLE_OPTS: '-Dmaven.repo.local=/x' }, '/w').overridden).toBeUndefined();
+    // gradlew runs `java $JAVA_OPTS $GRADLE_OPTS`, and the JVM keeps the last -D: $GRADLE_OPTS wins.
+    expect(localMavenRepo({ HOME, JAVA_OPTS: '-Dmaven.repo.local=/j', GRADLE_OPTS: '-Dmaven.repo.local=/g' }, '/w')).toEqual({
+      path: resolve('/g'),
+      source: '-Dmaven.repo.local in $GRADLE_OPTS',
+      transient: true,
+      overridden: [`-Dmaven.repo.local in $JAVA_OPTS (${resolve('/j')}) is not what Gradle reads: -Dmaven.repo.local in $GRADLE_OPTS takes precedence`],
+    });
+    expect(localMavenRepo({ HOME, JAVA_OPTS: '-Dmaven.repo.local=/j', MAVEN_REPO_LOCAL: '/m' }, '/w')).toMatchObject({
+      path: resolve('/j'),
+      source: '-Dmaven.repo.local in $JAVA_OPTS',
+    });
+    // Repeated in one variable: the last.
+    expect(localMavenRepo({ HOME, GRADLE_OPTS: '-Dmaven.repo.local=/g1 -Xmx1g -Dmaven.repo.local=/g2' }, '/w').path).toBe(resolve('/g2'));
+    expect(localMavenRepo({ HOME, JAVA_OPTS: "-Dmaven.repo.local=/j1 '-Dmaven.repo.local=/j 2'" }, '/w').path).toBe(resolve('/j 2'));
     expect(localMavenRepo({ HOME, GRADLE_OPTS: '-Xmx1g "-Dmaven.repo.local=/a b/m2" -Dx=y' }, '/w').path).toBe(resolve('/a b/m2'));
     expect(localMavenRepo({ HOME, GRADLE_OPTS: '-Dmaven.repo.local="/d e/m2"' }, '/w').path).toBe(resolve('/d e/m2'));
     expect(localMavenRepo({ HOME, JAVA_OPTS: "-Dmaven.repo.local='/c/m2'" }, '/w')).toMatchObject({ path: resolve('/c/m2'), source: '-Dmaven.repo.local in $JAVA_OPTS' });
@@ -535,16 +575,48 @@ describe('init --local: the Maven repository (#308)', () => {
     expect(localMavenRepo({ HOME, MAVEN_REPO_LOCAL: '/home/u/.m2/repository' }, '/w').transient).toBe(false);
   });
 
-  it("ranks the Gradle home's systemProp (its last one) above $MAVEN_REPO_LOCAL and below the command line", () => {
+  it("ranks the Gradle home's systemProp (its last one) above the project's, $GRADLE_OPTS/$JAVA_OPTS and $MAVEN_REPO_LOCAL", () => {
     const gradleHome = tempDir('takx-cli-gradle-home-');
-    writeFileSync(join(gradleHome, 'gradle.properties'), 'systemProp.maven.repo.local=/first\nsystemProp.maven.repo.local=/last');
+    const homeProps = join(gradleHome, 'gradle.properties');
+    writeFileSync(homeProps, 'systemProp.maven.repo.local=/first\nsystemProp.maven.repo.local=/last');
     const env = { HOME, GRADLE_USER_HOME: gradleHome };
-    // A path in the Gradle home's file is taken from the Gradle home (on Windows, its drive).
-    expect(localMavenRepo(env, '/w')).toMatchObject({ path: resolve(gradleHome, '/last'), transient: false });
-    const r = localMavenRepo({ ...env, MAVEN_REPO_LOCAL: '/mine' }, '/w');
-    expect(r).toMatchObject({ path: resolve(gradleHome, '/last'), transient: false });
-    expect(r.overridden).toContain(`$MAVEN_REPO_LOCAL (${resolve('/mine')}) is not what Gradle reads`);
-    expect(localMavenRepo({ ...env, JAVA_OPTS: '-Dmaven.repo.local=/cmd' }, '/w').path).toBe(resolve('/cmd'));
+    const wins = `systemProp.maven.repo.local in ${homeProps} takes precedence`;
+    expect(localMavenRepo(env, '/w')).toEqual({ path: resolve('/last'), source: `systemProp.maven.repo.local in ${homeProps}`, transient: false });
+    // The launcher's -D loses to every systemProp (#348): Gradle reads the Gradle home's, and init blames it.
+    const r = localMavenRepo({ ...env, GRADLE_OPTS: '-Dmaven.repo.local=/g', JAVA_OPTS: '-Dmaven.repo.local=/j', MAVEN_REPO_LOCAL: '/mine' }, '/w');
+    expect(r).toMatchObject({ path: resolve('/last'), transient: false });
+    expect(r.overridden).toEqual([
+      `-Dmaven.repo.local in $GRADLE_OPTS (${resolve('/g')}) is not what Gradle reads: ${wins}`,
+      `-Dmaven.repo.local in $JAVA_OPTS (${resolve('/j')}) is not what Gradle reads: ${wins}`,
+      `$MAVEN_REPO_LOCAL (${resolve('/mine')}) is not what Gradle reads: ${wins}`,
+    ]);
+    // Above a project's own line too.
+    const project = tempDir('takx-cli-project-');
+    writeFileSync(join(project, 'gradle.properties'), 'systemProp.maven.repo.local=/project\n');
+    expect(localMavenRepo(env, '/w', project)).toMatchObject({
+      path: resolve('/last'),
+      overridden: [`systemProp.maven.repo.local in ${join(project, 'gradle.properties')} (${resolve('/project')}) is not what Gradle reads: ${wins}`],
+    });
+    // A relative path is the build's: taken from the project directory, not the Gradle home.
+    writeFileSync(homeProps, 'systemProp.maven.repo.local=rel/m2\n');
+    expect(localMavenRepo(env, '/w', '/p').path).toBe(resolve('/p/rel/m2'));
+  });
+
+  it("ranks a project's existing systemProp above $GRADLE_OPTS/$JAVA_OPTS and $MAVEN_REPO_LOCAL, and records nothing", () => {
+    const project = tempDir('takx-cli-project-');
+    const props = join(project, 'gradle.properties');
+    writeFileSync(props, 'org.gradle.jvmargs=-Xmx1g\nsystemProp.maven.repo.local=C:\\\\m2\nsystemProp.maven.repo.local=m2\n');
+    const r = localMavenRepo({ HOME, GRADLE_OPTS: '-Dmaven.repo.local=/g', MAVEN_REPO_LOCAL: '/g' }, '/w', project);
+    expect(r).toEqual({
+      path: resolve(project, 'm2'),
+      source: `systemProp.maven.repo.local in ${props}`,
+      transient: false,
+      overridden: [
+        `-Dmaven.repo.local in $GRADLE_OPTS (${resolve('/g')}) is not what Gradle reads: systemProp.maven.repo.local in ${props} takes precedence`,
+        `$MAVEN_REPO_LOCAL (${resolve('/g')}) is not what Gradle reads: systemProp.maven.repo.local in ${props} takes precedence`,
+      ],
+    });
+    expect(mavenRepoProperties(r)).toBe('');
   });
 
   it('writes a properties line only for a repository the environment names, escaping backslashes', () => {

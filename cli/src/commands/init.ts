@@ -132,10 +132,10 @@ export const init = defineCommand({
     };
     files.push(manifestFile(files, options));
 
-    // --local: the Maven repository the build reads. One named only in this environment ($MAVEN_REPO_LOCAL, say) goes
-    // into gradle.properties, so ./gradlew and the CLI's own builds read the repository checked here (#308). The
-    // manifest keeps the template's hash: the line is this machine's, not the template's.
-    const repo = checkout ? localMavenRepo(env, cwd) : undefined;
+    // --local: the Maven repository the build reads, in Gradle's order (#348). One named only in this environment
+    // ($MAVEN_REPO_LOCAL, say) goes into gradle.properties, so ./gradlew and the CLI's own builds read the repository
+    // checked here (#308). The manifest keeps the template's hash: the line is this machine's, not the template's.
+    const repo = checkout ? localMavenRepo(env, cwd, dir) : undefined;
     const repoLines = repo ? mavenRepoProperties(repo) : '';
     if (repoLines) {
       const i = files.findIndex((f) => f.path === 'gradle.properties');
@@ -178,7 +178,7 @@ export const init = defineCommand({
       if (propLine && !recorded) {
         log.warn(`gradle.properties existed and was kept, so builds read ~/.m2 unless you add this line to it:\n    ${propLine}`);
       }
-      if (repo.overridden) log.warn(`${repo.overridden}; init checked ${repo.path}.`);
+      for (const o of repo.overridden ?? []) log.warn(`${o}; init checked ${repo.path}.`);
       const publish = repo.source === '~/.m2' ? './gradlew publishToMavenLocal' : `./gradlew -Dmaven.repo.local=${repo.path} publishToMavenLocal`;
       for (const p of mavenLocalProblems(takxReactiveVersion, repo)) {
         log.warn(`${p}: run ${publish} in ${checkout.root} before building.`);
