@@ -10,7 +10,7 @@
 #   hidpi    both at once in a TAKX started with -J-Dsun.java2d.uiScale=2 (a --hand-over that starts the copy's TAKX)
 #
 # Each scenario checks: each page reaches its own copy (runtime and bridge versions, relocated runtime class), the hook
-# lists both, the docks settle with both panels showing (A docks right, B left), each page's console lines are tagged
+# lists both, the docks settle and each panel shows (A docks right, B left; TAKX may stack them), each page's console lines are tagged
 # with its own plugin and panel (no console:unknown), A -> B and B -> A inbox host events arrive with the sender in
 # `from`, each page's swatch is painted at the scenario's scale in device pixels on the display (1x, or 2x for hidpi,
 # where takx.log must also say glass.gtk.uiScale was set exactly once), A stops and starts while B's panel stays open
@@ -86,7 +86,8 @@ APPS=(--app 'dev.atakreactive.takx.fixture.multiversion.a/Multi-version fixture 
       --app 'dev.atakreactive.takx.fixture.multiversion.b/Multi-version fixture B')
 rc=0 SUMMARY=() VIOLATIONS=0
 for s in "${SCEN[@]}"; do
-  dir=$OUT/$s
+  dir=$OUT/$s k=1
+  while [ -e "$dir" ]; do k=$((k + 1)); dir=$OUT/$s-$k; done   # a scenario named twice runs twice
   gate=$(mktemp -d "$STAGE/gate.XXXXXX")
   t0=$(date +%s)
   if [ "$s" = hidpi ]; then
@@ -101,15 +102,15 @@ for s in "${SCEN[@]}"; do
   src=0
   TAKX_MV_GATE_DIR=$gate timeout --kill-after=30 900 "$ROOT/scripts/takx-session.sh" --isolated --cap 600 \
     --jar "$HOST" --jar "$JAR_A" --jar "$JAR_B" "${APPS[@]}" --checks none --expect multi-version-e2e \
-    "${mode[@]}" --out "$dir" >"$OUT/$s.console" 2>&1 || src=$?
+    "${mode[@]}" --out "$dir" >"$dir.console" 2>&1 || src=$?
   grep -E '^(PASS|FAIL) ' "$dir/$log" 2>/dev/null || echo "FAIL $s/no-checks: no check lines in $dir/$log"
   n=$(grep -c -E '^(PASS|FAIL) ' "$dir/$log" 2>/dev/null || true)
   nfail=$(grep -c -E '^FAIL ' "$dir/$log" 2>/dev/null || true)
-  [ -f "$dir/results/multi-version-e2e.json" ] && cp "$dir/results/multi-version-e2e.json" "$OUT/results/multi-version-$s.json"
+  [ -f "$dir/results/multi-version-e2e.json" ] && cp "$dir/results/multi-version-e2e.json" "$OUT/results/multi-version-$(basename "$dir").json"
   v=$(jq -r '(.isolated.violations // []) | length' "$dir/summary.json" 2>/dev/null || echo "?")
   [ "$v" = 0 ] || VIOLATIONS=1
-  verdict=$(grep -E '^takx-session: ' "$OUT/$s.console" | tail -n1)
-  SUMMARY+=("$s: ${n:-0} checks, ${nfail:-0} failed, session exit $src, isolation violations $v [$(($(date +%s) - t0))s] ${verdict#takx-session: }")
+  verdict=$(grep -E '^takx-session: ' "$dir.console" | tail -n1)
+  SUMMARY+=("$(basename "$dir"): ${n:-0} checks, ${nfail:-0} failed, session exit $src, isolation violations $v [$(($(date +%s) - t0))s] ${verdict#takx-session: }")
   if [ "$src" != 0 ] || [ "${nfail:-0}" != 0 ] || [ "${n:-0}" = 0 ] || [ "$v" != 0 ]; then rc=1; fi
 done
 cat "$OUT"/*/cmd.out "$OUT"/*/handover.out 2>/dev/null >"$OUT/cmd.out" || true
@@ -125,8 +126,8 @@ elif [ "$VIOLATIONS" != 0 ]; then
   echo "FAIL owner-side-unchanged: a session reports isolation violations (summary.json isolated.violations)"; rc=1
 elif [ ${#changed[@]} -gt 0 ]; then
   classic=no
-  for s in "${SCEN[@]}"; do
-    [ "$(jq -r 'if (.isolated.classicActivity.lockHeld or .isolated.classicActivity.takxStarted) then "yes" else "no" end' "$OUT/$s/summary.json" 2>/dev/null)" = yes ] && classic=yes
+  for f in "$OUT"/*/summary.json; do
+    [ "$(jq -r 'if (.isolated.classicActivity.lockHeld or .isolated.classicActivity.takxStarted) then "yes" else "no" end' "$f" 2>/dev/null)" = yes ] && classic=yes
   done
   if [ "$classic" = yes ]; then
     echo "PASS owner-side-unchanged: no fixture jar in $SRC_HOME/plugins; ${changed[*]} changed while a classic session ran (its doing)"

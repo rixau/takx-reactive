@@ -10,7 +10,7 @@ versions load side by side.
 | Jar | `plugin.multi-version-a-0.1.0.jar` | `plugin.multi-version-b-0.1.0.jar` |
 | takx-reactive line | this checkout's (`version.txt`) | `0.3.0-compat.<short sha>`: the pinned earlier commit in `compat-commit` |
 | Runtime and bridge | relocated into `takxr.multi_version_a` | relocated into `takxr.multi_version_b` |
-| Docked | right | left |
+| Docked | right | left (TAKX may still stack both in one dock station, below) |
 
 Both are one source (`plugin/src/template`, generated per variant into its own Java package) and one static page
 (`web/`, no SDK, no npm). Both are dev jars: the e2e drives them only through each runtime copy's own panel test hook
@@ -46,6 +46,12 @@ exists in `$TAKX_MV_GATE_DIR` (unset: at once). The e2e writes those files, so i
 JavaFX first: A first, B first, or both at once. The gates also keep both docks clear of TAKX's startup layout load
 (#333), which B's runtime has no guard for.
 
+A docks right and B left, so that usually both show at once. TAKX doesn't always keep them apart: when both dock in
+the same moment (`both`), it can put them in one dock station, one tab over the other, and the covered panel is
+paused (seen in 1 of 3 local `both` sessions). So every check that needs a panel showing shows it first (`hook show`),
+after the docks have settled (#353), and a host event is checked with its receiver shown (an event for a paused panel
+is queued for its show, #186, which is another check's subject).
+
 ## Running it
 
 Java 17+, Node 22, the TAKX compile jars as for the Arsenal-shaped fixture, and a TAKX install (`$TAKX_HOME`, default
@@ -72,12 +78,12 @@ Every scenario (`a-first`, `b-first`, `both`, `hidpi`) runs these, in this order
 | `open-order` | The scenario's order: for `a-first`/`b-first`, the first plugin's page loads while the second has no panel (in `hook panels` and takx.log), then the second's loads; for `both`/`hidpi`, both gates at once |
 | `each-copy-its-own-version` | Each page's `_mv.info()`: its own plugin id, runtime and bridge on its own line, runtime class in its own relocated package; an echo through each bridge |
 | `hook-lists-both` | `hook ping` answers from two hooks in one TAKX process, one per plugin, each reporting its runtime's version; `hook panels` lists both pages loaded |
-| `docks-settled-both-showing` | #353: no panel `dockGuarded` (A; B's runtime has no guard, its "panel docked" line stands in) and nothing moved for 2 s; then both panels are showing, not paused |
+| `docks-settled-each-shows` | #353: no panel `dockGuarded` (A; B's runtime has no guard, its "panel docked" line stands in) and nothing moved for 2 s; then each panel shows on `hook show`. Reports whether they ended up side by side or stacked in one dock station (below) |
 | `console-attribution` | A `console.log` from each page (through the hook) and each page's own load line are in takx.log tagged `[console:<its plugin>/<its panel>]`; no `console:unknown` anywhere |
-| `a-to-b-inbox` | A publishes on `multi-version-b/inbox/mv` and B's page receives it with `from: multi-version-a`, `self: false`; B to A likewise; A on `multi-version-b/other` is refused (`namespace`) |
-| `swatches-render-at-scale` | Each page's 40 CSS px swatch, found by its colour in an `xwd` dump of the session's display, is a solid 40x40 device px square (80x80 for `hidpi`); `devicePixelRatio` and the `resolution` media query agree; a hook screenshot of each panel is saved to the results |
+| `a-to-b-inbox` | With B shown, A publishes on `multi-version-b/inbox/mv` and B's page receives it with `from: multi-version-a`, `self: false`; B to A likewise; A on `multi-version-b/other` is refused (`namespace`) |
+| `swatches-render-at-scale` | Each panel in turn, shown: its page's 40 CSS px swatch, found by its colour in an `xwd` dump of the session's display, is a solid 40x40 device px square (80x80 for `hidpi`); `devicePixelRatio` and the `resolution` media query agree; a hook screenshot of each panel is saved to the results |
 | `glass-scale-set-once` | (`hidpi` only) takx.log has exactly one line naming `glass.gtk.uiScale`: the JavaFX host setting it to 2, once for the process |
-| `restart-a-while-b-stays` | A stops and starts through TAKX's app instance (`_mv.restartPlugin()`, 4 s down); B's bridge answers every call meanwhile, including while A is absent from `hook panels`; B's page is neither reloaded nor re-injected and stays unpaused |
+| `restart-a-while-b-stays` | A stops and starts through TAKX's app instance (`_mv.restartPlugin()`, 4 s down); B's bridge answers every call meanwhile, including while A is absent from `hook panels`; B's page is neither reloaded nor re-injected (whether A's new dock went over it is reported, not required) |
 | `after-restart` | A's new page (`start()` #2) answers; A to B and B to A events again; `hook ping` still lists both; A's new console lines tagged as A's |
 | `takx-log-no-error` | No ERROR line from the runtimes, the host or the plugins in takx.log |
 

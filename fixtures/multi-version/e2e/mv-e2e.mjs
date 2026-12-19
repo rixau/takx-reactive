@@ -84,6 +84,17 @@ const openGate = (plugin) => writeFileSync(join(GATE, plugin), `${new Date().toI
 const panelsNow = () => ok(hook(['panels'], 10_000), 'hook panels');
 const panelOf = (list, plugin) => list.find((p) => p.plugin === plugin);
 const info = (plugin) => JSON.parse(evalIn(plugin, 'return window._mv.info()', `${plugin}'s _mv.info()`));
+/**
+ * Shows the panel as a click on its dock button does (#205); `hook show` answers once it has held, shown and resumed.
+ * A docks right and B left, but TAKX doesn't always keep them apart: two docks in the same moment (`both`) can land in
+ * one dock station, one tab over the other, and the covered panel is paused. So a check that needs a panel showing
+ * shows it first.
+ */
+function show(plugin) {
+  const r = ok(hook(['show', plugin], 20_000), `hook show ${plugin}`);
+  expect(r.showing === true && r.paused === false, `hook show ${plugin}: ${JSON.stringify(r)}`);
+  return r;
+}
 
 async function check(id, fn) {
   const t0 = Date.now();
@@ -275,20 +286,18 @@ async function drive() {
     return `two hooks in one TAKX: ${out.join(', ')}; hook panels lists both, loaded`;
   });
 
-  await check('docks-settled-both-showing', async () => {
-    let s = await docksSettled();
-    const shown = [];
-    for (const p of [A, B]) {
-      if (panelOf(s.list, p)?.paused !== false) {
-        const r = ok(hook(['show', p], 20_000), `hook show ${p}`);
-        expect(r.showing === true && r.paused === false, `hook show ${p}: ${JSON.stringify(r)}`);
-        shown.push(p);
-      }
-    }
-    if (shown.length > 0) s = await docksSettled();
-    for (const p of [A, B]) expect(panelOf(s.list, p)?.paused === false, `${p} is paused: ${JSON.stringify(panelOf(s.list, p))}`);
-    const guarded = s.list.map((p) => `${p.plugin} dockGuarded=${p.dockGuarded ?? 'n/a'}`).join(', ');
-    return `${s.detail}; both showing, not paused (A right, B left${shown.length ? `; shown: ${shown.join(', ')}` : ''}); ${guarded}`;
+  await check('docks-settled-each-shows', async () => {
+    const settled = await docksSettled();
+    const was = [A, B].map((p) => `${p} ${panelOf(settled.list, p)?.paused === false ? 'showing' : 'paused'}`).join(', ');
+    show(A);
+    show(B);
+    const list = panelsNow();
+    for (const p of [A, B]) expect(panelOf(list, p)?.loaded === true, `${p}: ${JSON.stringify(panelOf(list, p))}`);
+    const layout = panelOf(list, A)?.paused === false
+      ? 'side by side, both showing'
+      : `in one dock station (showing ${B} paused ${A}: TAKX put both docks together)`;
+    const guarded = settled.list.map((p) => `${p.plugin} dockGuarded=${p.dockGuarded ?? 'n/a'}`).join(', ');
+    return `${settled.detail}; then ${was}; each shows on request; ${layout}; ${guarded}`;
   });
 
   await check('console-attribution', async () => {
@@ -311,6 +320,8 @@ async function drive() {
 
   // A to B (and back) through the host event bus, across the two runtime copies (#305).
   const inboxCheck = async (from, to, tag) => {
+    // Showing: an event for a paused panel is queued for its show (#186), which is not what this checks.
+    show(to);
     const topic = `${to}/inbox/mv`;
     const payload = { n: `${nonce}-${tag}`, from };
     const r = evalIn(from, `return window._takx.publishHostEvent(${JSON.stringify(topic)}, ${JSON.stringify(JSON.stringify(payload))})`);
@@ -330,25 +341,23 @@ async function drive() {
   });
 
   await check('swatches-render-at-scale', async () => {
-    // Both pages are showing (docks-settled-both-showing); the swatch is painted once the page knows its copy.
-    for (const p of [A, B]) {
-      await until(() => evalIn(p, `return !!(window.__mv && window.__mv.info) && getComputedStyle(document.getElementById('swatch')).backgroundColor !== 'rgba(0, 0, 0, 0)'`), 10_000, `${p}'s swatch`);
-    }
-    // The page painting its swatch and those pixels reaching the display are not one step (WebKit renders on the next
-    // pulse, then the JFXPanel copies the frame into Swing, which repaints on the EDT): look again for up to 10 s.
-    let s;
-    await until(() => {
-      s = swatchesOnScreen();
-      return [A, B].every((p) => s.boxes[p]?.w === SWATCH_CSS_PX * SCALE && s.boxes[p]?.h === SWATCH_CSS_PX * SCALE);
-    }, 10_000, 'both swatches at full size on the display', 500).catch(() => null);
     const want = SWATCH_CSS_PX * SCALE;
     const out = [];
-    // The dump stays with the session's results (never printed or uploaded: it is TAKX's screen) when the check fails.
-    const keep = (why) => {
-      writeFileSync(join(RESULTS, `${scenario}-screen.xwd`), s.dump);
-      return `${why} (near colours: ${JSON.stringify(s.boxes)}; dump: ${scenario}-screen.xwd in the results)`;
-    };
     for (const p of [A, B]) {
+      show(p);
+      await until(() => evalIn(p, `return !!(window.__mv && window.__mv.info) && getComputedStyle(document.getElementById('swatch')).backgroundColor !== 'rgba(0, 0, 0, 0)'`), 10_000, `${p}'s swatch`);
+      // The page painting its swatch and those pixels reaching the display are not one step (WebKit renders on the next
+      // pulse, then the JFXPanel copies the frame into Swing, which repaints on the EDT): look again for up to 10 s.
+      let s;
+      await until(() => {
+        s = swatchesOnScreen();
+        return s.boxes[p]?.w === want && s.boxes[p]?.h === want;
+      }, 10_000, `${p}'s swatch at full size on the display`, 500).catch(() => null);
+      // The dump stays with the session's results (never printed or uploaded: it is TAKX's screen) when the check fails.
+      const keep = (why) => {
+        writeFileSync(join(RESULTS, `${scenario}-${p}-screen.xwd`), s.dump);
+        return `${why} (near colours: ${JSON.stringify(s.boxes)}; dump: ${scenario}-${p}-screen.xwd in the results)`;
+      };
       const b = s.boxes[p];
       if (!b) throw new Error(keep(`${p}'s swatch is not on the ${s.screen} screen`));
       if (!(b.w === want && b.h === want && b.pixels === want * want)) {
@@ -357,9 +366,9 @@ async function drive() {
       const dpr = evalIn(p, `return [window.devicePixelRatio, matchMedia('(resolution: ${SCALE}dppx)').matches, window.innerWidth]`);
       expect(dpr[0] === SCALE && dpr[1] === true, `${p}: devicePixelRatio ${dpr[0]}, resolution ${SCALE}dppx ${dpr[1]}`);
       const shot = ok(hook(['screenshot', p, join(RESULTS, `${scenario}-${p}.png`)], 30_000), `hook screenshot ${p}`);
-      out.push(`${p}: ${b.w}x${b.h} device px at (${b.x},${b.y}), devicePixelRatio ${dpr[0]}, hook screenshot ${shot?.width ?? '?'}x${shot?.height ?? '?'} (CSS px, innerWidth ${dpr[2]})`);
+      out.push(`${p}: ${b.w}x${b.h} device px at (${b.x},${b.y}) on the ${s.screen} display, devicePixelRatio ${dpr[0]}, hook screenshot ${shot?.width ?? '?'}x${shot?.height ?? '?'} (CSS px, innerWidth ${dpr[2]})`);
     }
-    return `${SWATCH_CSS_PX} CSS px swatches on the ${s.screen} display at ${SCALE}x: ${out.join('; ')}`;
+    return `${SWATCH_CSS_PX} CSS px swatches at ${SCALE}x: ${out.join('; ')}`;
   });
 
   if (scenario === 'hidpi') {
@@ -375,6 +384,7 @@ async function drive() {
   }
 
   await check('restart-a-while-b-stays', async () => {
+    show(B);
     const before = evalIn(B, 'return {loadedAt: window.__mv.loadedAt, ready: window.__mv.ready}');
     const bPanel = panelOf(panelsNow(), B);
     const r = evalIn(A, 'return window._mv.restartPlugin()');
@@ -405,13 +415,16 @@ async function drive() {
     const after = evalIn(B, 'return {loadedAt: window.__mv.loadedAt, ready: window.__mv.ready}');
     expect(after.loadedAt === before.loadedAt && after.ready === before.ready, `B's page reloaded or was re-injected: ${JSON.stringify(before)} -> ${JSON.stringify(after)}`);
     const bAfter = panelOf(panelsNow(), B);
-    expect(bAfter && bAfter.paused === false && bAfter.injections === bPanel.injections, `B's panel: ${JSON.stringify(bPanel)} -> ${JSON.stringify(bAfter)}`);
+    // Open the whole time: the same page and panel (no reload, no re-injection). Whether A's new dock went over it is
+    // TAKX's layout (reported, not required).
+    expect(bAfter && bAfter.loaded === true && bAfter.injections === bPanel.injections, `B's panel: ${JSON.stringify(bPanel)} -> ${JSON.stringify(bAfter)}`);
     const echo = evalIn(B, `return window._mv.echo('after-${nonce}')`);
     expect(echo === `${B}:after-${nonce}`, `B's echo after: ${echo}`);
-    return `A stopped and started through TAKX's app instance; ${i} calls to B's bridge, ${down} of them while A was down (A absent from hook panels), all answered (slowest ${worst} ms); B's page neither reloaded nor re-injected, not paused; B answers after`;
+    return `A stopped and started through TAKX's app instance; ${i} calls to B's bridge, ${down} of them while A was down (A absent from hook panels), all answered (slowest ${worst} ms); B's page neither reloaded nor re-injected (${bAfter.paused ? 'now behind A\'s new dock' : 'still showing'}); B answers after`;
   });
 
   await check('after-restart', async () => {
+    await docksSettled();
     const i = info(A);
     expect(i.starts === 2 && i.runtime === LINE[A], `A's new page: ${JSON.stringify(i)}`);
     const ab = await inboxCheck(A, B, 'after-ab');
