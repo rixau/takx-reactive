@@ -117,12 +117,20 @@ class RelocatorTest
     }
 
     /** A jar holding {@code entries} (name to bytes), compressed. */
-    private static byte[] zip(Map<String, byte[]> entries) throws Exception
+    static byte[] zip(Map<String, byte[]> entries) throws Exception
     {
         java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
         try (java.util.zip.ZipOutputStream z = new java.util.zip.ZipOutputStream(buf)) {
             for (Map.Entry<String, byte[]> e : entries.entrySet()) {
-                z.putNextEntry(new java.util.zip.ZipEntry(e.getKey()));
+                java.util.zip.ZipEntry ze = new java.util.zip.ZipEntry(e.getKey());
+                if (e.getKey().endsWith("/") && e.getValue().length == 0) {
+                    // An empty directory, stored, as archivers write it.
+                    ze.setMethod(java.util.zip.ZipEntry.STORED);
+                    ze.setSize(0);
+                    ze.setCompressedSize(0);
+                    ze.setCrc(0);
+                }
+                z.putNextEntry(ze);
                 z.write(e.getValue());
                 z.closeEntry();
             }
@@ -203,7 +211,7 @@ class RelocatorTest
             .contains("dev.atakreactive.takx.runtime"), "the fixture hides the text from a raw scan");
         List<String> found = Relocator.leftovers(jar.toFile());
         try (java.util.stream.Stream<Path> left = Files.list(tmp)) {
-            assertEquals(List.of(), left.filter(f -> f.getFileName().toString().contains(".scan-")).collect(java.util.stream.Collectors.toList()),
+            assertEquals(List.of(), left.filter(f -> f.getFileName().toString().startsWith("leftover-scan-")).collect(java.util.stream.Collectors.toList()),
                 "the scan's temp files are removed");
         }
         return found;
@@ -260,5 +268,293 @@ class RelocatorTest
         List<String> found = scan(Map.of("lib/helper.jar", utf8("PK\u0003\u0004 garbage, no central directory")));
         assertEquals(1, found.size(), found::toString);
         assertTrue(found.get(0).startsWith("lib/helper.jar (looks like a zip but cannot be read, so it was not checked: "), found.get(0));
+    }
+
+    // #336: a nested zip no Java reader can load from (every entry encrypted, or Deflate64 and the like) is a data
+    // asset, let through unchecked; one with any entry Java can read is refused as before.
+
+    /**
+     * A real password-protected zip ({@code zip -X -P secret}, Info-ZIP's ZipCrypto): {@code data/} (stored, not
+     * encrypted, empty), {@code data/conf.properties} ({@link #REF}, deflated and encrypted, with a data descriptor),
+     * {@code data/empty.txt} (stored and encrypted).
+     */
+    static final byte[] ZIPCRYPTO = java.util.Base64.getDecoder().decode(
+        "UEsDBAoAAAAAAACYn1sAAAAAAAAAAAAAAAAFAAAAZGF0YS9QSwMEFAAJAAgAAJifWySiKQRAAAAA/AMAABQAAABkYXRhL2NvbmYu"
+        + "cHJvcGVydGllcwvAC+ZRD8CgAtDX/+b4vypzR4v51hfnTrp/UZpAN30091N/CKffjJIbYja8SmeXpwub1Kw0OayxLjTwwYw0eB9Q"
+        + "SwcIJKIpBEAAAAD8AwAAUEsDBAoACQAAAACYn1sAAAAADAAAAAAAAAAOAAAAZGF0YS9lbXB0eS50eHTWPSXSzkbs2cQ0wyZQSwcI"
+        + "AAAAAAwAAAAAAAAAUEsBAh4DCgAAAAAAAJifWwAAAAAAAAAAAAAAAAUAAAAAAAAAAAAQAP1BAAAAAGRhdGEvUEsBAh4DFAAJAAgA"
+        + "AJifWySiKQRAAAAA/AMAABQAAAAAAAAAAQAAALSBIwAAAGRhdGEvY29uZi5wcm9wZXJ0aWVzUEsBAh4DCgAJAAAAAJifWwAAAAAM"
+        + "AAAAAAAAAA4AAAAAAAAAAAAAALSBpQAAAGRhdGEvZW1wdHkudHh0UEsFBgAAAAADAAMAsQAAAO0AAAAAAA==");
+
+    /**
+     * {@code zip} with the general purpose flags of {@code entry} ORed with {@code flags}, and its method set to
+     * {@code method} (-1: kept), in its local header ({@code local}) and its central directory header ({@code central}).
+     */
+    static byte[] patch(byte[] zip, String entry, boolean local, boolean central, int flags, int method)
+    {
+        byte[] a = zip.clone();
+        for (int p = 0; p + 46 < a.length; p++) {
+            if (a[p] != 'P' || a[p + 1] != 'K') continue;
+            boolean loc = a[p + 2] == 3 && a[p + 3] == 4, cen = a[p + 2] == 1 && a[p + 3] == 2;
+            if (!(loc && local) && !(cen && central)) continue;
+            int o = loc ? 0 : 2, fixed = loc ? 30 : 46;
+            int n = (a[p + 26 + o] & 0xFF) | (a[p + 27 + o] & 0xFF) << 8;
+            if (!new String(a, p + fixed, n, java.nio.charset.StandardCharsets.UTF_8).equals(entry)) continue;
+            a[p + 6 + o] |= (byte) flags;
+            if (method >= 0) {
+                a[p + 8 + o] = (byte) method;
+                a[p + 9 + o] = (byte) (method >> 8);
+            }
+        }
+        return a;
+    }
+
+    /** Every entry of {@code zip}, in both its headers, patched as {@link #patch} does. */
+    private static byte[] patchAll(byte[] zip, java.util.Collection<String> entries, int flags, int method)
+    {
+        for (String e : entries) zip = patch(zip, e, true, true, flags, method);
+        return zip;
+    }
+
+    /** What each Java reader gets out of {@code zip}: what {@code ZipFile}, a class loader and {@code ZipInputStream} read. */
+    private List<String> javaReads(byte[] zip) throws Exception
+    {
+        Path f = Files.createTempFile(tmp, "reads", ".zip");
+        Files.write(f, zip);
+        List<String> read = new java.util.ArrayList<>();
+        try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(f.toFile())) {
+            for (java.util.Enumeration<? extends java.util.zip.ZipEntry> en = z.entries(); en.hasMoreElements(); ) {
+                java.util.zip.ZipEntry e = en.nextElement();
+                try {
+                    if (z.getInputStream(e).readAllBytes().length > 0) read.add("ZipFile " + e.getName());
+                } catch (java.io.IOException ignored) {
+                    // unreadable: not read
+                }
+            }
+        } catch (java.io.IOException ignored) {
+            // can't be opened: nothing read
+        }
+        try (java.net.URLClassLoader l = new java.net.URLClassLoader(new java.net.URL[] { f.toUri().toURL() }, null)) {
+            for (String n : List.of("a.properties", "b.properties", "data/conf.properties", "x/", "p/Evil.class")) {
+                if (l.getResource(n) != null) read.add("class loader " + n);
+            }
+        }
+        // Bytes handed over count, even when the stream throws later (its size and CRC checks come after the data).
+        try (java.util.zip.ZipInputStream z = new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(zip))) {
+            for (java.util.zip.ZipEntry e; (e = z.getNextEntry()) != null; ) {
+                try {
+                    if (z.read() >= 0) read.add("ZipInputStream " + e.getName());
+                    z.readAllBytes();
+                } catch (java.io.IOException x) {
+                    break;
+                }
+            }
+        } catch (java.io.IOException ignored) {
+            // stops at the first entry it can't read
+        }
+        Files.delete(f);
+        return read;
+    }
+
+    private static java.util.LinkedHashMap<String, byte[]> twoReferences()
+    {
+        java.util.LinkedHashMap<String, byte[]> m = new java.util.LinkedHashMap<>();
+        m.put("data/", new byte[0]);
+        m.put("a.properties", utf8(REF));
+        m.put("b.properties", utf8(REF));
+        return m;
+    }
+
+    @Test
+    void aZipNoJavaReaderCanLoadFromIsLetThroughUnchecked() throws Exception
+    {
+        java.util.LinkedHashMap<String, byte[]> refs = twoReferences();
+        List<String> files = List.of("a.properties", "b.properties");
+        java.util.Map<String, byte[]> outer = new java.util.LinkedHashMap<>();
+        outer.put("assets/real.zip", ZIPCRYPTO);
+        // Encrypted (flag bit 0), Deflate64 (method 9), WinZip AES (method 99, encrypted); the directory entry, as Java
+        // writes it (deflated, a data descriptor), is left alone.
+        outer.put("assets/encrypted.zip", patchAll(zip(refs), files, 1, -1));
+        outer.put("assets/deflate64.zip", patchAll(zip(refs), files, 0, 9));
+        outer.put("assets/aes.zip", patchAll(zip(refs), files, 1, 99));
+        for (Map.Entry<String, byte[]> e : outer.entrySet()) {
+            assertEquals(List.of(), javaReads(e.getValue()), e.getKey() + ": no Java reader can load from it");
+        }
+        // Next to one that is checked, so the scan still runs.
+        outer.put("lib/helper.jar", zip(Map.of("conf.properties", utf8(REF))));
+
+        Path jar = Files.createTempFile(tmp, "u", ".jar");
+        Files.write(jar, zip(outer));
+        Relocator.Scanned s = Relocator.scan(jar.toFile(), tmp.resolve("scan-tmp"));
+        assertEquals(List.of("lib/helper.jar!/conf.properties" + FOUND), s.found);
+        assertEquals(List.of("assets/real.zip", "assets/encrypted.zip", "assets/deflate64.zip", "assets/aes.zip"), s.unloadable);
+
+        // What it says in the clear still counts: an entry's name.
+        java.util.Map<String, byte[]> named = new java.util.LinkedHashMap<>();
+        named.put("dev/atakreactive/takx/bridge/Old.class", utf8("x"));
+        assertEquals(List.of("assets/n.zip (names dev.atakreactive.takx.bridge; nested jars are not relocated)"),
+            scan(Map.of("assets/n.zip", patchAll(zip(named), named.keySet(), 1, -1))));
+    }
+
+    @Test
+    void aZipWithAnyEntryAJavaReaderCanLoadIsRefused() throws Exception
+    {
+        java.util.LinkedHashMap<String, byte[]> refs = twoReferences();
+        String rule = Relocator.UNLOADABLE_RULE + ", and this one has entry a.properties (deflated, not encrypted, in a ";
+        // Each is mixed: a.properties stays readable to some Java reader, and holds the reference.
+        java.util.Map<String, byte[]> cases = new java.util.LinkedHashMap<>();
+        cases.put("one entry encrypted", patch(zip(refs), "b.properties", true, true, 1, -1));
+        cases.put("one entry Deflate64", patch(zip(refs), "b.properties", true, true, 0, 9));
+        // Encrypted in the central directory only: ZipFile refuses, but ZipInputStream reads the local header.
+        cases.put("readable in its local header", patchAll(patch(zip(refs), "a.properties", false, true, 1, -1),
+            List.of("b.properties"), 1, -1));
+        // The other way round: a reader of the central directory that skips bad entries would read it.
+        cases.put("readable in its central header", patchAll(patch(zip(refs), "a.properties", true, false, 1, -1),
+            List.of("b.properties"), 1, -1));
+        for (Map.Entry<String, byte[]> c : cases.entrySet()) {
+            List<String> found = scan(Map.of("assets/data.zip", c.getValue()));
+            assertEquals(1, found.size(), c.getKey() + ": " + found);
+            assertTrue(found.get(0).startsWith("assets/data.zip (looks like a zip but cannot be read, so it was not checked: "),
+                c.getKey() + ": " + found.get(0));
+            assertTrue(found.get(0).contains(rule), c.getKey() + ": " + found.get(0));
+        }
+        // Proof that the first two are partly readable to Java.
+        assertEquals(List.of("ZipInputStream a.properties"), javaReads(cases.get("one entry encrypted")));
+        assertEquals(List.of("ZipInputStream a.properties"), javaReads(cases.get("readable in its local header")));
+
+        // A "directory" with data, beside encrypted entries: ZipInputStream reads it.
+        java.util.LinkedHashMap<String, byte[]> dir = new java.util.LinkedHashMap<>();
+        dir.put("x/", utf8(REF));
+        dir.put("b.properties", utf8(REF));
+        byte[] withData = patch(zip(dir), "b.properties", true, true, 1, -1);
+        assertEquals(List.of("ZipInputStream x/"), javaReads(withData));
+        List<String> found = scan(Map.of("assets/data.zip", withData));
+        assertEquals(1, found.size(), found::toString);
+        assertTrue(found.get(0).contains("this one has entry x/ (deflated, not encrypted, in a local header)"), found.get(0));
+    }
+
+    @Test
+    void theScanKeepsItsTempFilesUnderTheFolderItIsGiven() throws Exception
+    {
+        // The jar in a folder the scan can't write to: a temp folder beside it would fail the scan.
+        Path out = Files.createDirectories(tmp.resolve("out"));
+        Path jar = out.resolve("p.jar");
+        Files.write(jar, zip(Map.of("lib/helper.jar", zip(Map.of("conf.properties", utf8(REF))))));
+        Path root = tmp.resolve("build/tmp/jar");
+        assertTrue(out.toFile().setWritable(false), "out/ made read-only");
+        try {
+            org.junit.jupiter.api.Assumptions.assumeFalse(Files.isWritable(out), "running as a user who writes anywhere");
+            Relocator.Scanned s = Relocator.scan(jar.toFile(), root);
+            assertEquals(List.of("lib/helper.jar!/conf.properties" + FOUND), s.found);
+            assertEquals(root, s.tempDir.getParent(), "the temp folder is made under the root given");
+        } finally {
+            out.toFile().setWritable(true);
+        }
+        try (java.util.stream.Stream<Path> left = Files.list(root)) {
+            assertEquals(0, left.count(), "the scan's temp folder is removed");
+        }
+    }
+
+    // Raw zip headers, to build zips whose fields disagree (#339's review).
+    private static void le(java.io.ByteArrayOutputStream o, long v, int bytes)
+    {
+        for (int i = 0; i < bytes; i++) o.write((int) (v >> (8 * i)) & 0xFF);
+    }
+
+    /** A local file header for {@code name}, then {@code data}. */
+    private static byte[] local(String name, int flag, int method, long compressed, long size, byte[] data)
+    {
+        java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+        byte[] n = utf8(name);
+        le(o, 0x04034b50, 4); le(o, 20, 2); le(o, flag, 2); le(o, method, 2); le(o, 0, 4); le(o, 0, 4);
+        le(o, compressed, 4); le(o, size, 4); le(o, n.length, 2); le(o, 0, 2);
+        o.writeBytes(n);
+        o.writeBytes(data);
+        return o.toByteArray();
+    }
+
+    /** A central directory header for {@code name}, its local header at {@code offset}. */
+    private static byte[] central(String name, int flag, int method, long compressed, long size, long offset)
+    {
+        java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+        byte[] n = utf8(name);
+        le(o, 0x02014b50, 4); le(o, 20, 2); le(o, 20, 2); le(o, flag, 2); le(o, method, 2); le(o, 0, 4); le(o, 0, 4);
+        le(o, compressed, 4); le(o, size, 4); le(o, n.length, 2); le(o, 0, 8); le(o, 0, 4); le(o, offset, 4);
+        o.writeBytes(n);
+        return o.toByteArray();
+    }
+
+    /** {@code local} then {@code central} and an end record: a one-entry zip. */
+    private static byte[] oneEntry(byte[] local, byte[] central)
+    {
+        java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+        o.writeBytes(local);
+        o.writeBytes(central);
+        le(o, 0x06054b50, 4); le(o, 0, 4); le(o, 1, 2); le(o, 1, 2); le(o, central.length, 4); le(o, local.length, 4); le(o, 0, 2);
+        return o.toByteArray();
+    }
+
+    private static byte[] deflate(byte[] d)
+    {
+        java.util.zip.Deflater df = new java.util.zip.Deflater(9, true);
+        df.setInput(d);
+        df.finish();
+        byte[] buf = new byte[d.length * 2 + 64];
+        int n = df.deflate(buf);
+        df.end();
+        return java.util.Arrays.copyOf(buf, n);
+    }
+
+    @Test
+    void sizeFieldsAZipInputStreamIgnoresAreNotTrusted() throws Exception
+    {
+        // The data a loader would define: it names the runtime, compressed so a raw scan misses it.
+        byte[] data = utf8(REF);
+        byte[] def = deflate(data);
+        String e = "p/Evil.class";
+        java.util.Map<String, byte[]> cases = new java.util.LinkedHashMap<>();
+        // ZipInputStream inflates a deflated entry's real data, whatever its compressed size says.
+        cases.put("A: local deflated, compressed size 2; central encrypted", oneEntry(local(e, 0, 8, 2, data.length, def),
+            central(e, 1, 8, def.length, data.length, 0)));
+        cases.put("B: local deflated, compressed size 2; no central directory", local(e, 0, 8, 2, data.length, def));
+        cases.put("C: local deflated, compressed size 0; central Deflate64", oneEntry(local(e, 0, 8, 0, data.length, def),
+            central(e, 0, 9, def.length, data.length, 0)));
+        cases.put("F: local deflated, compressed size 2; central deflated, compressed size 2",
+            oneEntry(local(e, 0, 8, 2, data.length, def), central(e, 0, 8, 2, data.length, 0)));
+        // ZipInputStream reads a stored entry's uncompressed size, not its compressed one.
+        cases.put("S: local stored, compressed size 0, size set; central encrypted", oneEntry(local(e, 0, 0, 0, data.length, data),
+            central(e, 1, 0, data.length, data.length, 0)));
+        for (Map.Entry<String, byte[]> c : cases.entrySet()) {
+            String key = c.getKey();
+            if (!key.startsWith("F")) {
+                assertEquals(List.of("ZipInputStream " + e), javaReads(c.getValue()), key + ": ZipInputStream hands the data over");
+            }
+            assertEquals("entry " + e + (key.startsWith("S") ? " (stored" : " (deflated") + ", not encrypted, in a local header)",
+                Relocator.javaReadableEntry(c.getValue()), key);
+            List<String> found = scan(Map.of("assets/data.zip", c.getValue()));
+            assertEquals(1, found.size(), key + ": " + found);
+            // F's central header is plain, so ZipFile opens it and the entry fails to read: refused either way.
+            assertTrue(found.get(0).contains("this one has entry " + e + " (")
+                || found.get(0).startsWith("assets/data.zip!/" + e + " (cannot be read, so it was not checked: "), key + ": " + found.get(0));
+        }
+        // ZipFile feeds a deflated entry its compressed size plus a dummy byte: a deflated central header never
+        // counts as empty, whatever its size (the local header encrypted here).
+        byte[] f2 = oneEntry(local(e, 1, 8, def.length, data.length, def), central(e, 0, 8, 2, data.length, 0));
+        assertEquals("entry " + e + " (deflated, not encrypted, in a central header)", Relocator.javaReadableEntry(f2));
+        List<String> found = scan(Map.of("assets/data.zip", f2));
+        assertEquals(1, found.size(), found::toString);
+        assertTrue(found.get(0).startsWith("assets/data.zip!/" + e + " (cannot be read, so it was not checked: "), found.get(0));
+        // Stored with both sizes 0 really is empty, and lets an encrypted zip through.
+        byte[] empty = oneEntry(local("d/", 0, 0, 0, 0, new byte[0]), central("d/", 0, 0, 0, 0, 0));
+        assertEquals(null, Relocator.javaReadableEntry(empty));
+    }
+
+    @Test
+    void aDirectoryEntryWithDataIsScanned() throws Exception
+    {
+        // ZipFile hands over the data of an entry named "x/": scanned like any other (#339's review).
+        java.util.Map<String, byte[]> h = new java.util.LinkedHashMap<>();
+        h.put("x/", utf8(REF));
+        assertEquals(List.of("lib/h.jar!/x/" + FOUND), scan(Map.of("lib/h.jar", zip(h))));
     }
 }

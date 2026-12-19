@@ -48,8 +48,9 @@ import org.objectweb.asm.commons.Remapper;
  * {@code META-INF/services} files (their names and their lines).</li>
  * </ul>
  * Entries under {@code web/} are copied byte for byte and never renamed. Nested jars are copied byte for byte too: they
- * are not relocated. Then {@link #leftovers} scans the whole jar, nested jars (any zip) included, and the build fails on any
- * reference to the old packages left outside {@link #ALLOWLIST}.
+ * are not relocated. Then {@link #scan} scans the whole jar, nested jars (any zip) included, and the build fails on any
+ * reference to the old packages left outside {@link #ALLOWLIST}, and on anything it can't check, except a nested zip
+ * no {@code java.util.zip} reader can read a byte from (#336).
  */
 final class Relocator
 {
@@ -305,6 +306,30 @@ final class Relocator
 
     /**
      * Every entry of {@code jar} outside {@link #ALLOWLIST} that still mentions an old package, with what it says:
+     * class files' constant pools and every other entry's bytes, read as Latin-1. Nested zips go through temp files
+     * beside the jar; {@link #scan} takes the folder.
+     */
+    static List<String> leftovers(File jar)
+    {
+        return scan(jar, jar.getAbsoluteFile().toPath().getParent()).found;
+    }
+
+    /** What {@link #scan} found. */
+    static final class Scanned
+    {
+        /** Leftovers, and what the scan could not check: each fails the jar. */
+        final List<String> found = new ArrayList<>();
+        /**
+         * Nested zips that no {@code java.util.zip} reader can read a byte from (#336, {@link #javaReadableEntry}), so
+         * their contents were not checked. Logged, never failed.
+         */
+        final List<String> unloadable = new ArrayList<>();
+        /** The folder nested zips were read through (removed by now), or {@code null} when none was opened. */
+        Path tempDir;
+    }
+
+    /**
+     * Scans {@code jar}: every entry outside {@link #ALLOWLIST} that still mentions an old package, with what it says:
      * class files' constant pools and every other entry's bytes, read as Latin-1.
      *
      * <p>An entry that is itself a zip, whatever its name ({@code lib/helper.jar}, {@code .zip}, {@code .war}, none;
@@ -312,28 +337,41 @@ final class Relocator
      * {@link #MAX_NESTING} levels, because its compressed bytes hide what it says (#331). It counts as a zip by its
      * signature: a local file header at its start, or an end-of-central-directory record at its end (so a jar with a
      * launcher script prepended counts too), and it is read through its central directory, as Java's class loaders
-     * read it. The relocator never rewrites a nested jar, so a reference there is always reported, as
-     * {@code <jar>!/<entry>}; inside a nested jar only its own {@code META-INF/maven/} is skipped. What the scan can't
-     * check is reported too, never trusted: a zip nested deeper than {@link #MAX_NESTING}, a zip that can't be opened,
-     * and a nested entry that can't be read. The other entries of that nested jar are still scanned.
+     * read it, from a temp file in a folder made under {@code tmpRoot} and removed at the end. The relocator never
+     * rewrites a nested jar, so a reference there is always reported, as {@code <jar>!/<entry>}; inside a nested jar
+     * only its own {@code META-INF/maven/} is skipped. What the scan can't check is reported too, never trusted: a zip
+     * nested deeper than {@link #MAX_NESTING}, a zip that can't be opened, and a nested entry that can't be read. The
+     * other entries of that nested jar are still scanned.
+     *
+     * <p>One exception (#336): a nested zip that no {@code java.util.zip} reader can read a byte from, because every
+     * entry in it is encrypted, compressed with a method {@code java.util.zip} can't inflate (Deflate64, say) or holds
+     * no data ({@link #javaReadableEntry}), is treated as a data asset. Java's class loaders refuse to open it, and
+     * {@code ZipInputStream} stops at its first entry, so an accidental leftover in it can't be reached through them.
+     * It goes to {@link Scanned#unloadable} instead; its raw bytes, entry names included, are still scanned. A zip with
+     * even one entry {@code java.util.zip} can read is refused as before.
      */
-    static List<String> leftovers(File jar)
+    static Scanned scan(File jar, Path tmpRoot)
     {
-        List<String> found = new ArrayList<>();
-        Scan scan = new Scan(jar.toPath());
+        Scanned out = new Scanned();
+        Scan scan = new Scan(tmpRoot);
         try (ZipFile z = new ZipFile(jar)) {
-            scan.zip(z, "", 0, found);
+            scan.zip(z, "", 0, out);
         } catch (IOException e) {
             throw new UncheckedIOException("cannot read " + jar, e);
         } finally {
+            out.tempDir = scan.dir;
             scan.close();
         }
-        return found;
+        return out;
     }
 
     /** How deep {@link #leftovers} opens zips inside zips. */
     static final int MAX_NESTING = 4;
     private static final String NESTED_NOTE = "; nested jars are not relocated";
+    /** Says what a nested zip must be for the scan to let it through unopened (#336). */
+    static final String UNLOADABLE_RULE = "a nested zip is only let through unchecked when no java.util.zip reader can "
+        + "read a byte from it: every entry header in it is encrypted, compressed with a method java.util.zip can't read "
+        + "(Deflate64, say) or holds no data; that guards against accidental leftovers, not code hidden on purpose";
 
     /**
      * Whether {@code b} is a zip: a local file header at the start, or an end-of-central-directory record whose
@@ -351,21 +389,107 @@ final class Relocator
         return false;
     }
 
-    /** One {@link #leftovers} run: nested zips go through temp files beside the scanned jar, removed at the end. */
+    /**
+     * An entry of zip {@code b} that a {@code java.util.zip} reader could read a byte from, described, or {@code null}
+     * when there is none (#336).
+     *
+     * <p>It doesn't trust any one view of the zip. It looks at <em>every</em> zip entry header in the bytes, and at the
+     * fields each kind of reader acts on:
+     * <ul>
+     * <li>each central directory header, which {@code ZipFile}, {@code JarFile} and so class loaders read (whichever
+     * end-of-central-directory record a reader picks): its flags, method and both sizes;</li>
+     * <li>each local file header, which {@code ZipInputStream} reads front to back, including entries the central
+     * directory doesn't list. It honours the flags and the method, takes a stored entry's length from the
+     * uncompressed size, and inflates a deflated entry's real data whatever the size fields say (it checks them only
+     * after handing the bytes over).</li>
+     * </ul>
+     * Every header must be encrypted (general purpose flag bit 0), or use a method other than stored (0) and deflated
+     * (8), the only two {@code java.util.zip} reads, or hold no data: stored with both sizes 0 (and, in a local header,
+     * no data descriptor), or, in a local header only, deflated data that inflates to nothing. A deflated central
+     * header never counts as empty: {@code ZipFile} feeds its inflater the compressed size plus a dummy byte, enough
+     * for a few bytes out. A zip that mixes readable and unreadable entries is readable in part, so it is refused.
+     * Bytes in an entry's data that merely look like a header count too, which can only refuse more.
+     *
+     * <p>This guards against accidental leftovers, not deliberate hiding: a plugin that reads such a zip with its own
+     * code (Commons Compress reads Deflate64, say) is not covered.
+     */
+    static String javaReadableEntry(byte[] b)
+    {
+        int headers = 0;
+        for (int p = 0; p + 4 <= b.length; p++) {
+            if (b[p] != 'P' || b[p + 1] != 'K') continue;
+            boolean local = b[p + 2] == 3 && b[p + 3] == 4;
+            boolean central = b[p + 2] == 1 && b[p + 3] == 2;
+            if (!local && !central) continue;
+            String kind = local ? "local" : "central";
+            // The central header has a version-made-by field first; the fields that follow are the local header's.
+            int o = local ? 0 : 2;
+            int fixed = local ? 30 : 46;
+            if (p + fixed > b.length) return "a truncated " + kind + " header at byte " + p;
+            int flag = u16(b, p + 6 + o);
+            int method = u16(b, p + 8 + o);
+            long compressed = u32(b, p + 18 + o);
+            long size = u32(b, p + 22 + o);
+            int nameLength = u16(b, p + 26 + o);
+            int extraLength = u16(b, p + 28 + o);
+            if (p + fixed + nameLength > b.length) return "a truncated " + kind + " header at byte " + p;
+            String name = new String(b, p + fixed, nameLength, StandardCharsets.UTF_8);
+            headers++;
+            if ((flag & 1) != 0 || (method != 0 && method != 8)) continue;
+            // Holds no data (a directory, an empty file).
+            if (method == 0 && compressed == 0 && size == 0 && (!local || (flag & 8) == 0)) continue;
+            if (local && method == 8 && inflatesToNothing(b, p + fixed + nameLength + extraLength)) continue;
+            return "entry " + name + " (" + (method == 0 ? "stored" : "deflated") + ", not encrypted, in a " + kind + " header)";
+        }
+        return headers == 0 ? "no zip entry headers" : null;
+    }
+
+    private static int u16(byte[] b, int p)
+    {
+        return (b[p] & 0xFF) | (b[p + 1] & 0xFF) << 8;
+    }
+
+    private static long u32(byte[] b, int p)
+    {
+        return u16(b, p) | (long) u16(b, p + 2) << 16;
+    }
+
+    /** Whether the raw deflate stream at {@code off} in {@code b} ends without producing a byte. */
+    private static boolean inflatesToNothing(byte[] b, int off)
+    {
+        if (off > b.length) return false;
+        java.util.zip.Inflater in = new java.util.zip.Inflater(true);
+        try {
+            in.setInput(b, off, b.length - off);
+            byte[] one = new byte[1];
+            while (!in.finished()) {
+                if (in.inflate(one) > 0) return false;
+                if (in.needsInput() || in.needsDictionary()) return false;
+            }
+            return true;
+        } catch (java.util.zip.DataFormatException e) {
+            return false;
+        } finally {
+            in.end();
+        }
+    }
+
+    /** One {@link #scan} run: nested zips go through temp files in a folder under its root, removed at the end. */
     private static final class Scan
     {
-        private final Path jar;
+        private final Path tmpRoot;
         private Path dir;
         private int count;
 
-        Scan(Path jar)
+        Scan(Path tmpRoot)
         {
-            this.jar = jar;
+            this.tmpRoot = tmpRoot;
         }
 
-        /** The entries of {@code z}, at {@code prefix} ("" for the jar itself, else "{@code a.jar!/}"), into {@code found}. */
-        void zip(ZipFile z, String prefix, int depth, List<String> found) throws IOException
+        /** The entries of {@code z}, at {@code prefix} ("" for the jar itself, else "{@code a.jar!/}"), into {@code out}. */
+        void zip(ZipFile z, String prefix, int depth, Scanned out) throws IOException
         {
+            List<String> found = out.found;
             boolean nested = !prefix.isEmpty();
             String note = nested ? NESTED_NOTE : "";
             Enumeration<? extends ZipEntry> entries = z.entries();
@@ -378,7 +502,7 @@ final class Relocator
                     found.add(where + " (its path" + note + ")");
                     continue;
                 }
-                if (e.isDirectory()) continue;
+                // Directories too: ZipFile hands over whatever data an entry named "x/" has.
                 byte[] b;
                 try {
                     b = read(z, e);
@@ -388,7 +512,7 @@ final class Relocator
                     continue;
                 }
                 if (looksLikeZip(b)) {
-                    nested(where, b, depth, found);
+                    nested(where, b, depth, out);
                     continue;
                 }
                 Matcher m = LEFTOVER.matcher(new String(b, StandardCharsets.ISO_8859_1));
@@ -396,19 +520,32 @@ final class Relocator
             }
         }
 
-        private void nested(String where, byte[] b, int depth, List<String> found) throws IOException
+        private void nested(String where, byte[] b, int depth, Scanned out) throws IOException
         {
+            List<String> found = out.found;
             if (depth >= MAX_NESTING) {
                 found.add(where + " (a jar nested more than " + MAX_NESTING + " deep, which the scan does not open)");
                 return;
             }
-            if (dir == null) dir = Files.createTempDirectory(jar.toAbsolutePath().getParent(), jar.getFileName() + ".scan-");
+            String readable = javaReadableEntry(b);
+            if (readable == null) {
+                // Nothing in it is loadable (#336): not opened, but what its bytes say in the clear still counts.
+                Matcher m = LEFTOVER.matcher(new String(b, StandardCharsets.ISO_8859_1));
+                if (m.find()) found.add(where + " (names " + m.group().replace('/', '.') + NESTED_NOTE + ")");
+                else out.unloadable.add(where);
+                return;
+            }
+            if (dir == null) {
+                Files.createDirectories(tmpRoot);
+                dir = Files.createTempDirectory(tmpRoot, "leftover-scan-");
+            }
             Path tmp = dir.resolve(count++ + ".zip");
             Files.write(tmp, b);
             try (ZipFile inner = new ZipFile(tmp.toFile())) {
-                zip(inner, where + "!/", depth + 1, found);
+                zip(inner, where + "!/", depth + 1, out);
             } catch (IOException | RuntimeException x) {
-                found.add(where + " (looks like a zip but cannot be read, so it was not checked: " + x + ")");
+                found.add(where + " (looks like a zip but cannot be read, so it was not checked: " + x + "; "
+                    + UNLOADABLE_RULE + ", and this one has " + readable + ")");
             } finally {
                 Files.deleteIfExists(tmp);
             }

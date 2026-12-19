@@ -29,7 +29,10 @@ With `dev.atakreactive.takx-reactive` 0.3 (see [building.md](building.md#the-tak
   bridge would reach classes that no longer exist under those names, so the jar task fails and names the nested jar
   and its entry (`lib/helper.jar!/com/acme/Helper.class`). That goes for any zip in the jar, whatever its name, and a
   nested zip the jar task can't read fails it too. Build that code as part of the plugin (its own sources or
-  a dependency, which are unpacked and relocated) instead of nesting it as a jar.
+  a dependency, which are unpacked and relocated) instead of nesting it as a jar. A zip data asset that is encrypted
+  or uses Deflate64 builds as long as every entry in it is, apart from directories and empty files (no `java.util.zip`
+  reader, class loaders included, can read it; the build logs it). If one entry is readable, encrypt or recompress that
+  one too, or ship the asset outside the jar.
 - **The Gradle plugin has a dependency now**, ASM (`org.ow2.asm:asm` and `asm-commons`, for its relocator), from
   Maven Central. A build whose `pluginManagement { repositories { } }` takes the plugin from a local or private
   repository only must reach Central (or a mirror of it) there too, for `org.ow2.asm`.

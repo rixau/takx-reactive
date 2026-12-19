@@ -222,11 +222,23 @@ final class JarChecks
                         + "(-PtakxReactiveDevJar=true, the dev runtime) may");
                 }
             }
-            List<String> left = Relocator.leftovers(jarFile);
+            // Nested zips go through temp files under build/tmp/<task>, wherever the jar is written (#336).
+            Relocator.Scanned scanned = Relocator.scan(jarFile, task.getTemporaryDir().toPath());
+            if (scanned.tempDir != null) {
+                task.getLogger().info("takx-reactive: the leftover scan read nested zips through " + scanned.tempDir + " (removed)");
+            }
+            for (String z : scanned.unloadable) {
+                task.getLogger().lifecycle("takx-reactive: " + z + " not checked for the runtime's or the bridge's package: "
+                    + "every entry header in it is encrypted, compressed with a method java.util.zip can't read (Deflate64, "
+                    + "say) or holds no data, so no java.util.zip reader, class loaders included, reads a byte from it "
+                    + "(a guard against accidental leftovers, not code hidden on purpose)");
+            }
+            List<String> left = scanned.found;
             if (!left.isEmpty()) {
                 problems.add(left.size() + " entries still name the runtime's or the bridge's own package after relocation, "
                     + "or cannot be checked for it "
-                    + "(the plugin would reach another copy, or none): " + left.subList(0, Math.min(5, left.size())));
+                    + "(the plugin would reach another copy, or none; " + Relocator.UNLOADABLE_RULE + "): "
+                    + left.subList(0, Math.min(5, left.size())));
             }
             problems.addAll(PluginDependencies.problems(PluginDependencies.read(jarFile)));
             // Explicit: JavaFX, the JavaFX host and an unrelocated runtime, whole or unpacked.
