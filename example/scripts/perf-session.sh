@@ -7,7 +7,8 @@
 # Settings go in the environment, as TAKX_REACTIVE_PERF_<NAME> (PerfConfig.java): ITEMS, HZ, PHASE_MS, CHURN_MS,
 # COMPARE_MS, PING_MS, SAMPLE_MS, RUNS, ROUND_TRIPS, COMPARE_REPS, SETTLE_MS, LEAK_RSS_MB. Build the jars first, the
 # example with the harness in it: ./gradlew :javafx-host:jar :example:jar -PexamplePerf=true (a plain example jar has no
-# Perf page; its session fails perf-build). For release numbers use the release runtime jar (the default build).
+# Perf page; its session fails perf-build). TAKX gets only the host and the example: the example jar bundles the
+# release runtime (the default build; :example:devJar bundles the dev one), so its numbers are release numbers (#310).
 # Several sessions of one cell: pass all their perf-run*.json to example/web/scripts/perf-table.ts to pool them. One session must stay within takx-session.sh's
 # 10-minute cap: split long measurements into several sessions (for example perf-scenario, then perf-compare per load).
 set -euo pipefail

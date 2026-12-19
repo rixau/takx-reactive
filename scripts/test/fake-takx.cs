@@ -154,9 +154,11 @@ static class FakeTakx
         var dir = Environment.GetEnvironmentVariable("TAKX_REACTIVE_RESULTS_DIR");
         var checks = new List<string[]>();
         var names = Directory.GetFiles(plugins).Select(Path.GetFileName).ToArray();
+        // takx-reactive 0.3 (#298, #310): the JavaFX host and the example, and no shared runtime beside them.
+        var hosts = names.Where(n => n.StartsWith("plugin.takx-reactive-javafx-")).ToArray();
         var rts = names.Where(n => n.StartsWith("plugin.takx-reactive-runtime-")).ToArray();
         var exs = names.Where(n => n.StartsWith("plugin.takx-reactive-example-")).ToArray();
-        checks.Add(new[] { "jars-installed", rts.Length == 1 && exs.Length == 1 ? "pass" : "fail", string.Join(", ", rts.Concat(exs)) });
+        checks.Add(new[] { "jars-installed", hosts.Length == 1 && exs.Length == 1 && rts.Length == 0 ? "pass" : "fail", string.Join(", ", hosts.Concat(exs).Concat(rts)) });
         var set = Environment.GetEnvironmentVariable("TAKX_REACTIVE_CHECKS");
         long deadline;
         var envOk = set == "test-page" && Environment.GetEnvironmentVariable("TAKX_REACTIVE_RUN") == "1"

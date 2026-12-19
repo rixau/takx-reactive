@@ -7,7 +7,7 @@
   scripts/takx-session.sh (scripts/README.md, "Verdict" and "Exit codes").
 
   Part 2 (Windows only): builds a fake TAKX.exe (scripts/test/fake-takx.cs) into a fake install with stock plugins,
-  an older takx-reactive runtime, .vmoptions pointing at a fake owner ProjectData, and runs the script end to end for
+  an old takx-reactive 0.2 shared runtime, .vmoptions pointing at a fake owner ProjectData, and runs the script end to end for
   each outcome: PASS, a failing check, the cap, a start failure, TAKX exiting before its results, partial results,
   invalid results, a launcher that ignores -J-Dprojectdata.dir, a TAKX that writes into the owner's ProjectData, TAKX
   already running, a run killed halfway and then -Restore, the lock, a dry run, and bad input. After every run:
@@ -102,20 +102,20 @@ function UndoCase([string]$name, [hashtable]$plugins, [hashtable]$backup, [hasht
     $same = $got.Count -eq $want.Count; foreach ($k in $want.Keys) { if ($got[$k] -ne $want[$k]) { $same = $false } }
     Check ($u.ok -and $same -and @($u.left).Count -eq $leftCount) "undo $name (left: $(@($u.left) -join ' / '))"
 }
-$inst = @{ 'plugin.takx-reactive-runtime-0.1.0.jar' = (Sig 'RT'); 'plugin.takx-reactive-example-0.1.0.jar' = (Sig 'EX') }
-$aside = @{ 'plugin.takx-reactive-runtime-0.0.9.jar' = (Sig 'OLD') }
-UndoCase 'as-left-by-the-run' @{ 'plugin.takx-reactive-runtime-0.1.0.jar' = 'RT'; 'plugin.takx-reactive-example-0.1.0.jar' = 'EX'; 'plugin.stock.jar' = 'S' } `
-    @{ 'plugin.takx-reactive-runtime-0.0.9.jar' = 'OLD'; 'plugin.stock.jar' = 'S' } $inst $aside `
-    @{ 'plugin.takx-reactive-runtime-0.0.9.jar' = 'OLD'; 'plugin.stock.jar' = 'S' } 0
-UndoCase 'a-jar-added-since-is-kept' @{ 'plugin.takx-reactive-runtime-0.1.0.jar' = 'RT'; 'plugin.takx-reactive-example-0.1.0.jar' = 'EX'; 'plugin.new.jar' = 'N' } `
-    @{ 'plugin.takx-reactive-runtime-0.0.9.jar' = 'OLD' } $inst $aside `
-    @{ 'plugin.takx-reactive-runtime-0.0.9.jar' = 'OLD'; 'plugin.new.jar' = 'N' } 0
-UndoCase 'an-installed-jar-replaced-since-is-kept' @{ 'plugin.takx-reactive-runtime-0.1.0.jar' = 'RT'; 'plugin.takx-reactive-example-0.1.0.jar' = 'EX v2' } `
-    @{ 'plugin.takx-reactive-runtime-0.0.9.jar' = 'OLD' } $inst $aside `
-    @{ 'plugin.takx-reactive-runtime-0.0.9.jar' = 'OLD'; 'plugin.takx-reactive-example-0.1.0.jar' = 'EX v2' } 1
-UndoCase 'a-newer-file-in-the-set-aside-place-is-kept' @{ 'plugin.takx-reactive-runtime-0.1.0.jar' = 'RT'; 'plugin.takx-reactive-runtime-0.0.9.jar' = 'NEWER' } `
-    @{ 'plugin.takx-reactive-runtime-0.0.9.jar' = 'OLD' } $inst $aside `
-    @{ 'plugin.takx-reactive-runtime-0.0.9.jar' = 'NEWER' } 1
+$inst = @{ 'plugin.takx-reactive-javafx-1.0.0.jar' = (Sig 'RT'); 'plugin.takx-reactive-example-0.1.0.jar' = (Sig 'EX') }
+$aside = @{ 'plugin.takx-reactive-runtime-0.2.0.jar' = (Sig 'OLD') }
+UndoCase 'as-left-by-the-run' @{ 'plugin.takx-reactive-javafx-1.0.0.jar' = 'RT'; 'plugin.takx-reactive-example-0.1.0.jar' = 'EX'; 'plugin.stock.jar' = 'S' } `
+    @{ 'plugin.takx-reactive-runtime-0.2.0.jar' = 'OLD'; 'plugin.stock.jar' = 'S' } $inst $aside `
+    @{ 'plugin.takx-reactive-runtime-0.2.0.jar' = 'OLD'; 'plugin.stock.jar' = 'S' } 0
+UndoCase 'a-jar-added-since-is-kept' @{ 'plugin.takx-reactive-javafx-1.0.0.jar' = 'RT'; 'plugin.takx-reactive-example-0.1.0.jar' = 'EX'; 'plugin.new.jar' = 'N' } `
+    @{ 'plugin.takx-reactive-runtime-0.2.0.jar' = 'OLD' } $inst $aside `
+    @{ 'plugin.takx-reactive-runtime-0.2.0.jar' = 'OLD'; 'plugin.new.jar' = 'N' } 0
+UndoCase 'an-installed-jar-replaced-since-is-kept' @{ 'plugin.takx-reactive-javafx-1.0.0.jar' = 'RT'; 'plugin.takx-reactive-example-0.1.0.jar' = 'EX v2' } `
+    @{ 'plugin.takx-reactive-runtime-0.2.0.jar' = 'OLD' } $inst $aside `
+    @{ 'plugin.takx-reactive-runtime-0.2.0.jar' = 'OLD'; 'plugin.takx-reactive-example-0.1.0.jar' = 'EX v2' } 1
+UndoCase 'a-newer-file-in-the-set-aside-place-is-kept' @{ 'plugin.takx-reactive-javafx-1.0.0.jar' = 'RT'; 'plugin.takx-reactive-runtime-0.2.0.jar' = 'NEWER' } `
+    @{ 'plugin.takx-reactive-runtime-0.2.0.jar' = 'OLD' } $inst $aside `
+    @{ 'plugin.takx-reactive-runtime-0.2.0.jar' = 'NEWER' } 1
 
 if ($VerdictOnly -or -not ($env:OS -eq 'Windows_NT')) {
     if (-not ($env:OS -eq 'Windows_NT')) { Write-Host '(not Windows: the end-to-end part needs Windows)' }
@@ -146,11 +146,15 @@ function New-Zip([string]$path, [hashtable]$entries) {
 
 $fakeJars = Join-Path $root 'jars'
 New-Item -ItemType Directory -Path $fakeJars | Out-Null
-$rtEntries = @{ 'META-INF/MANIFEST.MF' = "Manifest-Version: 1.0`r`nTAKX-Reactive-Build: release`r`n" }
-foreach ($m in 'base', 'graphics', 'controls', 'media', 'web', 'swing') { $rtEntries["lib/javafx-$m-21.0.5-linux.jar"] = 'x' }
-foreach ($m in 'graphics', 'media', 'web') { $rtEntries["lib/javafx-$m-21.0.5-win-overlay.jar"] = 'x' }
-New-Zip (Join-Path $fakeJars 'plugin.takx-reactive-runtime-0.1.0.jar') $rtEntries
-New-Zip (Join-Path $fakeJars 'plugin.takx-reactive-example-0.1.0.jar') @{ 'META-INF/MANIFEST.MF' = "Manifest-Version: 1.0`r`n"; 'web/index.html' = '<html/>' }
+# takx-reactive 0.3 (#298, #310): the JavaFX host (OpenJFX for both platforms, API level 2) and the example, which
+# bundles its own runtime. An old 0.2 runtime jar beside them is ignored (never installed).
+$hostEntries = @{ 'META-INF/MANIFEST.MF' = "Manifest-Version: 1.0`r`nTAKX-Reactive-JavaFX-Host-Version: 1.0.0`r`nTAKX-Reactive-JavaFX-Api-Level: 2`r`n" }
+foreach ($m in 'base', 'graphics', 'controls', 'media', 'web', 'swing') { $hostEntries["lib/javafx-$m-21.0.5-linux.jar"] = 'x' }
+foreach ($m in 'graphics', 'media', 'web') { $hostEntries["lib/javafx-$m-21.0.5-win-overlay.jar"] = 'x' }
+New-Zip (Join-Path $fakeJars 'plugin.takx-reactive-javafx-1.0.0.jar') $hostEntries
+$exManifest = "Manifest-Version: 1.0`r`nTAKX-Reactive-Model: bundled`r`nTAKX-Reactive-Runtime-Build: release`r`nTAKX-Reactive-JavaFX-Api: 2`r`n"
+New-Zip (Join-Path $fakeJars 'plugin.takx-reactive-example-0.1.0.jar') @{ 'META-INF/MANIFEST.MF' = $exManifest; 'web/index.html' = '<html/>' }
+New-Zip (Join-Path $fakeJars 'plugin.takx-reactive-runtime-0.2.0.jar') @{ 'META-INF/MANIFEST.MF' = "Manifest-Version: 1.0`r`nTAKX-Reactive-Build: release`r`n" }
 function Write-Sums([string]$dir) {
     $lines = Get-ChildItem -LiteralPath $dir -Filter 'plugin.takx-reactive-*.jar' | ForEach-Object { "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)" }
     [IO.File]::WriteAllText((Join-Path $dir 'SHA256SUMS'), (($lines -join "`n") + "`n"), $Utf8)
@@ -170,7 +174,7 @@ function New-FakeTakx([string]$name) {
     [IO.File]::WriteAllText((Join-Path $h 'common.vmoptions'), "-ea`r`n-Dprojectdata.dir=C:\not\this\one`r`n-Dprojectdata.dir=$owner`r`n")
     $bytes = New-Object byte[] 4096; (New-Object Random 7).NextBytes($bytes)
     [IO.File]::WriteAllBytes((Join-Path $h 'plugins\plugin.stock-1.0.jar'), $bytes)
-    [IO.File]::WriteAllText((Join-Path $h 'plugins\plugin.takx-reactive-runtime-0.0.9.jar'), 'an older runtime the owner had')
+    [IO.File]::WriteAllText((Join-Path $h 'plugins\plugin.takx-reactive-runtime-0.2.0.jar'), 'an older runtime the owner had')
     New-Item -ItemType Directory -Path (Join-Path $h 'plugins\sub') | Out-Null
     [IO.File]::WriteAllText((Join-Path $h 'plugins\sub\readme.txt'), 'nested')
     New-Item -ItemType Directory -Path (Join-Path $owner 'ProjectData\Projects\mine') -Force | Out-Null
@@ -195,7 +199,7 @@ function Run-Smoke($t, [string]$scenario, [string[]]$extra) {
         $out = Join-Path $t.base 'out'
         $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script, '-TakxHome', $t.home, '-OutDir', $out, '-StateDir', $t.state,
             '-CapSeconds', '25', '-StartSeconds', '15', '-StopSeconds', '2') + $extra
-        if (-not ($extra -contains '-JarDir') -and -not ($extra -contains '-RuntimeJar')) { $a += @('-JarDir', $fakeJars) }
+        if (-not ($extra -contains '-JarDir') -and -not ($extra -contains '-HostJar')) { $a += @('-JarDir', $fakeJars) }
         $o = & $ps @a 2>&1 | Out-String
         $rc = $LASTEXITCODE
     } finally { Remove-Item Env:\FAKE_TAKX_SCENARIO -ErrorAction SilentlyContinue }
@@ -226,7 +230,8 @@ E2E 'pass' 0 'PASS' {
     param($t, $r)
     Check ($r.summary.checks.pass -eq 3 -and $r.summary.checks.skip -eq 1 -and $r.summary.baselineRestored -eq $true) 'pass: 3 pass, 1 skip, plugins restored'
     Check ((Get-Content -LiteralPath (Join-Path $r.out 'results\takx-reactive-example.json') -Raw) -match 'jars-installed') 'pass: the results file is kept in <out>\results'
-    Check ((Get-Content -LiteralPath (Join-Path $r.out 'session.log') -Raw) -match 'set aside \(in the backup\): plugin\.takx-reactive-runtime-0\.0\.9\.jar') 'pass: the older runtime was set aside and put back'
+    Check ((Get-Content -LiteralPath (Join-Path $r.out 'session.log') -Raw) -match 'set aside \(in the backup\): plugin\.takx-reactive-runtime-0\.2\.0\.jar') 'pass: the old runtime was set aside and put back'
+    Check ($r.text -match 'ignoring plugin\.takx-reactive-runtime-0\.2\.0\.jar') 'pass: a 0.2 runtime jar among the jars is ignored, not installed'
     Check ((Get-Content -LiteralPath (Join-Path $r.out 'takx.log') -Raw) -match 'ProjectData directory: .*takx-data\\ProjectData') "pass: the session's part of takx.log is kept"
     Check (Test-Path -LiteralPath (Join-Path $r.out 'project-takx.log')) "pass: the project's takx.log is kept"
     Check ($null -eq [Environment]::GetEnvironmentVariable('TAKX_REACTIVE_RESULTS_DIR')) 'pass: no session variable leaked into the caller'
@@ -252,7 +257,7 @@ if ($realJarDir) {
     $real = NewTemp 'realjars'
     Copy-Item -Path (Join-Path $realJarDir 'plugin.takx-reactive-*.jar') -Destination $real
     Write-Sums $real
-    E2E 'pass' 0 'PASS' { param($t, $r); Check ($r.text -match 'sha256 ok: plugin\.takx-reactive-runtime-') 'real jars: checked against SHA256SUMS' } @('-JarDir', $real)
+    E2E 'pass' 0 'PASS' { param($t, $r); Check ($r.text -match 'sha256 ok: plugin\.takx-reactive-javafx-') 'real jars: checked against SHA256SUMS' } @('-JarDir', $real)
 }
 
 Write-Host '-- TAKX already running'
@@ -321,8 +326,8 @@ Check ((Get-Content -LiteralPath (Join-Path $pl 'plugin.owner-added-1.0.jar') -R
 Check ((Get-Content -LiteralPath (Join-Path $pl 'plugin.takx-reactive-example-0.1.0.jar') -Raw) -eq 'an example jar the owner put there since') 'changed: an installed jar replaced since is kept'
 Check ($r.text -match 'plugin\.takx-reactive-example-0\.1\.0\.jar is not the jar this run installed') 'changed: ... and reported'
 Check ($r.text -match 'plugins\\ added: plugin\.owner-added-1\.0\.jar since the interrupted run \(not by it\); left as it is') 'changed: the jar added since is reported'
-Check (-not (Test-Path -LiteralPath (Join-Path $pl 'plugin.takx-reactive-runtime-0.1.0.jar'))) "changed: the run's own unchanged runtime jar is removed"
-Check ((Get-Content -LiteralPath (Join-Path $pl 'plugin.takx-reactive-runtime-0.0.9.jar') -Raw) -eq 'an older runtime the owner had') 'changed: the jar the run set aside is back'
+Check (-not (Test-Path -LiteralPath (Join-Path $pl 'plugin.takx-reactive-javafx-1.0.0.jar'))) "changed: the run's own unchanged host jar is removed"
+Check ((Get-Content -LiteralPath (Join-Path $pl 'plugin.takx-reactive-runtime-0.2.0.jar') -Raw) -eq 'an older runtime the owner had') 'changed: the jar the run set aside is back'
 Check ((Get-Content -LiteralPath (Join-Path $t.owner 'ProgramProperties.xml') -Raw) -eq '<owner-prefs changed="since"/>') 'changed: the newer ProgramProperties.xml is not overwritten'
 Check ($r.text -match 'your ProgramProperties\.xml differs from its copy .* left as it is') 'changed: ... and reported'
 
@@ -421,11 +426,29 @@ Write-Host '-- bad input'
 $t = New-FakeTakx 'badinput'
 $plugins0 = Tree (Join-Path $t.home 'plugins')
 $bad = NewTemp 'badjars'
-$noWin = @{}; foreach ($k in $rtEntries.Keys) { if ($k -notmatch 'win-overlay') { $noWin[$k] = $rtEntries[$k] } }
-New-Zip (Join-Path $bad 'plugin.takx-reactive-runtime-0.1.0.jar') $noWin
+$noWin = @{}; foreach ($k in $hostEntries.Keys) { if ($k -notmatch 'win-overlay') { $noWin[$k] = $hostEntries[$k] } }
+New-Zip (Join-Path $bad 'plugin.takx-reactive-javafx-1.0.0.jar') $noWin
 Copy-Item (Join-Path $fakeJars 'plugin.takx-reactive-example-0.1.0.jar') $bad
 $r = Run-Smoke $t 'pass' @('-JarDir', $bad)
-Check ($r.rc -eq 64 -and $r.text -match 'not a runtime that runs on Windows') "bad input: a runtime without the Windows overlays is refused ($($r.rc))"
+Check ($r.rc -eq 64 -and $r.text -match 'not a JavaFX host that runs on Windows') "bad input: a host without the Windows overlays is refused ($($r.rc))"
+Remove-Item -LiteralPath (Join-Path $t.base 'out') -Recurse -Force
+# Only a JavaFX host and a 0.3 example: no host (a 0.2 kit's runtime jar alone), a 0.2 example, a host too old for it.
+$kit = NewTemp 'kit02'
+Copy-Item (Join-Path $fakeJars 'plugin.takx-reactive-runtime-0.2.0.jar'), (Join-Path $fakeJars 'plugin.takx-reactive-example-0.1.0.jar') $kit
+$r = Run-Smoke $t 'pass' @('-JarDir', $kit)
+Check ($r.rc -eq 64 -and $r.text -match 'expected one JavaFX host jar') "bad input: a 0.2 kit (a runtime jar, no host) is refused ($($r.rc))"
+Remove-Item -LiteralPath (Join-Path $t.base 'out') -Recurse -Force
+$old = NewTemp 'example02'
+Copy-Item (Join-Path $fakeJars 'plugin.takx-reactive-javafx-1.0.0.jar') $old
+New-Zip (Join-Path $old 'plugin.takx-reactive-example-0.2.0.jar') @{ 'META-INF/MANIFEST.MF' = "Manifest-Version: 1.0`r`n"; 'web/index.html' = '<html/>' }
+$r = Run-Smoke $t 'pass' @('-JarDir', $old)
+Check ($r.rc -eq 64 -and $r.text -match 'does not bundle its runtime') "bad input: a 0.2 example (no runtime of its own) is refused ($($r.rc))"
+Remove-Item -LiteralPath (Join-Path $t.base 'out') -Recurse -Force
+$newer = NewTemp 'api3'
+Copy-Item (Join-Path $fakeJars 'plugin.takx-reactive-javafx-1.0.0.jar') $newer
+New-Zip (Join-Path $newer 'plugin.takx-reactive-example-0.1.0.jar') @{ 'META-INF/MANIFEST.MF' = $exManifest.Replace('JavaFX-Api: 2', 'JavaFX-Api: 3'); 'web/index.html' = '<html/>' }
+$r = Run-Smoke $t 'pass' @('-JarDir', $newer)
+Check ($r.rc -eq 64 -and $r.text -match 'needs JavaFX host API 3, the host given has 2') "bad input: an example needing a newer host API is refused ($($r.rc))"
 Remove-Item -LiteralPath (Join-Path $t.base 'out') -Recurse -Force
 Write-Sums $bad
 [IO.File]::AppendAllText((Join-Path $bad 'plugin.takx-reactive-example-0.1.0.jar'), 'corrupt')

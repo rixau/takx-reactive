@@ -183,9 +183,10 @@ def hiddenXmlDomTest = tasks.register('hiddenXmlDomTest', Test) {
 }
 tasks.named('check') { dependsOn hiddenXmlDomTest }
 
-// The jar keeps its 0.2 file name for now: the CLI, the session scripts and CI still look for it by that name until
-// they move to the split model (#307, #310). It is a library, not a TAKX plugin: installed on its own in TAKX it has
-// no JavaFX and nothing to start.
+// The jars keep their 0.2 file names under build/libs (#310): the build and release scripts read them there, and they
+// are published as takx-runtime and takx-runtime-dev, never installed in TAKX. The runtime is a library, not a TAKX
+// plugin: installed on its own it has no JavaFX and nothing to start (preflight and install-runtime treat a
+// plugin.takx-reactive-runtime-* jar in TAKX's plugins/ as a 0.1/0.2 runtime, #307).
 base {
     archivesName = 'plugin.takx-reactive-runtime'
 }
