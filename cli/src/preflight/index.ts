@@ -314,7 +314,7 @@ export async function runPreflight(opts: PreflightOptions = {}): Promise<Preflig
         'takx-reactive 0.1/0.2 plugins',
         'warn',
         `${legacyPlugins.length} installed plugin${legacyPlugins.length === 1 ? ' was' : 's were'} built on takx-reactive 0.1/0.2 and need${legacyPlugins.length === 1 ? 's' : ''} the shared runtime 0.3 no longer has: ${list}. ${legacyPlugins.length === 1 ? 'It' : 'They'} won't load next to the JavaFX host.`,
-        `Rebuild ${legacyPlugins.length === 1 ? 'it' : 'them'} on takx-reactive 0.3 (docs/migrating-0.2-to-0.3.md), or remove ${legacyPlugins.length === 1 ? 'it' : 'them'}.`,
+        `Rebuild ${legacyPlugins.length === 1 ? 'it' : 'them'} on takx-reactive 0.3 (docs/migrating-to-0.3.md), or remove ${legacyPlugins.length === 1 ? 'it' : 'them'}.`,
       );
     }
 

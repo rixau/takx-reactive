@@ -500,7 +500,7 @@ export function checkDevJarManifest(jar: string, manifest: Record<string, string
     throw new CliError(
       `${jar} isn't a takx-reactive 0.3 plugin (no TAKX-Reactive-Model: bundled in its manifest), so it has no runtime of its own to serve the dev URL. Nothing was installed.`,
       1,
-      'Build it with the takx-reactive Gradle plugin 0.3 (takxReactive.version 0.3.0 or later); docs/migrating-0.2-to-0.3.md has the steps.',
+      'Build it with the takx-reactive Gradle plugin 0.3 (takxReactive.version 0.3.0 or later); docs/migrating-to-0.3.md has the steps.',
     );
   }
   if (build !== 'dev') {
