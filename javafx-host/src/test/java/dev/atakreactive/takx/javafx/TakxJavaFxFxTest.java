@@ -34,7 +34,7 @@ class TakxJavaFxFxTest
     @Test
     void versionsAreMethodsWithTheBuildsValues()
     {
-        assertEquals(1, TakxJavaFx.apiLevel());
+        assertEquals(2, TakxJavaFx.apiLevel());
         assertTrue(TakxJavaFx.hostVersion().matches("[1-9][0-9]*\\.[0-9]+\\.[0-9]+"), TakxJavaFx.hostVersion());
         assertEquals("21.0.5", TakxJavaFx.openJfxVersion());
     }

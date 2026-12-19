@@ -6,7 +6,11 @@ import javafx.embed.swing.JFXPanel;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import javafx.scene.web.WebEngine;
+import javafx.scene.web.WebView;
+
 import javax.swing.SwingUtilities;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -33,7 +37,7 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class TakxJavaFx
 {
     /** Private, so it is never inlined outside this class. Bump it with every addition to host-api.txt. */
-    private static final int API_LEVEL = 1;
+    private static final int API_LEVEL = 2;
 
     static final Logger log = LoggerFactory.getLogger("takx-reactive-javafx");
 
@@ -63,7 +67,8 @@ public final class TakxJavaFx
     }
 
     /**
-     * The host's API level: 1 for the first API, raised by one with every addition. A runtime compiled against level
+     * The host's API level: 1 for the first API (#301), 2 with the shared services (#302), raised by one with every
+     * addition. A runtime compiled against level
      * N may call everything recorded up to level N in {@code host-api.txt} once this returns at least N.
      */
     public static int apiLevel()
@@ -172,6 +177,98 @@ public final class TakxJavaFx
         jfxPanelCreated((System.nanoTime() - t0) / 1_000_000);
         SceneGraphInit.run(jfxPanelCount.get());
         return panel;
+    }
+
+    // --- Level 2 (#302): the JVM-wide services every runtime copy shares. A runtime checks apiLevel() >= 2 first.
+
+    /**
+     * Routes the console output of {@code view} to {@code sink} (#302). WebKit has one console listener per JVM; the
+     * host installs it (on the first call) and dispatches each message by WebView identity, so every runtime copy
+     * gets its own WebViews' lines. A WebView with no open registration is logged by the host as
+     * {@code [console:unknown/unknown]}, escaped to one line, cut and rate limited. Registering a WebView again
+     * replaces (and closes) its previous registration.
+     * <p>
+     * The host holds the WebView and the registration weakly: keep the returned registration for as long as the
+     * route should last (it holds {@code sink}), and close it when the WebView is done. JavaFX thread, before the
+     * WebView's first load.
+     *
+     * @throws IllegalStateException not on the JavaFX thread
+     */
+    public static HostRegistration routeConsole(WebView view, ConsoleSink sink)
+    {
+        return ConsoleRouting.INSTANCE.register(view, sink);
+    }
+
+    /**
+     * Puts {@code decider} in WebKit's navigation policy hook for {@code engine} (#302, #7): WebKit asks it before
+     * every navigation, redirect, form submit and new window, in every frame, before any request is sent. The hook
+     * is a JavaFX internal; the decision is the runtime's. Replaces any policy the engine had. The host keeps no
+     * reference: the hook lives as long as the engine. JavaFX thread, before the engine's first load.
+     *
+     * @return true if the hook is in place; false (logged) if it couldn't be set on this OpenJFX, in which case the
+     * page must be treated as unlocked
+     * @throws IllegalStateException not on the JavaFX thread
+     */
+    public static boolean installNavigationPolicy(WebEngine engine, NavigationDecider decider)
+    {
+        return NavigationHook.install(engine, decider);
+    }
+
+    /**
+     * Subscribes {@code subscriber} to host events on exactly {@code topic}, across every runtime copy in the JVM
+     * (#302). Idempotent: the same subscriber on the same topic gets its open registration back. The host holds the
+     * registration weakly: keep it for as long as the subscription should last, and close it to unsubscribe. The
+     * topic is not checked here: each runtime copy validates its own subscribers. Any thread.
+     */
+    public static HostRegistration subscribeHostEvent(String topic, HostEventSubscriber subscriber)
+    {
+        return HostEventTable.INSTANCE.subscribe(topic, subscriber);
+    }
+
+    /** Open subscribers of exactly {@code topic}, in every runtime copy. Any thread. */
+    public static int hostEventSubscribers(String topic)
+    {
+        return HostEventTable.INSTANCE.subscribers(topic);
+    }
+
+    /**
+     * Claims {@code pluginId} for one runtime copy (#302). A copy has one plugin id, and an id belongs to one copy:
+     * claiming an id another live copy holds, or a second id for the same copy, is refused. The same copy claiming
+     * its own id again gets its open claim back. The id follows the rule every takx-reactive runtime uses for plugin
+     * ids (spec/behavior/hostevents.md BHV-HE-01, 02), checked here so every runtime version gets the same one:
+     * {@code [a-z0-9._-]{1,64}}, not {@code .} or {@code ..}, and not a reserved id ({@code takx}, the host's
+     * namespace; {@code unknown}, the console's fallback owner). The claim is the only way to publish host events
+     * ({@link PluginClaim#publishHostEvent}), so the {@code from} of every event is a claimed id.
+     *
+     * @param copy an object that lives exactly as long as the runtime copy (one of its classes); held weakly, so the
+     *             claim ends when the copy's class loader is collected
+     * @throws IllegalArgumentException the id breaks the plugin-id rule or is reserved
+     * @throws IllegalStateException    the id is claimed by another copy, or this copy claimed another id
+     */
+    public static PluginClaim claimPlugin(String pluginId, Object copy)
+    {
+        return PluginClaim.claim(pluginId, copy);
+    }
+
+    /** The plugin ids claimed now, sorted. Any thread. */
+    public static List<String> claimedPlugins()
+    {
+        return PluginClaim.claimedIds();
+    }
+
+    /** Open panels of every plugin in the JVM: the sum over open claims ({@link PluginClaim#panelOpened()}). */
+    public static int openPanels()
+    {
+        return PluginClaim.totalOpenPanels();
+    }
+
+    /**
+     * WebViews routed with {@link #routeConsole} by any runtime copy that haven't been garbage collected yet. A
+     * destroyed panel's WebView only leaves this count after a GC, so a leak check requests one first. Any thread.
+     */
+    public static int liveWebViews()
+    {
+        return ConsoleRouting.INSTANCE.liveWebViews();
     }
 
     /** A snapshot of the host's state, for checks and diagnostics. Any thread. */
