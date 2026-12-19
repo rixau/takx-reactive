@@ -583,8 +583,8 @@ jobs:
         run: ./scripts/download-takx-jar.sh
         env:
           GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
-      - name: Build the example plugin jar (with its tests) and the release runtime jar on Windows
-        run: ./gradlew :example:build :runtime:jar
+      - name: Build the example plugin jar (with its tests), the release runtime jar and the JavaFX host jar on Windows
+        run: ./gradlew :example:build :runtime:jar :javafx-host:jar
       - name: The example's results file works on Windows paths
         run: |
           R=example/build/test-results/test/TEST-dev.atakreactive.takx.example.ResultsFileTest.xml
@@ -647,25 +647,26 @@ jobs:
             if ($names -notcontains $e) { Fail "$jar has no $e" }
           }
           Write-Host "ok: takx-reactive build on Windows: $jar ($($names.Count) entries)"
-          # A stand-in TAKX folder (preflight reads it, never runs it) with the runtime jar just built installed.
+          # A stand-in TAKX folder (preflight reads it, never runs it) with the JavaFX host jar just built installed (#307).
           $fake = Join-Path $env:RUNNER_TEMP 'Fake TAKX'
           New-Item -ItemType Directory -Force (Join-Path $fake 'plugins'), (Join-Path $fake 'load'), (Join-Path $fake 'data\ProjectData') | Out-Null
           Set-Content -LiteralPath (Join-Path $fake 'TAKX.exe') -Value 'stand-in'
           Copy-Item $env:TAKX_PLATFORM_JAR (Join-Path $fake 'load\platform-5.8.0.jar')
           Set-Content -LiteralPath (Join-Path $fake 'common.vmoptions') -Value "-Dprojectdata.dir=$(Join-Path $fake 'data')"
-          Copy-Item (Get-ChildItem smoke-jars -Filter 'plugin.takx-reactive-runtime-*.jar').FullName (Join-Path $fake 'plugins')
+          $hv = (Get-Content -LiteralPath javafx-host/version.txt -Raw).Trim()
+          Copy-Item "javafx-host/build/libs/plugin.takx-reactive-javafx-$hv.jar" (Join-Path $fake 'plugins')
           Push-Location $p
           $pf = (node $cli preflight --json --takx $fake | Out-String) | ConvertFrom-Json
           Pop-Location
           $checks = @($pf.checks)
           Write-Host "preflight on Windows: $(($checks | ForEach-Object { "$($_.id)=$($_.status)" }) -join ' ')"
-          foreach ($id in 'takx.install', 'takx.version', 'takx.plugins', 'java', 'node', 'runtime.present', 'runtime.compatible', 'runtime.build') {
+          foreach ($id in 'takx.install', 'takx.version', 'takx.plugins', 'java', 'node', 'host.present', 'plugins.javafx') {
             $c = $checks | Where-Object id -eq $id
             if (-not $c -or $c.status -ne 'ok') { Fail "preflight check $id is not ok: $($c | ConvertTo-Json -Compress)" }
           }
           if (-not ($checks | Where-Object { $_.id -like 'project.*' })) { Fail 'preflight ran no project checks' }
           if ($pf.ok -ne $true) { Fail 'preflight failed a check' }
-          Write-Host 'ok: preflight on Windows passes on a stand-in TAKX with the runtime just built'
+          Write-Host 'ok: preflight on Windows passes on a stand-in TAKX with the JavaFX host just built'
           Push-Location $p
           foreach ($a in @(@('dev'), @('dev', 'serve'), @('build', '--install', '--yes'))) {
             $err = (node $cli @a 2>&1 | Out-String)
