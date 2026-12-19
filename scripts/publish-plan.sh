@@ -14,12 +14,19 @@
 # Environment (from the workflow; the IN_* are the dispatch inputs, empty on other events):
 #   EVENT, ACTOR, TRIGGERING_ACTOR, OWNER, REF, SHA      github.event_name, .actor, .triggering_actor,
 #                                                        .repository_owner, .ref, .sha
+#   BEFORE                                               github.event.before (push only): the push's base commit
 #   IN_DRY_RUN, IN_MODE, IN_RELEASE_KEY, IN_CENTRAL_RELEASE, IN_VERSION
 #   check also: PLAN_DRY_RUN, PLAN_MODE, PLAN_COMMIT, PLAN_VERSION, PLAN_RELEASE_KEY, PLAN_CENTRAL_RELEASE
 #   CENTRAL_REPO_URL (tests): where published-commit looks.
+#   PLAN_GIT_DIR (tests): the git repository BEFORE and SHA are read from (default: this checkout).
 #
-# A real run (dispatch with dry-run false) needs github.actor AND github.triggering_actor to be the owner (a re-run
-# by someone else keeps the original actor), and REF to be main or release/*.
+# A real run is either
+#   - a dispatch with dry-run false, from main or release/*, or
+#   - a push to main whose version.txt differs from the push's base (github.event.before; for a merge that is main's
+#     previous head, so a release branch merged with its bump counts) (#320).
+# Both need github.actor AND github.triggering_actor to be the owner (a re-run by someone else keeps the original
+# actor). A push by anyone else, a push to any other branch, a push whose base can't be read and every pull_request
+# are dry runs. The `release` environment's approvals still stand between a real plan and any upload.
 
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -50,6 +57,27 @@ one_of() {
   die "input $name must be one of: $* (got \"$value\")"
 }
 valid_version() { "$ROOT/scripts/check-release.sh" --semver "$1" > /dev/null 2>&1; }
+# Warnings about the plan once, from `plan`; `check` re-derives the same silently.
+plan_warn() { [ "$CMD" = plan ] && warn "$@"; return 0; }
+
+# version_bumped: true when version.txt at SHA differs from version.txt at the push's base (BEFORE). Not HEAD~1: a
+# push carrying the bump plus a follow-up commit would read as unchanged. A base that is missing, all zeros, or
+# can't be fetched or read is "not bumped" (a dry run): the owner can still dispatch the release by hand.
+version_bumped() {
+  local dir=${PLAN_GIT_DIR:-$ROOT} before=${BEFORE:-} prev now
+  if ! [[ "$before" =~ ^[0-9a-f]{40}$ ]] || [[ "$before" =~ ^0+$ ]]; then
+    plan_warn "this push has no base commit to compare version.txt with: dry run (dispatch Publish by hand to release)"
+    return 1
+  fi
+  git -C "$dir" cat-file -e "$before^{commit}" 2>/dev/null \
+    || git -C "$dir" fetch --quiet --no-tags --depth=1 origin "$before" > /dev/null 2>&1 || true
+  if ! prev=$(git -C "$dir" show "$before:version.txt" 2>/dev/null) || ! now=$(git -C "$dir" show "$SHA:version.txt" 2>/dev/null); then
+    plan_warn "can't read version.txt at the push's base $before or at $SHA: dry run (dispatch Publish by hand to release)"
+    return 1
+  fi
+  prev=$(printf '%s' "$prev" | tr -d '[:space:]'); now=$(printf '%s' "$now" | tr -d '[:space:]')
+  [ "$prev" != "$now" ]
+}
 
 # ---- derive the plan from trusted sources and validated inputs
 DRY=true MODE=fresh RELEASE_KEY=false CENTRAL=automatic IN_VER=''
@@ -66,8 +94,18 @@ if [ "$EVENT" = workflow_dispatch ]; then
   [ "$DRY" = true ] || RELEASE_KEY=false
 fi
 
+# A push to main that changes version.txt publishes (#320), when the owner pushed it; anyone else's is a dry run.
+if [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ] && version_bumped; then
+  if [ "$ACTOR" = "$OWNER" ] && [ "$TRIGGERING_ACTOR" = "$OWNER" ]; then
+    DRY=false
+  else
+    plan_warn "version.txt changed on main, but only $OWNER's push publishes (pushed by $ACTOR, run by $TRIGGERING_ACTOR): dry run"
+  fi
+fi
+
 if [ "$DRY" = false ]; then
-  [ "$EVENT" = workflow_dispatch ] || die "only a workflow_dispatch can publish"
+  { [ "$EVENT" = workflow_dispatch ] || { [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ]; }; } \
+    || die "only a workflow_dispatch or a push to main can publish"
   [ "$ACTOR" = "$OWNER" ] || die "only $OWNER can fire a real publish (github.actor is $ACTOR)"
   [ "$TRIGGERING_ACTOR" = "$OWNER" ] || die "only $OWNER can run a real publish (this run was started by $TRIGGERING_ACTOR)"
   [[ "$REF" == refs/heads/main || "$REF" =~ ^refs/heads/release/[A-Za-z0-9._/-]+$ ]] \
