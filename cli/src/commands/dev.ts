@@ -12,9 +12,9 @@ import { requireProject, type Project } from '../lib/project';
 import { effectiveProjectDataDir, inspectTakxInstall, resolveTakxHome, type ResolvedTakxHome, type TakxInstall } from '../lib/takxHome';
 import { MANIFEST_PATH, parseManifest } from '../init/manifest';
 import { runPreflight, type CheckResult, type PreflightResult } from '../preflight';
-import { checkCompatibility, readRuntimeJar } from '../preflight/runtime';
-import { listBackups, restoreHint, type BackupRecord } from '../takx/backup';
-import { install, jarsOf, RUNTIME_ID, RUNTIME_JAR, restoreBackup } from '../takx/install';
+import { manifestValue } from '../preflight/host';
+import { restoreHint } from '../takx/backup';
+import { install, jarsOf } from '../takx/install';
 import { askYesNo, checkSessionLock, findRunning, start, stop } from '../takx/process';
 import { autostartStatus, ensureAutostart } from '../dev/autostart';
 import { devJarFingerprint } from '../dev/fingerprint';
@@ -31,8 +31,19 @@ import { gradleBuild } from './build';
  *                 with the dev URL if needed; Ctrl-C stops Vite and leaves TAKX running
  *   dev install   the same without Vite (TAKX ends up running with the dev URL)
  *   dev serve     Vite only
- *   dev --restore-runtime   put back the runtime the dev runtime replaced
+ *
+ * Since 0.3 (#298, #307) the plugin's dev jar bundles the dev runtime (relocated into its own package), so `dev` installs
+ * only that jar: it no longer swaps a shared runtime, and `--restore-runtime` is retired. The JavaFX host must be
+ * installed (`takx-reactive install-runtime`); preflight fails without it.
  */
+
+/** What `dev --restore-runtime` prints since 0.3: there is no shared runtime to restore. */
+export const RESTORE_RUNTIME_RETIRED =
+  '--restore-runtime is retired: since takx-reactive 0.3 dev never replaces a shared runtime (each plugin bundles its own), so there is nothing to restore; install the release build with "takx-reactive build --install".';
+
+/** Since 0.3 `dev` needs the JavaFX host as well as Linux. */
+const WINDOWS_HINT =
+  'Run "takx-reactive build", close TAKX, copy the jar into <TAKX>\\plugins next to plugin.takx-reactive-javafx-<v>.jar (the JavaFX host; no runtime jar since takx-reactive 0.3) and start TAKX again. Hot reload from Vite needs Linux.';
 
 /** The JVM system property the dev runtime reads (`DevMode.DEV_URL_PROPERTY_PREFIX` + plugin id). */
 export const DEV_URL_PROPERTY_PREFIX = 'takx.reactive.devUrl.';
@@ -51,12 +62,11 @@ export const dev = defineCommand({
     'dev [--port <n>] [--takx <path>] [--yes] [--force] [--rebuild] [--autostart|--no-autostart] [--app <family/type>]',
     'dev install [same options]     build and install only; TAKX runs with the dev URL, no Vite',
     'dev serve [--port <n>]         Vite only',
-    'dev --restore-runtime [--takx <path>] [--yes] [--force]',
   ],
   details: [
-    'dev installs a dev build of the takx-reactive runtime (dev.atakreactive:takx-runtime-dev, at takxReactive.version):',
-    'a release runtime ignores the dev server. The runtime it replaces is moved (never deleted) to',
-    '${XDG_STATE_HOME:-~/.local/state}/takx-reactive/replaced/<UTC time>/; --restore-runtime puts it back.',
+    "dev installs this plugin's dev jar, which bundles the dev build of the takx-reactive runtime (the one that reads the",
+    'dev server URL). Since takx-reactive 0.3 nothing else changes in plugins/: TAKX needs the JavaFX host',
+    '(takx-reactive install-runtime), and other plugins keep their own runtimes. --restore-runtime is retired.',
     '',
     'The plugin jar is rebuilt (-PtakxReactiveDevJar=true: no web build) and TAKX restarted only when the Java side',
     'changed: src/main/**, the Gradle files or gradle.properties (--rebuild forces it). A running',
@@ -78,21 +88,19 @@ export const dev = defineCommand({
     autostart: { type: 'boolean', description: "Agree to add this plugin's auto-start entry to TAKX's ProgramProperties.xml (remembered)" },
     'no-autostart': { type: 'boolean', description: 'Never add the auto-start entry for this project (remembered)' },
     app: { type: 'string', value: '<family/type>', description: "The app's TAKX key for auto-start (default: from .takx-reactive/manifest.json)" },
-    'restore-runtime': { type: 'boolean', description: 'Put back the runtime the dev runtime replaced, and stop' },
+    'restore-runtime': { type: 'boolean', description: 'Retired in 0.3 (dev no longer replaces a runtime): prints a notice and exits' },
   },
   maxPositionals: 1,
   async run({ flags, positionals, cwd, env, log }) {
-    refuseOnWindows('takx-reactive dev');
+    refuseOnWindows('takx-reactive dev', process.platform, WINDOWS_HINT);
     const sub = (positionals[0] ?? 'run') as Sub;
     if (sub !== 'run' && !(SUBCOMMANDS as readonly string[]).includes(sub)) {
       throw new UsageError(`Unknown dev subcommand "${sub}" (expected install or serve).`);
     }
     if (flags.autostart && flags['no-autostart']) throw new UsageError('--autostart and --no-autostart contradict each other.');
     if (flags['restore-runtime']) {
-      if (sub !== 'run') throw new UsageError('--restore-runtime is a mode of its own: no subcommand.');
-      const extra = (['port', 'rebuild', 'autostart', 'no-autostart', 'app'] as const).find((f) => flags[f]);
-      if (extra) throw new UsageError(`--${extra} doesn't apply with --restore-runtime.`);
-      return restoreRuntime(cwd, flags, env, log);
+      log.warn(RESTORE_RUNTIME_RETIRED);
+      return 0;
     }
     if (sub === 'serve') {
       const extra = (['takx', 'yes', 'force', 'rebuild', 'autostart', 'no-autostart', 'app'] as const).find((f) => flags[f]);
@@ -134,8 +142,7 @@ async function devPreflight(sub: Sub, cwd: string, flags: DevFlags, port: number
     for (const c of fails) print(c, 'error');
     throw new CliError(`Preflight failed (${fails.map((c) => c.id).join(', ')}). Nothing was built, installed or started.`, 1, 'Run "takx-reactive preflight --dev" for the full report.');
   }
-  // The runtime warnings are what dev is about to fix; the others are the author's to read.
-  for (const c of relevant.filter((c) => c.status === 'warn' && !c.id.startsWith('runtime.'))) print(c, 'warn');
+  for (const c of relevant.filter((c) => c.status === 'warn')) print(c, 'warn');
   return pf;
 }
 
@@ -218,7 +225,6 @@ function installedMatches(pluginsDir: string, id: string, rec: JarRecord | null)
 
 interface Plan {
   buildJar: boolean;
-  installRuntime: boolean;
   /** Why TAKX must be (re)started; empty: leave it as it is. */
   restart: string[];
 }
@@ -241,7 +247,7 @@ async function runDev(sub: Sub, cwd: string, flags: DevFlags, env: NodeJS.Proces
     if (sub !== 'install') resolveProjectVite(webDir); // fails now, not after a build, when web/ has no Vite
 
     if (sub === 'serve') {
-      log.info(`Serving only: TAKX needs the dev runtime, this plugin's dev jar and ${devUrlJvmArg(id, url).slice(2)} ("takx-reactive dev install").`);
+      log.info(`Serving only: TAKX needs the JavaFX host, this plugin's dev jar and ${devUrlJvmArg(id, url).slice(2)} ("takx-reactive dev install").`);
       const vite = await startVite({ webDir, port, held, fromFlag: flags.port !== undefined, log, pluginId: id });
       held = null;
       return await serveUntilInterrupted(vite, log, null);
@@ -253,10 +259,10 @@ async function runDev(sub: Sub, cwd: string, flags: DevFlags, env: NodeJS.Proces
     held = null;
     if (!result.vite) {
       log.done(`Installed for dev. Run "takx-reactive dev serve" in ${project.root} to start Vite on ${url}.`);
-      printRuntimeHint(result.state, takx, log);
+      printDevJarHint(result.state, takx, log);
       return 0;
     }
-    return await serveUntilInterrupted(result.vite, log, () => printRuntimeHint(result.state, takx, log));
+    return await serveUntilInterrupted(result.vite, log, () => printDevJarHint(result.state, takx, log));
   } finally {
     await releasePort(held);
   }
@@ -285,19 +291,14 @@ async function prepareTakx(
   viteStart: ViteStart | null,
 ): Promise<{ state: DevState; vite: RunningVite | null }> {
   const id = project.config.pluginId;
-  const bridge = pf.project?.bridgeVersion ?? null;
   const prev = readDevState(project.root, takx.home, env);
   const fingerprint = devJarFingerprint(project.root, id);
 
   // ---- What needs doing ----
-  const rt = pf.runtime;
-  const runtimeOk = rt !== null && rt.build === 'dev' && checkCompatibility(bridge, rt.version).status === 'compatible';
   const plan: Plan = {
     buildJar: flags.rebuild || !prev || prev.fingerprint !== fingerprint || !installedMatches(inst.pluginsDir, id, prev.pluginJar),
-    installRuntime: !runtimeOk,
     restart: [],
   };
-  if (!runtimeOk) log.info(rt ? `The installed runtime (${basename(rt.file)}, ${rt.build} build ${rt.version}) can't serve a dev server; installing the dev runtime.` : 'No runtime installed; installing the dev runtime.');
   if (plan.buildJar) {
     log.info(
       flags.rebuild
@@ -312,7 +313,6 @@ async function prepareTakx(
     log.done('Java side unchanged since the installed dev jar: no rebuild (web changes reach TAKX through Vite).');
   }
   if (plan.buildJar) plan.restart.push('a new plugin jar');
-  if (plan.installRuntime) plan.restart.push('the dev runtime');
 
   const running = findRunning(takx, env);
   const withUrl = running.filter((pid) => runningDevUrl(pid, id) === url);
@@ -321,32 +321,14 @@ async function prepareTakx(
 
   // ---- Build (before touching TAKX) ----
   let jar: string | undefined;
-  let runtimeFile: string | undefined;
-  if (plan.buildJar || plan.installRuntime) {
-    const built = await gradleBuild(project, { jar: plan.buildJar, devJar: plan.buildJar, devRuntime: plan.installRuntime }, env, log, flags.takx);
-    jar = built.jar;
-    runtimeFile = built.devRuntime;
-  }
-  let runtimeVersion = rt?.version ?? null;
-  if (runtimeFile) {
-    const info = readRuntimeJar(runtimeFile);
-    if (info.build !== 'dev') throw new CliError(`${runtimeFile} is not a dev build of the runtime (its manifest says ${info.build}). Nothing was installed.`);
-    const c = checkCompatibility(bridge, info.version);
-    if (c.status === 'incompatible') throw new CliError(`The dev runtime ${info.version} doesn't fit the project: ${c.problem}. Nothing was installed.`);
-    runtimeVersion = info.version;
-    log.done(`Dev runtime ${info.version}: ${runtimeFile}`);
-  }
-  if (jar) {
-    const report = checkPluginJar(jar, { takxJarNames: takxShippedJarNames(inst.home), devJar: true });
+  if (plan.buildJar) {
+    jar = (await gradleBuild(project, { jar: true, devJar: true }, env, log, flags.takx)).jar;
+    const report = checkPluginJar(jar!, { takxJarNames: takxShippedJarNames(inst.home), devJar: true });
     if (report.problems.length) {
-      throw new CliError(`${relative(project.root, jar)} failed the jar check:\n${report.problems.map((p) => `  - ${p}`).join('\n')}`);
+      throw new CliError(`${relative(project.root, jar!)} failed the jar check:\n${report.problems.map((p) => `  - ${p}`).join('\n')}`);
     }
-    const stamp = report.manifest['TAKX-Reactive-Version'];
-    if (stamp && runtimeVersion) {
-      const c = checkCompatibility(stamp, runtimeVersion);
-      if (c.status === 'incompatible') throw new CliError(`Not installed: ${c.problem}.`);
-    }
-    log.done(`Built the dev jar ${relative(project.root, jar)} (plugin ${report.pluginClasses.join(', ')}; no web bundle: the page comes from Vite)`);
+    checkDevJarManifest(relative(project.root, jar!), report.manifest, pf);
+    log.done(`Built the dev jar ${relative(project.root, jar!)} (plugin ${report.pluginClasses.join(', ')}; dev runtime bundled; no web bundle: the page comes from Vite)`);
   }
 
   // ---- Auto-start: the question comes now, the write only while TAKX is stopped ----
@@ -361,15 +343,13 @@ async function prepareTakx(
     pluginId: id,
     fingerprint: prev?.fingerprint ?? null,
     pluginJar: prev?.pluginJar ?? null,
-    runtimeJar: prev?.runtimeJar ?? null,
-    runtimeBackup: prev?.runtimeBackup ?? null,
     takx: prev?.takx ?? null,
     devUrl: url,
     updatedAt: '',
   };
 
   if (!plan.restart.length) {
-    log.done(`TAKX (pid ${withUrl.join(', ')}) already runs this dev runtime, plugin jar and ${url}: not restarting it.`);
+    log.done(`TAKX (pid ${withUrl.join(', ')}) already runs this dev jar and ${url}: not restarting it.`);
     const vite = viteStart ? await startVite({ ...viteStart, log, pluginId: id }) : null;
     state = writeDevState({ ...state, takx: { pid: withUrl[0]!, devUrl: url } }, env);
     return { state, vite };
@@ -384,22 +364,6 @@ async function prepareTakx(
     : { stopped: [], killed: false };
   let failure: unknown;
   try {
-    if (runtimeFile && runtimeVersion) {
-      const name = `plugin.takx-reactive-runtime-${runtimeVersion}.jar`;
-      log.step(`Installing the dev runtime as ${name}`);
-      const r = install(runtimeFile, { takx, id: RUNTIME_ID, as: name, env });
-      log.done(`Installed ${r.installed}`);
-      if (r.moved.length) {
-        log.info(`Moved the runtime it replaces out of plugins/ (kept, not deleted): ${r.moved.map((m) => m.name).join(', ')} -> ${r.backupDir}`);
-        // Only a release runtime is worth restoring (--restore-runtime): a dev runtime it replaces is kept in
-        // the backup folder, but never recorded as the one to restore.
-        const replacedRelease = r.moved.length === 1 && isReleaseRuntime(r.moved[0]!.to);
-        if (replacedRelease) state.runtimeBackup = r.backupDir;
-      }
-      state.runtimeJar = { name, sha256: sha256(r.installed) };
-    } else if (!state.runtimeJar && rt) {
-      state.runtimeJar = { name: basename(rt.file), sha256: sha256(rt.file) };
-    }
     if (jar) {
       log.step(`Installing ${basename(jar)}`);
       const r = install(jar, { takx, id, env });
@@ -515,83 +479,37 @@ async function serveUntilInterrupted(vite: RunningVite, log: Logger, onExit: (()
   return 0;
 }
 
-function printRuntimeHint(state: DevState | null, takx: ResolvedTakxHome, log: Logger): void {
-  if (!state?.runtimeJar) return;
-  log.info(`TAKX at ${takx.home} keeps the dev runtime (${state.runtimeJar.name}); don't ship that install as is.`);
-  log.detail('Put the release runtime back with: takx-reactive dev --restore-runtime');
-  if (state.runtimeBackup) log.detail(`(The runtime it replaced is in ${state.runtimeBackup}.)`);
+/** After a dev install: the plugin's dev jar stays in TAKX after Ctrl-C; it is not for a fielded TAKX. */
+function printDevJarHint(state: DevState | null, takx: ResolvedTakxHome, log: Logger): void {
+  if (!state?.pluginJar) return;
+  log.info(`TAKX at ${takx.home} keeps this plugin's dev jar (${state.pluginJar.name}: the dev runtime and its test hook, the page from Vite); don't ship that install as is.`);
+  log.detail(`Install the release build with: cd ${state.projectRoot} && takx-reactive build --install`);
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// --restore-runtime
-
-function isReleaseRuntime(jar: string): boolean {
-  try {
-    return readRuntimeJar(jar).build === 'release';
-  } catch {
-    return false;
-  }
-}
-
-/** A backup `--restore-runtime` may put back: of this install, exactly one runtime jar, stamped as a release build. */
-function isReleaseRuntimeBackup(b: BackupRecord, home: string): boolean {
-  return b.takxHome === home && b.jars.length === 1 && RUNTIME_JAR.test(b.jars[0]!) && isReleaseRuntime(join(b.dir, b.jars[0]!));
-}
-
-/** The newest backup of this install holding exactly one release runtime. */
-function findReleaseRuntimeBackup(home: string, env: NodeJS.ProcessEnv): BackupRecord | null {
-  return listBackups(env).find((b) => isReleaseRuntimeBackup(b, home)) ?? null;
-}
-
-async function restoreRuntime(cwd: string, flags: { takx?: string; yes: boolean; force: boolean }, env: NodeJS.ProcessEnv, log: Logger): Promise<number> {
-  const takx = resolveTakxHome({ flag: flags.takx, env });
-  const inst = inspectTakxInstall(takx, process.platform, env);
-  let state: DevState | null = null;
-  try {
-    state = readDevState(requireProject(cwd).root, takx.home, env);
-  } catch {
-    /* outside a project: search the backups */
-  }
-  // Only ever a release runtime: the recorded backup if it is one, else the newest of this install's backups that is.
-  const recorded = state?.runtimeBackup ? (listBackups(env).find((b) => b.dir === state!.runtimeBackup) ?? null) : null;
-  const record = recorded && isReleaseRuntimeBackup(recorded, takx.home) ? recorded : findReleaseRuntimeBackup(takx.home, env);
-  if (!record) {
+/**
+ * The dev jar must be a 0.3 dev build (the takx-reactive Gradle plugin stamps it, #303): it bundles the dev runtime
+ * (the one that reads the dev server URL), and needs no more of the JavaFX host than is installed.
+ */
+export function checkDevJarManifest(jar: string, manifest: Record<string, string>, pf: Pick<PreflightResult, 'host'>): void {
+  const model = manifestValue(manifest, 'TAKX-Reactive-Model');
+  const build = manifestValue(manifest, 'TAKX-Reactive-Runtime-Build');
+  if (model !== 'bundled') {
     throw new CliError(
-      `No backup of a release runtime for ${takx.home} under ${join(env.XDG_STATE_HOME || '~/.local/state', 'takx-reactive', 'replaced')}` +
-        `${recorded ? ` (${recorded.dir} holds no release runtime)` : ''}. Nothing was changed.`,
+      `${jar} isn't a takx-reactive 0.3 plugin (no TAKX-Reactive-Model: bundled in its manifest), so it has no runtime of its own to serve the dev URL. Nothing was installed.`,
       1,
-      `Install the release runtime (dev.atakreactive:takx-runtime) into ${inst.pluginsDir} by hand, as plugin.takx-reactive-runtime-<version>.jar, after moving the dev runtime out.`,
+      'Build it with the takx-reactive Gradle plugin 0.3 (takxReactive.version 0.3.0 or later); docs/migrating-0.2-to-0.3.md has the steps.',
     );
   }
-  checkSessionLock(env, 'Nothing was restored.');
-  const stopped = await stop({ takx, log, yes: flags.yes, force: flags.force, purpose: 'to put the release runtime back', env });
-  let failure: unknown;
-  try {
-    const r = restoreBackup(record, { takx, ids: [RUNTIME_ID], env });
-    log.done(`Restored ${r.restored.join(', ')} into ${r.pluginsDir}`);
-    if (r.moved.length) log.detail(`The dev runtime moved to ${r.backupDir}`);
-    if (!isReleaseRuntime(join(r.pluginsDir, r.restored[0]!))) throw new CliError(`${r.restored[0]} in ${r.pluginsDir} is not a release build after the restore.`);
-    if (state) writeDevState({ ...state, runtimeJar: null, runtimeBackup: null }, env);
-    warnDevJars(takx.home, inst.pluginsDir, env, log);
-  } catch (e) {
-    failure = e;
+  if (build !== 'dev') {
+    throw new CliError(`${jar} bundles the ${build ?? 'unknown'} build of the runtime, not the dev build, so it would ignore the dev server. Nothing was installed.`, 1, 'Check that the build honours -PtakxReactiveDevJar=true.');
   }
-  if (stopped.stopped.length) {
-    // Without the dev URL: the release runtime ignores it anyway.
-    await start({ takx, log, env }).catch((e: Error) => log.error(`TAKX didn't start again: ${e.message}`));
-  }
-  if (failure) throw failure;
-  return 0;
-}
-
-/** After a restore: dev jars `dev` installed are still in plugins/, and have no bundle the release runtime can serve. */
-function warnDevJars(home: string, pluginsDir: string, env: NodeJS.ProcessEnv, log: Logger): void {
-  for (const s of listDevStates(home, env)) {
-    if (!installedMatches(pluginsDir, s.pluginId, s.pluginJar)) continue;
-    log.warn(
-      `${s.pluginJar!.name} is still the dev jar dev built without the web build (no bundle, or a stale web/dist: its page came from Vite), and the release runtime ignores the dev server.`,
+  const needs = Number(manifestValue(manifest, 'TAKX-Reactive-JavaFX-Api') ?? '1');
+  const level = pf.host?.apiLevel;
+  if (level != null && Number.isInteger(needs) && needs > level) {
+    throw new CliError(
+      `${jar} needs JavaFX host API level ${needs}, but the installed host${pf.host?.version ? ` ${pf.host.version}` : ''} provides ${level}. Nothing was installed.`,
+      1,
+      'Install a newer JavaFX host: takx-reactive install-runtime (from a takx-reactive CLI as new as the plugin).',
     );
-    log.detail(`Build and install the release jar: cd ${s.projectRoot} && takx-reactive build --install --yes`);
   }
 }
-

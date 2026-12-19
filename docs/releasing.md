@@ -64,7 +64,7 @@ Then **delete the repository-level `NPM_TOKEN`**. A repository secret is availab
   ```sh
   gh workflow run publish.yml --ref main
   ```
-  Check that `maven-dry-run` lists the bundle (each artifact's POM, jar, sources, javadoc, the Gradle plugin's marker POM, and for every file its `.asc`, `.md5`, `.sha1`, `.sha256` and `.sha512`), that `build`'s "The runtime sha256 the CLI pins" step prints the staged runtime's sha256 and `check-release.sh` passes `cli-pin` (#182), that its "Release assets" step lists the five release assets and their `SHA256SUMS` (see "Release assets and checksums"), and that `npm-dry-run` shows both packages.
+  Check that `maven-dry-run` lists the bundle (each artifact's POM, jar, sources, javadoc, the Gradle plugin's marker POM, and for every file its `.asc`, `.md5`, `.sha1`, `.sha256` and `.sha512`), that `build`'s "The JavaFX host sha256 the CLI pins" step prints the host jar's sha256 and `check-release.sh` passes `cli-pin` (#182, #307), that its "Release assets" step lists the five release assets and their `SHA256SUMS` (see "Release assets and checksums"), and that `npm-dry-run` shows both packages.
 - **With the real key (#110's check).** Also tick `release-key`:
   ```sh
   gh workflow run publish.yml --ref main -f release-key=true
@@ -76,7 +76,7 @@ Then **delete the repository-level `NPM_TOKEN`**. A repository secret is availab
   (cd sdk && npm ci && npm run build) && (cd cli && npm ci && npm run build)
   scripts/publish-maven.sh stage
   # install-runtime's pin (#182): the CLI is built with the staged runtime jar's sha256
-  (cd cli && TAKX_REACTIVE_RUNTIME_SHA256=$(../scripts/publish-release-assets.sh runtime-sha256) npm run build)
+  (cd cli && TAKX_REACTIVE_JAVAFX_HOST_SHA256=$(sha256sum ../javafx-host/build/libs/plugin.takx-reactive-javafx-$(tr -d '[:space:]' < ../javafx-host/version.txt).jar | cut -d' ' -f1) npm run build)
   scripts/check-release.sh all cli-pin
   scripts/publish-maven.sh sign --throwaway
   scripts/publish-maven.sh upload --commit "$(git rev-parse HEAD)" --dry-run   # lists build/staging-deploy.bundle.zip

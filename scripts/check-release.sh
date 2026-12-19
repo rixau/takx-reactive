@@ -34,9 +34,10 @@
 #                    its own version on Central, #268) is version.txt, and its META-INF/LICENSE is cli/LICENSE once
 #                    license.txt's cli= is real                                          needs: ./gradlew :gradle-plugin:jar
 # Release-build check (opt-in, never in a group: a dev build of the CLI has no pin):
-#   cli-pin          the built CLI pins install-runtime's sha256 (#182) to takx-runtime-<v>.jar's: the staged jar in
-#                    build/staging-deploy, or $CLI_PIN_EXPECTED when set (publish.yml's resume-npm, where the pin
-#                    comes from the jar on Central)               needs: CLI built with TAKX_REACTIVE_RUNTIME_SHA256
+#   cli-pin          the built CLI pins install-runtime's sha256 (#182; the JavaFX host since 0.3, #307) to
+#                    plugin.takx-reactive-javafx-<hv>.jar's (hv: javafx-host/version.txt): the built
+#                    javafx-host/build/libs jar (the host build is reproducible), or $CLI_PIN_EXPECTED when set
+#                    (publish.yml's resume-npm)          needs: CLI built with TAKX_REACTIVE_JAVAFX_HOST_SHA256
 # Registry checks (network; opt-in, for publish.yml: a version can never be published twice, not even after an
 # unpublish, rixau/atak-reactive#42). Per target, so a half-done publish can be finished (docs in scripts/README.md):
 #   unpublished-maven  no published coordinate (scripts/publish-coords.sh: the jars, the Gradle plugin and its
@@ -235,25 +236,29 @@ check_cli_dist() {
     || fail "the built CLI's help doesn't name its own package (\"npx $name@latest\")"
 }
 
-# install-runtime's pin: the line `install-runtime --help` prints (cli/src/commands/install-runtime.ts, pinLine).
+# install-runtime's pin: the line `install-runtime --help` prints (cli/src/commands/install-runtime.ts, pinLine): the
+# sha256 of the JavaFX host jar at javafx-host/version.txt (#307).
 check_cli_pin() {
   need_cli || return
-  local help pin want src
+  local help pin want src hv name
+  hv=$(tr -d '[:space:]' < "$ROOT/javafx-host/version.txt" 2>/dev/null)
+  [ -n "$hv" ] || { fail "javafx-host/version.txt is missing or empty"; return; }
+  name="plugin.takx-reactive-javafx-$hv.jar"
   help=$(TAKX_REACTIVE_NO_UPDATE_CHECK=1 node "$(cli_bin)" install-runtime --help 2>/dev/null)
-  pin=$(echo "$help" | sed -nE "s/^.*This CLI pins takx-runtime-$(printf '%s' "$V" | sed 's/[.]/\\./g')\.jar to sha256 ([0-9a-f]{64})\..*$/\1/p" | head -1)
+  pin=$(echo "$help" | sed -nE "s/^.*This CLI pins $(printf '%s' "$name" | sed 's/[.]/\\./g') to sha256 ([0-9a-f]{64})\..*$/\1/p" | head -1)
   if [ -z "$pin" ]; then
-    fail "the built CLI pins no sha256 for takx-runtime-$V.jar (build it with TAKX_REACTIVE_RUNTIME_SHA256 set: publish.yml's build job does)"
+    fail "the built CLI pins no sha256 for $name (build it with TAKX_REACTIVE_JAVAFX_HOST_SHA256 set: publish.yml's build job does)"
     return
   fi
   if [ -n "${CLI_PIN_EXPECTED:-}" ]; then
     want=$(echo "$CLI_PIN_EXPECTED" | tr 'A-F' 'a-f'); src='$CLI_PIN_EXPECTED'
   else
-    src="build/staging-deploy/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar"
-    [ -f "$ROOT/$src" ] || { fail "$src is missing: stage the bundle first (scripts/publish-maven.sh stage), or set CLI_PIN_EXPECTED"; return; }
+    src="javafx-host/build/libs/$name"
+    [ -f "$ROOT/$src" ] || { fail "$src is missing: build the host first (./gradlew :javafx-host:jar), or set CLI_PIN_EXPECTED"; return; }
     want=$(sha256sum "$ROOT/$src" | cut -d' ' -f1)
   fi
-  [ "$pin" = "$want" ] || { fail "the built CLI pins takx-runtime-$V.jar to $pin, but $src is $want"; return; }
-  note "install-runtime pins takx-runtime-$V.jar to $pin ($src)"
+  [ "$pin" = "$want" ] || { fail "the built CLI pins $name to $pin, but $src is $want"; return; }
+  note "install-runtime pins $name to $pin ($src)"
 }
 
 # What the Gradle build publishes (what publish.yml publishes, scripts/publish-coords.sh): `<kind> <groupId>
@@ -290,7 +295,7 @@ check_scaffold() {
   grep -vE '^[[:space:]]*//' "$p/settings.gradle" | grep -qE 'mavenLocal' \
     && fail "a non-local scaffold's settings.gradle resolves from mavenLocal()"
 
-  # Every dev.atakreactive coordinate the scaffold or the CLI (dev's takx-runtime-dev) references: published, and
+  # Every dev.atakreactive coordinate the scaffold or the CLI references: published, and
   # at takxReactive.version or version.txt.
   local refs coord artifact ver
   # group:artifact[:version], the version a literal or a Groovy/JS ${...} expression.
@@ -360,10 +365,6 @@ check_scaffold() {
   grep -qE "^[[:space:]]*id[[:space:]]+'$main_id'[[:space:]]+version[[:space:]]+takxReactiveVersion[[:space:]]*$" "$p/settings.gradle" \
     && grep -qF "def takxReactiveVersion = settings.providers.gradleProperty('takxReactive.version')" "$p/settings.gradle" \
     || fail "the scaffold's settings.gradle doesn't resolve $main_id at takxReactive.version"
-  if grep -qF 'dev.atakreactive:takx-runtime-dev:\${v.toString().trim()}' "$(cli_bin)"; then
-    grep -qF "def v = takx != null ? takx.version.getOrNull() : p.findProperty('takxReactive.version')" "$(cli_bin)" \
-      || fail "the CLI's dev runtime init script doesn't read v from the plugin's takxReactive.version"
-  fi
 
   # What the plugin adds to the build: every dev.atakreactive coordinate in its source is published, the bridge and the
   # runtime among them, at the plugin's own version (version.txt) unless takxReactive.version says otherwise.

@@ -266,3 +266,98 @@ export function deflateBomb(mib: number): Buffer {
   const chunk = deflateRawSync(Buffer.alloc(1024 * 1024, 0x20), { finishFlush: zc.Z_SYNC_FLUSH });
   return Buffer.concat([...Array.from({ length: mib }, () => chunk), deflateRawSync(Buffer.alloc(0))]);
 }
+
+// ---- The 0.3 split model (#298, #307) ----
+
+export interface HostJarOptions {
+  /** `TAKX-Reactive-JavaFX-Host-Version` (and `Implementation-Version`); `null` leaves both out. Default 1.0.0. */
+  version?: string | null;
+  /** `TAKX-Reactive-JavaFX-Api-Level`; `null` leaves it out. Default 2. */
+  apiLevel?: number | string | null;
+  /** `TAKX-Reactive-OpenJFX-Version`. Default 21.0.5. */
+  openjfx?: string;
+  /** Put the host's classes in (default true). */
+  classes?: boolean;
+}
+
+/** A JavaFX host jar with the manifest javafx-host/build.gradle stamps, and OpenJFX under lib/ like the real one. */
+export function hostJarBytes(opts: HostJarOptions = {}): Buffer {
+  const version = opts.version === undefined ? '1.0.0' : opts.version;
+  const level = opts.apiLevel === undefined ? 2 : opts.apiLevel;
+  const mf = ['Manifest-Version: 1.0', 'Implementation-Title: takx-reactive JavaFX host'];
+  if (version !== null) mf.push(`Implementation-Version: ${version}`, `TAKX-Reactive-JavaFX-Host-Version: ${version}`);
+  if (level !== null) mf.push(`TAKX-Reactive-JavaFX-Api-Level: ${level}`);
+  mf.push(`TAKX-Reactive-OpenJFX-Version: ${opts.openjfx ?? '21.0.5'}`);
+  const entries: Record<string, string | Buffer> = {
+    'META-INF/': '',
+    'META-INF/MANIFEST.MF': `${mf.join('\r\n')}\r\n\r\n`,
+    'lib/javafx-web-21.0.5-linux.jar': 'jar',
+  };
+  if (opts.classes !== false) entries['dev/atakreactive/takx/javafx/TakxJavaFx.class'] = 'x';
+  return zipBytes(entries);
+}
+
+/** Write a host jar into `dir` as `name` (default `plugin.takx-reactive-javafx-<version>.jar`). Returns its path. */
+export function writeHostJar(dir: string, opts: HostJarOptions & { name?: string } = {}): string {
+  const p = join(dir, opts.name ?? `plugin.takx-reactive-javafx-${opts.version ?? '1.0.0'}.jar`);
+  writeFileSync(p, hostJarBytes(opts));
+  return p;
+}
+
+/** A plugin class with `@PluginDependency(<dependency>)` in its constant pool, as javac writes the annotation. */
+export function pluginClassDependingOn(dependency: string): Buffer {
+  return classWithStrings(['Lgov/takx/api/plugin/annotations/AppPlugin;', 'Lgov/takx/api/plugin/annotations/PluginDependency;', 'value', dependency]);
+}
+
+export interface BundledPluginJarOptions {
+  /** `TAKX-Reactive-Runtime-Build`. Default release. */
+  runtimeBuild?: 'release' | 'dev' | null;
+  /** `TAKX-Reactive-JavaFX-Api`; `null` leaves it out. Default 1. */
+  javafxApi?: number | null;
+  /** `TAKX-Reactive-Version`. Default 0.3.0. */
+  version?: string;
+  /** The relocated test hook's classes (a dev jar has them). Default: when runtimeBuild is dev. */
+  testHook?: boolean;
+  /** Leave the `TAKX-Reactive-Model: bundled` stamp out (a jar built outside the Gradle plugin). */
+  unstamped?: boolean;
+}
+
+/** A plugin as the takx-reactive Gradle plugin 0.3 builds it: runtime relocated under takxr.<id>, manifest stamped (#303). */
+export function writeBundledPluginJar(dir: string, name: string, opts: BundledPluginJarOptions = {}): string {
+  const build = opts.runtimeBuild === undefined ? 'release' : opts.runtimeBuild;
+  const api = opts.javafxApi === undefined ? 1 : opts.javafxApi;
+  const pkg = 'takxr.com_acme_map';
+  const mf = ['Manifest-Version: 1.0', `Implementation-Title: ${name}`, `TAKX-Reactive-Version: ${opts.version ?? '0.3.0'}`];
+  if (!opts.unstamped) {
+    mf.push('TAKX-Reactive-Model: bundled', `TAKX-Reactive-Package: ${pkg}`);
+    if (build !== null) mf.push(`TAKX-Reactive-Runtime-Build: ${build}`);
+    if (api !== null) mf.push(`TAKX-Reactive-JavaFX-Api: ${api}`);
+  }
+  const entries: Record<string, string | Buffer> = {
+    'META-INF/MANIFEST.MF': `${mf.join('\r\n')}\r\n\r\n`,
+    'com/acme/Plugin.class': pluginClassDependingOn('plugin.takx-reactive-javafx'),
+    'takxr/com_acme_map/runtime/ReactivePanel.class': 'x',
+    'takxr/com_acme_map/bridge/TakxBridge.class': 'x',
+  };
+  if (opts.testHook ?? build === 'dev') entries['takxr/com_acme_map/runtime/PanelTestHook.class'] = 'x';
+  const p = join(dir, name);
+  writeFileSync(p, zipBytes(entries));
+  return p;
+}
+
+/**
+ * A 0.1/0.2 plugin: its class depends on `plugin.takx-reactive-runtime`; with `bridge`, it also merges the unrelocated
+ * bridge and has the scaffold's `TAKX-Reactive-Version` stamp.
+ */
+export function writeLegacyPluginJar(dir: string, name: string, opts: { bridge?: string; dependency?: boolean } = {}): string {
+  const mf = ['Manifest-Version: 1.0', `Implementation-Title: ${name}`];
+  if (opts.bridge) mf.push(`TAKX-Reactive-Version: ${opts.bridge}`);
+  const entries: Record<string, string | Buffer> = {
+    'META-INF/MANIFEST.MF': `${mf.join('\r\n')}\r\n\r\n`,
+    'com/acme/Plugin.class': opts.dependency === false ? classWithStrings(['Lgov/takx/api/plugin/annotations/AppPlugin;']) : pluginClassDependingOn('plugin.takx-reactive-runtime'),
+  };
+  if (opts.bridge) entries['dev/atakreactive/takx/bridge/TakxBridge.class'] = 'x';
+  const p = join(dir, name);
+  writeFileSync(p, zipBytes(entries));
+  return p;
+}

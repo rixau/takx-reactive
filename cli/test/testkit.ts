@@ -44,7 +44,7 @@ import { fileURLToPath } from 'node:url';
 import { PROJECT_MARKER, type ProjectConfig } from '../src/lib/project';
 import { FAKE_TAKX_MARKER, findTakxJvms, ISOLATED_JAVA, TEST_ROOT_ENV } from '../src/lib/takxHome';
 import { NO_UPDATE_CHECK_ENV } from '../src/lib/updateCheck';
-import { writeRuntimeJar, zipBytes } from './fixtures/runtimeJar';
+import { writeHostJar, writeRuntimeJar, zipBytes, type HostJarOptions } from './fixtures/runtimeJar';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const CLI_DIR = join(HERE, '..');
@@ -191,6 +191,8 @@ export interface FakeTakx {
    * (`Implementation-Version`, `TAKX-Reactive-Build`). Default name `plugin.takx-reactive-runtime-<v>.jar`.
    */
   addRuntime(version: string, opts?: { build?: 'release' | 'dev'; name?: string }): string;
+  /** Put a JavaFX host jar into `plugins/` (default `plugin.takx-reactive-javafx-1.0.0.jar`, API level 2). */
+  addHost(opts?: HostJarOptions & { name?: string }): string;
   /**
    * PIDs this install's JVMs logged at start (`start pid=<n>`), running or not. The only
    * PIDs the kit will ever signal, and only after `isOwnFakeJvm` confirms them.
@@ -415,6 +417,9 @@ export function makeFakeTakx(opts: FakeTakxOptions = {}): FakeTakx {
     addRuntime(v, o = {}) {
       return writeRuntimeJar(join(home, 'plugins'), { version: v, build: o.build ?? 'release', name: o.name });
     },
+    addHost(o = {}) {
+      return writeHostJar(join(home, 'plugins'), o);
+    },
     killAll() {
       // Discovery (code under test) only proposes candidates; safeSignal decides.
       const candidates = new Set([...jvmPids(), ...startedPids()]);
@@ -571,7 +576,10 @@ export interface BuildableProjectOptions {
   jarName?: string;
   /** Jar entries (default: `pluginJarEntries()`). */
   entries?: Record<string, string | Buffer>;
-  /** Manifest (default: the takx-reactive.gradle attributes, TAKX-Reactive-Version = the repo version). */
+  /**
+   * Manifest (default: what the takx-reactive Gradle plugin 0.3 stamps: TAKX-Reactive-Version = the repo version,
+   * Model bundled, the runtime build matching -PtakxReactiveDevJar, JavaFX-Api 1).
+   */
   manifest?: Record<string, string>;
   /** `takxReactive.version` in gradle.properties (default the repo version). */
   bridgeVersion?: string;
@@ -585,6 +593,19 @@ export interface BuildableProject {
   gradleCalls(): string[];
   /** Change what the next fake build writes. */
   setJar(entries: Record<string, string | Buffer>, jarName?: string, manifest?: Record<string, string>): void;
+}
+
+/** The manifest the takx-reactive Gradle plugin 0.3 stamps on a plugin jar (#303). */
+export function bundledManifest(id: string, runtimeBuild: 'release' | 'dev', javafxApi = 1): Record<string, string> {
+  return {
+    'Implementation-Title': id,
+    'Implementation-Version': '0.1.0',
+    'TAKX-Reactive-Version': REPO_VERSION,
+    'TAKX-Reactive-Model': 'bundled',
+    'TAKX-Reactive-Runtime-Build': runtimeBuild,
+    'TAKX-Reactive-Package': `takxr.${id.replace(/[.-]/g, '_')}`,
+    'TAKX-Reactive-JavaFX-Api': String(javafxApi),
+  };
 }
 
 /**
@@ -614,11 +635,6 @@ for a in "$@"; do
       # What build's init script does with real Gradle: report the jar task's output.
       [ -z "\${TAKX_REACTIVE_JAR_REPORT:-}" ] || echo "$D/build/libs/$(cat "$D/.fake/jar-name")" > "$TAKX_REACTIVE_JAR_REPORT"
       ;;
-    takxReactiveDevRuntime)
-      # What dev's init script does with real Gradle: report the resolved takx-runtime-dev jar.
-      [ -f "$D/.fake/dev-runtime.jar" ] || { echo "FAILURE: Could not resolve dev.atakreactive:takx-runtime-dev" >&2; exit 1; }
-      [ -z "\${TAKX_REACTIVE_DEV_RUNTIME_REPORT:-}" ] || echo "$D/.fake/dev-runtime.jar" > "$TAKX_REACTIVE_DEV_RUNTIME_REPORT"
-      ;;
   esac
 done
 `,
@@ -626,7 +642,7 @@ done
   chmodSync(gradlew, 0o755);
   writeFileSync(join(fake, 'exit'), String(opts.gradleExit ?? 0));
   const setJar: BuildableProject['setJar'] = (entries, jarName, manifest) => {
-    writeJar(join(fake, 'plugin.jar'), entries, manifest ?? opts.manifest ?? { 'Implementation-Title': id, 'Implementation-Version': '0.1.0', 'TAKX-Reactive-Version': REPO_VERSION });
+    writeJar(join(fake, 'plugin.jar'), entries, manifest ?? opts.manifest ?? bundledManifest(id, 'release'));
     writeFileSync(join(fake, 'jar-name'), jarName ?? opts.jarName ?? `plugin.${id}-0.1.0.jar`);
   };
   setJar(opts.entries ?? pluginJarEntries());
