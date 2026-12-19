@@ -323,9 +323,8 @@ async function drive() {
   await check('async-call-keeps-panels-responsive', async () => {
     // #189: a 5 s async call in this plugin leaves its own page, its own synchronous bridge call and another plugin's
     // panel (the example, installed alongside) answering at once, sampled for the first 3.5 s of the call. The example's
-    // panel is reached through its own runtime copy's test hook, so only when run.sh installed the example's dev jar
-    // (EXAMPLE_HOOK=1). Until #306 opens one hook per plugin, a TAKX has room for one hook, the fixture's: the example is
-    // its release jar and only the fixture's page and calls are sampled (both panels share the host's one JavaFX thread).
+    // panel is reached through its own runtime copy's test hook (#306), so only when run.sh installed the example's dev
+    // jar (EXAMPLE_HOOK=1, the default); with its release jar only the fixture's page and calls are sampled.
     const withExample = process.env.EXAMPLE_HOOK === '1';
     if (withExample) {
       ok(hook(['wait', EXAMPLE], 120_000), "wait for the example's panel");
@@ -357,7 +356,7 @@ async function drive() {
     const shown = text('#slow-result');
     expect(/^200 \{"slow":5000\} via takx-reactive-arsenal-shaped-bridge-\d+$/.test(shown), `the page shows ${JSON.stringify(shown)}`);
     evalJs(`delete document.getElementById('btn-slow').dataset.ms; return true`);
-    const example = withExample ? `example's panel <= ${worst.example} ms` : "example's panel not sampled (its release jar has no test hook; one hook per plugin is #306)";
+    const example = withExample ? `example's panel <= ${worst.example} ms` : "example's panel not sampled (its release jar has no test hook: ARSENAL_E2E_EXAMPLE_DEV=0)";
     return `${samples} samples in 3.5 s of a 5 s async call: own page <= ${worst.own} ms, sync call <= ${worst.sync} ms, ${example} (hook round trips); then "${shown}"`;
   });
 

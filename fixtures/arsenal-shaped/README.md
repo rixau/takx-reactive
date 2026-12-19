@@ -51,7 +51,7 @@ What makes it different from the example:
 | `check-no-sdk.sh` | No SDK dependency and no SDK code in the bundle (`web/dist`, or a jar's `web/`) |
 | `plugin/` | The plugin: `ArsenalShapedPlugin` (the panel, `FakeApi` on loopback), `AuthBridge`, `ApiBridge`, `StoreBridge` (the store, #231), `IconRoute` (the `/x/icon/` route, #230); `BridgeContractTest`, `StoreBridgeTest`, `IconRouteTest`; `src/storeItem/` the store items' template, built into `store/` |
 | `web/` | The page: React and Vite, no SDK. `src/host.ts` is its side of the bridges; `src/bridge-contract.json` is the bridges' contract, which the page and `BridgeContractTest` both read |
-| `e2e/run.sh` | The headless e2e: an isolated TAKX session with the JavaFX host, the fixture's dev jar and the example plugin's release jar alongside, `e2e/fixture-e2e.mjs` as its `--cmd` |
+| `e2e/run.sh` | The headless e2e: an isolated TAKX session with the JavaFX host, the fixture's dev jar and the example plugin's dev jar alongside, `e2e/fixture-e2e.mjs` as its `--cmd` |
 
 ## Running it
 
@@ -101,7 +101,7 @@ Each check has a stable id, so a later ticket can add one or flip one when it re
 | `sync-call-returns` | Click "Ping the API": the synchronous `_apiBridge.get('/ping')` answer is shown |
 | `long-call-async` | Click "Slow request" (1.5 s, an async bridge method, #189): `_apiBridge.request` returns a `Promise`, the page answers at once meanwhile (the JavaFX thread isn't blocked), then shows the promise's answer and the bridge thread's name (`takx-reactive-arsenal-shaped-bridge-N`) |
 | `slow-sync-call-logged` | A direct `_apiBridge.slowSync(note)` (a deliberately slow synchronous method, 400 ms): `takx.log` has the runtime's slow-call warning naming `arsenal-shaped`, `_apiBridge.slowSync` and the duration, and no log line holds the argument (#190) |
-| `async-call-keeps-panels-responsive` | A 5 s async call: for its first 3.5 s the fixture's page, its synchronous `_apiBridge.get` and the example plugin's panel (installed alongside) each answer a hook round trip in under 1.2 s; then the promise resolves (#189). The example's panel is sampled only with `ARSENAL_E2E_EXAMPLE_DEV=1` (its dev jar, with its own hook): until one hook per plugin (#306) a TAKX has room for one hook, the fixture's |
+| `async-call-keeps-panels-responsive` | A 5 s async call: for its first 3.5 s the fixture's page, its synchronous `_apiBridge.get` and the example plugin's panel (installed alongside) each answer a hook round trip in under 1.2 s; then the promise resolves (#189). The example's panel is reached through its own hook (its dev jar, one hook per runtime copy, #306); with `ARSENAL_E2E_EXAMPLE_DEV=0` (its release jar) only the fixture's page and calls are sampled |
 | `sign-in-via-emit` | Click "Sign in" (async, #189): the session state arrives as a `fixture-auth` event |
 | `image-route` | Click "Load the icon": an image that needs the session, `<img src="x/icon/fixture">` served by the plugin's route (`IconRoute`, #227), which fetches it from `FakeApi` with the session (#230; was `image-data-uri`, #149's workaround). It is 4x4, its `src` is on the panel's own origin under the page's base (not `data:`), and the page holds no credential: the session token is in none of its document, cookies, `localStorage`/`sessionStorage`, `_authBridge`/`_apiBridge` or the auth state |
 | `image-route-signed-out` | Sign out, click "Load the icon": the image fails (`error`, 0 px), and a `fetch` of the route from the page answers 401/403 |

@@ -833,12 +833,11 @@ jobs:
             echo "installing: $missing"
             sudo apt-get update -q && sudo apt-get install -y --no-install-recommends $missing
           fi
-      # The JavaFX host and the example (its own runtime bundled, #309) for example-all and arsenal-fixture; the runtime
-      # jars for the hook suites, which still install the old shared runtime until #306/#310.
-      - name: Build the JavaFX host, the example, the runtime (release and dev) and the CLI
+      # The JavaFX host and the example's release and dev jars, each with its own runtime bundled (#309).
+      - name: Build the JavaFX host, the example (release and dev) and the CLI
         if: steps.install.outputs.ready == 'true'
         run: |
-          ./gradlew :javafx-host:jar :example:jar :runtime:jar :runtime:devJar
+          ./gradlew :javafx-host:jar :example:jar :example:devJar
           (cd cli && npm ci && npm run build)
       # The Arsenal-shaped fixture (#184), built outside the root build against the artifacts in ~/.m2.
       - name: Build the Arsenal-shaped fixture
@@ -858,7 +857,7 @@ jobs:
             sleep "$wait"
           done
           MAVEN_REPO_LOCAL=$HOME/.m2/repository fixtures/arsenal-shaped/build.sh
-      - name: The runtime in TAKX (example-all and arsenal-fixture on the JavaFX host; the hook suites wait for #306/#310)
+      - name: The runtime in TAKX (hook, hook-release, example-all and arsenal-fixture, on the JavaFX host)
         if: steps.install.outputs.ready == 'true'
         run: scripts/takx-ci-e2e.sh
         env:

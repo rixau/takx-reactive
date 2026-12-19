@@ -2,20 +2,20 @@
 # The Arsenal-shaped fixture (#184) in an isolated TAKX session beside the owner's TAKX, driven only through the panel
 # test hook (#150) of the dev runtime its dev jar bundles: e2e/fixture-e2e.mjs is the session's --cmd, the fixture runs
 # no checks of its own (--checks none). TAKX gets the JavaFX host (plugin.takx-reactive-javafx, #301) and the plugins,
-# each carrying its own runtime (#309): no shared runtime jar. After the session, the session's copies of TAKX's logs are checked for ERROR lines from the runtime
-# or the fixture (TAKX's exit included). The example plugin is installed alongside, so a check can show that the
-# fixture's slow async call leaves another plugin's panel responsive (#189). Its release jar by default: until one hook
-# per plugin (#306), each dev runtime copy opens the session's one hook socket and the last one wins, so the fixture's
-# must be the only one, and that check samples the fixture's page and calls only. ARSENAL_E2E_EXAMPLE_DEV=1 installs the
-# example's dev jar (./gradlew :example:devJar) and samples its panel too; make it the default with #306. Prints one line per check; exit 0 only if
-# every check passed: EXPECTED_CHECKS lines, all PASS. The store checks (#231) install plugins into the session's copy
-# of TAKX only; owner-side-unchanged checks, before and after the session, that the install's plugins/ listing, the
-# owner's TAKX (pid and start time) and /tmp/jcommoncommo are as they were.
+# each carrying its own runtime (#309): no shared runtime jar. After the session, the session's copies of TAKX's logs
+# are checked for ERROR lines from the runtime or the fixture (TAKX's exit included). The example plugin is installed
+# alongside, so a check can show that the fixture's slow async call leaves another plugin's panel responsive (#189):
+# its dev jar (./gradlew :example:devJar), so that check reaches the example's panel through the example's own hook
+# (one hook per runtime copy, #306). ARSENAL_E2E_EXAMPLE_DEV=0 installs its release jar instead, and that check samples
+# the fixture's page and calls only. Prints one line per check; exit 0 only if every check passed: EXPECTED_CHECKS
+# lines, all PASS. The store checks (#231) install plugins into the session's copy of TAKX only; owner-side-unchanged
+# checks, before and after the session, that the install's plugins/ listing, the owner's TAKX (pid and start time) and
+# /tmp/jcommoncommo are as they were.
 #
 # Usage: fixtures/arsenal-shaped/e2e/run.sh [--no-build] [takx-session.sh options, e.g. --out DIR]
-#   --no-build  use the JavaFX host jar, the example jar, the fixture's dev jar and the CLI already built (CI builds
+#   --no-build  use the JavaFX host jar, the example's jar, the fixture's dev jar and the CLI already built (CI builds
 #               them in an earlier step)
-#   (default)   build them: ./gradlew :javafx-host:jar :example:jar, fixtures/arsenal-shaped/build.sh (which publishes
+#   (default)   build them: ./gradlew :javafx-host:jar :example:devJar, fixtures/arsenal-shaped/build.sh (which publishes
 #               this checkout's Gradle plugin, bridge and runtime to a scratch Maven repository first, or uses
 #               $MAVEN_REPO_LOCAL), the CLI
 # Either way the jars must have been built from this checkout's sources as they are now (check-fresh.sh, by content),
@@ -38,7 +38,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ "$BUILD" = 1 ]; then
-  (cd "$ROOT" && timeout 900 ./gradlew --no-daemon -q :javafx-host:jar "$([ "${ARSENAL_E2E_EXAMPLE_DEV:-0}" = 1 ] && echo :example:devJar || echo :example:jar)")
+  (cd "$ROOT" && timeout 900 ./gradlew --no-daemon -q :javafx-host:jar "$([ "${ARSENAL_E2E_EXAMPLE_DEV:-1}" = 1 ] && echo :example:devJar || echo :example:jar)")
   timeout 1500 "$FIXTURE/build.sh"   # publishes this checkout's Gradle plugin, bridge and runtime first (or checks $MAVEN_REPO_LOCAL's)
   [ -d "$ROOT/cli/node_modules" ] || (cd "$ROOT/cli" && timeout 600 npm ci --no-audit --no-fund --loglevel=error)
   [ -f "$ROOT/cli/dist/index.cjs" ] || (cd "$ROOT/cli" && timeout 600 npm run build --silent)
@@ -47,7 +47,7 @@ fi
 HOST=$ROOT/javafx-host/build/libs/plugin.takx-reactive-javafx-$HV.jar
 # The fixture's dev jar (build.sh: -PtakxReactiveDevJar=true), under the release jar's name.
 JAR=$FIXTURE/plugin/build/dev-libs/plugin.arsenal-shaped-fixture-0.1.0.jar
-EXAMPLE_HOOK=${ARSENAL_E2E_EXAMPLE_DEV:-0}
+EXAMPLE_HOOK=${ARSENAL_E2E_EXAMPLE_DEV:-1}
 case $EXAMPLE_HOOK in
   0) EX=$ROOT/example/build/libs/plugin.takx-reactive-example-$EV.jar ;;
   1) EX=$ROOT/example/build/libs/plugin.takx-reactive-example-$EV-dev.jar ;;
