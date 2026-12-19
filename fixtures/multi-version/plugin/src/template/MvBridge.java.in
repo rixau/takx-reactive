@@ -37,7 +37,10 @@ public final class MvBridge
         return MultiVersionPlugin.PLUGIN_ID + ":" + s;
     }
 
-    /** Stops and starts this plugin (its panel and page go, and come back as new ones): "scheduled" or "busy". */
+    /**
+     * Stops and starts this plugin through TAKX (its panel and page go, and come back as new ones in the same runtime
+     * copy, which is not unloaded): "scheduled" or "busy".
+     */
     @BridgeMethod
     public String restartPlugin()
     {

@@ -68,3 +68,11 @@ build() {
 build a "$V" "$M2"
 build b "$CV" "$COMPAT_M2"
 check_m2
+# B must bundle different runtime *code*, not only another version string: a compat-commit whose runtime sources are
+# the same as this checkout's would make the suite prove nothing. runtime-differs.py compares the two relocated
+# runtimes class by class (package names normalised, the classes that carry the version left out) and fails if they
+# are the same.
+python3 "$HERE/runtime-differs.py" \
+  "$HERE/plugin/build/a/libs/plugin.multi-version-a-0.1.0.jar" a "$V" \
+  "$HERE/plugin/build/b/libs/plugin.multi-version-b-0.1.0.jar" b "$CV" \
+  || { echo "build.sh: plugin B's runtime ($CV, compat-commit) is the same code as plugin A's ($V): pin an earlier commit (README.md, \"Plugin B's runtime\")" >&2; exit 1; }

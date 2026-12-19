@@ -423,7 +423,7 @@ async function drive() {
     expect(bAfter && bAfter.loaded === true && bAfter.injections === bPanel.injections, `B's panel: ${JSON.stringify(bPanel)} -> ${JSON.stringify(bAfter)}`);
     const echo = evalIn(B, `return window._mv.echo('after-${nonce}')`);
     expect(echo === `${B}:after-${nonce}`, `B's echo after: ${echo}`);
-    return `A stopped and started through TAKX's app instance; ${i} calls to B's bridge, ${down} of them while A was down (A absent from hook panels), all answered (slowest ${worst} ms); B's page neither reloaded nor re-injected (${bAfter.paused ? 'now behind A\'s new dock' : 'still showing'}); B answers after`;
+    return `A stopped and started through TAKX's app instance (same plugin instance and runtime copy: its only panel destroyed, a new one set up); ${i} calls to B's bridge, ${down} of them while A was down (A absent from hook panels), all answered (slowest ${worst} ms); B's page neither reloaded nor re-injected (${bAfter.paused ? 'now behind A\'s new dock' : 'still showing'}); B answers after`;
   });
 
   await check('after-restart', async () => {

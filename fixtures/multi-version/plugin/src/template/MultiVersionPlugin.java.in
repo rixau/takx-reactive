@@ -168,8 +168,9 @@ public class MultiVersionPlugin extends AAppPlugin
 
     /**
      * Stops this plugin and starts it again through TAKX's app instance, as TAKX's plugin manager does, on a thread of
-     * its own (TAKX's stop() and start() wait for the EDT, and the page that asked is destroyed on the way). False if
-     * a restart is already running.
+     * its own (TAKX's stop() and start() wait for the EDT, and the page that asked is destroyed on the way). The plugin
+     * instance and its class loader stay, so this runtime copy is not unloaded: its last panel is destroyed and a new
+     * one set up in the same copy. False if a restart is already running.
      */
     boolean restartSoon()
     {

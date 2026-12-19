@@ -26,8 +26,13 @@ live lock holds", #346). Why that commit:
 - It has the two features the checks exercise in B: host events across runtime copies (#305) and one test hook per
   runtime copy (#306, with #346's fix).
 - Its runtime is **different code** from HEAD's, not only a different version: it predates the startup dock guard
-  (#333, #351, #357), so B's runtime has no `DockGuard` and its hook reports no `dockGuarded`. A later commit (for
-  example #351's) has the same runtime sources as HEAD.
+  (#333, #351, #357), so B's runtime has no `DockGuard` and its hook reports no `dockGuarded`. From #357 on, the
+  runtime sources are this branch's.
+
+`build.sh` checks that the difference is real: `runtime-differs.py` compares the two relocated runtimes class by class
+(package names normalised, the classes that carry the version left out) and the build fails when they are the same
+code. With `compat-commit` at #357's merge it fails; at be88e4f it reports `DockGuard` and two other classes only in A
+and four classes changed.
 
 `compat-runtime.sh` checks that commit out in a temporary git worktree (fetching it by id if the clone doesn't have
 it), writes `0.3.0-compat.be88e4f` into that worktree's `version.txt`, and publishes its Gradle plugin, bridge,
@@ -83,8 +88,8 @@ Every scenario (`a-first`, `b-first`, `both`, `hidpi`) runs these, in this order
 | `a-to-b-inbox` | With B shown, A publishes on `multi-version-b/inbox/mv` and B's page receives it with `from: multi-version-a`, `self: false`; B to A likewise; A on `multi-version-b/other` is refused (`namespace`) |
 | `swatches-render-at-scale` | Each panel in turn, shown: its page's 40 CSS px swatch, found by its colour in an `xwd` dump of the session's display, is a solid 40x40 device px square (80x80 for `hidpi`); `devicePixelRatio` and the `resolution` media query agree; a hook screenshot of each panel is saved to the results |
 | `glass-scale-set-once` | (`hidpi` only) takx.log has exactly one line naming `glass.gtk.uiScale`: the JavaFX host setting it to 2, once for the process |
-| `restart-a-while-b-stays` | A stops and starts through TAKX's app instance (`_mv.restartPlugin()`, 4 s down); B's bridge answers every call meanwhile, including while A is absent from `hook panels`; B's page is neither reloaded nor re-injected (whether A's new dock went over it is reported, not required) |
-| `after-restart` | A's new page (`start()` #2) answers; A to B and B to A events again; `hook ping` still lists both; A's new console lines tagged as A's |
+| `restart-a-while-b-stays` | TAKX stops plugin A and starts it again through its app instance (`_mv.restartPlugin()`, 4 s down). The plugin instance and its class loader stay, so A's runtime copy is not unloaded or reloaded: what goes and comes back is everything a stop releases, A's only panel destroyed, then a new panel with its asset server, executors, console registration and host event subscription set up again in the same copy; B's bridge answers every call meanwhile, including while A is absent from `hook panels`; B's page is neither reloaded nor re-injected (whether A's new dock went over it is reported, not required) |
+| `after-restart` | A's new panel's page (`start()` #2, same runtime copy) answers; A to B and B to A events again; `hook ping` still lists both; A's new console lines tagged as A's |
 | `takx-log-no-error` | No ERROR line from the runtimes, the host or the plugins in takx.log |
 
 Then, once per run, `owner-side-unchanged` (`run.sh`): the install's `plugins/` listing, the owner's TAKX (pid and start
