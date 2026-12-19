@@ -77,6 +77,7 @@ public final class ReactiveDocking
         // happens.
         if (pinned)
         {
+            // TAKX still holds the dropped dockable: showing it again puts it back where a late dock would have.
             DockGuard.watch(panel, panel::isDestroyed, () -> ui.showComponent(panel), new DockGuard.Log()
             {
                 @Override

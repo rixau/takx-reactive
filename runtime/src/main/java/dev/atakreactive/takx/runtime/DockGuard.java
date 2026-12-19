@@ -18,12 +18,12 @@ import javax.swing.SwingUtilities;
  * run, and a plugin started after it must not wait for one, so the guard reacts to the drop instead.
  *
  * <p>From the dock call until the panel first settles, a panel that loses its window and is still outside every
- * window when the EDT has run everything queued before that moment is shown again through the dock (the
- * {@code redock} callback: {@code IUISpaceManager.showComponent}). The check waits that EDT turn because TAKX moves a
- * pinned panel in steps: it first opens it in a flap window, and a panel docked next can push it out of that window
- * before TAKX's own queued move puts it into the main window. The panel has <i>settled</i> once it is showing in a
- * {@link Frame} (TAKX's main window) or in a window other than the first it was put in (popped out by a saved
- * layout). From then on the guard is gone, so it never undoes a collapse, close or removal by the person or the
+ * window when the EDT has run everything queued before that moment is docked again (the {@code redock} callback:
+ * {@code IUISpaceManager.showComponent}). The check waits that EDT turn because TAKX
+ * moves a pinned panel in steps: it first opens it in a flap window, and a panel docked next can push it out of that
+ * window before TAKX's own queued move puts it into the main window. The panel has <i>settled</i> once it is
+ * showing in a {@link Frame} (TAKX's main window) or in a window other than the first it was put in (popped out by a
+ * saved layout). From then on the guard is gone, so it never undoes a collapse, close or removal by the person or the
  * plugin. It also stops when the panel is destroyed, after {@link #MAX_REDOCKS} re-docks, or when the panel is docked
  * again (that call gets a guard of its own).
  *
@@ -33,8 +33,11 @@ import javax.swing.SwingUtilities;
  */
 final class DockGuard implements HierarchyListener
 {
-    /** At most this many re-docks per dock call: TAKX loads its layout once per start. */
-    static final int MAX_REDOCKS = 3;
+    /**
+     * At most this many re-docks per dock call: a loop bound. Panels docked on the same side push each other out of
+     * TAKX's flap window until TAKX can move them into its main window, which took 2 rounds with two plugins.
+     */
+    static final int MAX_REDOCKS = 5;
 
     private static final Object KEY = new Object();
 
