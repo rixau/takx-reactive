@@ -53,7 +53,7 @@ class HostApiSignatureTest
      */
     static final Map<Integer, String> PUBLISHED_SEALS = Map.of(
             1, "sha256:6c539a471984bb0df2d8fedcf29e7bf1535d41bf7bc1da464a572e97fa237415",
-            2, "sha256:e4eeb37f36b89600784d1812edd19ba10818116fee7764a9777bed4a968ff758");
+            2, "sha256:318a6e0bc25134475a059eef1d8c2da11dca63a49b8c152c1bb865b6ea4e1559");
 
     @Test
     void apiMatchesTheSignatureFile() throws Exception

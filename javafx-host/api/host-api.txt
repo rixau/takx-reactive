@@ -34,7 +34,7 @@ dev.atakreactive.takx.javafx.TakxJavaFx: public static java.lang.String openJfxV
 dev.atakreactive.takx.javafx.TakxJavaFx: public static javafx.embed.swing.JFXPanel newJfxPanel()
 dev.atakreactive.takx.javafx.TakxJavaFx: public static void ensureInitialized()
 
-level 2 sha256:e4eeb37f36b89600784d1812edd19ba10818116fee7764a9777bed4a968ff758
+level 2 sha256:318a6e0bc25134475a059eef1d8c2da11dca63a49b8c152c1bb865b6ea4e1559
 dev.atakreactive.takx.javafx.ConsoleSink: public abstract void message(javafx.scene.web.WebView, java.lang.String, int, java.lang.String)
 dev.atakreactive.takx.javafx.ConsoleSink: public interface
 dev.atakreactive.takx.javafx.HostEventSubscriber: public abstract void deliver(java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.Object)
@@ -54,6 +54,7 @@ dev.atakreactive.takx.javafx.NavigationDecider: public interface
 dev.atakreactive.takx.javafx.PluginClaim: public boolean isOpen()
 dev.atakreactive.takx.javafx.PluginClaim: public final class extends java.lang.Object implements java.lang.AutoCloseable
 dev.atakreactive.takx.javafx.PluginClaim: public int openPanels()
+dev.atakreactive.takx.javafx.PluginClaim: public int publishHostEvent(java.lang.String, java.lang.String, java.lang.String, java.lang.Object)
 dev.atakreactive.takx.javafx.PluginClaim: public java.lang.String pluginId()
 dev.atakreactive.takx.javafx.PluginClaim: public void close()
 dev.atakreactive.takx.javafx.PluginClaim: public void panelClosed()
@@ -65,5 +66,4 @@ dev.atakreactive.takx.javafx.TakxJavaFx: public static dev.atakreactive.takx.jav
 dev.atakreactive.takx.javafx.TakxJavaFx: public static int hostEventSubscribers(java.lang.String)
 dev.atakreactive.takx.javafx.TakxJavaFx: public static int liveWebViews()
 dev.atakreactive.takx.javafx.TakxJavaFx: public static int openPanels()
-dev.atakreactive.takx.javafx.TakxJavaFx: public static int publishHostEvent(java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.Object)
 dev.atakreactive.takx.javafx.TakxJavaFx: public static java.util.List claimedPlugins()

@@ -225,23 +225,6 @@ public final class TakxJavaFx
         return HostEventTable.INSTANCE.subscribe(topic, subscriber);
     }
 
-    /**
-     * Hands an already-validated host event to every open subscriber of exactly {@code topic}, in every runtime copy
-     * (#302; the fields of spec/behavior/hostevents.md BHV-HE-03). Each subscriber queues its own delivery, so this
-     * returns at once and never waits; a subscriber that throws is logged and skipped. The publishing copy validates
-     * first: topic, namespace, size, strict parse, rate limits. Any thread.
-     *
-     * @param payload the canonical, script-safe JSON text of the payload
-     * @param from    the publisher's plugin id
-     * @param panel   the publishing panel's name, or null for a plugin's Java code
-     * @param source  the publisher, compared by identity by subscribers ({@code self})
-     * @return how many subscribers it was handed to
-     */
-    public static int publishHostEvent(String topic, String payload, String from, String panel, Object source)
-    {
-        return HostEventTable.INSTANCE.publish(topic, payload, from, panel, source);
-    }
-
     /** Open subscribers of exactly {@code topic}, in every runtime copy. Any thread. */
     public static int hostEventSubscribers(String topic)
     {
@@ -251,11 +234,16 @@ public final class TakxJavaFx
     /**
      * Claims {@code pluginId} for one runtime copy (#302). A copy has one plugin id, and an id belongs to one copy:
      * claiming an id another live copy holds, or a second id for the same copy, is refused. The same copy claiming
-     * its own id again gets its open claim back.
+     * its own id again gets its open claim back. The id follows the rule every takx-reactive runtime uses for plugin
+     * ids (spec/behavior/hostevents.md BHV-HE-01, 02), checked here so every runtime version gets the same one:
+     * {@code [a-z0-9._-]{1,64}}, not {@code .} or {@code ..}, and not a reserved id ({@code takx}, the host's
+     * namespace; {@code unknown}, the console's fallback owner). The claim is the only way to publish host events
+     * ({@link PluginClaim#publishHostEvent}), so the {@code from} of every event is a claimed id.
      *
      * @param copy an object that lives exactly as long as the runtime copy (one of its classes); held weakly, so the
      *             claim ends when the copy's class loader is collected
-     * @throws IllegalStateException the id is claimed by another copy, or this copy claimed another id
+     * @throws IllegalArgumentException the id breaks the plugin-id rule or is reserved
+     * @throws IllegalStateException    the id is claimed by another copy, or this copy claimed another id
      */
     public static PluginClaim claimPlugin(String pluginId, Object copy)
     {

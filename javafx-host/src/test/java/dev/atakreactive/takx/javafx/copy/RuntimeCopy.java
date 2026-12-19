@@ -72,7 +72,7 @@ public final class RuntimeCopy implements CopyProbe
     @Override
     public int publish(String topic, String payload)
     {
-        return TakxJavaFx.publishHostEvent(topic, payload, claim.pluginId(), "p", publisher);
+        return claim.publishHostEvent(topic, payload, "p", publisher);
     }
 
     @Override

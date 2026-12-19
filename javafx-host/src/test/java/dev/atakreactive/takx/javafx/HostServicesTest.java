@@ -101,11 +101,30 @@ class HostServicesTest
     void publishRefusesMissingFields()
     {
         final Object src = new Object();
-        assertThrows(NullPointerException.class, () -> TakxJavaFx.publishHostEvent(null, "1", "x", null, src));
-        assertThrows(NullPointerException.class, () -> TakxJavaFx.publishHostEvent("x/t", null, "x", null, src));
-        assertThrows(NullPointerException.class, () -> TakxJavaFx.publishHostEvent("x/t", "1", null, null, src));
-        assertThrows(NullPointerException.class, () -> TakxJavaFx.publishHostEvent("x/t", "1", "x", null, null));
-        assertEquals(0, TakxJavaFx.publishHostEvent("x/t", "1", "x", null, src)); // panel may be null (Java)
+        final PluginClaim c = TakxJavaFx.claimPlugin("fields-x", new Object());
+        assertThrows(NullPointerException.class, () -> c.publishHostEvent(null, "1", null, src));
+        assertThrows(NullPointerException.class, () -> c.publishHostEvent("x/t", null, null, src));
+        assertThrows(NullPointerException.class, () -> c.publishHostEvent("x/t", "1", null, null));
+        assertEquals(0, c.publishHostEvent("x/t", "1", null, src)); // panel may be null (Java)
+        c.close();
+    }
+
+    /** {@code from} is the claim's id, always: a plugin can't publish as another (#328 review). */
+    @Test
+    void fromIsTheClaimsIdAndAClosedClaimCantPublish()
+    {
+        final java.util.List<String> got = new java.util.concurrent.CopyOnWriteArrayList<>();
+        final HostRegistration r = TakxJavaFx.subscribeHostEvent("stamp/t", (t, p, f, pn, s) -> got.add(f + "|" + pn));
+        final PluginClaim x = TakxJavaFx.claimPlugin("stamp-x", new Object());
+        assertEquals(1, x.publishHostEvent("stamp/t", "1", "panel", new Object()));
+        assertEquals(1, x.publishHostEvent("stamp/t", "2", null, new Object()));
+        assertEquals(java.util.List.of("stamp-x|panel", "stamp-x|null"), got);
+        x.close();
+        final IllegalStateException e = assertThrows(IllegalStateException.class,
+                () -> x.publishHostEvent("stamp/t", "3", null, new Object()));
+        assertTrue(e.getMessage().contains("claim is closed"), e.getMessage());
+        assertEquals(2, got.size());
+        r.close();
     }
 
     /** A registration the copy no longer holds is dropped by the host: weak, so nothing pins the copy. */
@@ -171,7 +190,17 @@ class HostServicesTest
     {
         assertThrows(NullPointerException.class, () -> TakxJavaFx.claimPlugin(null, new Object()));
         assertThrows(NullPointerException.class, () -> TakxJavaFx.claimPlugin("args", null));
-        assertThrows(IllegalArgumentException.class, () -> TakxJavaFx.claimPlugin("", new Object()));
+        // The runtime's plugin-id rule (RuntimeData.validId, HostEventRules.RESERVED_IDS), from the host for everyone.
+        for (String bad : new String[]{"", ".", "..", "takx", "unknown", "Upper", "a/b", "a b", "\u00fcn", "x".repeat(65)})
+        {
+            assertThrows(IllegalArgumentException.class, () -> TakxJavaFx.claimPlugin(bad, new Object()), bad);
+        }
+        for (String good : new String[]{"a", "a.b_c-1", "...", "x".repeat(64), "takx-x", "unknown2"})
+        {
+            final PluginClaim c = TakxJavaFx.claimPlugin(good, new Object());
+            assertEquals(good, c.pluginId());
+            c.close();
+        }
     }
 
     @Test

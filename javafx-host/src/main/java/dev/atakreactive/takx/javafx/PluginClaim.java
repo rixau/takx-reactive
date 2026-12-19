@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Pattern;
 
 /**
  * A runtime copy's claim on its plugin id (#302, {@link TakxJavaFx#claimPlugin}). Each plugin bundles its own runtime,
@@ -20,6 +21,11 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public final class PluginClaim implements AutoCloseable
 {
+    /** The runtime's plugin-id grammar (BHV-HE-01: {@code RuntimeData.validId}). */
+    private static final Pattern ID = Pattern.compile("[a-z0-9._-]{1,64}");
+    /** BHV-HE-02: the host's own namespace and the console's fallback owner; no plugin may have them. */
+    static final List<String> RESERVED_IDS = List.of("takx", "unknown");
+
     private static final List<PluginClaim> claims = new ArrayList<>(); // guarded by itself
 
     private final String pluginId;
@@ -37,7 +43,11 @@ public final class PluginClaim implements AutoCloseable
     {
         Objects.requireNonNull(pluginId, "pluginId");
         Objects.requireNonNull(copy, "copy");
-        if (pluginId.isEmpty()) throw new IllegalArgumentException("empty plugin id");
+        if (!usableId(pluginId))
+        {
+            throw new IllegalArgumentException("a plugin id must match [a-z0-9._-]{1,64}, not be . or .., and not be "
+                    + "reserved (" + String.join(", ", RESERVED_IDS) + "): " + pluginId);
+        }
         final PluginClaim claim;
         synchronized (claims)
         {
@@ -63,6 +73,13 @@ public final class PluginClaim implements AutoCloseable
         }
         TakxJavaFx.log.info("[takx-reactive-javafx] plugin id '{}' claimed", pluginId);
         return claim;
+    }
+
+    /** True if {@code id} may be claimed: the plugin-id grammar, not {@code .}/{@code ..}, not reserved. */
+    static boolean usableId(String id)
+    {
+        return id != null && ID.matcher(id).matches() && !id.equals(".") && !id.equals("..")
+                && !RESERVED_IDS.contains(id);
     }
 
     /** Under {@link #claims}: drops closed claims and those whose copy is gone. */
@@ -123,6 +140,25 @@ public final class PluginClaim implements AutoCloseable
     public int openPanels()
     {
         return openPanels.get();
+    }
+
+    /**
+     * Hands an already-validated host event, from this plugin, to every open subscriber of exactly {@code topic} in
+     * every runtime copy (the fields of spec/behavior/hostevents.md BHV-HE-03). {@code from} is always this claim's
+     * {@link #pluginId()}: no plugin can publish as another. Each subscriber queues its own delivery, so this returns
+     * at once and never waits; a subscriber that throws is logged and skipped. The publishing copy validates first:
+     * topic, namespace, size, strict parse, rate limits. Any thread.
+     *
+     * @param payload the canonical, script-safe JSON text of the payload
+     * @param panel   the publishing panel's name, or null for the plugin's Java code
+     * @param source  the publisher, compared by identity by subscribers ({@code self})
+     * @return how many subscribers it was handed to
+     * @throws IllegalStateException the claim is closed (or its copy is gone): it no longer speaks for the id
+     */
+    public int publishHostEvent(String topic, String payload, String panel, Object source)
+    {
+        if (!live()) throw new IllegalStateException("plugin id '" + pluginId + "': the claim is closed");
+        return HostEventTable.INSTANCE.publish(topic, payload, pluginId, panel, source);
     }
 
     /** True until {@link #close()}, or until the copy's key object was garbage collected. */

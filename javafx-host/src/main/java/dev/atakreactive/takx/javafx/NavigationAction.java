@@ -1,8 +1,9 @@
 package dev.atakreactive.takx.javafx;
 
 /**
- * What a WebView is about to do, as WebKit's navigation policy asks it (#302, {@link NavigationDecider}). Constants
- * are only ever added; a decider treats one it doesn't know as a navigation it refuses.
+ * What a WebView is about to do, as WebKit's navigation policy asks it (#302, {@link NavigationDecider}). The host may
+ * add actions in later levels (constants are only ever added, never removed or reordered); deciders must refuse any
+ * action they don't recognise.
  */
 public enum NavigationAction
 {
