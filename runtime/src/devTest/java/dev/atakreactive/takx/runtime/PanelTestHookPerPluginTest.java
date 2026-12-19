@@ -13,6 +13,8 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.net.UnixDomainSocketAddress;
 import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
@@ -20,6 +22,7 @@ import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -214,6 +217,61 @@ class PanelTestHookPerPluginTest
         assertEquals(json, Files.readString(a.resolve(PanelTestHook.STATE)));
         assertTrue(PanelTestHook.answers(a.resolve(PanelTestHook.SOCKET)));
         assertEquals("alpha", ping(a).get("plugin"));
+    }
+
+    /**
+     * #346: a copy refused because another copy in this JVM holds {@code hook.lock} must not close its channel to it.
+     * The lock is a POSIX record lock owned by the process, so that close released the live hook's lock and another
+     * process could take it. A child JVM tries the lock after the refusal: still held; once the hook closes: free.
+     */
+    @Test
+    void aRefusedCopyLeavesTheLiveHooksLockHeldAgainstOtherProcesses() throws Exception
+    {
+        final Path base = tmp.resolve("hook");
+        hook = PanelTestHook.openForPlugin(base, "test", "alpha", List.of());
+        final Path lock = base.resolve(PanelTestHook.PLUGINS).resolve("alpha").resolve(PanelTestHook.LOCK);
+        assertEquals("held", LockProbe.inChildJvm(lock), "before the refusal");
+
+        final Exception e = assertThrows(IOException.class, () -> openInOtherCopy(otherCopyOfTheHook(), base, "alpha"));
+        assertTrue(e.getMessage().contains("holds"), e.getMessage());
+        assertEquals("held", LockProbe.inChildJvm(lock), "a refused copy released the live hook's lock");
+        assertTrue(PanelTestHook.answers(hook.socket()));
+
+        hook.close();
+        hook = null;
+        assertEquals("free", LockProbe.inChildJvm(lock), "the probe can take the lock once the hook is closed");
+    }
+
+    /** Run in a child JVM: tries {@code args[0]}'s lock and prints {@code held} or {@code free}. */
+    static final class LockProbe
+    {
+        public static void main(String[] args) throws IOException
+        {
+            try (FileChannel ch = FileChannel.open(Path.of(args[0]), StandardOpenOption.WRITE))
+            {
+                final FileLock l = ch.tryLock();
+                System.out.println(l == null ? "held" : "free");
+            }
+        }
+
+        /** {@link #main} in a child JVM on this test's class path: what it printed. */
+        static String inChildJvm(Path lock) throws Exception
+        {
+            final Path java = Path.of(System.getProperty("java.home"), "bin", "java");
+            final Process p = new ProcessBuilder(java.toString(), "-Xmx32m",
+                    "-Duser.home=" + System.getProperty("user.home"), "-cp", System.getProperty("java.class.path"),
+                    LockProbe.class.getName(), lock.toString()).redirectErrorStream(true).start();
+            try
+            {
+                assertTrue(p.waitFor(60, TimeUnit.SECONDS), "the probe JVM did not finish");
+                final String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
+                assertEquals(0, p.exitValue(), out);
+                return out;
+            } finally
+            {
+                p.destroyForcibly();
+            }
+        }
     }
 
     /**
