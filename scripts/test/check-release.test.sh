@@ -488,6 +488,13 @@ expect_fail "the host jar without META-INF/LICENSE" host-jar "the JavaFX host ja
 fresh; expect_pass "the host jar is checked by the jars group" jars
 grep -qF "ok   [host-jar]" "$OUT" && ok "  ... host-jar ran in it" || ko "the jars group didn't run host-jar"
 
+echo "jar checks without unzip (the Windows runners' Git Bash has none)"
+fresh; CHECK_RELEASE_UNZIP=0 expect_pass "every jar check passes with the JDK's jar alone" jars
+fresh; CHECK_RELEASE_UNZIP=0 HOOK=0 fake_runtime_jar "$FX/runtime/build/libs/plugin.takx-reactive-runtime-$V-dev.jar" "$V"
+CHECK_RELEASE_UNZIP=0 expect_fail "  ... and still fails a wrong jar" runtime-jars "the dev runtime jar lacks the panel test hook"
+fresh; NO_LICENSE=1 fake_host_jar "$FX/$HOST_JAR" "$HV"
+CHECK_RELEASE_UNZIP=0 expect_fail "  ... and reads META-INF/LICENSE" host-jar "the JavaFX host jar has no META-INF/LICENSE"
+
 echo "example-jar"
 fresh; PKG=takxr.takx_reactive_example fake_bridge_jar "$FX/example/build/libs/plugin.takx-reactive-example-0.1.0.jar" 0.0.0 "$TAKX"
 expect_fail "the example's bridge reports another version" example-jar 'the bridge inside the example jar reports bridge=0.0.0'

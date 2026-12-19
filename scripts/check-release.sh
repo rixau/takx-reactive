@@ -150,10 +150,23 @@ license_of() { # <component>
   local v=''; [ -f "$ROOT/license.txt" ] && v=$(sed -n "s/^$1=//p" "$ROOT/license.txt" | head -1 | tr -d '[:space:]')
   echo "${v:-PENDING}"
 }
+# A jar's entry names, one per line, and one entry's bytes on stdout. unzip where there is one; the JDK's `jar` where
+# there isn't (Git Bash on the Windows runners, runtime-windows). CHECK_RELEASE_UNZIP=0 forces `jar` (the tests).
+have_unzip() { [ "${CHECK_RELEASE_UNZIP:-1}" != 0 ] && command -v unzip >/dev/null 2>&1; }
+jar_entries() { # <jar>
+  if have_unzip; then unzip -Z1 "$1" 2>/dev/null; else jar tf "$1" 2>/dev/null | tr -d '\r'; fi
+}
+jar_entry() { # <jar> <entry>
+  if have_unzip; then unzip -p "$1" "$2" 2>/dev/null; return; fi
+  local t abs; t=$(mktemp -d) || return 1
+  abs="$(cd "$(dirname "$1")" 2>/dev/null && pwd)/$(basename "$1")"
+  (cd "$t" && jar xf "$abs" "$2" 2>/dev/null) && [ -f "$t/$2" ] && cat "$t/$2"
+  rm -rf "$t"
+}
 # The jars carry the root LICENSE once java= is real (build.gradle); nothing to check while it is PENDING.
 jar_license() { # <jar> <what>
   [ "$(license_of java)" = PENDING ] && return
-  unzip -p "$1" META-INF/LICENSE 2>/dev/null | cmp -s - "$ROOT/LICENSE" \
+  jar_entry "$1" META-INF/LICENSE | cmp -s - "$ROOT/LICENSE" \
     || fail "$2 has no META-INF/LICENSE equal to the root LICENSE (license.txt says java=$(license_of java))"
 }
 
@@ -538,7 +551,7 @@ host_api_level() {
   sed -n 's/^level \([0-9][0-9]*\) .*/\1/p' "$f" | sort -n | tail -1
 }
 manifest_attr() { # <jar> <attribute> -> its value ('' when absent)
-  unzip -p "$1" META-INF/MANIFEST.MF 2>/dev/null | tr -d '\r' | sed -n "s/^$2: //p" | head -1
+  jar_entry "$1" META-INF/MANIFEST.MF | tr -d '\r' | sed -n "s/^$2: //p" | head -1
 }
 class_constant() { # <jar> <class> <constant> -> its javap line, trimmed
   javap -cp "$1" -constants "$2" 2>&1 | grep -E "\b$3\b" | head -1 | sed 's/^ *//'
@@ -561,7 +574,7 @@ check_runtime_jars() {
     echo "$out" | grep -qF "VERSION = \"$V\";" || fail "the $what runtime jar's RuntimeBuildInfo has \"$out\", version.txt is \"$V\""
     [ "$(manifest_attr "$jar" TAKX-Reactive-Build)" = "$what" ] \
       || fail "the $what runtime jar says TAKX-Reactive-Build: $(manifest_attr "$jar" TAKX-Reactive-Build), expected $what"
-    names=$(unzip -Z1 "$jar" 2>/dev/null)
+    names=$(jar_entries "$jar")
     out=$(echo "$names" | grep -E '^(lib/|javafx/|com/sun/(javafx|webkit|glass|prism)/|dev/atakreactive/takx/javafx/|META-INF/legal/)|\.(so|dll|dylib)$' | head -3 | paste -sd' ' -)
     [ -z "$out" ] || fail "the $what runtime jar carries JavaFX or JavaFX host files, which are the host's (#304): $out"
     hook=$(echo "$names" | grep -c '^dev/atakreactive/takx/runtime/PanelTestHook')
@@ -609,7 +622,7 @@ check_host_jar() {
   elif [ "$got" != "$level" ]; then
     fail "the JavaFX host jar says TAKX-Reactive-JavaFX-Api-Level: $got, javafx-host/api/host-api.txt's highest level is $level"
   fi
-  names=$(unzip -Z1 "$jar" 2>/dev/null)
+  names=$(jar_entries "$jar")
   echo "$names" | grep -qx 'dev/atakreactive/takx/javafx/TakxJavaFx.class' || fail "the JavaFX host jar has no TakxJavaFx (its API facade)"
   for m in graphics media web; do
     echo "$names" | grep -qE "^lib/javafx-$m-[0-9.]+-linux\.jar$" || fail "the JavaFX host jar has no lib/javafx-$m-*-linux.jar"
@@ -630,7 +643,7 @@ check_gradle_plugin_jar() {
   echo "$out" | grep -qF "VERSION = \"$V\";" || fail "the Gradle plugin jar's PluginBuildInfo has \"${out## }\", version.txt is \"$V\""
   # The plugin carries the CLI's licence (license.txt's cli=, cli/LICENSE), not java= (#262).
   if [ "$(license_of cli)" != PENDING ]; then
-    unzip -p "$jar" META-INF/LICENSE 2>/dev/null | cmp -s - "$ROOT/cli/LICENSE" \
+    jar_entry "$jar" META-INF/LICENSE | cmp -s - "$ROOT/cli/LICENSE" \
       || fail "the Gradle plugin jar has no META-INF/LICENSE equal to cli/LICENSE (license.txt says cli=$(license_of cli))"
   fi
 }
@@ -641,7 +654,7 @@ check_example_jar() {
   if [ -z "$jars" ]; then fail "no example/build/libs/plugin.takx-reactive-example-*.jar: build it first (./gradlew :example:build)"; return; fi
   if [ "$(echo "$jars" | wc -l)" -ne 1 ]; then fail "more than one example jar: $(echo "$jars" | paste -sd' ' -)"; return; fi
   # The bridge a plugin ships is the copy bundled into its jar, relocated into the package its manifest names (#309).
-  pkg=$(unzip -p "$jars" META-INF/MANIFEST.MF 2>/dev/null | tr -d '\r' | sed -n 's/^TAKX-Reactive-Package: //p')
+  pkg=$(jar_entry "$jars" META-INF/MANIFEST.MF | tr -d '\r' | sed -n 's/^TAKX-Reactive-Package: //p')
   if [ -z "$pkg" ]; then fail "the example jar has no TAKX-Reactive-Package: it doesn't bundle the runtime and the bridge (#309)"; return; fi
   bridge_reports "$jars" "the bridge inside the example jar" "$pkg"
   jar_license "$jars" "the example jar"
