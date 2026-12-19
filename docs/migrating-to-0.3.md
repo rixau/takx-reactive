@@ -22,7 +22,8 @@ guide replaces its section on installing the runtime.
    ```
 
 2. **Set the versions:** `takxReactive.version=0.3.0` in `gradle.properties` (an older one fails the build), and
-   `"@takx-reactive/sdk": "0.3.0"` in `web/package.json`.
+   `"@takx-reactive/sdk": "0.3.0"` in `web/package.json`. An `init --local` project names the SDK as a packed tarball
+   instead (`"file:vendor/..."`): use the 0.3 checkout's tarball name; `init` prints it and how to pack it.
 3. **Depend on the JavaFX host:** on your plugin class, `@PluginDependency("plugin.takx-reactive-javafx")` in place of
    `@PluginDependency("plugin.takx-reactive-runtime")`. The jar task fails while any class still names the runtime.
 4. **Drop your own `dev.atakreactive:takx-bridge` and `takx-runtime` dependencies.** The Gradle plugin adds both at
@@ -38,7 +39,16 @@ guide replaces its section on installing the runtime.
 In a project `init` made, run `npx @takx-reactive/cli@0.3 init --dry-run`, then `init`. It prints the exact lines to
 change for steps 2 and 3 (file and line number for each `@PluginDependency`) and never rewrites your own files, with
 one exception: a 0.1 `settings.gradle` that `init` wrote and you haven't edited gets step 1's lines, and `init` prints
-the change to make in `build.gradle`.
+the change to make in `build.gradle`. It replaces the CLI-owned files (the Gradle wrapper) you haven't edited, and a
+re-run says it's up to date once you've made the changes. The self-check overlay (`init --self-check`) is your code
+too: 0.2's still compiles on 0.3, and a new 0.3 scaffold's also checks that the plugin runs its own relocated runtime
+on the JavaFX host.
+
+`init --local` looks for the local Maven repository where Gradle does, in Gradle's order (#348):
+`systemProp.maven.repo.local` in the Gradle user home's `gradle.properties`, then in the project's, then
+`-Dmaven.repo.local` in `$GRADLE_OPTS`, then in `$JAVA_OPTS`, then `$MAVEN_REPO_LOCAL`, else `~/.m2`. A repository named
+only in the environment is written into the scaffold's `gradle.properties` as `systemProp.maven.repo.local`, so
+`./gradlew` and the CLI read the same one. When sources disagree, `init` says which one wins.
 
 ## What changed
 
@@ -72,9 +82,10 @@ the change to make in `build.gradle`.
 ### Preflight (#307)
 
 `preflight` **fails** on: no host (`host.present`), more than one, a 0.1/0.2 runtime beside the host (`runtime.legacy`),
-and a host API level below what an installed plugin needs (`host.api`). It **warns** on 0.1/0.2 plugins
-(`plugins.legacy`: rebuild them), dev-built plugins (`plugins.devBuild`: they carry the test hook), the runtime library
-in `plugins/` (`runtime.library`) and the host under its Maven name (`host.mavenName`). `runtime.present`,
+and a host API level below what an installed plugin needs (`host.api`). The host under its Maven name
+(`host.mavenName`, `takx-javafx-*.jar`) fails when no host is installed under its TAKX name and warns beside one. It
+**warns** on 0.1/0.2 plugins (`plugins.legacy`: rebuild them), dev-built plugins (`plugins.devBuild`: they carry the
+test hook) and the runtime library in `plugins/` (`runtime.library`). `runtime.present`,
 `runtime.compatible`, `runtime.build`, `runtime.mavenName` and `plugins.bridgeVersion` are gone (`preflight --json`).
 
 ### Dev mode is per plugin (#307)
@@ -99,7 +110,8 @@ plugin's.
   `diagnostics()` reports the host's process-wide figures (one JavaFX setup per TAKX, `initCount` 1) with your
   runtime's `version`.
 - Plugin ids are claimed per TAKX: a panel's owner and a `ReactiveRuntime.hostEvents(id)` handle claim theirs from the
-  host. A second plugin with the same id, a missing host and a too-old host throw `IllegalStateException`.
+  host. A second plugin with the same id, a missing host and a too-old host throw `IllegalStateException`. A plugin
+  that stops and starts again in the same TAKX keeps its claim.
 - A host that is too old shows "JavaFX host too old: needs API N, installed M, run `takx-reactive install-runtime`" in
   place of your page; `ReactivePanel.hostProblem()` returns the same text.
 
@@ -107,8 +119,10 @@ plugin's.
 
 Each plugin runs its own runtime on the one host, so plugins built on different takx-reactive versions, 0.3 or later,
 load side by side in any opening order. Host events between them, console attribution
-(`[console:<plugin id>/<panel>]`) and stopping one while the other runs work across versions. The bridge/runtime
-version check moved to build time, since the two always ship together.
+(`[console:<plugin id>/<panel>]`) and stopping one while the other runs work across versions. The bridge and the
+runtime always ship together, so the Gradle plugin checks their version at build time. The run-time check stays for a
+jar not built by the Gradle plugin: on a major.minor mismatch it says to rebuild the plugin, since there is no shared
+runtime to install.
 
 ### Pages without the SDK: read visibility after adding the listener (#361)
 
@@ -119,5 +133,5 @@ leaves a gap; read again in the effect. The SDK's `useDropdownVisible` already d
 
 ### Release pipelines
 
-The CLI's pin comes from `TAKX_REACTIVE_JAVAFX_HOST_SHA256` at build time; the 0.2 `TAKX_REACTIVE_RUNTIME_SHA256` fails
-the build. The runtime is no longer a release asset: the Gradle plugin resolves it from Maven Central.
+The CLI's pin comes from `TAKX_REACTIVE_JAVAFX_HOST_SHA256` at build time, and the host version from
+`javafx-host/version.txt`; the 0.2 `TAKX_REACTIVE_RUNTIME_SHA256` fails the build. The runtime is no longer a release asset: the Gradle plugin resolves it from Maven Central.

@@ -50,7 +50,7 @@ export const init = defineCommand({
     local: {
       type: 'path',
       value: '<checkout>',
-      description: `Build against a takx-reactive checkout (jars from ~/.m2 or $MAVEN_REPO_LOCAL, packed SDK); or $${LOCAL_CHECKOUT_ENV}`,
+      description: `Build against a takx-reactive checkout (jars from the local Maven repo Gradle reads: systemProp/-Dmaven.repo.local, $MAVEN_REPO_LOCAL, else ~/.m2; packed SDK); or $${LOCAL_CHECKOUT_ENV}`,
     },
     'self-check': {
       type: 'boolean',
