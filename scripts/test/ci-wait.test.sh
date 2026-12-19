@@ -169,6 +169,14 @@ if run 2 --sha "$A" "${FAST[@]}" --grace 2 && has "no check or workflow run appe
   ok "no checks at all: exit 2 after --grace, not a green 0 (${TOOK}s)"
 else bad "no checks within grace"; fi
 
+fresh; printf '{"number":12,"state":"open","mergeable_state":"dirty","head":{"sha":"%s"}}\n' "$A" > "$WORK/gh/pull.1"
+if run 2 --pr 12 "${FAST[@]}" --grace 1 && has "conflicts with its base branch: GitHub runs no pull_request workflows"; then
+  ok "no checks on a PR that conflicts with its base: says so (seen on PR #368's first push)"
+else bad "conflicting PR"; fi
+fresh; pull "$A" > "$WORK/gh/pull.1"
+if run 2 --pr 12 "${FAST[@]}" --grace 1 && ! has "conflicts with its base"; then ok "a PR without conflicts doesn't get that hint"
+else bad "no conflict hint"; fi
+
 # --- stale SHAs: an older commit's runs never count ----------------------------------------------------------------
 fresh; pull "$A" > "$WORK/gh/pull.1"
 checks "$A" "build:completed:success:501" "build:in_progress::401:$OLD" > "$WORK/gh/checks-aaaaaaa.1"

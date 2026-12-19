@@ -226,7 +226,11 @@ while :; do
     LAST=$state
   fi
   if [ "$total" -eq 0 ] && [ $((now - SHA_SINCE)) -ge "$GRACE" ]; then
-    log "$WHAT: no check or workflow run appeared within ${GRACE}s (--grace); is CI configured for it?"; exit 2
+    log "$WHAT: no check or workflow run appeared within ${GRACE}s (--grace); is CI configured for it?"
+    if [ "$MODE" = pr ] && [ "$(jq -r '.mergeable_state // empty' "$WORK/pull.json")" = dirty ]; then
+      log "PR #$TARGET conflicts with its base branch: GitHub runs no pull_request workflows until it is rebased"
+    fi
+    exit 2
   fi
   if [ "$now" -ge "$DEADLINE" ]; then
     log "$WHAT: timed out after ${TIMEOUT}s with $state; still running: ${pending:-none}"; exit 2
