@@ -14,7 +14,7 @@ import { MANIFEST_PATH, parseManifest } from '../init/manifest';
 import { runPreflight, type CheckResult, type PreflightResult } from '../preflight';
 import { manifestValue } from '../preflight/host';
 import { restoreHint } from '../takx/backup';
-import { install, jarsOf } from '../takx/install';
+import { countJarsOf, install, jarsOf, keepTakxStopped } from '../takx/install';
 import { askYesNo, checkSessionLock, findRunning, start, stop } from '../takx/process';
 import { autostartStatus, ensureAutostart } from '../dev/autostart';
 import { devJarFingerprint } from '../dev/fingerprint';
@@ -362,6 +362,7 @@ async function prepareTakx(
   const stopped = running.length
     ? await stop({ takx, log, yes: flags.yes, force: flags.force, purpose: `to restart it for dev (${plan.restart.join(', ')})`, env })
     : { stopped: [], killed: false };
+  const before = countJarsOf(inst.pluginsDir, id);
   let failure: unknown;
   try {
     if (jar) {
@@ -392,6 +393,8 @@ async function prepareTakx(
       viteError = e;
     }
   }
+  // An install that couldn't put back the jar it moved out: TAKX would run without it. Say so, and stop (#337).
+  if (keepTakxStopped(failure, { pluginsDir: inst.pluginsDir, id, before, what: 'plugin', log })) throw failure;
   let pid: number | undefined;
   // The plugin jars as they are now (after this run's installs), the running JVM's URLs as they were before the stop.
   const others = otherDevUrls(id, takx.home, inst.pluginsDir, runningUrls, env);
