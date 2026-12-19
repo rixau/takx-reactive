@@ -8,15 +8,17 @@
 #   scripts/publish-maven.sh stage   [--dir DIR] [--commit SHA]
 #       ./gradlew publishToMavenLocal into DIR (default build/staging-deploy), POMs carrying <scm><tag>SHA</tag>
 #       (default: HEAD). Builds the jars if needed. Leaves only <group path>/<artifact>/<version>/ for the coordinates
-#       scripts/publish-coords.sh lists: the bridge, the runtimes, the Gradle plugin and its plugin marker (#268).
+#       scripts/publish-coords.sh lists, each at its own version: the bridge, the runtimes, the Gradle plugin and its
+#       plugin marker at version.txt (#268), and the JavaFX host at javafx-host/version.txt (#311).
 #   scripts/publish-maven.sh sign    [--dir DIR] (--throwaway | key from $SIGNING_KEY, $SIGNING_PASSWORD)
 #       Writes <file>.asc, .md5, .sha1, .sha256 and .sha512 for every artifact file, and DIR.pubkey.asc (the public key,
 #       for verify). Central requires .md5/.sha1 and serves .sha256/.sha512 when the bundle carries them (#148): a
-#       consumer pins the runtime by the .sha256 Central serves beside it.
+#       consumer pins a jar (the CLI: the JavaFX host) by the .sha256 Central serves beside it.
 #       --throwaway generates a one-day key in a temporary keyring first (dry runs, tests); never a real key.
 #   scripts/publish-maven.sh verify  [--dir DIR] [--unsigned] [--strict] [--commit SHA]
 #       What Central checks that can be checked offline: every coordinate scripts/publish-coords.sh lists (from
-#       */build.gradle) and only those, at version.txt; a POM, jar, sources and javadoc jar each, except a Gradle plugin
+#       */build.gradle) and only those, each at its version (version.txt, or an own-jar's own version.txt); a POM, jar,
+#       sources and javadoc jar each, except a Gradle plugin
 #       marker, which is POM-only; a valid .asc from DIR.pubkey.asc and matching .md5/.sha1/.sha256/.sha512 for every
 #       file (not with --unsigned); POM coordinates, name, description, url, license, developer, scm; no dependencies,
 #       except a marker's exactly one, on its plugin's artifact at the same version, and the Gradle plugin's exactly two,
@@ -26,18 +28,28 @@
 #       `takx-version <n>` line); the private list itself is not read. In the Gradle plugin, no nested jar at all and
 #       no JavaFX classes. takx-runtime is a release build and takx-runtime-dev a dev build.
 #       Without --strict, a PENDING license or a missing/other scm tag is a warning; with it, an error.
+#   scripts/publish-maven.sh own-versions [--dir DIR] [--dry-run]
+#       For each artifact on its own version line (kind own-jar in scripts/publish-coords.sh: the JavaFX host, #311),
+#       asks Central whether that version is already there. Not there: the bundle carries it. There, and Central's
+#       .sha1 (and .sha256, when served) of the jar equal the staged jar's: it is skipped, never uploaded twice (the
+#       host build is reproducible, #301). There with other bytes: fails, since Central never replaces a version (bump
+#       that project's version.txt). With --dry-run a difference, or a Central that doesn't answer, is a warning and
+#       the bundle carries it. Says which, per artifact ("... the bundle carries it" or "... skipped").
 #   scripts/publish-maven.sh upload  [--dir DIR] --commit SHA (--dry-run | --publish) [--manual]
-#       Verifies (--strict when publishing), zips the bundle and, with --publish, uploads it to the Central Portal
+#       Verifies (--strict when publishing), decides own-versions (as above; --dry-run passes its --dry-run on), zips
+#       the bundle without the skipped artifacts and, with --publish, uploads it to the Central Portal
 #       (needs $SONATYPE_USERNAME / $SONATYPE_PASSWORD, a Portal user token) and waits until it is PUBLISHED
-#       (or VALIDATED with --manual: the owner then presses Publish in the Portal). --dry-run never touches the network
-#       or the credentials.
+#       (or VALIDATED with --manual: the owner then presses Publish in the Portal). --dry-run never touches the
+#       credentials or the Portal; it only reads Central, anonymously, for own-versions.
 #   scripts/publish-maven.sh wait-central [--timeout MINUTES]
-#       Waits until every artifact's POM (the plugin marker's included) at version.txt is served by repo1.maven.org (what Gradle and npm users
-#       resolve). npm goes out only after this.
+#       Waits until every artifact's POM (the plugin marker's and the JavaFX host's included), each at its version, is
+#       served by repo1.maven.org (what Gradle and npm users resolve). npm goes out only after this.
 #   scripts/publish-maven.sh published-commit [--version V]
-#       Prints the commit every artifact on Central at version.txt (the marker included) was built from (their <scm><tag>), or fails if they
-#       aren't all there or disagree. Resuming npm builds that commit. Every command reads version.txt; --version
-#       overrides it (a resume dispatched from a branch whose version.txt has moved on).
+#       Prints the commit every artifact on Central at version.txt (the marker included) was built from (their
+#       <scm><tag>), or fails if they aren't all there or disagree. Resuming npm builds that commit. Artifacts on their
+#       own version line (the JavaFX host) don't count: a release may reuse one an earlier release published. Every
+#       command reads version.txt; --version overrides it (a resume dispatched from a branch whose version.txt has
+#       moved on).
 #
 # For tests: $CENTRAL_REPO_URL (default https://repo1.maven.org/maven2; file:// works), $CENTRAL_PORTAL_URL (default
 # https://central.sonatype.com) and $CENTRAL_POLL_SECONDS (the polling interval).
@@ -84,10 +96,17 @@ done
 [ -n "$V" ] || die "version.txt is empty"
 # What the Gradle build publishes (scripts/publish-coords.sh, the list check-release.sh uses too): one line per
 # coordinate, `<kind> <groupId> <artifactId> [<plugin artifactId>]`, kind jar, gradle-plugin or marker.
+# `<kind> <groupId> <artifactId> <version> [<plugin artifactId>]`; kind jar, own-jar, gradle-plugin or marker. Every
+# coordinate but an own-jar is at version.txt, so --version (a resume) moves those and leaves an own-jar's alone.
 COORDS=$("$ROOT/scripts/publish-coords.sh" --root "$ROOT") || die "couldn't read the published coordinates from */build.gradle"
-# <groupId>:<artifactId>, and each one's directory in a Maven repository (<group path>/<artifactId>), in the same order.
-COORD_NAMES=$(awk '{ print $2 ":" $3 }' <<< "$COORDS")
+COORDS=$(awk -v v="$V" '$1 != "own-jar" { $4 = v } { print }' <<< "$COORDS")
+# <groupId>:<artifactId>:<version>, and each one's directory in a Maven repository (<group path>/<artifactId>), in the
+# same order.
+COORD_NAMES=$(awk '{ print $2 ":" $3 ":" $4 }' <<< "$COORDS")
 COORD_DIRS=$(awk '{ g = $2; gsub(/\./, "/", g); print g "/" $3 }' <<< "$COORDS")
+# The version each directory is staged at.
+declare -A COORD_VER=()
+while read -r _ g a cv _; do COORD_VER["${g//.//}/$a"]=$cv; done <<< "$COORDS"
 PUBKEY="$DIR.pubkey.asc"
 
 # The checksum files sign writes beside every artifact file, and verify checks (each <file>.<sum> is <sum>sum's hex).
@@ -114,12 +133,11 @@ cmd_stage() {
   fi
   rm -rf "$DIR" "$PUBKEY"
   mkdir -p "$DIR"
-  say "staging {$(echo "$COORD_NAMES" | paste -sd, -)}:$V from $COMMIT into ${DIR#"$ROOT"/}"
+  say "staging {$(echo "$COORD_NAMES" | paste -sd, -)} from $COMMIT into ${DIR#"$ROOT"/}"
   # publishToMavenLocal, not a Gradle file repository: #100's guard refuses every PublishToMavenRepository while the
   # license is PENDING, and a dry run must work then too. Strict verify (before any upload) does that job here.
-  # It installs the Gradle plugin and its marker too (#268).
-  # Not the JavaFX host (own version, not yet in the release pipeline: #311; scripts/publish-coords.sh).
-  (cd "$ROOT" && ./gradlew --no-configuration-cache publishToMavenLocal -x :javafx-host:publishToMavenLocal \
+  # It installs the Gradle plugin and its marker (#268) and the JavaFX host at its own version (#311) too.
+  (cd "$ROOT" && ./gradlew --no-configuration-cache publishToMavenLocal \
     "-Dmaven.repo.local=$DIR" "-PtakxReactiveCommit=$COMMIT")
   # Gradle's local-repository bookkeeping isn't part of a Central bundle.
   find "$DIR" -name 'maven-metadata-local*.xml' -delete
@@ -201,24 +219,25 @@ cmd_verify() {
     gpg --batch --quiet --import "$PUBKEY" 2>/dev/null || problems+=("couldn't import ${PUBKEY#"$ROOT"/}")
   fi
 
-  while read -r kind g a target <&3; do
+  local cv
+  while read -r kind g a cv target <&3; do
     [ "$g" = "$GROUP" ] || [[ "$g" == "$GROUP".* ]] \
       || problems+=("$g:$a: the group is outside $GROUP, the namespace verified on Central")
-    d="$DIR/${g//.//}/$a/$V"
-    [ -d "$d" ] || { problems+=("$a: no ${g//.//}/$a/$V/ (version.txt is $V)"); continue; }
+    d="$DIR/${g//.//}/$a/$cv"
+    [ -d "$d" ] || { problems+=("$a: no ${g//.//}/$a/$cv/ (its version is $cv)"); continue; }
     [ "$(find "${d%/*}" -mindepth 1 -maxdepth 1 | wc -l)" = 1 ] \
       || problems+=("$a: more than one version staged: $(ls "${d%/*}" | paste -sd' ' -)")
     if [ "$kind" = marker ]; then
       # A Gradle plugin marker is a POM and nothing else (its signature and checksums aside).
-      [ -s "$d/$a-$V.pom" ] || problems+=("$a: $a-$V.pom is missing or empty (a plugin marker is a POM)")
+      [ -s "$d/$a-$cv.pom" ] || problems+=("$a: $a-$cv.pom is missing or empty (a plugin marker is a POM)")
       for f in "$d"/*; do
         [ -e "$f" ] || continue
-        case "$f" in *.asc|*.md5|*.sha1|*.sha256|*.sha512|"$d/$a-$V.pom") continue ;; esac
+        case "$f" in *.asc|*.md5|*.sha1|*.sha256|*.sha512|"$d/$a-$cv.pom") continue ;; esac
         problems+=("$a: a plugin marker is POM-only, but the bundle has ${f##*/}")
       done
       continue
     fi
-    for f in "$a-$V.pom" "$a-$V.jar" "$a-$V-sources.jar" "$a-$V-javadoc.jar"; do
+    for f in "$a-$cv.pom" "$a-$cv.jar" "$a-$cv-sources.jar" "$a-$cv-javadoc.jar"; do
       [ -s "$d/$f" ] || problems+=("$a: $f is missing or empty (Central requires a POM, the jar, sources and javadoc)")
     done
     # Every jar of the artifact: no TAKX jar (never redistributed), no TAKX jar list (its names are private, #112), and
@@ -255,23 +274,23 @@ PY
     done
     local want='' stamp
     case "$a" in takx-runtime) want=release ;; takx-runtime-dev) want=dev ;; esac
-    if [ -n "$want" ] && [ -f "$d/$a-$V.jar" ]; then
-      stamp=$(unzip -p "$d/$a-$V.jar" META-INF/MANIFEST.MF 2>/dev/null | tr -d '\r' | sed -n 's/^TAKX-Reactive-Build: //p')
+    if [ -n "$want" ] && [ -f "$d/$a-$cv.jar" ]; then
+      stamp=$(unzip -p "$d/$a-$cv.jar" META-INF/MANIFEST.MF 2>/dev/null | tr -d '\r' | sed -n 's/^TAKX-Reactive-Build: //p')
       [ "$stamp" = "$want" ] || problems+=("$a: the jar is stamped \"$stamp\", must be a $want build (#71)")
     fi
   done 3<<< "$COORDS"
 
   # POM rules (https://central.sonatype.org/publish/requirements/), parsed properly.
   local out
-  out=$(python3 - "$DIR" "$V" "$GROUP" "$COMMIT" "$COORDS" <<'PY'
+  out=$(python3 - "$DIR" "$GROUP" "$COMMIT" "$COORDS" <<'PY'
 import re, sys, xml.etree.ElementTree as ET
-root, v, group, commit, coords = sys.argv[1:6]
+root, group, commit, coords = sys.argv[1:5]
 ns = {'m': 'http://maven.apache.org/POM/4.0.0'}
 def t(e, path):
     x = e.find(path, ns)
     return (x.text or '').strip() if x is not None else ''
 for line in coords.splitlines():
-    kind, g, a, *rest = line.split()
+    kind, g, a, v, *rest = line.split()
     p = f"{root}/{g.replace('.', '/')}/{a}/{v}/{a}-{v}.pom"
     try:
         pom = ET.parse(p).getroot()
@@ -365,6 +384,75 @@ PY
   say "staged bundle for $GROUP:$V is ok$([ $STRICT = 1 ] && echo ' (strict)')$([ $UNSIGNED = 1 ] && echo ' (unsigned: signatures not checked)')"
 }
 
+# --------------------------------------------------------------------------------------------------- own-versions
+
+# central_get <url> <out file>: prints present, absent or "error <what>". A file:// Central (the tests) has no HTTP
+# status: a readable file is present, a missing one absent.
+central_get() {
+  local code rc=0
+  code=$(curl -sS --max-time 120 --retry 3 -o "$2" -w '%{http_code}' "$1" 2>/dev/null) || rc=$?
+  case "$1" in
+    file://*)
+      if [ $rc = 0 ]; then echo present; elif [ $rc = 37 ]; then echo absent; else echo "error curl exit $rc"; fi ;;
+    *)
+      if [ $rc = 0 ] && [ "$code" = 200 ]; then echo present; elif [ "$code" = 404 ]; then echo absent
+      else echo "error HTTP $code, curl exit $rc"; fi ;;
+  esac
+}
+
+# decide_own_versions <dry-run 0|1>: sets SKIP_DIRS to the own-jar coordinates (<group path>/<artifactId>) whose
+# version Central already serves with the staged jar's bytes, saying for each own-jar whether the bundle carries it or
+# skips it. A version on Central with other bytes, or a Central that doesn't answer, fails (a warning with
+# dry-run 1, and the bundle carries it).
+SKIP_DIRS=()
+decide_own_versions() {
+  local dry=$1 kind g a cv dir jar base tmp st sum got want problem
+  SKIP_DIRS=()
+  tmp=$(mktemp -d)
+  while read -r kind g a cv _; do
+    [ "$kind" = own-jar ] || continue
+    dir="${g//.//}/$a"; jar="$DIR/$dir/$cv/$a-$cv.jar"; base="$CENTRAL_REPO_URL/$dir/$cv/$a-$cv"
+    [ -s "$jar" ] || { rm -rf "$tmp"; die "$g:$a:$cv: nothing staged at ${jar#"$ROOT"/} (run stage first)"; }
+    problem=''
+    st=$(central_get "$base.pom" "$tmp/pom")
+    case "$st" in
+      absent) say "$g:$a:$cv is not on Central yet: the bundle carries it"; continue ;;
+      present) ;;
+      *) problem="couldn't ask $CENTRAL_REPO_URL whether $g:$a:$cv is there ($st)" ;;
+    esac
+    if [ -z "$problem" ]; then
+      # Central's own checksums of the jar it serves: .sha1 always, .sha256 when the bundle carried one (#148).
+      for sum in sha1 sha256; do
+        st=$(central_get "$base.jar.$sum" "$tmp/$sum")
+        if [ "$st" = absent ] && [ $sum = sha256 ]; then continue; fi
+        if [ "$st" != present ]; then problem="$g:$a:$cv is on Central, but its $a-$cv.jar.$sum couldn't be read ($st)"; break; fi
+        want=$(awk 'NR == 1 { print tolower($1) }' "$tmp/$sum")
+        got=$(${sum}sum "$jar" | cut -d' ' -f1)
+        if [ "$got" != "$want" ]; then
+          problem="$g:$a:$cv is already on Maven Central with other bytes ($sum $want; this build's jar is $got)."
+          problem+=" Central never replaces a version: bump the version.txt of the project that publishes $a"
+          problem+=" (javafx-host/version.txt for the JavaFX host)"
+          break
+        fi
+      done
+    fi
+    if [ -z "$problem" ]; then
+      say "$g:$a:$cv is on Central with this build's bytes (byte-identical jar): skipped, not uploaded again"
+      SKIP_DIRS+=("$dir")
+    elif [ "$dry" = 1 ]; then
+      warn "$problem. A real run would stop here; this dry run carries it."
+    else
+      rm -rf "$tmp"; die "$problem"
+    fi
+  done <<< "$COORDS"
+  rm -rf "$tmp"
+}
+
+cmd_own_versions() {
+  [ -d "$DIR/$GROUP_PATH" ] || die "nothing staged in ${DIR#"$ROOT"/} (run stage first)"
+  decide_own_versions "$([ "$MODE" = dry-run ] && echo 1 || echo 0)"
+}
+
 # --------------------------------------------------------------------------------------------------------- upload
 
 cmd_upload() {
@@ -374,9 +462,12 @@ cmd_upload() {
   [ "$MODE" = publish ] && verify_args+=(--strict)
   "$0" verify "${verify_args[@]}"
 
-  local bundle="$DIR.bundle.zip"
+  # The JavaFX host (an own-jar) only when its version isn't on Central yet (#311).
+  decide_own_versions "$([ "$MODE" = dry-run ] && echo 1 || echo 0)"
+  local bundle="$DIR.bundle.zip" excludes=() s
+  for s in "${SKIP_DIRS[@]}"; do excludes+=(-x "$s/*"); done
   rm -f "$bundle"
-  (cd "$DIR" && zip -q -r -X "$bundle" "$GROUP_PATH")
+  (cd "$DIR" && zip -q -r -X "$bundle" "$GROUP_PATH" "${excludes[@]}")
   local type=AUTOMATIC; [ $MANUAL = 1 ] && type=USER_MANAGED
   say "bundle ${bundle#"$ROOT"/}: $(unzip -Z1 "$bundle" | grep -vc '/$') files, $(( $(stat -c %s "$bundle") / 1048576 )) MB"
 
@@ -426,7 +517,7 @@ cmd_upload() {
 
 # --------------------------------------------------------------------------------------------- wait / published-commit
 
-pom_url() { echo "$CENTRAL_REPO_URL/$1/$V/${1##*/}-$V.pom"; } # <group path>/<artifactId>
+pom_url() { local v=${COORD_VER[$1]}; echo "$CENTRAL_REPO_URL/$1/$v/${1##*/}-$v.pom"; } # <group path>/<artifactId>
 
 cmd_wait_central() {
   local deadline=$(( $(date +%s) + TIMEOUT * 60 )) a missing code
@@ -436,7 +527,7 @@ cmd_wait_central() {
       code=$(curl -s -o /dev/null -w '%{http_code}' "$(pom_url "$a")") || code=000
       [ "$code" = 200 ] || missing+=("${a##*/} ($code)")
     done
-    [ ${#missing[@]} -eq 0 ] && { say "every artifact is on $CENTRAL_REPO_URL at $V"; return; }
+    [ ${#missing[@]} -eq 0 ] && { say "every artifact is on $CENTRAL_REPO_URL ($(echo "$COORD_NAMES" | paste -sd' ' -))"; return; }
     [ "$(date +%s)" -lt $deadline ] || die "not on $CENTRAL_REPO_URL after $TIMEOUT minutes: ${missing[*]}. npm was not published; once they show up, finish with publish.yml mode resume-npm."
     say "waiting for $CENTRAL_REPO_URL: ${missing[*]}"
     sleep "${CENTRAL_POLL_SECONDS:-30}"
@@ -446,8 +537,10 @@ cmd_wait_central() {
 cmd_published_commit() {
   local a pom tag commits=()
   pom=$(mktemp)
-  local g
-  while read -r _ g a _; do
+  local g kind
+  while read -r kind g a _; do
+    # An own-jar (the JavaFX host) may be one an earlier release published, from an earlier commit.
+    [ "$kind" = own-jar ] && continue
     curl -sfS -o "$pom" "$(pom_url "${g//.//}/$a")" 2>/dev/null \
       || { rm -f "$pom"; die "$g:$a:$V is not on $CENTRAL_REPO_URL: there is nothing to resume (publish fresh)"; }
     tag=$(python3 -c 'import sys, xml.etree.ElementTree as ET
@@ -469,5 +562,6 @@ case "$CMD" in
   upload) cmd_upload ;;
   wait-central) cmd_wait_central ;;
   published-commit) cmd_published_commit ;;
-  *) die "unknown command $CMD (stage, sign, verify, upload, wait-central, published-commit)" ;;
+  own-versions) cmd_own_versions ;;
+  *) die "unknown command $CMD (stage, sign, verify, own-versions, upload, wait-central, published-commit)" ;;
 esac

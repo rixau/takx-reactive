@@ -127,7 +127,8 @@ build_template() {
   local t="$TEMPLATE"
   mkdir -p "$t/example" "$t/lib" "$t/runtime" "$t/gradle-plugin" "$t/sdk" "$t/cli/src"
   cp "$REPO/version.txt" "$REPO/build.gradle" "$t/"
-  mkdir -p "$t/javafx-host/api" && cp "$REPO/javafx-host/version.txt" "$t/javafx-host/" && cp "$REPO/javafx-host/api/host-api.txt" "$t/javafx-host/api/"
+  # The JavaFX host's version, API file (#310) and build file: publish-coords.sh lists it at its own version (#311).
+  mkdir -p "$t/javafx-host/api" && cp "$REPO/javafx-host/version.txt" "$REPO/javafx-host/build.gradle" "$t/javafx-host/" && cp "$REPO/javafx-host/api/host-api.txt" "$t/javafx-host/api/"
   [ -f "$REPO/license.txt" ] && cp "$REPO/license.txt" "$t/"
   cp "$REPO/LICENSE" "$t/"
   # README.md's status line (readme-status): the fixture's says version.txt is in development, as on a release branch.
@@ -262,26 +263,35 @@ expect_fail "CLI not built" cli-dist 'cli/dist/index.cjs is missing'
 
 echo "cli-pin"
 # The pin is what tsup's define inlines (cli/tsup.config.ts, TAKX_REACTIVE_JAVAFX_HOST_SHA256); a release build has a hex.
+# Its expected value is the host Central serves (#311): CLI_PIN_EXPECTED (publish.yml sets it from
+# publish-release-assets.sh host-sha256), else the staged bundle's takx-javafx jar. Never javafx-host/build/libs.
 HV=$(tr -d '[:space:]' < "$REPO/javafx-host/version.txt")
-HOST_JAR=javafx-host/build/libs/plugin.takx-reactive-javafx-$HV.jar
+STAGED_HOST=build/staging-deploy/dev/atakreactive/takx-javafx/$HV/takx-javafx-$HV.jar
+BUILT_HOST=javafx-host/build/libs/plugin.takx-reactive-javafx-$HV.jar
 pin_cli() { sed -i -E "s/^var JAVAFX_HOST_SHA256_PIN = .*;/var JAVAFX_HOST_SHA256_PIN = $1;/" "$FX/cli/dist/index.cjs"; }
-built_host() { # <content>: the host jar as ./gradlew :javafx-host:jar leaves it
-  mkdir -p "$FX/javafx-host/build/libs"
-  printf '%s' "$1" > "$FX/$HOST_JAR"
+put_host() { # <path in the fixture> <content>
+  mkdir -p "$(dirname "$FX/$1")"
+  printf '%s' "$2" > "$FX/$1"
 }
-BUILT_SUM=$(printf 'built host' | sha256sum | cut -d' ' -f1)
-fresh; pin_cli null; built_host 'built host'
+STAGED_SUM=$(printf 'staged host' | sha256sum | cut -d' ' -f1)
+fresh; pin_cli null; put_host "$STAGED_HOST" 'staged host'
 expect_fail "a CLI built without a pin" cli-pin "the built CLI pins no sha256 for plugin.takx-reactive-javafx-$HV.jar"
-fresh; pin_cli "\"$BUILT_SUM\""; built_host 'built host'
-expect_pass "a CLI pinned to the built host's sha256" cli-pin
-fresh; pin_cli "\"$BUILT_SUM\""; built_host 'another host'
-expect_fail "a CLI pinned to another jar's sha256" cli-pin "pins plugin.takx-reactive-javafx-$HV.jar to $BUILT_SUM, but $HOST_JAR is"
-fresh; pin_cli "\"$BUILT_SUM\""; rm "$FX/$HOST_JAR"
-expect_fail "no built host and no CLI_PIN_EXPECTED" cli-pin 'is missing: build the host first'
-fresh; pin_cli "\"$BUILT_SUM\""; rm "$FX/$HOST_JAR"
-CLI_PIN_EXPECTED=$BUILT_SUM expect_pass "CLI_PIN_EXPECTED (resume-npm) equal to the pin" cli-pin
+fresh; pin_cli "\"$STAGED_SUM\""; put_host "$STAGED_HOST" 'staged host'
+expect_pass "a CLI pinned to the staged host's sha256" cli-pin
+grep -qF "($STAGED_HOST)" "$OUT" && ok "  ... and it names the staged jar as the source" || ko "cli-pin doesn't name the staged jar"
+fresh; pin_cli "\"$STAGED_SUM\""; put_host "$STAGED_HOST" 'another host'
+expect_fail "a CLI pinned to another jar's sha256" cli-pin "pins plugin.takx-reactive-javafx-$HV.jar to $STAGED_SUM, but $STAGED_HOST is"
+# A host a Gradle build left in build/libs is not what Central serves: it never counts (#307's interim source, #311).
+fresh; pin_cli "\"$STAGED_SUM\""; put_host "$BUILT_HOST" 'staged host'
+expect_fail "only a built host in javafx-host/build/libs, nothing staged" cli-pin "$STAGED_HOST is missing: stage the bundle first"
+fresh; pin_cli "\"$STAGED_SUM\""; put_host "$STAGED_HOST" 'staged host'; put_host "$BUILT_HOST" 'another host'
+expect_pass "a built host with other bytes beside the staged one doesn't matter" cli-pin
+fresh; pin_cli "\"$STAGED_SUM\""
+CLI_PIN_EXPECTED=$STAGED_SUM expect_pass "CLI_PIN_EXPECTED (publish.yml: host-sha256) equal to the pin, nothing staged" cli-pin
 CLI_PIN_EXPECTED=$(printf x | sha256sum | cut -d' ' -f1) expect_fail "CLI_PIN_EXPECTED differs from the pin" cli-pin 'but $CLI_PIN_EXPECTED is'
-fresh; pin_cli "\"$BUILT_SUM\""; built_host 'built host'; rm "$FX/javafx-host/version.txt"
+put_host "$STAGED_HOST" 'another host'
+CLI_PIN_EXPECTED=$STAGED_SUM expect_pass "CLI_PIN_EXPECTED wins over the staged jar (resume-npm: Central's bytes)" cli-pin
+fresh; pin_cli "\"$STAGED_SUM\""; put_host "$STAGED_HOST" 'staged host'; rm "$FX/javafx-host/version.txt"
 expect_fail "no javafx-host/version.txt" cli-pin 'javafx-host/version.txt is missing or empty'
 
 echo "scaffold"
@@ -573,6 +583,25 @@ stub "npm error code E404" 1 "" 404
 PATH="$STUB:$PATH" expect_fail "resume refuses npm while the jars aren't on Central" published-maven "dev.atakreactive:takx-bridge:$V is not on Maven Central"
 grep -qF "dev.atakreactive.takx-reactive:dev.atakreactive.takx-reactive.gradle.plugin:$V is not on Maven Central" "$OUT" \
   && ok "  ... nor while the plugin marker isn't" || ko "published-maven doesn't check the plugin marker"
+grep -qF "dev.atakreactive:takx-javafx:$HV is not on Maven Central" "$OUT" \
+  && ok "  ... nor while the JavaFX host isn't, at javafx-host/version.txt (#311)" || ko "published-maven doesn't check the host at its version"
+# The JavaFX host on its own version line (#311): curl answers 200 for the host's POM at $HV only, 404 for the rest.
+host_stub() { # <code for the host at $HV> <code for everything else>
+  cat > "$STUB/curl" <<EOF
+#!/bin/sh
+for a; do case "\$a" in */takx-javafx/$HV/takx-javafx-$HV.pom) echo $1; exit 0 ;; esac; done
+echo $2
+EOF
+  chmod +x "$STUB/curl"
+}
+stub "npm error code E404" 1 "" 404; host_stub 200 404
+PATH="$STUB:$PATH" expect_pass "a fresh release whose host version is already on Central passes unpublished" unpublished
+grep -qF "dev.atakreactive:takx-javafx:$HV is already on Maven Central: publish-maven.sh skips it if this build's jar is byte-identical" "$OUT" \
+  && ok "  ... and says the publish skips it if byte-identical" || ko "unpublished-maven doesn't report the host on Central"
+host_stub 404 200
+PATH="$STUB:$PATH" expect_fail "a host asked for at version.txt instead of its own fails published-maven" published-maven "dev.atakreactive:takx-javafx:$HV is not on Maven Central"
+host_stub 200 200
+PATH="$STUB:$PATH" expect_pass "resume: everything (the host at $HV) on Central passes published-maven" published-maven
 
 echo
 echo "check-release.test: $PASSED passed, $FAILED failed"

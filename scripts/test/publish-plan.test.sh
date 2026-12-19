@@ -73,17 +73,39 @@ refused "a malformed github.sha is refused" SHA=abc
 
 echo "# resume-npm (Central as a file:// fixture)"
 CENTRAL="$WORK/central"
-# Every coordinate the build publishes, the Gradle plugin's marker included (#268).
-while read -r _ g a _; do
-  mkdir -p "$CENTRAL/${g//.//}/$a/$V"
-  printf '<project xmlns="http://maven.apache.org/POM/4.0.0"><scm><tag>%s</tag></scm></project>\n' $OTHER \
-    > "$CENTRAL/${g//.//}/$a/$V/$a-$V.pom"
+# Every coordinate the build publishes at its version, the Gradle plugin's marker (#268) and the JavaFX host (#311)
+# included. The host was published by an earlier release, from another commit: a resume ignores it.
+while read -r kind g a cv _; do
+  mkdir -p "$CENTRAL/${g//.//}/$a/$cv"
+  tag=$OTHER; [ "$kind" = own-jar ] && tag=4444444444444444444444444444444444444444
+  printf '<project xmlns="http://maven.apache.org/POM/4.0.0"><scm><tag>%s</tag></scm></project>\n' $tag \
+    > "$CENTRAL/${g//.//}/$a/$cv/$a-$cv.pom"
 done < <("$REPO/scripts/publish-coords.sh")
 refused "a real resume with nothing on Central is refused" IN_DRY_RUN=false IN_MODE=resume-npm
 if run plan IN_MODE=resume-npm && [ "$(out commit)" = $SHA ] && grep -q "a real resume would stop" "$WORK/log"; then
   ok "a dry resume with nothing on Central warns and uses its own commit"; else bad "dry resume, empty Central"; fi
 if run plan CENTRAL_REPO_URL="file://$CENTRAL" IN_DRY_RUN=false IN_MODE=resume-npm && outputs_safe && [ "$(out commit)" = $OTHER ]; then
-  ok "a real resume builds the commit recorded in the POMs on Central"; else bad "real resume plan"; fi
+  ok "a real resume builds the commit recorded in the POMs on Central (a host from an earlier release ignored)"; else bad "real resume plan"; fi
+
+echo "# the JavaFX host's version (#311)"
+# A copy of the scripts the plan runs, with a javafx-host/version.txt of our choosing.
+HR="$WORK/host-root"; mkdir -p "$HR/scripts" "$HR/javafx-host"
+cp "$REPO/scripts/publish-plan.sh" "$REPO/scripts/check-release.sh" "$REPO/scripts/publish-maven.sh" "$REPO/scripts/publish-coords.sh" "$HR/scripts/"
+cp "$REPO/version.txt" "$HR/"
+host_plan() { echo "$1" > "$HR/javafx-host/version.txt"; PLAN="$HR/scripts/publish-plan.sh" run plan; }
+PLAN0=$PLAN
+for bad_hv in "" "1.0" "1.0.0-SNAPSHOT" "01.0.0" "1.0.0${NL}dry-run=false"; do
+  if PLAN="$HR/scripts/publish-plan.sh"; host_plan "$bad_hv"; then bad "javafx-host/version.txt $(printf '%q' "$bad_hv") was accepted"
+  elif [ -s "$OUT" ]; then bad "javafx-host/version.txt $(printf '%q' "$bad_hv"): refused, but wrote outputs"
+  else ok "javafx-host/version.txt $(printf '%q' "$bad_hv") is refused"; fi
+done
+PLAN="$HR/scripts/publish-plan.sh"
+if host_plan 1.2.3 && outputs_safe && ! grep -q 1.2.3 "$OUT"; then ok "a canonical host version plans (and isn't an output)"; else bad "host 1.2.3"; fi
+SUM="$WORK/summary"; : > "$SUM"
+if GITHUB_STEP_SUMMARY="$SUM" host_plan 1.2.3 && grep -q 'JavaFX host `1.2.3`' "$SUM"; then ok "... and the run summary names it"; else bad "summary has no host version"; fi
+rm -f "$HR/javafx-host/version.txt"
+if run plan; then bad "a checkout without javafx-host/version.txt plans"; else ok "a checkout without javafx-host/version.txt is refused"; fi
+PLAN=$PLAN0
 
 echo "# check"
 P=(PLAN_DRY_RUN=true PLAN_MODE=fresh PLAN_COMMIT=$SHA PLAN_VERSION="$V" PLAN_RELEASE_KEY=false PLAN_CENTRAL_RELEASE=automatic)

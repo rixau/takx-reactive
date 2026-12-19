@@ -17,12 +17,15 @@ unset GITHUB_ACTIONS ACTIONS_ID_TOKEN_REQUEST_URL SIGNING_KEY SIGNING_PASSWORD S
 export https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 no_proxy=127.0.0.1,localhost NO_PROXY=127.0.0.1,localhost
 
 V=$(tr -d '[:space:]' < "$REPO/version.txt")
-# What the build publishes (#268): `<kind> <groupId> <artifactId> [<plugin artifactId>]`, the Gradle plugin and its
-# marker included.
+# What the build publishes (#268, #311): `<kind> <groupId> <artifactId> <version> [<plugin artifactId>]`, the Gradle
+# plugin and its marker included, and the JavaFX host (kind own-jar) at its own version.
 COORDS=$("$REPO/scripts/publish-coords.sh")
 PLUGIN=$(awk '$1 == "gradle-plugin" { print $3 }' <<< "$COORDS")
 read -r _ MARKER_GROUP MARKER _ < <(awk '$1 == "marker"' <<< "$COORDS")
 [ -n "$PLUGIN" ] && [ -n "$MARKER" ] || { echo "publish.test: publish-coords.sh lists no Gradle plugin and marker" >&2; exit 2; }
+HV=$(tr -d '[:space:]' < "$REPO/javafx-host/version.txt")
+grep -qx "own-jar dev.atakreactive takx-javafx $HV" <<< "$COORDS" \
+  || { echo "publish.test: publish-coords.sh doesn't list the JavaFX host at javafx-host/version.txt" >&2; exit 2; }
 COMMIT=0123456789abcdef0123456789abcdef01234567
 WORK=$(mktemp -d)
 FAKE_PID=''
@@ -57,7 +60,7 @@ pom() {
   <modelVersion>4.0.0</modelVersion>
   <groupId>$1</groupId>
   <artifactId>$2</artifactId>
-  <version>$V</version>
+  <version>${PV:-$V}</version>
   <name>$2</name>
   <description>fixture</description>
   <url>https://github.com/rixau/takx-reactive</url>
@@ -99,30 +102,33 @@ set_plugin_deps() {
   pom dev.atakreactive "$PLUGIN" MIT "$COMMIT" "$([ $# -gt 0 ] && deps_xml "$@")" > "$(plugin_dir)/$PLUGIN-$V.pom"
 }
 
-# make_bundle <dir> <license name> <scm tag>: what `stage` leaves, with stand-in jars: every jar artifact and the
-# Gradle plugin with a POM, jar, sources and javadoc (the plugin's POM depending on ASM), and the plugin marker as a POM
-# depending on the plugin.
+# make_bundle <dir> <license name> <scm tag>: what `stage` leaves, with stand-in jars: every jar artifact (the JavaFX
+# host at its own version) and the Gradle plugin with a POM, jar, sources and javadoc (the plugin's POM depending on
+# ASM), and the plugin marker as a POM depending on the plugin. $HOST_CONTENT varies the host jar's bytes.
 make_bundle() {
-  local dir=$1 license=$2 tag=$3 kind g a target d stamp
+  local dir=$1 license=$2 tag=$3 kind g a cv target d stamp PV
   rm -rf "$dir" "$dir.pubkey.asc"
-  while read -r kind g a target; do
-    d="$dir/${g//.//}/$a/$V"; mkdir -p "$d" "$WORK/m"
+  while read -r kind g a cv target; do
+    PV=$cv
+    d="$dir/${g//.//}/$a/$cv"; mkdir -p "$d" "$WORK/m"
     if [ "$kind" = marker ]; then
-      pom "$g" "$a" "$license" "$tag" "$(marker_deps "dev.atakreactive:$target:$V")" > "$d/$a-$V.pom"
+      pom "$g" "$a" "$license" "$tag" "$(marker_deps "dev.atakreactive:$target:$cv")" > "$d/$a-$cv.pom"
       continue
     fi
     stamp=release; [ "$a" = takx-runtime-dev ] && stamp=dev
     printf 'Manifest-Version: 1.0\nTAKX-Reactive-Build: %s\n' "$stamp" > "$WORK/m/MANIFEST.MF"
-    mkdir -p "$WORK/c/dev"; echo "class $a" > "$WORK/c/dev/A.class"
-    jar cfm "$d/$a-$V.jar" "$WORK/m/MANIFEST.MF" -C "$WORK/c" .
-    jar cf "$d/$a-$V-sources.jar" -C "$WORK/c" .
-    jar cf "$d/$a-$V-javadoc.jar" -C "$WORK/c" .
-    if [ "$kind" = gradle-plugin ]; then pom "$g" "$a" "$license" "$tag" "$(deps_xml "${ASM_DEPS[@]}")" > "$d/$a-$V.pom"
-    else pom "$g" "$a" "$license" "$tag" > "$d/$a-$V.pom"; fi
+    rm -rf "$WORK/c"; mkdir -p "$WORK/c/dev"; echo "class $a" > "$WORK/c/dev/A.class"
+    [ "$a" = takx-javafx ] && echo "${HOST_CONTENT:-host}" > "$WORK/c/dev/host.txt"
+    jar cfm "$d/$a-$cv.jar" "$WORK/m/MANIFEST.MF" -C "$WORK/c" .
+    jar cf "$d/$a-$cv-sources.jar" -C "$WORK/c" .
+    jar cf "$d/$a-$cv-javadoc.jar" -C "$WORK/c" .
+    if [ "$kind" = gradle-plugin ]; then pom "$g" "$a" "$license" "$tag" "$(deps_xml "${ASM_DEPS[@]}")" > "$d/$a-$cv.pom"
+    else pom "$g" "$a" "$license" "$tag" > "$d/$a-$cv.pom"; fi
   done <<< "$COORDS"
 }
 signed_bundle() { make_bundle "$STAGE" "${1:-MIT}" "${2:-$COMMIT}" && "$MVN" sign --dir "$STAGE" --throwaway > /dev/null 2>&1; }
 bridge_dir() { echo "$STAGE/dev/atakreactive/takx-bridge/$V"; }
+host_dir() { echo "${1:-$STAGE}/dev/atakreactive/takx-javafx/$HV"; }
 plugin_dir() { echo "$STAGE/dev/atakreactive/$PLUGIN/$V"; }
 marker_dir() { echo "$STAGE/${MARKER_GROUP//.//}/$MARKER/$V"; }
 marker_pom() { echo "$(marker_dir)/$MARKER-$V.pom"; }
@@ -205,6 +211,25 @@ expect fail "a dev build staged as takx-runtime fails" 'must be a release build'
 make_bundle "$STAGE" MIT "$COMMIT"; mkdir -p "$WORK/t/lib"; echo x > "$WORK/t/lib/platform-5.8.0.jar"
 jar cf "$(bridge_dir)/takx-bridge-$V.jar" -C "$WORK/t" .
 expect fail "a nested TAKX jar fails" 'bundles a TAKX jar' "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
+
+echo "# publish-maven.sh verify: the JavaFX host at its own version (#311)"
+signed_bundle
+expect pass "a bundle with the JavaFX host at javafx-host/version.txt verifies (strict)" 'is ok \(strict\)' \
+  "$MVN" verify --dir "$STAGE" --strict --commit "$COMMIT"
+for f in "takx-javafx-$HV.pom" "takx-javafx-$HV.jar" "takx-javafx-$HV-sources.jar" "takx-javafx-$HV-javadoc.jar"; do
+  f="$(host_dir)/$f"
+  [ -s "$f" ] && [ -s "$f.asc" ] && [ -s "$f.sha256" ] || { bad "the staged host has no signed ${f##*/}"; f=''; break; }
+done
+[ -n "$f" ] && ok "... its POM, jar, sources and javadoc are signed and checksummed"
+make_bundle "$STAGE" MIT "$COMMIT"; mv "$(host_dir)" "$STAGE/dev/atakreactive/takx-javafx/$V"
+expect fail "the host staged at version.txt instead of its own version fails" "takx-javafx: no dev/atakreactive/takx-javafx/$HV/" \
+  "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
+make_bundle "$STAGE" MIT "$COMMIT"; sed -i "s|<version>$HV</version>|<version>$V</version>|" "$(host_dir)/takx-javafx-$HV.pom"
+expect fail "a host POM at another version fails" "takx-javafx: POM <version> is \"$V\", expected \"$HV\"" \
+  "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
+make_bundle "$STAGE" MIT "$COMMIT"; rm "$(host_dir)/takx-javafx-$HV-sources.jar"
+expect fail "a host without its sources jar fails" "takx-javafx: takx-javafx-$HV-sources.jar is missing" \
+  "$MVN" verify --dir "$STAGE" --unsigned --commit "$COMMIT"
 
 echo "# publish-maven.sh verify: the Gradle plugin and its marker (#268)"
 signed_bundle
@@ -299,13 +324,27 @@ grep -c 'FAIL' "$WORK/last.log" | grep -qx 1 && ok "... and that is its only pro
   || bad "... the outside-group fixture has other problems" "$WORK/last.log"
 
 echo "# publish-coords.sh"
-CR="$WORK/coords-root"; mkdir -p "$CR/a" "$CR/p"
+CR="$WORK/coords-root"; mkdir -p "$CR/a" "$CR/p" "$CR/h"; echo 9.9.9 > "$CR/version.txt"
 printf "artifactId = 'takx-a'\n" > "$CR/a/build.gradle"
 printf "gradlePlugin { plugins { x {\n  id = 'dev.atakreactive.x'\n} } }\nartifactId = 'takx-x-plugin'\n" > "$CR/p/build.gradle"
-expect pass "lists a jar, a Gradle plugin and its marker" "^marker dev\.atakreactive\.x dev\.atakreactive\.x\.gradle\.plugin takx-x-plugin\$" \
+# A project with its own version.txt (the JavaFX host, #311).
+printf "artifactId = 'takx-h'\n" > "$CR/h/build.gradle"; echo 2.1.0 > "$CR/h/version.txt"
+expect pass "lists a jar, a Gradle plugin and its marker, with their version" "^marker dev\.atakreactive\.x dev\.atakreactive\.x\.gradle\.plugin 9\.9\.9 takx-x-plugin\$" \
   "$REPO/scripts/publish-coords.sh" --root "$CR"
-grep -qx 'gradle-plugin dev.atakreactive takx-x-plugin' "$WORK/last.log" && grep -qx 'jar dev.atakreactive takx-a' "$WORK/last.log" \
-  && ok "... and the plugin jar and the plain jar by kind" || bad "... kinds are wrong" "$WORK/last.log"
+grep -qx 'gradle-plugin dev.atakreactive takx-x-plugin 9.9.9' "$WORK/last.log" && grep -qx 'jar dev.atakreactive takx-a 9.9.9' "$WORK/last.log" \
+  && ok "... and the plugin jar and the plain jar by kind, at version.txt" || bad "... kinds or versions are wrong" "$WORK/last.log"
+grep -qx 'own-jar dev.atakreactive takx-h 2.1.0' "$WORK/last.log" \
+  && ok "... and a project with its own version.txt as an own-jar at that version" || bad "... the own-version project is wrong" "$WORK/last.log"
+printf '\n' > "$CR/h/version.txt"
+expect fail "refuses an empty own version.txt" 'h/version.txt \(""\) is not a version' "$REPO/scripts/publish-coords.sh" --root "$CR"
+echo '1.0/../x' > "$CR/h/version.txt"
+expect fail "refuses an own version.txt that isn't one token" 'is not a version' "$REPO/scripts/publish-coords.sh" --root "$CR"
+rm "$CR/h/version.txt"
+expect pass "... without it, the project publishes at version.txt" '^jar dev\.atakreactive takx-h 9\.9\.9$' "$REPO/scripts/publish-coords.sh" --root "$CR"
+rm -r "$CR/h"
+echo 1.0.0 > "$CR/p/version.txt"
+expect fail "refuses a Gradle plugin on its own version line" 'publishes a Gradle plugin on its own version line' "$REPO/scripts/publish-coords.sh" --root "$CR"
+rm "$CR/p/version.txt"
 printf "artifactId = 'takx-x-other'\n" >> "$CR/p/build.gradle"
 expect fail "refuses a Gradle plugin project with two artifactIds" 'more than one artifactId' "$REPO/scripts/publish-coords.sh" --root "$CR"
 printf "gradlePlugin { plugins { x {\n  id = 'dev.atakreactive.x'\n} } }\n" > "$CR/p/build.gradle"
@@ -325,6 +364,41 @@ expect pass "... and its signatures verify" 'is ok' "$MVN" verify --dir "$STAGE"
 expect fail "a wrong \$SIGNING_PASSWORD fails" 'failed|couldn.t be imported' env SIGNING_KEY="$KEY" SIGNING_PASSWORD=nope "$MVN" sign --dir "$STAGE"
 expect fail "--throwaway with \$SIGNING_KEY set refuses" 'refusing to guess' env SIGNING_KEY="$KEY" "$MVN" sign --dir "$STAGE" --throwaway
 
+# ------------------------------------------------------------------------------- Maven: own-versions (the host)
+
+echo "# publish-maven.sh own-versions: the JavaFX host (#311)"
+signed_bundle
+HC="$WORK/central-host"; rm -rf "$HC"; mkdir -p "$HC"
+expect pass "a host version Central doesn't have: the bundle carries it" "takx-javafx:$HV is not on Central yet: the bundle carries it" \
+  env CENTRAL_REPO_URL="file://$HC" "$MVN" own-versions --dir "$STAGE"
+# Central holding exactly the staged host: what a release after the one that published it sees (#301: reproducible).
+put_central_host() { rm -rf "$HC"; mkdir -p "$(dirname "$(host_dir "$HC")")"; cp -r "$(host_dir "${1:-$STAGE}")" "$(host_dir "$HC")"; }
+put_central_host
+expect pass "the same host version on Central, byte-identical: skipped" "takx-javafx:$HV is on Central with this build's bytes .*skipped" \
+  env CENTRAL_REPO_URL="file://$HC" "$MVN" own-versions --dir "$STAGE"
+rm "$(host_dir "$HC")/takx-javafx-$HV.jar.sha256"
+expect pass "... checked by Central's .sha1 when it serves no .sha256" 'skipped, not uploaded again' \
+  env CENTRAL_REPO_URL="file://$HC" "$MVN" own-versions --dir "$STAGE"
+put_central_host; echo 0000 > "$(host_dir "$HC")/takx-javafx-$HV.jar.sha256"
+expect fail "the same sha1 but another sha256 on Central fails" "already on Maven Central with other bytes \(sha256 0000" \
+  env CENTRAL_REPO_URL="file://$HC" "$MVN" own-versions --dir "$STAGE"
+put_central_host; rm "$(host_dir "$HC")/takx-javafx-$HV.jar.sha1"
+expect fail "a host on Central without a readable .sha1 fails" "takx-javafx-$HV.jar.sha1 couldn't be read" \
+  env CENTRAL_REPO_URL="file://$HC" "$MVN" own-versions --dir "$STAGE"
+# Central holds this host version with other bytes: the host changed and javafx-host/version.txt wasn't bumped.
+put_central_host; HOST_CONTENT=changed signed_bundle
+expect fail "the same host version on Central with other bytes fails, asking for a version bump" \
+  "takx-javafx:$HV is already on Maven Central with other bytes .*bump .*javafx-host/version.txt" \
+  env CENTRAL_REPO_URL="file://$HC" "$MVN" own-versions --dir "$STAGE"
+expect pass "... and only warns with --dry-run" "other bytes.*A real run would stop here" \
+  env CENTRAL_REPO_URL="file://$HC" "$MVN" own-versions --dir "$STAGE" --dry-run
+expect fail "a Central that doesn't answer fails" "couldn't ask https://127.0.0.1:9/maven2 whether dev.atakreactive:takx-javafx:$HV is there" \
+  env CENTRAL_REPO_URL=https://127.0.0.1:9/maven2 "$MVN" own-versions --dir "$STAGE"
+expect pass "... and only warns with --dry-run" "couldn't ask .*A real run would stop here" \
+  env CENTRAL_REPO_URL=https://127.0.0.1:9/maven2 "$MVN" own-versions --dir "$STAGE" --dry-run
+expect fail "own-versions with nothing staged fails" 'nothing staged' "$MVN" own-versions --dir "$WORK/nothing-staged"
+signed_bundle
+
 # ------------------------------------------------------------------------------------------- Maven: upload (fake)
 
 FAKE="$REPO/scripts/test/fake-registry.mjs"
@@ -340,16 +414,19 @@ start_fake() { # <config json> -> sets FAKE_URL; the fake logs requests to $WORK
 }
 
 echo "# publish-maven.sh upload"
+# Central (for own-versions) without the host: the bundle carries it. Set per test where it matters.
+export CENTRAL_REPO_URL="file://$WORK/central-none"; mkdir -p "$WORK/central-none"
 signed_bundle PENDING
 expect pass "upload --dry-run with a PENDING license warns and uploads nothing" 'DRY RUN: would POST' \
   "$MVN" upload --dir "$STAGE" --commit "$COMMIT" --dry-run
 for f in "takx-runtime/$V/takx-runtime-$V.jar.sha256" "takx-runtime/$V/takx-runtime-$V.jar.sha512" \
          "takx-runtime-dev/$V/takx-runtime-dev-$V.jar.sha256" "takx-bridge/$V/takx-bridge-$V.pom.sha256" \
          "$PLUGIN/$V/$PLUGIN-$V.jar.asc" "$PLUGIN/$V/$PLUGIN-$V-javadoc.jar" \
-         "${MARKER_GROUP#dev.atakreactive.}/$MARKER/$V/$MARKER-$V.pom" "${MARKER_GROUP#dev.atakreactive.}/$MARKER/$V/$MARKER-$V.pom.asc"; do
+         "${MARKER_GROUP#dev.atakreactive.}/$MARKER/$V/$MARKER-$V.pom" "${MARKER_GROUP#dev.atakreactive.}/$MARKER/$V/$MARKER-$V.pom.asc" \
+         "takx-javafx/$HV/takx-javafx-$HV.jar" "takx-javafx/$HV/takx-javafx-$HV.jar.sha256"; do
   grep -qx "  dev/atakreactive/$f" "$WORK/last.log" || { bad "... the dry run's bundle listing has no $f" "$WORK/last.log"; f=''; break; }
 done
-[ -n "$f" ] && ok "... and its bundle zip carries the .sha256 and .sha512 files, the Gradle plugin and its marker"
+[ -n "$f" ] && ok "... and its bundle zip carries the .sha256 and .sha512 files, the Gradle plugin and its marker, and the JavaFX host"
 expect fail "upload --publish with a PENDING license stops before any request" 'license is "PENDING' \
   env SONATYPE_USERNAME=u SONATYPE_PASSWORD=p CENTRAL_PORTAL_URL=http://127.0.0.1:9 "$MVN" upload --dir "$STAGE" --commit "$COMMIT" --publish
 expect fail "upload without --dry-run or --publish refuses" 'needs --dry-run or --publish' "$MVN" upload --dir "$STAGE" --commit "$COMMIT"
@@ -363,6 +440,27 @@ if grep -q "upload publishingType=AUTOMATIC name=takx-reactive-$V" "$WORK/fake.l
    && [ "$(unzip -Z1 "$WORK/fake.log.bundle.zip" | grep -v '/$' | sort)" = "$(cd "$STAGE" && find dev -type f | sort)" ]; then
   ok "... as one AUTOMATIC bundle holding exactly the staged, signed files"
 else bad "... the fake portal didn't get the staged bundle" "$WORK/fake.log"; fi
+unzip -Z1 "$WORK/fake.log.bundle.zip" | grep -qx "dev/atakreactive/takx-javafx/$HV/takx-javafx-$HV.jar" \
+  && ok "... the JavaFX host included, since Central doesn't have $HV yet" || bad "... the bundle has no host" "$WORK/fake.log"
+
+# The host version already on Central (#311): byte-identical, it isn't uploaded again; other bytes stop the upload.
+put_central_host
+start_fake '{"portal":{"user":"u","password":"p","states":["PUBLISHED"]}}'
+expect pass "upload --publish skips a host Central already holds byte-identical" "takx-javafx:$HV is on Central with this build's bytes" \
+  env CENTRAL_REPO_URL="file://$HC" SONATYPE_USERNAME=u SONATYPE_PASSWORD=p CENTRAL_PORTAL_URL="$FAKE_URL" "$MVN" upload --dir "$STAGE" --commit "$COMMIT" --publish
+if [ "$(unzip -Z1 "$WORK/fake.log.bundle.zip" | grep -v '/$' | sort)" = "$(cd "$STAGE" && find dev -type f ! -path "dev/atakreactive/takx-javafx/*" | sort)" ]; then
+  ok "... the bundle holds every staged file but the host's"
+else bad "... the bundle isn't the staging minus the host" "$WORK/fake.log"; fi
+HOST_CONTENT=changed signed_bundle
+start_fake '{"portal":{"user":"u","password":"p","states":["PUBLISHED"]}}'
+expect fail "upload --publish refuses a host version Central holds with other bytes" 'other bytes' \
+  env CENTRAL_REPO_URL="file://$HC" SONATYPE_USERNAME=u SONATYPE_PASSWORD=p CENTRAL_PORTAL_URL="$FAKE_URL" "$MVN" upload --dir "$STAGE" --commit "$COMMIT" --publish
+if grep -q '^POST' "$WORK/fake.log" 2>/dev/null; then bad "... but it posted to the portal" "$WORK/fake.log"; else ok "... before any request to the portal"; fi
+expect pass "upload --dry-run of that bundle warns, and carries the host" 'A real run would stop here' \
+  env CENTRAL_REPO_URL="file://$HC" "$MVN" upload --dir "$STAGE" --commit "$COMMIT" --dry-run
+grep -qx "  dev/atakreactive/takx-javafx/$HV/takx-javafx-$HV.jar" "$WORK/last.log" && ok "... (listed in the dry run's bundle)" \
+  || bad "... the dry run's bundle has no host" "$WORK/last.log"
+signed_bundle
 start_fake '{"portal":{"user":"u","password":"p","states":["VALIDATED"]}}'
 expect pass "upload --publish --manual stops at VALIDATED and says what to do" 'press Publish' \
   env SONATYPE_USERNAME=u SONATYPE_PASSWORD=p CENTRAL_PORTAL_URL="$FAKE_URL" "$MVN" upload --dir "$STAGE" --commit "$COMMIT" --publish --manual
@@ -383,12 +481,21 @@ expect fail "artifacts from different commits can't be resumed" 'different commi
 make_bundle "$CENTRAL" MIT "$COMMIT"
 sed -i "s|<tag>$COMMIT</tag>|<tag>ffffffffffffffffffffffffffffffffffffffff</tag>|" "$CENTRAL/${MARKER_GROUP//.//}/$MARKER/$V/$MARKER-$V.pom"
 expect fail "... nor a marker from another commit than the jars" 'different commits' env CENTRAL_REPO_URL="file://$CENTRAL" "$MVN" published-commit
+make_bundle "$CENTRAL" MIT "$COMMIT"
+sed -i "s|<tag>$COMMIT</tag>|<tag>ffffffffffffffffffffffffffffffffffffffff</tag>|" "$(host_dir "$CENTRAL")/takx-javafx-$HV.pom"
+expect pass "a host an earlier release published (another commit) doesn't count (#311)" "^$COMMIT\$" env CENTRAL_REPO_URL="file://$CENTRAL" "$MVN" published-commit
+rm -r "$(host_dir "$CENTRAL")"
+expect pass "... nor does a host that isn't on Central" "^$COMMIT\$" env CENTRAL_REPO_URL="file://$CENTRAL" "$MVN" published-commit
 make_bundle "$CENTRAL" MIT "$COMMIT"; rm -r "$CENTRAL/${MARKER_GROUP//.//}"
 expect fail "the marker not on Central: nothing to resume" "$MARKER_GROUP:$MARKER:$V is not on" env CENTRAL_REPO_URL="file://$CENTRAL" "$MVN" published-commit
-start_fake "{\"central\":{\"present\":[\"takx-bridge\",\"takx-runtime\",\"takx-runtime-dev\",\"$PLUGIN\",\"$MARKER\"]}}"
-expect pass "wait-central returns once every POM is served (the plugin and its marker too)" 'every artifact is on' env CENTRAL_REPO_URL="$FAKE_URL/maven2" "$MVN" wait-central --timeout 1
+start_fake "{\"central\":{\"present\":[\"takx-bridge\",\"takx-runtime\",\"takx-runtime-dev\",\"takx-javafx\",\"$PLUGIN\",\"$MARKER\"]}}"
+expect pass "wait-central returns once every POM is served (the plugin, its marker and the host too)" 'every artifact is on' env CENTRAL_REPO_URL="$FAKE_URL/maven2" "$MVN" wait-central --timeout 1
 grep -q "^GET /maven2/${MARKER_GROUP//.//}/$MARKER/$V/$MARKER-$V.pom" "$WORK/fake.log" && grep -q "^GET /maven2/dev/atakreactive/$PLUGIN/$V/" "$WORK/fake.log" \
   && ok "... after asking for the marker's and the plugin's POMs" || bad "... it never asked for the marker or the plugin" "$WORK/fake.log"
+grep -q "^GET /maven2/dev/atakreactive/takx-javafx/$HV/takx-javafx-$HV.pom" "$WORK/fake.log" \
+  && ok "... and for the host's at javafx-host/version.txt ($HV)" || bad "... it never asked for the host at $HV" "$WORK/fake.log"
+start_fake "{\"central\":{\"present\":[\"takx-bridge\",\"takx-runtime\",\"takx-runtime-dev\",\"$PLUGIN\",\"$MARKER\"]}}"
+expect fail "wait-central times out naming a missing host" 'takx-javafx \(404\)' env CENTRAL_REPO_URL="$FAKE_URL/maven2" "$MVN" wait-central --timeout 0
 start_fake '{"central":{"present":["takx-bridge","takx-runtime","takx-runtime-dev"]}}'
 expect fail "wait-central times out naming a missing plugin and marker" "$MARKER \(404\).*$PLUGIN \(404\)|$PLUGIN \(404\).*$MARKER \(404\)" \
   env CENTRAL_REPO_URL="$FAKE_URL/maven2" "$MVN" wait-central --timeout 0
@@ -401,83 +508,95 @@ echo "# publish-release-assets.sh"
 REL="$REPO/scripts/publish-release-assets.sh"
 NPMD="$WORK/npm-tgz"; mkdir -p "$NPMD"
 for p in sdk cli; do echo "tarball $p" > "$NPMD/takx-reactive-$p-$V.tgz"; done
-RUNTIME_ASSET="plugin.takx-reactive-runtime-$V.jar" DEV_ASSET="plugin.takx-reactive-runtime-$V-dev.jar"
-WANT_ASSETS=$(printf '%s\n' "$RUNTIME_ASSET" "$DEV_ASSET" "takx-bridge-$V.jar" "takx-reactive-cli-$V.tgz" "takx-reactive-sdk-$V.tgz" | LC_ALL=C sort)
-# assets_ok <out dir> <staging or central dir>: the five assets under their release names, each the source's bytes,
+# Since 0.3 (#298, #311): the JavaFX host under its TAKX name, the npm tarballs and SHA256SUMS. No runtime, no bridge.
+HOST_ASSET="plugin.takx-reactive-javafx-$HV.jar"
+HOST_JAR="dev/atakreactive/takx-javafx/$HV/takx-javafx-$HV.jar"
+WANT_ASSETS=$(printf '%s\n' "$HOST_ASSET" "takx-reactive-cli-$V.tgz" "takx-reactive-sdk-$V.tgz" | LC_ALL=C sort)
+# assets_ok <out dir> <staging or central dir>: the three assets under their release names, each the source's bytes,
 # and SHA256SUMS lists exactly them and checks.
 assets_ok() {
   local out=$1 src=$2 a
   [ "$(cd "$out" && ls | grep -v '^SHA256SUMS$' | LC_ALL=C sort)" = "$WANT_ASSETS" ] || return 1
   [ "$(awk '{ print $2 }' "$out/SHA256SUMS" | LC_ALL=C sort)" = "$WANT_ASSETS" ] || return 1
   (cd "$out" && sha256sum --quiet -c SHA256SUMS) || return 1
-  cmp -s "$out/$RUNTIME_ASSET" "$src/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar" || return 1
-  cmp -s "$out/$DEV_ASSET" "$src/dev/atakreactive/takx-runtime-dev/$V/takx-runtime-dev-$V.jar" || return 1
-  cmp -s "$out/takx-bridge-$V.jar" "$src/dev/atakreactive/takx-bridge/$V/takx-bridge-$V.jar" || return 1
+  cmp -s "$out/$HOST_ASSET" "$src/$HOST_JAR" || return 1
   for a in sdk cli; do cmp -s "$out/takx-reactive-$a-$V.tgz" "$NPMD/takx-reactive-$a-$V.tgz" || return 1; done
-  # The runtime's line in SHA256SUMS is the hash a consumer pins, and the one Central serves beside takx-runtime.
-  [ "$(awk -v n="$RUNTIME_ASSET" '$2 == n { print $1 }' "$out/SHA256SUMS")" \
-    = "$(sha256sum "$src/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar" | cut -d' ' -f1)" ]
+  # The host's line in SHA256SUMS is the hash the CLI pins, and the one Central serves beside takx-javafx.
+  [ "$(awk -v n="$HOST_ASSET" '$2 == n { print $1 }' "$out/SHA256SUMS")" = "$(sha256sum "$src/$HOST_JAR" | cut -d' ' -f1)" ]
 }
 
-expect pass "names maps takx-runtime to the name TAKX resolves" "^takx-runtime takx-runtime-$V\.jar $RUNTIME_ASSET\$" "$REL" names
-expect pass "... and takx-runtime-dev to its -dev name" "^takx-runtime-dev takx-runtime-dev-$V\.jar $DEV_ASSET\$" "$REL" names
+expect pass "names maps takx-javafx (at javafx-host/version.txt) to the name TAKX resolves" "^takx-javafx takx-javafx-$HV\.jar $HOST_ASSET\$" "$REL" names
+[ "$(wc -l < "$WORK/last.log")" = 1 ] && ok "... and nothing else: the runtime and the bridge are libraries, not assets" \
+  || bad "... names lists more than the host" "$WORK/last.log"
 
 signed_bundle
 OUTD="$WORK/assets"; rm -rf "$OUTD"
-expect pass "collect (fresh) takes the staged jars and renames them" "$RUNTIME_ASSET <- .*takx-runtime-$V\.jar" \
+expect pass "collect (fresh) takes the staged host and renames it" "$HOST_ASSET <- .*takx-javafx-$HV\.jar" \
   "$REL" collect --out "$OUTD" --staging "$STAGE" --npm "$NPMD"
-assets_ok "$OUTD" "$STAGE" && ok "... five assets under their TAKX names, the staged bytes, all in SHA256SUMS" \
+assets_ok "$OUTD" "$STAGE" && ok "... three assets under their names, the staged bytes, all in SHA256SUMS" \
   || bad "... the assets or SHA256SUMS are wrong" "$WORK/last.log"
-if ls "$OUTD" | grep -qx "takx-runtime-$V.jar"; then bad "... the Maven-named runtime is attached too"; else ok "... and no Maven-named runtime jar"; fi
+if ls "$OUTD" | grep -qE 'runtime|bridge|^takx-javafx'; then bad "... a runtime, bridge or Maven-named host jar is attached too"; else ok "... and no runtime, bridge or Maven-named host jar"; fi
 expect fail "collect refuses a non-empty --out" 'is not empty' "$REL" collect --out "$OUTD" --staging "$STAGE" --npm "$NPMD"
-rm -rf "$OUTD"; echo 0000 > "$STAGE/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar.sha256"
-expect fail "collect (fresh) refuses a staged jar that doesn't match its .sha256" 'staged takx-runtime-[^ ]*: sha256 is' \
+rm -rf "$OUTD"; echo 0000 > "$STAGE/$HOST_JAR.sha256"
+expect fail "collect (fresh) refuses a staged host that doesn't match its .sha256" 'staged takx-javafx-[^ ]*: sha256 is' \
   "$REL" collect --out "$OUTD" --staging "$STAGE" --npm "$NPMD"
 signed_bundle; rm -rf "$OUTD" "$NPMD/takx-reactive-cli-$V.tgz"
 expect fail "collect refuses a missing npm tarball" "no npm tarball at .*takx-reactive-cli-$V\.tgz" \
   "$REL" collect --out "$OUTD" --staging "$STAGE" --npm "$NPMD"
 echo "tarball cli" > "$NPMD/takx-reactive-cli-$V.tgz"
 
-# runtime-sha256: the CLI's install-runtime pin (#182). fresh: the staged runtime jar; stdout carries only the hex.
-RT_JAR="dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar"
-want=$(sha256sum "$STAGE/$RT_JAR" | cut -d' ' -f1)
-if [ "$("$REL" runtime-sha256 --staging "$STAGE" 2>/dev/null)" = "$want" ]; then ok "runtime-sha256 (fresh) prints the staged takx-runtime jar's sha256, alone on stdout"
-else bad "runtime-sha256 (fresh) doesn't print the staged jar's sha256"; fi
-echo 0000 > "$STAGE/$RT_JAR.sha256"
-expect fail "runtime-sha256 (fresh) refuses a staged jar that doesn't match its .sha256" 'staged takx-runtime-[^ ]*: sha256 is' \
-  "$REL" runtime-sha256 --staging "$STAGE"
-signed_bundle
-expect fail "runtime-sha256 (fresh) without a staged runtime fails" 'takx-runtime: no staged jar' "$REL" runtime-sha256 --staging "$WORK/nothing-staged"
+# A jar the build publishes that is neither an asset nor a known library is refused, so a new one can't be left out.
+AR="$WORK/assets-root"; mkdir -p "$AR/scripts" "$AR/x"
+cp "$REL" "$REPO/scripts/publish-coords.sh" "$AR/scripts/"; cp "$REPO/version.txt" "$AR/"
+for d in lib runtime javafx-host gradle-plugin; do mkdir -p "$AR/$d"; cp "$REPO/$d/build.gradle" "$AR/$d/"; done
+cp "$REPO/javafx-host/version.txt" "$AR/javafx-host/"
+expect pass "(the fixture root's coordinates map)" "^takx-javafx " "$AR/scripts/publish-release-assets.sh" names
+printf "artifactId = 'takx-new'\n" > "$AR/x/build.gradle"
+expect fail "a published jar with no asset or library entry is refused" 'publishes takx-new, which is neither a release asset nor a known library' \
+  "$AR/scripts/publish-release-assets.sh" names
 
-# resume-npm: the jars come from Central (a file:// directory here), never from the rebuilt staging.
+# host-sha256: the CLI's install-runtime pin (#307, #311). fresh: the staged host; stdout carries only the hex.
+want=$(sha256sum "$STAGE/$HOST_JAR" | cut -d' ' -f1)
+if [ "$("$REL" host-sha256 --staging "$STAGE" 2>/dev/null)" = "$want" ]; then ok "host-sha256 (fresh) prints the staged takx-javafx jar's sha256, alone on stdout"
+else bad "host-sha256 (fresh) doesn't print the staged host's sha256"; fi
+echo 0000 > "$STAGE/$HOST_JAR.sha256"
+expect fail "host-sha256 (fresh) refuses a staged host that doesn't match its .sha256" 'staged takx-javafx-[^ ]*: sha256 is' \
+  "$REL" host-sha256 --staging "$STAGE"
+signed_bundle
+expect fail "host-sha256 (fresh) without a staged host fails" 'takx-javafx: no staged jar' "$REL" host-sha256 --staging "$WORK/nothing-staged"
+expect fail "runtime-sha256 is gone (the runtime is no longer pinned or attached)" 'unknown command runtime-sha256' "$REL" runtime-sha256
+
+# resume-npm: the host comes from Central (a file:// directory here), never from the rebuilt staging.
 RC="$WORK/central-rel"; make_bundle "$RC" MIT "$COMMIT"; "$MVN" sign --dir "$RC" --throwaway > /dev/null 2>&1
-rm -rf "$OUTD"; make_bundle "$STAGE" MIT "$COMMIT"; echo rebuilt > "$STAGE/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar"
-expect pass "collect (resume-npm) downloads the jars from Central" "$RUNTIME_ASSET <- file://$RC/dev/atakreactive/takx-runtime/$V/takx-runtime-$V\.jar" \
+rm -rf "$OUTD"; make_bundle "$STAGE" MIT "$COMMIT"; echo rebuilt > "$STAGE/$HOST_JAR"
+expect pass "collect (resume-npm) downloads the host from Central" "$HOST_ASSET <- file://$RC/$HOST_JAR" \
   env CENTRAL_REPO_URL="file://$RC" "$REL" collect --mode resume-npm --out "$OUTD" --staging "$STAGE" --npm "$NPMD"
-assets_ok "$OUTD" "$RC" && ok "... Central's bytes under the TAKX names (not the rebuilt jar), all in SHA256SUMS" \
+assets_ok "$OUTD" "$RC" && ok "... Central's bytes under the TAKX name (not the rebuilt jar), all in SHA256SUMS" \
   || bad "... the assets aren't Central's bytes" "$WORK/last.log"
-rm -rf "$OUTD"; find "$RC" -name '*.sha256' -delete
-expect pass "collect (resume-npm) of a version Central has no .sha256 for checks the .sha1" 'no \.sha256 for .*checked its \.sha1 only' \
+rm -rf "$OUTD"; rm "$RC/$HOST_JAR.sha256"
+expect pass "collect (resume-npm) of a host Central has no .sha256 for checks the .sha1" 'no \.sha256 for .*checked its \.sha1 only' \
   env CENTRAL_REPO_URL="file://$RC" "$REL" collect --mode resume-npm --out "$OUTD" --npm "$NPMD"
-rm -rf "$OUTD"; echo garbage >> "$RC/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar"
-expect fail "collect (resume-npm) refuses a download that doesn't match Central's .sha1" 'takx-runtime-[^ ]*\.jar: sha1 is' \
+rm -rf "$OUTD"; echo garbage >> "$RC/$HOST_JAR"
+expect fail "collect (resume-npm) refuses a download that doesn't match Central's .sha1" 'takx-javafx-[^ ]*\.jar: sha1 is' \
   env CENTRAL_REPO_URL="file://$RC" "$REL" collect --mode resume-npm --out "$OUTD" --npm "$NPMD"
-rm -rf "$OUTD"; sha1sum "$RC/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar" | cut -d' ' -f1 > "$RC/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar.sha1"
-echo 0000 > "$RC/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar.sha256"
-expect fail "... or Central's .sha256" 'takx-runtime-[^ ]*\.jar: sha256 is' \
+rm -rf "$OUTD"; sha1sum "$RC/$HOST_JAR" | cut -d' ' -f1 > "$RC/$HOST_JAR.sha1"
+echo 0000 > "$RC/$HOST_JAR.sha256"
+expect fail "... or Central's .sha256" 'takx-javafx-[^ ]*\.jar: sha256 is' \
   env CENTRAL_REPO_URL="file://$RC" "$REL" collect --mode resume-npm --out "$OUTD" --npm "$NPMD"
-# runtime-sha256 (resume-npm): Central's bytes, checked, never the rebuilt staging.
-rm -f "$RC/$RT_JAR.sha256"
-want=$(sha256sum "$RC/$RT_JAR" | cut -d' ' -f1)
-if [ "$(CENTRAL_REPO_URL="file://$RC" "$REL" runtime-sha256 --mode resume-npm --staging "$STAGE" 2>/dev/null)" = "$want" ] \
-  && ! cmp -s "$RC/$RT_JAR" "$STAGE/$RT_JAR"; then ok "runtime-sha256 (resume-npm) prints the sha256 of Central's jar, not the rebuild's"
-else bad "runtime-sha256 (resume-npm) doesn't print Central's sha256"; fi
-echo 0000 > "$RC/$RT_JAR.sha256"
-expect fail "runtime-sha256 (resume-npm) refuses a jar that doesn't match Central's .sha256" 'takx-runtime-[^ ]*\.jar: sha256 is' \
-  env CENTRAL_REPO_URL="file://$RC" "$REL" runtime-sha256 --mode resume-npm
-rm -rf "$OUTD" "$RC/dev/atakreactive/takx-runtime-dev" "$RC/dev/atakreactive/takx-runtime/$V/takx-runtime-$V.jar.sha256"
-expect fail "collect (resume-npm) fails when a jar isn't on Central" "takx-runtime-dev: couldn.t download" \
+# host-sha256 (resume-npm): Central's bytes, checked, never the rebuilt staging.
+rm -f "$RC/$HOST_JAR.sha256"
+want=$(sha256sum "$RC/$HOST_JAR" | cut -d' ' -f1)
+if [ "$(CENTRAL_REPO_URL="file://$RC" "$REL" host-sha256 --mode resume-npm --staging "$STAGE" 2>/dev/null)" = "$want" ] \
+  && ! cmp -s "$RC/$HOST_JAR" "$STAGE/$HOST_JAR"; then ok "host-sha256 (resume-npm) prints the sha256 of Central's host, not the rebuild's"
+else bad "host-sha256 (resume-npm) doesn't print Central's sha256"; fi
+echo 0000 > "$RC/$HOST_JAR.sha256"
+expect fail "host-sha256 (resume-npm) refuses a host that doesn't match Central's .sha256" 'takx-javafx-[^ ]*\.jar: sha256 is' \
+  env CENTRAL_REPO_URL="file://$RC" "$REL" host-sha256 --mode resume-npm
+rm -rf "$OUTD" "$RC/dev/atakreactive/takx-javafx"
+expect fail "collect (resume-npm) fails when the host isn't on Central" "takx-javafx: couldn.t download" \
   env CENTRAL_REPO_URL="file://$RC" "$REL" collect --mode resume-npm --out "$OUTD" --npm "$NPMD"
+expect fail "host-sha256 (resume-npm) fails when the host isn't on Central" "takx-javafx: couldn.t download" \
+  env CENTRAL_REPO_URL="file://$RC" "$REL" host-sha256 --mode resume-npm
 
 # ------------------------------------------------------------------------------------------------------------ npm
 

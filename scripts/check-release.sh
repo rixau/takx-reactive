@@ -43,16 +43,22 @@
 #                    license.txt's cli= is real                                          needs: ./gradlew :gradle-plugin:jar
 # Release-build check (opt-in, never in a group: a dev build of the CLI has no pin):
 #   cli-pin          the built CLI pins install-runtime's sha256 (#182; the JavaFX host since 0.3, #307) to
-#                    plugin.takx-reactive-javafx-<hv>.jar's (hv: javafx-host/version.txt): the built
-#                    javafx-host/build/libs jar (the host build is reproducible), or $CLI_PIN_EXPECTED when set
-#                    (publish.yml's resume-npm)          needs: CLI built with TAKX_REACTIVE_JAVAFX_HOST_SHA256
+#                    plugin.takx-reactive-javafx-<hv>.jar's (hv: javafx-host/version.txt), the bytes Central serves
+#                    (#311): $CLI_PIN_EXPECTED when set (publish.yml sets it from publish-release-assets.sh
+#                    host-sha256, the same source as the pin), else the staged
+#                    build/staging-deploy/dev/atakreactive/takx-javafx/<hv>/takx-javafx-<hv>.jar
+#                                       needs: CLI built with TAKX_REACTIVE_JAVAFX_HOST_SHA256, the bundle staged
 # Registry checks (network; opt-in, for publish.yml: a version can never be published twice, not even after an
 # unpublish, rixau/atak-reactive#42). Per target, so a half-done publish can be finished (docs in scripts/README.md):
-#   unpublished-maven  no published coordinate (scripts/publish-coords.sh: the jars, the Gradle plugin and its
-#                      marker) exists on Maven Central at version.txt
+#   unpublished-maven  no published coordinate at version.txt (scripts/publish-coords.sh: the jars, the Gradle
+#                      plugin and its marker) exists on Maven Central yet. An own-jar (the JavaFX host, at its own
+#                      version) may already be there: publish-maven.sh skips it if Central's bytes are this build's
+#                      and fails otherwise (#311), so here it is only reported
 #   unpublished-npm    neither npm package has, or ever had (unpublished versions stay in `time`), version.txt
-#   published-maven    every published coordinate IS on Maven Central at version.txt (resuming npm after the jars
-#                      went out: npm must never advertise coordinates that aren't there, rixau/atak-reactive#7)
+#   published-maven    every published coordinate IS on Maven Central at its version (version.txt; the JavaFX
+#                      host at javafx-host/version.txt): resuming npm after the jars went out, npm must never
+#                      advertise coordinates that aren't there (rixau/atak-reactive#7), nor a CLI pinning a host
+#                      Central doesn't serve
 #   unpublished      = unpublished-maven + unpublished-npm
 #   publishable        every component in license.txt (java, sdk, cli) has a real license (not PENDING) and neither
 #                      package.json has "private": true (#100's guard, per component since #109). Added to every run with a registry check, so a publish run fails while the
@@ -271,11 +277,13 @@ check_cli_pin() {
     fail "the built CLI pins no sha256 for $name (build it with TAKX_REACTIVE_JAVAFX_HOST_SHA256 set: publish.yml's build job does)"
     return
   fi
+  # The bytes Central serves (#311): what publish.yml computed from the staged bundle (fresh) or Central's own jar
+  # (resume-npm), or else the staged jar itself. Never a jar a build left in javafx-host/build/libs.
   if [ -n "${CLI_PIN_EXPECTED:-}" ]; then
     want=$(echo "$CLI_PIN_EXPECTED" | tr 'A-F' 'a-f'); src='$CLI_PIN_EXPECTED'
   else
-    src="javafx-host/build/libs/$name"
-    [ -f "$ROOT/$src" ] || { fail "$src is missing: build the host first (./gradlew :javafx-host:jar), or set CLI_PIN_EXPECTED"; return; }
+    src="build/staging-deploy/dev/atakreactive/takx-javafx/$hv/takx-javafx-$hv.jar"
+    [ -f "$ROOT/$src" ] || { fail "$src is missing: stage the bundle first (scripts/publish-maven.sh stage), or set CLI_PIN_EXPECTED"; return; }
     want=$(sha256sum "$ROOT/$src" | cut -d' ' -f1)
   fi
   [ "$pin" = "$want" ] || { fail "the built CLI pins $name to $pin, but $src is $want"; return; }
@@ -283,7 +291,8 @@ check_cli_pin() {
 }
 
 # What the Gradle build publishes (what publish.yml publishes, scripts/publish-coords.sh): `<kind> <groupId>
-# <artifactId> [<plugin artifactId>]` per coordinate, the Gradle plugin and its marker included (#268).
+# <artifactId> <version> [<plugin artifactId>]` per coordinate, the Gradle plugin and its marker (#268) and the JavaFX
+# host (kind own-jar, at its own version, #311) included.
 published_coords() { "$(dirname "${BASH_SOURCE[0]}")/publish-coords.sh" --root "$ROOT" 2>/dev/null; }
 # The artifactIds of group dev.atakreactive (the coordinates a scaffold can depend on).
 published_artifacts() { published_coords | awk '$2 == "dev.atakreactive" { print $3 }' | sort -u; }
@@ -706,34 +715,37 @@ check_unpublished_npm() {
   done
 }
 
-central_code() { # <groupId> <artifactId> -> HTTP status of its POM on Maven Central
-  curl -s -o /dev/null -w '%{http_code}' "https://repo1.maven.org/maven2/${1//.//}/$2/$V/$2-$V.pom"
+central_code() { # <groupId> <artifactId> <version> -> HTTP status of its POM on Maven Central
+  curl -s -o /dev/null -w '%{http_code}' "https://repo1.maven.org/maven2/${1//.//}/$2/$3/$2-$3.pom"
 }
 
-# Every published coordinate, the Gradle plugin's marker included: a marker already on Central would block the release
-# as surely as a jar.
+# Every coordinate at version.txt, the Gradle plugin's marker included: a marker already on Central would block the
+# release as surely as a jar. An own-jar (the JavaFX host) at its own version may be there from an earlier release.
 check_unpublished_maven() {
-  local coords g a code
+  local coords kind g a cv code
   coords=$(published_coords) || { fail "couldn't read the published coordinates from */build.gradle"; return; }
-  while read -r _ g a _; do
-    code=$(central_code "$g" "$a")
-    case "$code" in
-      404) ;;
-      200) fail "$g:$a:$V is already on Maven Central: a version can never be published twice (bump version.txt, or resume the npm half only: scripts/README.md)" ;;
-      *) fail "couldn't ask Maven Central about $g:$a:$V (HTTP $code)" ;;
+  while read -r kind g a cv _; do
+    [ "$kind" = own-jar ] || cv=$V
+    code=$(central_code "$g" "$a" "$cv")
+    case "$kind:$code" in
+      *:404) ;;
+      own-jar:200) note "$g:$a:$cv is already on Maven Central: publish-maven.sh skips it if this build's jar is byte-identical, and fails if not (#311)" ;;
+      *:200) fail "$g:$a:$cv is already on Maven Central: a version can never be published twice (bump version.txt, or resume the npm half only: scripts/README.md)" ;;
+      *) fail "couldn't ask Maven Central about $g:$a:$cv (HTTP $code)" ;;
     esac
   done <<< "$coords"
 }
 
 check_published_maven() {
-  local coords g a code
+  local coords kind g a cv code
   coords=$(published_coords) || { fail "couldn't read the published coordinates from */build.gradle"; return; }
-  while read -r _ g a _; do
-    code=$(central_code "$g" "$a")
+  while read -r kind g a cv _; do
+    [ "$kind" = own-jar ] || cv=$V
+    code=$(central_code "$g" "$a" "$cv")
     case "$code" in
       200) ;;
-      404) fail "$g:$a:$V is not on Maven Central: publish the jars before npm, which would advertise them" ;;
-      *) fail "couldn't ask Maven Central about $g:$a:$V (HTTP $code)" ;;
+      404) fail "$g:$a:$cv is not on Maven Central: publish the jars before npm, which would advertise them" ;;
+      *) fail "couldn't ask Maven Central about $g:$a:$cv (HTTP $code)" ;;
     esac
   done <<< "$coords"
 }

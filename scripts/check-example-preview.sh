@@ -5,14 +5,19 @@ set -euo pipefail
 # artifact and the GitHub release), and the files a release ended up with. This repo is public and the TAKX jars
 # CI compiles against are proprietary (#1), so a preview must carry our jars and
 # nothing else:
-#   - exactly plugin.takx-reactive-example-<v>.jar, plugin.takx-reactive-runtime-<v>.jar and SHA256SUMS;
+#   - exactly plugin.takx-reactive-example-<v>.jar, the JavaFX host plugin.takx-reactive-javafx-<hv>.jar (since 0.3 the
+#     example bundles its own runtime and needs only the host, #309, #311) and SHA256SUMS. A runtime jar is refused
+#     (a library since 0.3, never installed on its own), and so is the example's -dev.jar (:example:devJar, which
+#     carries the panel test hook);
 #   - no file whose sha256 is a TAKX jar's (scripts/download-takx-jar.sh's list, and whatever is in takx/);
 #   - no entry, in either jar or in a jar nested in one at any depth, in a directory a TAKX 5.8.0 jar has, and no
 #     nested jar named or hashed like one: the private TAKX jar list (#88,
 #     #112), $TAKX_JAR_LIST or takx/takx-jars-5.8.0.txt (scripts/download-takx-jar.sh).
 #     Failures name the file, never what matched on the list: this output is a public CI log;
-#   - the runtime is a release build, and SHA256SUMS matches the files;
-#   - with EXPECT_EXAMPLE_VERSION set, the example jar's manifest says that version;
+#   - the example jar bundles a release-build runtime (TAKX-Reactive-Runtime-Build: release), the host jar is the
+#     JavaFX host (TAKX-Reactive-JavaFX-Host-Version), and SHA256SUMS matches the files;
+#   - with EXPECT_EXAMPLE_VERSION set, the example jar's manifest says that version; with EXPECT_HOST_VERSION set, the
+#     host's file name and manifest say that one;
 #   - with FORBIDDEN_VALUE set (CI passes the TAKX download token), no file in either jar, at any depth, contains it.
 #
 # Usage: scripts/check-example-preview.sh <dir>
@@ -25,18 +30,19 @@ fail() { echo "::error::check-example-preview: $*" >&2; exit 1; }
 
 # The only names a preview or example release may hold.
 check_names() {
-    local ex=0 rt=0 sums=0 n
+    local ex=0 host=0 sums=0 n
     for n in "$@"; do
         case "$n" in
+            plugin.takx-reactive-example-*-dev.jar) fail "$n is the example's dev build (panel test hook); previews ship the release jar" ;;
             plugin.takx-reactive-example-*.jar) ex=$((ex + 1)) ;;
-            plugin.takx-reactive-runtime-*-dev.jar) fail "$n is the dev runtime; previews ship the release build" ;;
-            plugin.takx-reactive-runtime-*.jar) rt=$((rt + 1)) ;;
+            plugin.takx-reactive-javafx-*.jar) host=$((host + 1)) ;;
+            plugin.takx-reactive-runtime-*.jar) fail "$n is a runtime jar: since 0.3 the example bundles its runtime and needs only the JavaFX host (plugin.takx-reactive-javafx-<version>.jar)" ;;
             SHA256SUMS) sums=$((sums + 1)) ;;
-            *) fail "unexpected file '$n' (only the example jar, the runtime jar and SHA256SUMS may be published)" ;;
+            *) fail "unexpected file '$n' (only the example jar, the JavaFX host jar and SHA256SUMS may be published)" ;;
         esac
     done
-    [ "$ex" = 1 ] && [ "$rt" = 1 ] && [ "$sums" = 1 ] \
-        || fail "expected one example jar, one runtime jar and SHA256SUMS; got: $*"
+    [ "$ex" = 1 ] && [ "$host" = 1 ] && [ "$sums" = 1 ] \
+        || fail "expected one example jar, one JavaFX host jar and SHA256SUMS; got: $*"
 }
 
 if [ "${1:-}" = --names ]; then
@@ -73,7 +79,7 @@ sed -n 's/^ //p' "$MANIFEST" | LC_ALL=C sort -u > "$TMP/dirs"
 sed -n 's/^jar //p' "$MANIFEST" | LC_ALL=C sort -u > "$TMP/jars"
 [ -s "$TMP/dirs" ] && [ -s "$TMP/jars" ] || fail "the TAKX jar list has no jars or directories"
 
-# One jar, then every jar nested in it, at any depth (the runtime has lib/javafx-graphics-*.jar!/javafx-swt.jar):
+# One jar, then every jar nested in it, at any depth (the host has lib/javafx-graphics-*.jar!/javafx-swt.jar):
 # no entry in a TAKX directory, no nested jar named or hashed like a TAKX jar, and (FORBIDDEN_VALUE) no file at
 # any level containing the token (nested jars are searched as unpacked jars, not as bytes). Each jar is unpacked once, into its own folder; NESTED counts the nested jars.
 NESTED=0
@@ -115,9 +121,17 @@ for n in "${NAMES[@]}"; do
 done
 
 mf() { unzip -p "$1" META-INF/MANIFEST.MF | tr -d '\r' | sed -n "s/^$2: //p"; }
-RT=$(ls "$DIR"/plugin.takx-reactive-runtime-*.jar)
+HOST=$(ls "$DIR"/plugin.takx-reactive-javafx-*.jar)
 EX=$(ls "$DIR"/plugin.takx-reactive-example-*.jar)
-[ "$(mf "$RT" TAKX-Reactive-Build)" = release ] || fail "$(basename "$RT") is not a release build"
+[ "$(mf "$EX" TAKX-Reactive-Runtime-Build)" = release ] \
+    || fail "$(basename "$EX") doesn't bundle a release-build runtime (TAKX-Reactive-Runtime-Build: $(mf "$EX" TAKX-Reactive-Runtime-Build))"
+HOST_V=$(mf "$HOST" TAKX-Reactive-JavaFX-Host-Version)
+[ -n "$HOST_V" ] || fail "$(basename "$HOST") is not the JavaFX host (no TAKX-Reactive-JavaFX-Host-Version in its manifest)"
+[ "$(basename "$HOST")" = "plugin.takx-reactive-javafx-$HOST_V.jar" ] \
+    || fail "$(basename "$HOST") says host version $HOST_V in its manifest"
+if [ -n "${EXPECT_HOST_VERSION:-}" ]; then
+    [ "$HOST_V" = "$EXPECT_HOST_VERSION" ] || fail "$(basename "$HOST") is host $HOST_V, expected $EXPECT_HOST_VERSION"
+fi
 if [ -n "${EXPECT_EXAMPLE_VERSION:-}" ]; then
     got=$(mf "$EX" Implementation-Version)
     [ "$got" = "$EXPECT_EXAMPLE_VERSION" ] \
