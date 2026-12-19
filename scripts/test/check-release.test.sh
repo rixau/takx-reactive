@@ -22,6 +22,8 @@ for f in sdk/dist/index.js cli/dist/index.cjs; do
 done
 
 V=$(tr -d '[:space:]' < "$REPO/version.txt")
+HV=$(tr -d '[:space:]' < "$REPO/javafx-host/version.txt")
+HOST_LEVEL=$(sed -n 's/^level \([0-9][0-9]*\) .*/\1/p' "$REPO/javafx-host/api/host-api.txt" | sort -n | tail -1)
 TAKX=$(sed -n "s/^def takxVersion = '\(.*\)'.*/\1/p" "$REPO/build.gradle")
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
@@ -49,19 +51,56 @@ EOF
   javac -d "$d/out" "$d/src/$dir/BridgeInfo.java" && mkdir -p "$(dirname "$1")" && jar cfm "$1" "$d/manifest" -C "$d/out" .
 }
 
-# fake_runtime_jar <jar> <version>
+# fake_runtime_jar <jar> <version>: the runtime library (#304). BUILD=release|dev (default: dev for a *-dev.jar), API
+# (the host API level in the manifest and RuntimeBuildInfo.HOST_API, default 2), CLASS_API (HOST_API alone), HOOK=0|1
+# (PanelTestHook.class; default: in a dev jar only) and EXTRA (more entries, e.g. lib/x.jar) change it.
 fake_runtime_jar() {
-  local d; d=$(mktemp -d "$WORK/jar.XXXX")
+  local d build hook api; d=$(mktemp -d "$WORK/jar.XXXX")
+  case "$1" in *-dev.jar) build=${BUILD:-dev} ;; *) build=${BUILD:-release} ;; esac
+  hook=${HOOK:-$([ "$build" = dev ] && echo 1 || echo 0)}
+  api=${API-2}
   mkdir -p "$d/src/dev/atakreactive/takx/runtime" "$d/out"; add_license "$d/out"
   cat > "$d/src/dev/atakreactive/takx/runtime/RuntimeBuildInfo.java" <<EOF
 package dev.atakreactive.takx.runtime;
 final class RuntimeBuildInfo {
     static final String VERSION = "$2";
-    static final boolean RELEASE = true;
+    static final boolean RELEASE = $([ "$build" = release ] && echo true || echo false);
+    static final int HOST_API = ${CLASS_API:-${api:-2}};
     private RuntimeBuildInfo() {}
 }
 EOF
-  javac -d "$d/out" "$d/src/dev/atakreactive/takx/runtime/RuntimeBuildInfo.java" && mkdir -p "$(dirname "$1")" && jar cf "$1" -C "$d/out" .
+  if [ "$hook" = 1 ]; then
+    printf 'package dev.atakreactive.takx.runtime;\nfinal class PanelTestHook {}\n' > "$d/src/dev/atakreactive/takx/runtime/PanelTestHook.java"
+  fi
+  { printf 'TAKX-Reactive-Build: %s\n' "$build"; [ -z "$api" ] || printf 'TAKX-Reactive-JavaFX-Api: %s\n' "$api"; } > "$d/manifest"
+  for e in ${EXTRA:-}; do mkdir -p "$d/out/$(dirname "$e")" && printf x > "$d/out/$e"; done
+  javac -d "$d/out" "$d/src/dev/atakreactive/takx/runtime/"*.java && mkdir -p "$(dirname "$1")" && jar cfm "$1" "$d/manifest" -C "$d/out" .
+}
+
+# fake_host_jar <jar> <host version>: the JavaFX host (#301): HostBuildInfo, the TakxJavaFx facade, the manifest (LEVEL,
+# default host-api.txt's highest; MF_VERSION, default the version) and OpenJFX's linux jars and win overlays under lib/
+# (SKIP: entries left out; EXTRA: more entries).
+fake_host_jar() {
+  local d level fx=21.0.5 m e; d=$(mktemp -d "$WORK/jar.XXXX")
+  level=${LEVEL-$(sed -n 's/^level \([0-9][0-9]*\) .*/\1/p' "$REPO/javafx-host/api/host-api.txt" | sort -n | tail -1)}
+  mkdir -p "$d/src/dev/atakreactive/takx/javafx" "$d/out"; add_license "$d/out"
+  cat > "$d/src/dev/atakreactive/takx/javafx/HostBuildInfo.java" <<EOF
+package dev.atakreactive.takx.javafx;
+final class HostBuildInfo {
+    static final String VERSION = "$2";
+    static final String OPENJFX_VERSION = "$fx";
+    private HostBuildInfo() {}
+}
+EOF
+  printf 'package dev.atakreactive.takx.javafx;\npublic final class TakxJavaFx {}\n' > "$d/src/dev/atakreactive/takx/javafx/TakxJavaFx.java"
+  javac -d "$d/out" "$d/src/dev/atakreactive/takx/javafx/"*.java || return 1
+  for m in base graphics controls media web swing; do mkdir -p "$d/out/lib" && printf x > "$d/out/lib/javafx-$m-$fx-linux.jar"; done
+  for m in graphics media web; do printf x > "$d/out/lib/javafx-$m-$fx-win-overlay.jar"; done
+  for e in ${SKIP:-}; do rm -f "$d/out/$e"; done
+  for e in ${EXTRA:-}; do mkdir -p "$d/out/$(dirname "$e")" && printf x > "$d/out/$e"; done
+  { printf 'Implementation-Version: %s\nTAKX-Reactive-JavaFX-Host-Version: %s\n' "${MF_VERSION:-$2}" "${MF_VERSION:-$2}"
+    [ -z "$level" ] || printf 'TAKX-Reactive-JavaFX-Api-Level: %s\nTAKX-Reactive-OpenJFX-Version: %s\n' "$level" "$fx"; } > "$d/manifest"
+  mkdir -p "$(dirname "$1")" && jar cfm "$1" "$d/manifest" -C "$d/out" .
 }
 
 # fake_plugin_jar <jar> <version>: the Gradle plugin's PluginBuildInfo, with cli/LICENSE as META-INF/LICENSE (the plugin
@@ -88,7 +127,7 @@ build_template() {
   local t="$TEMPLATE"
   mkdir -p "$t/example" "$t/lib" "$t/runtime" "$t/gradle-plugin" "$t/sdk" "$t/cli/src"
   cp "$REPO/version.txt" "$REPO/build.gradle" "$t/"
-  mkdir -p "$t/javafx-host" && cp "$REPO/javafx-host/version.txt" "$t/javafx-host/"
+  mkdir -p "$t/javafx-host/api" && cp "$REPO/javafx-host/version.txt" "$t/javafx-host/" && cp "$REPO/javafx-host/api/host-api.txt" "$t/javafx-host/api/"
   [ -f "$REPO/license.txt" ] && cp "$REPO/license.txt" "$t/"
   cp "$REPO/LICENSE" "$t/"
   # README.md's status line (readme-status): the fixture's says version.txt is in development, as on a release branch.
@@ -110,6 +149,7 @@ build_template() {
   fake_bridge_jar "$t/lib/build/libs/takx-bridge-$V.jar" "$V" "$TAKX"
   fake_runtime_jar "$t/runtime/build/libs/plugin.takx-reactive-runtime-$V.jar" "$V"
   fake_runtime_jar "$t/runtime/build/libs/plugin.takx-reactive-runtime-$V-dev.jar" "$V"
+  fake_host_jar "$t/javafx-host/build/libs/plugin.takx-reactive-javafx-$HV.jar" "$HV"
   PKG=takxr.takx_reactive_example fake_bridge_jar "$t/example/build/libs/plugin.takx-reactive-example-0.1.0.jar" "$V" "$TAKX"
   fake_plugin_jar "$t/gradle-plugin/build/libs/gradle-plugin-$V.jar" "$V"
 }
@@ -236,9 +276,9 @@ fresh; pin_cli "\"$BUILT_SUM\""; built_host 'built host'
 expect_pass "a CLI pinned to the built host's sha256" cli-pin
 fresh; pin_cli "\"$BUILT_SUM\""; built_host 'another host'
 expect_fail "a CLI pinned to another jar's sha256" cli-pin "pins plugin.takx-reactive-javafx-$HV.jar to $BUILT_SUM, but $HOST_JAR is"
-fresh; pin_cli "\"$BUILT_SUM\""
+fresh; pin_cli "\"$BUILT_SUM\""; rm "$FX/$HOST_JAR"
 expect_fail "no built host and no CLI_PIN_EXPECTED" cli-pin 'is missing: build the host first'
-fresh; pin_cli "\"$BUILT_SUM\""
+fresh; pin_cli "\"$BUILT_SUM\""; rm "$FX/$HOST_JAR"
 CLI_PIN_EXPECTED=$BUILT_SUM expect_pass "CLI_PIN_EXPECTED (resume-npm) equal to the pin" cli-pin
 CLI_PIN_EXPECTED=$(printf x | sha256sum | cut -d' ' -f1) expect_fail "CLI_PIN_EXPECTED differs from the pin" cli-pin 'but $CLI_PIN_EXPECTED is'
 fresh; pin_cli "\"$BUILT_SUM\""; built_host 'built host'; rm "$FX/javafx-host/version.txt"
@@ -403,6 +443,50 @@ fresh; rm "$FX/runtime/build/libs/plugin.takx-reactive-runtime-$V.jar"
 expect_fail "the release runtime isn't built" runtime-jars "plugin.takx-reactive-runtime-$V.jar is missing"
 fresh; NO_LICENSE=1 fake_runtime_jar "$FX/runtime/build/libs/plugin.takx-reactive-runtime-$V-dev.jar" "$V"
 expect_fail "the dev runtime without META-INF/LICENSE" runtime-jars "the dev runtime jar has no META-INF/LICENSE"
+fresh; BUILD=dev fake_runtime_jar "$FX/runtime/build/libs/plugin.takx-reactive-runtime-$V.jar" "$V"
+expect_fail "the release runtime stamped as a dev build" runtime-jars "the release runtime jar says TAKX-Reactive-Build: dev, expected release"
+fresh; HOOK=1 fake_runtime_jar "$FX/runtime/build/libs/plugin.takx-reactive-runtime-$V.jar" "$V"
+expect_fail "the release runtime with the panel test hook (#150)" runtime-jars "the release runtime jar contains the panel test hook"
+fresh; HOOK=0 fake_runtime_jar "$FX/runtime/build/libs/plugin.takx-reactive-runtime-$V-dev.jar" "$V"
+expect_fail "the dev runtime without the panel test hook" runtime-jars "the dev runtime jar lacks the panel test hook"
+fresh; EXTRA="lib/javafx-web-21.0.5-linux.jar" fake_runtime_jar "$FX/runtime/build/libs/plugin.takx-reactive-runtime-$V.jar" "$V"
+expect_fail "the runtime library bundling OpenJFX (#304)" runtime-jars "the release runtime jar carries JavaFX or JavaFX host files"
+fresh; EXTRA="dev/atakreactive/takx/javafx/TakxJavaFx.class" fake_runtime_jar "$FX/runtime/build/libs/plugin.takx-reactive-runtime-$V-dev.jar" "$V"
+expect_fail "the runtime library carrying the JavaFX host" runtime-jars "the dev runtime jar carries JavaFX or JavaFX host files"
+fresh; API='' fake_runtime_jar "$FX/runtime/build/libs/plugin.takx-reactive-runtime-$V.jar" "$V"
+expect_fail "the runtime without TAKX-Reactive-JavaFX-Api" runtime-jars "the release runtime jar has no TAKX-Reactive-JavaFX-Api"
+fresh; API=1 CLASS_API=2 fake_runtime_jar "$FX/runtime/build/libs/plugin.takx-reactive-runtime-$V.jar" "$V"
+expect_fail "the manifest's host API isn't RuntimeBuildInfo.HOST_API" runtime-jars "its manifest says TAKX-Reactive-JavaFX-Api: 1"
+fresh; API=$((HOST_LEVEL + 1)) fake_runtime_jar "$FX/runtime/build/libs/plugin.takx-reactive-runtime-$V-dev.jar" "$V"
+expect_fail "the runtime needs a host API this checkout's host doesn't have" runtime-jars "needs JavaFX host API $((HOST_LEVEL + 1)), javafx-host/api/host-api.txt only goes up to $HOST_LEVEL"
+fresh; rm "$FX/javafx-host/api/host-api.txt"
+expect_fail "no host-api.txt to check the runtime's level against" runtime-jars "javafx-host/api/host-api.txt is missing or has no level"
+
+echo "host-jar"
+fresh; fake_host_jar "$FX/$HOST_JAR" 0.9.0
+expect_fail "the host's HostBuildInfo reports another version" host-jar "the JavaFX host jar's HostBuildInfo has"
+fresh; MF_VERSION=0.9.0 fake_host_jar "$FX/$HOST_JAR" "$HV"
+expect_fail "the host's manifest names another version" host-jar "the JavaFX host jar says TAKX-Reactive-JavaFX-Host-Version: 0.9.0"
+fresh; LEVEL=$((HOST_LEVEL + 1)) fake_host_jar "$FX/$HOST_JAR" "$HV"
+expect_fail "the host declares an API level host-api.txt doesn't have" host-jar "TAKX-Reactive-JavaFX-Api-Level: $((HOST_LEVEL + 1)), javafx-host/api/host-api.txt's highest level is $HOST_LEVEL"
+fresh; LEVEL='' fake_host_jar "$FX/$HOST_JAR" "$HV"
+expect_fail "the host without an API level" host-jar "the JavaFX host jar says TAKX-Reactive-JavaFX-Api-Level: ,"
+fresh; SKIP="lib/javafx-web-21.0.5-win-overlay.jar" fake_host_jar "$FX/$HOST_JAR" "$HV"
+expect_fail "the host without Windows WebKit (#102)" host-jar "no lib/javafx-web-*-win-overlay.jar"
+fresh; SKIP="lib/javafx-graphics-21.0.5-linux.jar" fake_host_jar "$FX/$HOST_JAR" "$HV"
+expect_fail "the host without Linux graphics" host-jar "no lib/javafx-graphics-*-linux.jar"
+fresh; SKIP="dev/atakreactive/takx/javafx/TakxJavaFx.class" fake_host_jar "$FX/$HOST_JAR" "$HV"
+expect_fail "the host without its facade" host-jar "has no TakxJavaFx"
+fresh; EXTRA="dev/atakreactive/takx/runtime/ReactiveRuntime.class" fake_host_jar "$FX/$HOST_JAR" "$HV"
+expect_fail "the host carrying the runtime (each plugin bundles its own, #298)" host-jar "carries the takx-reactive runtime or bridge"
+fresh; rm "$FX/$HOST_JAR"
+expect_fail "the host jar isn't built" host-jar "plugin.takx-reactive-javafx-$HV.jar is missing"
+fresh; echo "1.0" > "$FX/javafx-host/version.txt"
+expect_fail "javafx-host/version.txt not semver" host-jar 'javafx-host/version.txt is "1.0"'
+fresh; NO_LICENSE=1 fake_host_jar "$FX/$HOST_JAR" "$HV"
+expect_fail "the host jar without META-INF/LICENSE" host-jar "the JavaFX host jar has no META-INF/LICENSE"
+fresh; expect_pass "the host jar is checked by the jars group" jars
+grep -qF "ok   [host-jar]" "$OUT" && ok "  ... host-jar ran in it" || ko "the jars group didn't run host-jar"
 
 echo "example-jar"
 fresh; PKG=takxr.takx_reactive_example fake_bridge_jar "$FX/example/build/libs/plugin.takx-reactive-example-0.1.0.jar" 0.0.0 "$TAKX"

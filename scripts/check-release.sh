@@ -27,10 +27,17 @@
 #                    package's "license" is its license.txt line and, once real, it ships
 #                    its own LICENSE with that text                                      needs: SDK and CLI built
 #   bridge-jar       the built bridge jar's BridgeInfo reports version.txt and TAKX      needs: ./gradlew :lib:build
-#   runtime-jars     the runtime release and dev jars' RuntimeBuildInfo.VERSION          needs: ./gradlew :runtime:build
+#   runtime-jars     the runtime library's release and dev jars (#304): RuntimeBuildInfo.VERSION, the build stamp,
+#                    no JavaFX or JavaFX host, the panel test hook in the dev jar only, and the
+#                    host API level it needs (manifest = RuntimeBuildInfo.HOST_API, no higher
+#                    than javafx-host/api/host-api.txt's)                                 needs: ./gradlew :runtime:build
+#   host-jar         the JavaFX host jar, plugin.takx-reactive-javafx-<hv>.jar (#301): its version (HostBuildInfo and
+#                    the manifest) is javafx-host/version.txt, its API level is host-api.txt's
+#                    highest, OpenJFX for linux and win under lib/, the facade, no runtime or
+#                    bridge                                                               needs: ./gradlew :javafx-host:build
 #   example-jar      the bridge inside the example plugin jar (relocated into its        needs: ./gradlew :example:build
 #                    TAKX-Reactive-Package, #309) reports version.txt
-#                    (all three jars also carry the root LICENSE as META-INF/LICENSE once license.txt's java= is real)
+#                    (these jars all carry the root LICENSE as META-INF/LICENSE once license.txt's java= is real)
 #   gradle-plugin-jar  the Gradle plugin jar's PluginBuildInfo.VERSION (the takx-reactive line it builds against, and
 #                    its own version on Central, #268) is version.txt, and its META-INF/LICENSE is cli/LICENSE once
 #                    license.txt's cli= is real                                          needs: ./gradlew :gradle-plugin:jar
@@ -55,7 +62,7 @@
 #                      or "in progress" (#183). Added to every run with a registry check, like publishable; other
 #                      runs only print a notice (see readme-status). docs/releasing.md has the edit.
 # Groups: source = versions example-version readme-status sdk-dist cli-dist scaffold pack (no TAKX jars needed);
-#         jars = bridge-jar runtime-jars example-jar gradle-plugin-jar; all = source + jars (the default). Registry checks are never
+#         jars = bridge-jar runtime-jars host-jar example-jar gradle-plugin-jar; all = source + jars (the default). Registry checks are never
 #         in a group.
 #
 # --root DIR checks another tree (the tests use a fixture copy); the default is this checkout.
@@ -79,7 +86,7 @@ while [ $# -gt 0 ]; do
 done
 
 SOURCE_CHECKS=(versions example-version readme-status sdk-dist cli-dist scaffold pack)
-JAR_CHECKS=(bridge-jar runtime-jars example-jar gradle-plugin-jar)
+JAR_CHECKS=(bridge-jar runtime-jars host-jar example-jar gradle-plugin-jar)
 [ ${#CHECKS[@]} -eq 0 ] && CHECKS=(all)
 EXPANDED=()
 for c in "${CHECKS[@]}"; do
@@ -90,7 +97,7 @@ for c in "${CHECKS[@]}"; do
     unpublished) EXPANDED+=(publishable readme-released unpublished-maven unpublished-npm) ;;
     unpublished-maven|unpublished-npm|published-maven) EXPANDED+=(publishable readme-released "$c") ;;
     readme-status|readme-released) EXPANDED+=("$c") ;;
-    versions|example-version|sdk-dist|cli-dist|scaffold|pack|bridge-jar|runtime-jars|example-jar|gradle-plugin-jar|publishable|cli-pin)
+    versions|example-version|sdk-dist|cli-dist|scaffold|pack|bridge-jar|runtime-jars|host-jar|example-jar|gradle-plugin-jar|publishable|cli-pin)
       EXPANDED+=("$c") ;;
     *) echo "check-release: unknown check \"$c\" (see --help)" >&2; exit 2 ;;
   esac
@@ -524,17 +531,94 @@ check_bridge_jar() {
   jar_license "$jar" "the bridge jar"
 }
 
+# The highest `level N` in javafx-host/api/host-api.txt: the JavaFX host API this checkout provides (#301).
+host_api_level() {
+  local f="$ROOT/javafx-host/api/host-api.txt"
+  [ -f "$f" ] || return 0
+  sed -n 's/^level \([0-9][0-9]*\) .*/\1/p' "$f" | sort -n | tail -1
+}
+manifest_attr() { # <jar> <attribute> -> its value ('' when absent)
+  unzip -p "$1" META-INF/MANIFEST.MF 2>/dev/null | tr -d '\r' | sed -n "s/^$2: //p" | head -1
+}
+class_constant() { # <jar> <class> <constant> -> its javap line, trimmed
+  javap -cp "$1" -constants "$2" 2>&1 | grep -E "\b$3\b" | head -1 | sed 's/^ *//'
+}
+
+# The runtime is a library each plugin bundles and relocates (#298, #304), never installed in TAKX on its own. Its
+# jars keep their 0.2 file names under runtime/build/libs (Maven: takx-runtime, takx-runtime-dev). Per jar: the version
+# (the runtime half of the build-time bridge/runtime check, #9, #303), the build stamp, no JavaFX or JavaFX host (the
+# host's, #301), the panel test hook in the dev jar only (#150), and the host API level it needs, stamped where the
+# Gradle plugin reads it and no higher than the host in this checkout provides.
 check_runtime_jars() {
-  local jar what out
+  local jar what out names api hook host_level
+  host_level=$(host_api_level)
+  [ -n "$host_level" ] || fail "javafx-host/api/host-api.txt is missing or has no level: can't check the runtime's host API"
   for what in release dev; do
     jar="$ROOT/runtime/build/libs/plugin.takx-reactive-runtime-$V$([ $what = dev ] && echo -dev).jar"
     [ -f "$jar" ] || { fail "${jar#"$ROOT"/} is missing: build it first (./gradlew :runtime:build)"; continue; }
-    # The runtime half of the bridge/runtime compatibility check (#9).
-    out=$(javap -cp "$jar" -constants dev.atakreactive.takx.runtime.RuntimeBuildInfo 2>&1 | grep -E '\bVERSION\b')
-    note "${jar#"$ROOT"/}: ${out## }"
-    echo "$out" | grep -qF "VERSION = \"$V\";" || fail "the $what runtime jar's RuntimeBuildInfo has \"${out## }\", version.txt is \"$V\""
+    out=$(class_constant "$jar" dev.atakreactive.takx.runtime.RuntimeBuildInfo VERSION)
+    note "${jar#"$ROOT"/}: $out"
+    echo "$out" | grep -qF "VERSION = \"$V\";" || fail "the $what runtime jar's RuntimeBuildInfo has \"$out\", version.txt is \"$V\""
+    [ "$(manifest_attr "$jar" TAKX-Reactive-Build)" = "$what" ] \
+      || fail "the $what runtime jar says TAKX-Reactive-Build: $(manifest_attr "$jar" TAKX-Reactive-Build), expected $what"
+    names=$(unzip -Z1 "$jar" 2>/dev/null)
+    out=$(echo "$names" | grep -E '^(lib/|javafx/|com/sun/(javafx|webkit|glass|prism)/|dev/atakreactive/takx/javafx/|META-INF/legal/)|\.(so|dll|dylib)$' | head -3 | paste -sd' ' -)
+    [ -z "$out" ] || fail "the $what runtime jar carries JavaFX or JavaFX host files, which are the host's (#304): $out"
+    hook=$(echo "$names" | grep -c '^dev/atakreactive/takx/runtime/PanelTestHook')
+    if [ "$what" = release ] && [ "$hook" -gt 0 ]; then fail "the release runtime jar contains the panel test hook (#150)"; fi
+    if [ "$what" = dev ] && ! echo "$names" | grep -qx 'dev/atakreactive/takx/runtime/PanelTestHook.class'; then
+      fail "the dev runtime jar lacks the panel test hook (PanelTestHook.class, #150)"
+    fi
+    api=$(manifest_attr "$jar" TAKX-Reactive-JavaFX-Api)
+    if ! [[ "$api" =~ ^[1-9][0-9]*$ ]]; then
+      fail "the $what runtime jar has no TAKX-Reactive-JavaFX-Api (the JavaFX host API level it needs, #304)"
+    else
+      out=$(class_constant "$jar" dev.atakreactive.takx.runtime.RuntimeBuildInfo HOST_API)
+      echo "$out" | grep -qF "HOST_API = $api;" \
+        || fail "the $what runtime jar's RuntimeBuildInfo has \"$out\", its manifest says TAKX-Reactive-JavaFX-Api: $api"
+      if [ -n "$host_level" ] && [ "$api" -gt "$host_level" ]; then
+        fail "the $what runtime jar needs JavaFX host API $api, javafx-host/api/host-api.txt only goes up to $host_level"
+      fi
+    fi
+    note "${jar#"$ROOT"/}: TAKX-Reactive-Build: $(manifest_attr "$jar" TAKX-Reactive-Build), JavaFX host API >= ${api:-?}, panel test hook: $([ "$hook" -gt 0 ] && echo yes || echo no)"
     jar_license "$jar" "the $what runtime jar"
   done
+}
+
+# The JavaFX host (#301): plugin.takx-reactive-javafx-<hv>.jar, the one jar a TAKX gets besides the plugins, with its own
+# version (javafx-host/version.txt). Its version as built (HostBuildInfo, the manifest), the API level it declares (the
+# highest sealed level in javafx-host/api/host-api.txt), OpenJFX for Linux and Windows under lib/, the facade, no
+# takx-reactive runtime or bridge (each plugin bundles its own), and the LICENSE. checkHostJar checks lib/ in depth.
+check_host_jar() {
+  local hv p jar out names level got m
+  hv=$(tr -d '[:space:]' < "$ROOT/javafx-host/version.txt" 2>/dev/null)
+  [ -n "$hv" ] || { fail "javafx-host/version.txt is missing or empty"; return; }
+  p=$(semver_problem "$hv"); [ -z "$p" ] || fail "javafx-host/version.txt $p"
+  jar="$ROOT/javafx-host/build/libs/plugin.takx-reactive-javafx-$hv.jar"
+  [ -f "$jar" ] || { fail "${jar#"$ROOT"/} is missing: build it first (./gradlew :javafx-host:build)"; return; }
+  out=$(class_constant "$jar" dev.atakreactive.takx.javafx.HostBuildInfo VERSION)
+  note "${jar#"$ROOT"/}: $out"
+  echo "$out" | grep -qF "VERSION = \"$hv\";" || fail "the JavaFX host jar's HostBuildInfo has \"$out\", javafx-host/version.txt is \"$hv\""
+  for m in Implementation-Version TAKX-Reactive-JavaFX-Host-Version; do
+    got=$(manifest_attr "$jar" "$m")
+    [ "$got" = "$hv" ] || fail "the JavaFX host jar says $m: $got, javafx-host/version.txt is \"$hv\""
+  done
+  level=$(host_api_level)
+  got=$(manifest_attr "$jar" TAKX-Reactive-JavaFX-Api-Level)
+  if [ -z "$level" ]; then fail "javafx-host/api/host-api.txt is missing or has no level"
+  elif [ "$got" != "$level" ]; then
+    fail "the JavaFX host jar says TAKX-Reactive-JavaFX-Api-Level: $got, javafx-host/api/host-api.txt's highest level is $level"
+  fi
+  names=$(unzip -Z1 "$jar" 2>/dev/null)
+  echo "$names" | grep -qx 'dev/atakreactive/takx/javafx/TakxJavaFx.class' || fail "the JavaFX host jar has no TakxJavaFx (its API facade)"
+  for m in graphics media web; do
+    echo "$names" | grep -qE "^lib/javafx-$m-[0-9.]+-linux\.jar$" || fail "the JavaFX host jar has no lib/javafx-$m-*-linux.jar"
+    echo "$names" | grep -qE "^lib/javafx-$m-[0-9.]+-win-overlay\.jar$" || fail "the JavaFX host jar has no lib/javafx-$m-*-win-overlay.jar (Windows, #102)"
+  done
+  out=$(echo "$names" | grep -E '^dev/atakreactive/takx/(runtime|bridge)/' | head -3 | paste -sd' ' -)
+  [ -z "$out" ] || fail "the JavaFX host jar carries the takx-reactive runtime or bridge, which each plugin bundles (#298): $out"
+  note "${jar#"$ROOT"/}: API level ${got:-?}, OpenJFX $(manifest_attr "$jar" TAKX-Reactive-OpenJFX-Version)"
+  jar_license "$jar" "the JavaFX host jar"
 }
 
 check_gradle_plugin_jar() {
