@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Tests for scripts/publish-plan.sh (#104, review round 1 of PR #131): no input can inject plan's outputs, a real run
-# needs the owner as actor and triggering actor and main/release/*, and `check` refuses any plan output that doesn't
-# match what it re-derives. Offline: Maven Central is a file:// fixture.
+# needs the owner as actor and triggering actor and main/release/*, a push to main publishes only when it changes
+# version.txt (#320), and `check` refuses any plan output that doesn't match what it re-derives. Offline: Maven
+# Central is a file:// fixture, the pushes' history a git fixture.
 #
 #   scripts/test/publish-plan.test.sh
 
 set -uo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PLAN="$REPO/scripts/publish-plan.sh"
-unset GITHUB_ACTIONS GITHUB_STEP_SUMMARY IN_DRY_RUN IN_MODE IN_RELEASE_KEY IN_CENTRAL_RELEASE IN_VERSION
+unset GITHUB_ACTIONS GITHUB_STEP_SUMMARY IN_DRY_RUN IN_MODE IN_RELEASE_KEY IN_CENTRAL_RELEASE IN_VERSION BEFORE PLAN_GIT_DIR
 V=$(tr -d '[:space:]' < "$REPO/version.txt")
 SHA=1111111111111111111111111111111111111111
 OTHER=2222222222222222222222222222222222222222
@@ -71,6 +72,49 @@ if run plan IN_RELEASE_KEY=true IN_DRY_RUN=false && [ "$(out release-key)" = fal
   ok "release-key only applies to dry runs"; else bad "release-key on a real run"; fi
 refused "a malformed github.sha is refused" SHA=abc
 
+echo "# push to main: real only when version.txt changed since the push's base (#320)"
+# History: A (an older version) -> B (bumps to $V) -> C (a follow-up, same version) on main; a release branch off A
+# that bumps to $V, merged into A with a merge commit M (its first parent is A, the push's base).
+FIX="$WORK/history"
+g() { git -C "$FIX" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "$@" > /dev/null 2>&1; }
+git init -q -b main "$FIX"
+echo 0.0.1 > "$FIX/version.txt"; g add version.txt; g commit -m A; A=$(git -C "$FIX" rev-parse HEAD)
+g checkout -q -b release/x; echo "$V" > "$FIX/version.txt"; g commit -am R1
+g checkout -q main; g merge --no-ff -m M release/x; M=$(git -C "$FIX" rev-parse HEAD)
+g reset -q --hard "$A"; echo "$V" > "$FIX/version.txt"; g commit -am B; B=$(git -C "$FIX" rev-parse HEAD)
+echo x > "$FIX/other"; g add other; g commit -m C; C=$(git -C "$FIX" rev-parse HEAD)
+printf '  %s \n\n' "$V" > "$FIX/version.txt"; g commit -am D; D=$(git -C "$FIX" rev-parse HEAD)
+[ -n "$A" ] && [ -n "$B" ] && [ -n "$C" ] && [ -n "$D" ] && [ -n "$M" ] && [ "$(git -C "$FIX" rev-parse "$M^1")" = "$A" ] \
+  || { echo "FAIL could not build the git fixture"; exit 1; }
+PUSH=(EVENT=push PLAN_GIT_DIR="$FIX")
+real_push() { # <name> VAR=value...: plan is a real run of SHA
+  local name=$1; shift
+  if run plan "${PUSH[@]}" "$@" && outputs_safe && [ "$(out dry-run)" = false ] && [ "$(out mode)" = fresh ] \
+     && [ "$(out release-key)" = false ] && [ "$(out central-release)" = automatic ]; then ok "$name"; else bad "$name"; fi
+}
+dry_push() { # <name> <expected log text or ''> VAR=value...: plan succeeds and is a dry run
+  local name=$1 want=$2; shift 2
+  if run plan "${PUSH[@]}" "$@" && outputs_safe && [ "$(out dry-run)" = true ] \
+     && { [ -z "$want" ] || grep -q "$want" "$WORK/log"; }; then ok "$name"; else bad "$name"; fi
+}
+real_push "the owner's push to main that bumps version.txt is a real run" BEFORE=$A SHA=$B
+if [ "$(out commit)" = "$B" ]; then ok "... of the pushed commit"; else bad "real push commit"; fi
+real_push "... also when the bump comes with a follow-up commit (compared with the base, not HEAD~1)" BEFORE=$A SHA=$C
+real_push "... and for a release branch merged with a merge commit" BEFORE=$A SHA=$M
+dry_push "a push to main that doesn't change version.txt is a dry run" "" BEFORE=$B SHA=$C
+dry_push "... even with dispatch inputs set" "" BEFORE=$B SHA=$C IN_DRY_RUN=false
+dry_push "a push that only changes whitespace in version.txt is a dry run" "" BEFORE=$C SHA=$D
+dry_push "a push to release/* that bumps version.txt is a dry run" "" BEFORE=$A SHA=$B REF=refs/heads/release/0.3.0
+dry_push "a push to another branch that bumps version.txt is a dry run" "" BEFORE=$A SHA=$B REF=refs/heads/loop/x
+dry_push "a pull_request that bumps version.txt is a dry run" "" BEFORE=$A SHA=$B EVENT=pull_request
+dry_push "a fork pull_request that bumps version.txt is a dry run" "" BEFORE=$A SHA=$B EVENT=pull_request ACTOR=mallory TRIGGERING_ACTOR=mallory
+dry_push "a push to main by someone else that bumps version.txt is a dry run" "only rixau's push publishes" BEFORE=$A SHA=$B ACTOR=mallory TRIGGERING_ACTOR=mallory
+dry_push "... and so is the owner's push re-run by someone else" "only rixau's push publishes" BEFORE=$A SHA=$B TRIGGERING_ACTOR=mallory
+dry_push "a push with an all-zero base is a dry run" "no base commit" BEFORE=0000000000000000000000000000000000000000 SHA=$B
+dry_push "a push with no base is a dry run" "no base commit" BEFORE= SHA=$B
+dry_push "a push with a malformed base is a dry run" "no base commit" "BEFORE=$A${NL}x" SHA=$B
+dry_push "a push whose base can't be found is a dry run" "can't read version.txt" BEFORE=$OTHER SHA=$B
+
 echo "# resume-npm (Central as a file:// fixture)"
 CENTRAL="$WORK/central"
 # Every coordinate the build publishes at its version, the Gradle plugin's marker (#268) and the JavaFX host (#311)
@@ -119,6 +163,14 @@ check_refuses "check refuses a multi-line value" "${P[@]}" "PLAN_VERSION=$V${NL}
 check_refuses "check refuses mode=resume-npm on a fresh run" "${P[@]}" PLAN_MODE=resume-npm
 check_refuses "check refuses a missing output" "${P[@]}" PLAN_CENTRAL_RELEASE=
 check_refuses "check refuses a real plan re-run by someone else" "${P[@]}" PLAN_DRY_RUN=false IN_DRY_RUN=false TRIGGERING_ACTOR=mallory
+PP=("${PUSH[@]}" PLAN_DRY_RUN=false PLAN_MODE=fresh PLAN_COMMIT="$B" PLAN_VERSION="$V" PLAN_RELEASE_KEY=false
+    PLAN_CENTRAL_RELEASE=automatic BEFORE="$A" SHA="$B")
+if run check "${PP[@]}"; then ok "check accepts a real plan of the owner's bump on main"; else bad "check real push"; fi
+check_refuses "check refuses a real plan of a push that doesn't change version.txt" "${PP[@]}" BEFORE=$B SHA=$C PLAN_COMMIT=$C
+check_refuses "check refuses a real plan of a push to release/*" "${PP[@]}" REF=refs/heads/release/0.3.0
+check_refuses "check refuses a real plan of a push by someone else" "${PP[@]}" ACTOR=mallory
+check_refuses "check refuses a real plan of the owner's push re-run by someone else" "${PP[@]}" TRIGGERING_ACTOR=mallory
+check_refuses "check refuses a dry plan of the owner's bump on main" "${PP[@]}" PLAN_DRY_RUN=true
 R=(CENTRAL_REPO_URL="file://$CENTRAL" IN_DRY_RUN=false IN_MODE=resume-npm PLAN_DRY_RUN=false PLAN_MODE=resume-npm
    PLAN_VERSION="$V" PLAN_RELEASE_KEY=false PLAN_CENTRAL_RELEASE=automatic)
 if run check "${R[@]}" PLAN_COMMIT=$OTHER; then ok "check accepts a real resume of the commit on Central"; else bad "check real resume"; fi
