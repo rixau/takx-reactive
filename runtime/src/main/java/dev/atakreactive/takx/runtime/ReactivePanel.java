@@ -1,13 +1,15 @@
 package dev.atakreactive.takx.runtime;
 
+import dev.atakreactive.takx.javafx.PluginClaim;
+import dev.atakreactive.takx.javafx.TakxJavaFx;
 import javafx.application.Platform;
 import javafx.concurrent.Worker;
-import javafx.embed.swing.JFXPanel;
-import javafx.scene.Scene;
 import javafx.scene.web.WebEngine;
 import javafx.scene.web.WebView;
 
+import javax.swing.JComponent;
 import javax.swing.JPanel;
+import javax.swing.JTextArea;
 import javax.swing.SwingUtilities;
 import javax.swing.UIManager;
 import java.awt.Component;
@@ -27,8 +29,14 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * A Swing panel showing an app plugin's bundled React page in a JavaFX WebView. App plugins create it on the EDT
- * and dock it with {@link ReactiveDocking} (pinned by default). It needs no JavaFX in the app plugin: the runtime
- * owns the toolkit, the asset server, the bridge injection and console routing.
+ * and dock it with {@link ReactiveDocking} (pinned by default). It needs no JavaFX in the app plugin: the JavaFX host
+ * ({@code plugin.takx-reactive-javafx}) owns the toolkit, and the runtime the plugin bundles owns the asset server,
+ * the bridge injection and console routing.
+ * <p>
+ * <b>The JavaFX host</b> (#304). A panel needs the host at the API level this runtime was built for. If the installed
+ * host is older, the panel shows "JavaFX host too old: needs API N, installed M" instead of the page (in a WebView,
+ * through the host's first API, which every host has); if the host's classes can't be loaded at all, a plain Swing
+ * message says so. Neither loads the plugin's page or starts its asset server ({@link #hostProblem()}).
  *
  * <pre>{@code
  * // in the app plugin, on the EDT
@@ -68,7 +76,11 @@ public final class ReactivePanel extends JPanel
 {
     private final String owner;
     private final String panelName;
-    private final JFXPanel fxPanel;
+    /**
+     * The JFXPanel ({@link PanelFx}), typed as a Swing component so that this class links without JavaFX (#304); null
+     * for a panel whose host can't be linked at all.
+     */
+    private final JComponent fxPanel;
     private final BridgeInjector injector;
     private final AssetServers.Lease assets;
     private final String pageUrl;
@@ -83,10 +95,15 @@ public final class ReactivePanel extends JPanel
     private final ConsoleRouter.Sink consoleSink;
     private final Path webViewDir;
     private final RuntimeCompatibility.Result compatibility;
+    /** This plugin id's claim on the JavaFX host (#304); null if the host is missing or too old. */
+    private final PluginClaim claim;
+    /** Why the host can't run this panel ({@link JavaFxHost#problem()}), or null. */
+    private final String hostProblem;
     private final long createdAt = System.nanoTime();
     /** Tests (#41): whether Node/NodeHelper were initialised when the WebView was queued to the FX thread. */
     private final boolean webViewQueuedAfterSceneGraphInit;
-    private volatile WebView view; // created on the FX thread
+    /** Created on the FX thread. Package-private for {@link PanelFx#webView}; never in a method signature here. */
+    volatile WebView view;
     private volatile boolean disposedForFx; // read on the FX thread
     private final PanelLifecycle lifecycle; // EDT only
     private final HierarchyListener showingListener = this::hierarchyChanged;
@@ -184,16 +201,17 @@ public final class ReactivePanel extends JPanel
         this.consoleSink = b.consoleSink;
         this.lifecycle = new PanelLifecycle(new LifecycleEffects());
         this.compatibility = checkCompatibility(b.owner, b.bridge, b.loader);
-        ReactiveRuntime.ensureInitialized(); // implicit exit off and the HTTP/2 flag, before the first JFXPanel
+        this.hostProblem = null;
+        // The JavaFX host's process-wide setup (implicit exit off, the HTTP/2 flag), then this copy's own, before the
+        // first JFXPanel.
+        ReactiveRuntime.ensureInitialized();
+        // The plugin id, claimed before its first panel: the host's panel counts are the sum over claims (#302).
+        this.claim = JavaFxHost.claim(owner);
 
-        final long t0 = System.nanoTime();
-        // The first JFXPanel starts the FX toolkit. JavaFX does that on a helper thread and keeps the EDT pumping
-        // events meanwhile (a secondary loop), so the EDT isn't blocked on the FX thread here.
-        fxPanel = new JFXPanel();
-        ReactiveRuntime.jfxPanelCreated((System.nanoTime() - t0) / 1_000_000);
-        // With the toolkit up, before anything is queued to the FX thread or the panel is docked: Node/NodeHelper
-        // initialised here, so docking (EDT) and the first WebView (FX thread) can't deadlock initialising them (#41).
-        ReactiveRuntime.initializeSceneGraphClasses();
+        // The host creates the JFXPanel (the first one starts the FX toolkit, on a helper thread while the EDT keeps
+        // pumping), then initialises Node/NodeHelper before anything is queued to the FX thread or the panel is
+        // docked, so docking (EDT) and the first WebView (FX thread) can't deadlock initialising them (#41).
+        fxPanel = PanelFx.newJfxPanel();
 
         webViewDir = RuntimeData.webViewDir(owner);
         try
@@ -238,67 +256,96 @@ public final class ReactivePanel extends JPanel
         // SHOWING_CHANGED covers every way TAKX takes the panel off screen: removed from its parent (pop-out
         // reparenting, removeComponent), or an ancestor hidden (a collapsing flap window).
         addHierarchyListener(showingListener);
-        ReactiveRuntime.panelOpened();
+        claim.panelOpened();
 
-        // Only after initializeSceneGraphClasses above: the WebView initialises Node on the FX thread (#41).
-        webViewQueuedAfterSceneGraphInit = ReactiveRuntime.sceneGraphInitialized();
+        // Only after newJfxPanel above, which initialised the scene graph classes: the WebView initialises Node on the
+        // FX thread (#41).
+        webViewQueuedAfterSceneGraphInit = TakxJavaFx.diagnostics().sceneGraphInitialized();
         // The panel test hook's registry (#150): dev builds only; a release build never registers a panel.
         if (!RuntimeBuildInfo.RELEASE) PanelRegistry.add(this);
-        Platform.runLater(this::createWebView);
+        Platform.runLater(new Fx()::createWebView);
     }
 
-    /** FX thread. */
-    private void createWebView()
+    /**
+     * A panel that only says why the JavaFX host can't run it (#304): the installed host is older than
+     * {@link JavaFxHost#REQUIRED_API}, or its classes can't be linked. It loads no page, starts no asset server, claims
+     * no plugin id and calls nothing above the host's first API level. With a host of level 1 or later the message is
+     * a static page in a WebView ({@link VersionErrorPage#hostTooOld}); without one, a plain Swing text, since there
+     * is no JavaFX setup to go through. EDT.
+     */
+    private ReactivePanel(Builder b, String problem)
     {
-        if (disposedForFx) return;
-        final long t0 = System.nanoTime();
-        ConsoleRouter.installOnce(); // before any WebView can log
-        final WebView v = new WebView();
-        ReactiveRuntime.webViewCreated(v);
-        final WebEngine eng = v.getEngine();
-        v.setZoom(zoom); // #155: one CSS px = TAKX's UI scale in Swing px; refreshZoom re-applies changes
-        // The plugin's own WebKit storage (localStorage, IndexedDB, cookies) under ProjectData, instead of the
-        // user's shared ~/.java/webview where every plugin and port would mix. Must be set before the first load.
-        eng.setUserDataDirectory(webViewDir.toFile());
-        // Before the first load, so it holds for every script of every page (the bundle and a dev server alike): the
-        // SDK's marker that it runs inside TAKX, where it must never fall back to its mock bridge (PR #33).
-        eng.setUserAgent(userAgent(eng.getUserAgent()));
-        ConsoleRouter.instance().register(v, owner, panelName, navigationPolicy.origin(), consoleSink);
-        eng.setOnError(ev -> ReactiveRuntime.log.warn("[takx-reactive] {}: WebEngine error: {}", owner,
-                SessionToken.redact(ev.getMessage())));
-        // Before the first load: the page may only navigate within its own origin (#7).
-        navigationLock = NavigationLock.install(eng, navigationPolicy, owner, pageUrl, true, devWait, routePage);
-        injector.attach(eng, navigationPolicy);
-        if (devRoutes != null) devRoutes.attach(eng); // tells the dev proxy where the routes are (#230)
-        if (devWait != null)
+        super(new BorderLayout());
+        if (!SwingUtilities.isEventDispatchThread())
         {
-            devWait.attach(eng); // a dev server that doesn't answer gets the waiting page (#77)
-            injector.setRuntimePage(location -> DevServerWait.sameUrl(location, devWait.waitUrl()));
+            throw new IllegalStateException("ReactivePanel must be created on the EDT");
         }
-        eng.getLoadWorker().stateProperty().addListener((obs, old, state) -> {
-            if (state == Worker.State.SUCCEEDED && eng.getLocation() != null
-                    && !eng.getLocation().isEmpty())
-            {
-                ReactiveRuntime.log.info("[takx-reactive] {}: page loaded {} ({} ms after panel creation)", owner,
-                        NavigationLock.forLogWithoutQuery(eng.getLocation()), (System.nanoTime() - createdAt) / 1_000_000);
-            }
-        });
-        fxPanel.setScene(new Scene(v));
-        view = v;
-        if (!compatibility.compatible())
+        this.owner = b.owner;
+        this.consoleSink = b.consoleSink;
+        this.lifecycle = new PanelLifecycle(new LifecycleEffects());
+        this.compatibility = checkCompatibility(b.owner, b.bridge, b.loader);
+        this.hostProblem = problem;
+        this.claim = null;
+        this.assets = null;
+        this.pageUrl = null;
+        this.navigationPolicy = null;
+        this.routePage = null;
+        this.devWait = null;
+        this.devRoutes = null;
+        this.webViewDir = RuntimeData.webViewDir(owner);
+        this.panelName = b.panelName != null ? b.panelName : PanelNames.fromWebRoot(b.webRoot);
+        this.injector = new BridgeInjector(owner, null);
+        this.hostEvents = new PanelHostEvents(HostEventBus.instance(), owner, panelName, (envelope, wanted) -> { });
+        this.cssWidth = b.width;
+        this.cssHeight = b.height;
+        applyPreferredSize();
+        addHierarchyListener(showingListener);
+        ReactiveRuntime.log.error("[takx-reactive] {}: {} The panel says so instead of showing the plugin's page.",
+                owner, problem);
+        final int installed = JavaFxHost.installedApi();
+        if (installed >= 1)
         {
-            // The page is never loaded, so the bridge is never injected: show why instead of a blank or half-working
-            // panel. The error is also in the log (checkCompatibility). loadContent has no URL to navigate to, so the
-            // navigation lock allows it, as it does its own fail-closed page.
-            eng.loadContent(VersionErrorPage.html(owner, compatibility));
-            return;
+            // Level 1 API only: every host has newJfxPanel(), which also applies the host's process-wide setup.
+            fxPanel = PanelFx.newJfxPanel();
+            add(fxPanel, BorderLayout.CENTER);
+            webViewQueuedAfterSceneGraphInit = false; // not asked: the host's diagnostics may not have it
+            final String html = VersionErrorPage.hostTooOld(owner, JavaFxHost.REQUIRED_API, installed,
+                    JavaFxHost.hostVersion());
+            Platform.runLater(() -> new Fx().showHostProblem(html));
+        } else
+        {
+            fxPanel = null;
+            webViewQueuedAfterSceneGraphInit = false;
+            final JTextArea text = new JTextArea(VersionErrorPage.plainText(owner, problem));
+            text.setName(VersionErrorPage.HOST_PROBLEM_ID);
+            text.setEditable(false);
+            text.setLineWrap(true);
+            text.setWrapStyleWord(true);
+            add(text, BorderLayout.CENTER);
         }
-        ReactiveRuntime.log.info("[takx-reactive] {}: WebView created in {} ms; loading {} (navigation locked to {}{})",
-                owner, (System.nanoTime() - t0) / 1_000_000, SessionToken.redact(pageUrl), navigationPolicy.origin(),
-                navigationLock.policyClientInstalled() ? "" : ", location guard only");
-        // Fails closed: a release build doesn't load the page if the navigation lock isn't fully in place.
-        navigationLock.load(eng, pageUrl, DevMode.releaseBuild());
     }
+
+
+    /** EDT, from {@link #destroy()}: the host-problem panel has only its message to drop. */
+    private void destroyHostProblemPanel()
+    {
+        if (fxPanel != null)
+        {
+            Platform.runLater(new Fx()::releaseHostProblemView);
+        }
+        ReactiveRuntime.log.info("[takx-reactive] {}: panel destroyed (it showed the JavaFX host problem)", owner);
+    }
+
+    /**
+     * Why the installed JavaFX host can't run this panel ("JavaFX host too old: needs API N, installed M, ..."), or
+     * null when it runs the plugin's page (#304). A panel with a host problem shows that message and nothing else.
+     * Any thread.
+     */
+    public String hostProblem()
+    {
+        return hostProblem;
+    }
+
 
     /**
      * The token the runtime appends to the WebView's user agent: {@code TakxReactive/<runtime version>}. Set before the
@@ -387,11 +434,6 @@ public final class ReactivePanel extends JPanel
         return injector.routePagesRefused();
     }
 
-    /** Tests: the WebView, or null before it is created and after {@link #destroy()}. */
-    WebView webView()
-    {
-        return view;
-    }
 
     /** The plugin this panel belongs to (its log and console tag). */
     public String owner()
@@ -455,7 +497,7 @@ public final class ReactivePanel extends JPanel
     /** The origin the page is served from and locked to: {@code http://127.0.0.1:<port>}. No token. */
     public String origin()
     {
-        return navigationPolicy.origin();
+        return navigationPolicy == null ? null : navigationPolicy.origin();
     }
 
     /** Navigations, redirects, form submits and new windows this panel's page tried and the runtime blocked. Any thread. */
@@ -505,6 +547,7 @@ public final class ReactivePanel extends JPanel
      */
     public void emit(String event, String json)
     {
+        if (fxPanel == null) return; // no JavaFX (the host is missing): no page to send it to
         injector.emit(event, json);
     }
 
@@ -519,7 +562,9 @@ public final class ReactivePanel extends JPanel
      */
     public void emit(String event, String json, java.util.function.BooleanSupplier deliverIf)
     {
-        injector.emit(event, json, Objects.requireNonNull(deliverIf, "deliverIf"));
+        Objects.requireNonNull(deliverIf, "deliverIf");
+        if (fxPanel == null) return; // no JavaFX (the host is missing): no page to send it to
+        injector.emit(event, json, deliverIf);
     }
 
     /**
@@ -592,6 +637,12 @@ public final class ReactivePanel extends JPanel
     public void runOnFxLater(Runnable task)
     {
         Objects.requireNonNull(task, "task");
+        if (fxPanel == null)
+        {
+            ReactiveRuntime.log.warn("[takx-reactive] {}: runOnFxLater ignored: no JavaFX (the JavaFX host is missing)",
+                    owner);
+            return;
+        }
         Platform.runLater(() -> {
             try
             {
@@ -727,28 +778,16 @@ public final class ReactivePanel extends JPanel
         ThemeWatcher.unregister(injector);
         injector.release();
         if (devWait != null) devWait.close();
-        Platform.runLater(() -> {
-            final WebView v = view;
-            view = null;
-            if (v != null)
-            {
-                v.getEngine().load(null);
-                ConsoleRouter.instance().unregister(v);
-                // #119: while the page is still loading (any fetch in flight), WebPage.open doesn't load at once: it
-                // posts the native open to the FX queue, and that posted call doesn't check whether the page was
-                // disposed. If the WebView were collected before it ran, WebKit's Disposer could destroy the page
-                // first and the deferred open would crash the JVM (SIGSEGV in WebPage.twkOpen), taking TAKX down.
-                // Keep the WebView reachable until a task queued after that open has run (the FX queue is FIFO).
-                Platform.runLater(() -> java.lang.ref.Reference.reachabilityFence(v));
-            }
-            // On the FX thread: from the EDT, JFXPanel.setScene would wait for the FX thread.
-            fxPanel.setScene(null);
-            injector.release(); // again, after createWebView has certainly finished attaching
-        });
+        if (hostProblem != null)
+        {
+            destroyHostProblemPanel();
+            return;
+        }
+        Platform.runLater(new Fx()::releaseView);
         assets.close();
         if (!RuntimeBuildInfo.RELEASE) PanelRegistry.remove(this);
         PanelNames.release(owner, panelName);
-        ReactiveRuntime.panelDestroyed();
+        claim.panelClosed();
         ReactiveRuntime.log.info("[takx-reactive] {}: panel destroyed (paused {}x, resumed {}x)", owner, pauses,
                 resumes);
     }
@@ -834,7 +873,7 @@ public final class ReactivePanel extends JPanel
     /** EDT. Applies the lifecycle's state to the event gate and the cross-thread mirrors. */
     private void sync()
     {
-        injector.setPaused(lifecycle.eventsBlocked());
+        if (fxPanel != null) injector.setPaused(lifecycle.eventsBlocked()); // none: no JavaFX to hand events to
         // A paused panel's waiting page doesn't probe the dev server; a resume re-arms it (#77). Never waits.
         if (devWait != null) devWait.setPaused(lifecycle.eventsBlocked());
         lifecycleState = lifecycle.state();
@@ -867,8 +906,11 @@ public final class ReactivePanel extends JPanel
         public void paused(PanelLifecycle.Cause cause)
         {
             // Tell the page before the gate closes; the visibility event itself is never gated.
-            injector.emitVisibility(VISIBLE_EVENT, false);
-            injector.setPaused(true);
+            if (fxPanel != null)
+            {
+                injector.emitVisibility(VISIBLE_EVENT, false);
+                injector.setPaused(true);
+            }
             ReactiveRuntime.log.info("[takx-reactive] {}: panel paused ({}, pause #{}; {})", owner,
                     cause.name().toLowerCase(), lifecycle.pauses(), where());
             for (LifecycleListener l : listeners) call(l::paused);
@@ -879,8 +921,11 @@ public final class ReactivePanel extends JPanel
         {
             // Visibility first, then open the gate: the page sees dropDownVisible true before the events queued while
             // paused (#186), which setPaused(false) delivers on the JavaFX thread right after it.
-            injector.emitVisibility(VISIBLE_EVENT, true);
-            injector.setPaused(false);
+            if (fxPanel != null)
+            {
+                injector.emitVisibility(VISIBLE_EVENT, true);
+                injector.setPaused(false);
+            }
             ReactiveRuntime.log.info("[takx-reactive] {}: panel resumed ({}, resume #{}; {})", owner,
                     cause.name().toLowerCase(), lifecycle.resumes(), where());
             for (LifecycleListener l : listeners) call(l::resumed);
@@ -1253,7 +1298,9 @@ public final class ReactivePanel extends JPanel
          */
         public ReactivePanel build()
         {
-            final ReactivePanel panel = new ReactivePanel(this);
+            // The JavaFX host first (#304): too old, or not there at all, gets a panel that says so instead.
+            final String problem = JavaFxHost.problem();
+            final ReactivePanel panel = problem == null ? new ReactivePanel(this) : new ReactivePanel(this, problem);
             if (bridge instanceof PanelBridge pb)
             {
                 try
@@ -1266,6 +1313,127 @@ public final class ReactivePanel extends JPanel
                 }
             }
             return panel;
+        }
+    }
+
+    /**
+     * Everything of this panel whose method signatures (lambdas included) name JavaFX types (#304). AWT's Component
+     * constructor reflects over every declared method of {@code ReactivePanel}, which resolves their parameter and
+     * return types: in TAKX, JavaFX comes from the JavaFX host's private module, so without the host a JavaFX type in
+     * one of them would make every panel fail with {@code NoClassDefFoundError} before the "host missing" message could
+     * be shown. This inner class is only loaded on the JavaFX thread, once the host is known to be there.
+     */
+    private final class Fx
+    {
+        /** FX thread. */
+        void createWebView()
+        {
+            if (disposedForFx) return;
+            final long t0 = System.nanoTime();
+            final WebView v = new WebView();
+            final WebEngine eng = v.getEngine();
+            v.setZoom(zoom); // #155: one CSS px = TAKX's UI scale in Swing px; refreshZoom re-applies changes
+            // The plugin's own WebKit storage (localStorage, IndexedDB, cookies) under ProjectData, instead of the
+            // user's shared ~/.java/webview where every plugin and port would mix. Must be set before the first load.
+            eng.setUserDataDirectory(webViewDir.toFile());
+            // Before the first load, so it holds for every script of every page (the bundle and a dev server alike): the
+            // SDK's marker that it runs inside TAKX, where it must never fall back to its mock bridge (PR #33).
+            eng.setUserAgent(userAgent(eng.getUserAgent()));
+            // Through the JavaFX host's one console listener, before any page can log (#304).
+            ConsoleRouter.instance().registerWithHost(v, owner, panelName, navigationPolicy.origin(), consoleSink);
+            eng.setOnError(ev -> ReactiveRuntime.log.warn("[takx-reactive] {}: WebEngine error: {}", owner,
+                    SessionToken.redact(ev.getMessage())));
+            // Before the first load: the page may only navigate within its own origin (#7).
+            navigationLock = NavigationLock.install(eng, navigationPolicy, owner, pageUrl, true, devWait, routePage);
+            injector.attach(eng, navigationPolicy);
+            if (devRoutes != null) devRoutes.attach(eng); // tells the dev proxy where the routes are (#230)
+            if (devWait != null)
+            {
+                devWait.attach(eng); // a dev server that doesn't answer gets the waiting page (#77)
+                injector.setRuntimePage(location -> DevServerWait.sameUrl(location, devWait.waitUrl()));
+            }
+            eng.getLoadWorker().stateProperty().addListener((obs, old, state) -> {
+                if (state == Worker.State.SUCCEEDED && eng.getLocation() != null
+                        && !eng.getLocation().isEmpty())
+                {
+                    ReactiveRuntime.log.info("[takx-reactive] {}: page loaded {} ({} ms after panel creation)", owner,
+                            NavigationLock.forLogWithoutQuery(eng.getLocation()), (System.nanoTime() - createdAt) / 1_000_000);
+                }
+            });
+            PanelFx.show(fxPanel, v);
+            view = v;
+            if (!compatibility.compatible())
+            {
+                // The page is never loaded, so the bridge is never injected: show why instead of a blank or half-working
+                // panel. The error is also in the log (checkCompatibility). loadContent has no URL to navigate to, so the
+                // navigation lock allows it, as it does its own fail-closed page.
+                eng.loadContent(VersionErrorPage.bridgeMismatch(owner, compatibility));
+                return;
+            }
+            ReactiveRuntime.log.info("[takx-reactive] {}: WebView created in {} ms; loading {} (navigation locked to {}{})",
+                    owner, (System.nanoTime() - t0) / 1_000_000, SessionToken.redact(pageUrl), navigationPolicy.origin(),
+                    navigationLock.policyClientInstalled() ? "" : ", location guard only");
+            // Fails closed: a release build doesn't load the page if the navigation lock isn't fully in place.
+            navigationLock.load(eng, pageUrl, DevMode.releaseBuild());
+        }
+
+        /** FX thread: the host-problem page, static, without script. */
+        void showHostProblem(String html)
+        {
+            if (disposedForFx) return;
+            final WebView v = new WebView();
+            final WebEngine eng = v.getEngine();
+            eng.setJavaScriptEnabled(false);
+            try
+            {
+                Files.createDirectories(webViewDir);
+                eng.setUserDataDirectory(webViewDir.toFile()); // never the user's shared ~/.java/webview
+            } catch (IOException e)
+            {
+                ReactiveRuntime.log.warn("[takx-reactive] {}: could not create {}: {}", owner, webViewDir, e.toString());
+            }
+            eng.loadContent(html);
+            PanelFx.show(fxPanel, v);
+            view = v;
+        }
+
+        /** FX thread, from {@link #destroy()}. */
+        void releaseView()
+        {
+            final WebView v = view;
+            view = null;
+            if (v != null)
+            {
+                v.getEngine().load(null);
+                // #119: while the page is still loading (any fetch in flight), WebPage.open doesn't load at once: it
+                // posts the native open to the FX queue, and that posted call doesn't check whether the page was
+                // disposed. If the WebView were collected before it ran, WebKit's Disposer could destroy the page
+                // first and the deferred open would crash the JVM (SIGSEGV in WebPage.twkOpen), taking TAKX down.
+                // Keep the WebView reachable until a task queued after that open has run (the FX queue is FIFO).
+                // The console route stays open until then too, so what the page logs while it unloads (pagehide,
+                // unload, a deferred open; #119) is still tagged with this panel and redacted by the runtime, which
+                // knows its tokens exactly, instead of going to the host's unrouted fallback (#304 review).
+                Platform.runLater(() -> {
+                    ConsoleRouter.instance().unregister(v);
+                    java.lang.ref.Reference.reachabilityFence(v);
+                });
+            }
+            // On the FX thread: from the EDT, JFXPanel.setScene would wait for the FX thread.
+            PanelFx.clear(fxPanel);
+            injector.release(); // again, after createWebView has certainly finished attaching
+        }
+
+        /** FX thread, from {@link #destroyHostProblemPanel()}. */
+        void releaseHostProblemView()
+        {
+            final WebView v = view;
+            view = null;
+            if (v != null)
+            {
+                v.getEngine().load(null);
+                Platform.runLater(() -> java.lang.ref.Reference.reachabilityFence(v)); // #119, as destroy() does
+            }
+            PanelFx.clear(fxPanel);
         }
     }
 }

@@ -6,9 +6,11 @@ import java.util.regex.Pattern;
 /**
  * Which app-plugin bridges this runtime accepts (#9).
  * <p>
- * Several app plugins share one runtime, and each bundles its own bridge ({@code lib/}), so their versions can
- * differ. The rule: a bridge is compatible when its major.minor equals the runtime's. Patch versions may differ
- * either way. {@code "unknown"} on either side (a build from source with no stamped version) skips the check.
+ * Since 0.3 every plugin bundles its own runtime and bridge, from one takx-reactive version, and the takx-reactive
+ * Gradle plugin refuses to build a jar whose runtime and bridge versions differ (#298, #303): this check is the
+ * runtime's own backstop for a jar put together another way. The rule: a bridge is compatible when its major.minor
+ * equals the runtime's. Patch versions may differ either way. {@code "unknown"} on either side (a build from source
+ * with no stamped version) skips the check. Public: the scaffold's self-check uses it.
  */
 public final class RuntimeCompatibility
 {
@@ -55,9 +57,9 @@ public final class RuntimeCompatibility
         }
         if (bl.equals(rl)) return new Result(Status.COMPATIBLE, b, r, null);
         return new Result(Status.INCOMPATIBLE, b, r, "the plugin's takx-reactive bridge is " + b
-                + " but the installed takx-reactive runtime is " + r + "; they must share the same major.minor ("
-                + bl + ".x vs " + rl + ".x). Install plugin.takx-reactive-runtime " + bl
-                + ".x, or rebuild the plugin against runtime " + r + ".");
+                + " but the takx-reactive runtime it carries is " + r + "; they must share the same major.minor ("
+                + bl + ".x vs " + rl + ".x). Rebuild the plugin with the takx-reactive Gradle plugin, which bundles the "
+                + "runtime and the bridge of one version.");
     }
 
     /** Checks against this runtime's own version. */

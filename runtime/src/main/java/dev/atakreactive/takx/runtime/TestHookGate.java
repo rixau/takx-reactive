@@ -21,8 +21,12 @@ final class TestHookGate
 {
     static final String PROPERTY = "takx.reactive.testHook";
     static final String ENV = "TAKX_REACTIVE_TEST_HOOK";
-    /** The hook's implementation, compiled into dev builds only. */
-    static final String IMPL = "dev.atakreactive.takx.runtime.PanelTestHook";
+    /**
+     * The hook's implementation, compiled into dev builds only. Built from this class's own package at run time, so
+     * it names the hook of this runtime copy wherever the Gradle plugin relocated it (#300, #304), even if a string
+     * constant were missed.
+     */
+    static final String IMPL = TestHookGate.class.getPackageName() + ".PanelTestHook";
 
     enum Outcome
     {
@@ -44,7 +48,7 @@ final class TestHookGate
     {
     }
 
-    /** Called by {@link ReactiveRuntime#ensureInitialized}, once per JVM. Any thread; never waits. */
+    /** Called by {@link ReactiveRuntime#ensureInitialized}, once per runtime copy. Any thread; never waits. */
     static Outcome startIfAsked()
     {
         return start(RuntimeBuildInfo.RELEASE, System::getProperty, System::getenv);

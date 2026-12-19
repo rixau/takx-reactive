@@ -933,7 +933,7 @@ final class PanelTestHook implements AutoCloseable
     private static ReactivePanel ready(Map<String, Object> req) throws HookError
     {
         final ReactivePanel p = existing(req);
-        if (p.webView() == null) throw new HookError("not-loaded", label(req) + " has no WebView yet; use wait first");
+        if (PanelFx.webView(p) == null) throw new HookError("not-loaded", label(req) + " has no WebView yet; use wait first");
         return p;
     }
 
@@ -953,7 +953,7 @@ final class PanelTestHook implements AutoCloseable
         while (true)
         {
             final ReactivePanel p = find(req);
-            if (p != null && !p.isDestroyed() && p.webView() != null && p.bridgeLocation() != null)
+            if (p != null && !p.isDestroyed() && PanelFx.webView(p) != null && p.bridgeLocation() != null)
             {
                 if (condition == null) return describe(p);
                 waitingFor = selector != null ? "an element matching " + selector : "the condition to be truthy";
@@ -1096,7 +1096,7 @@ final class PanelTestHook implements AutoCloseable
                 if (remainingMs(deadline) <= 0)
                 {
                     Platform.runLater(() -> {
-                        final WebView v = p.webView();
+                        final WebView v = PanelFx.webView(p);
                         if (v != null) try
                         {
                             v.getEngine().executeScript("(function () { var s = window[" + Js.string(pendingKey)
@@ -1134,7 +1134,7 @@ final class PanelTestHook implements AutoCloseable
     /** JavaFX thread. */
     private static String execute(ReactivePanel p, String script) throws HookError
     {
-        final WebView v = p.webView();
+        final WebView v = PanelFx.webView(p);
         if (v == null || p.isDestroyed()) throw new HookError("no-panel", p.owner() + "/" + p.panelName() + " was destroyed");
         final Object o;
         try
@@ -1167,7 +1167,7 @@ final class PanelTestHook implements AutoCloseable
     private Object screenshot(ReactivePanel p, long timeout, long deadline) throws HookError
     {
         final WritableImage img = onFx(() -> {
-            final WebView v = p.webView();
+            final WebView v = PanelFx.webView(p);
             if (v == null) throw new HookError("no-panel", "the panel was destroyed");
             return v.snapshot(null, null);
         }, timeout, deadline);

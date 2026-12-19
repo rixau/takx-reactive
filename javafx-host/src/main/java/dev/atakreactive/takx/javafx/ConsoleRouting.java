@@ -34,8 +34,14 @@ final class ConsoleRouting
     static final int MAX_MESSAGE = 4_000;
     static final int MAX_SOURCE = 500;
     private static final long WINDOW_NANOS = 1_000_000_000L;
-    /** An asset server's session token (43 chars of base64url) and nothing longer: shown as its first 4 chars. */
-    private static final Pattern TOKEN = Pattern.compile("(?<![A-Za-z0-9_-])([A-Za-z0-9_-]{4})[A-Za-z0-9_-]{39}(?![A-Za-z0-9_-])");
+    /**
+     * Anything that may hold an asset server's session token (43 chars of base64url): every run of 43 or more base64url
+     * characters, wherever it is, shown as its first 4 characters. A token is often glued to other such characters
+     * (`encodeURIComponent(location.href)` logs {@code ...%2F<token>%2F}, so the run is {@code 2F<token>}), and this
+     * line has no runtime copy that knows the exact tokens; a long base64url run that isn't a token loses its tail too
+     * (#304 review).
+     */
+    private static final Pattern TOKEN = Pattern.compile("(?<![A-Za-z0-9_-])([A-Za-z0-9_-]{4})[A-Za-z0-9_-]{39,}");
 
     static final ConsoleRouting INSTANCE = new ConsoleRouting(consoleLog::info, System::nanoTime);
 

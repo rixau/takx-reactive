@@ -162,11 +162,30 @@ class HostServicesTest
         final String token = "Zz9_" + "-".repeat(39);
         r.dispatch(null, "a\nb\u0007 /" + token + "/x\r\n", 7, "http://h/" + token + "/s.js");
         assertEquals("[console:unknown/unknown] a\\nb\\u0007 /Zz9_…/x (http://h/Zz9_…/s.js:7)", out.get(0));
-        r.dispatch(null, "y".repeat(ConsoleRouting.MAX_MESSAGE + 5), 0, null);
-        assertTrue(out.get(1).endsWith("y... (5 more characters) (:0)"), out.get(1));
-        // A longer run of token characters isn't a token: left alone.
+        // Cut at MAX_MESSAGE (not base64url, so the token pattern leaves it alone).
+        r.dispatch(null, "~".repeat(ConsoleRouting.MAX_MESSAGE + 5), 0, null);
+        assertTrue(out.get(1).endsWith("~... (5 more characters) (:0)"), out.get(1));
+        // A token glued to other base64url characters is still shortened (#304 review): the whole run goes.
         r.dispatch(null, "k".repeat(44), 0, "");
-        assertTrue(out.get(2).contains("k".repeat(44)), out.get(2));
+        assertTrue(out.get(2).contains("] kkkk… ("), out.get(2));
+        out.clear();
+        final String t = "AbCdEf" + "g".repeat(37); // 43
+        for (String line : List.of(
+                "http%3A%2F%2F127.0.0.1%3A41234%2F" + t + "%2Findex.html", // encodeURIComponent(location.href)
+                "x" + t + "y", "?t=" + t + "&n=1", t, "/" + t, t + "/", "%2F" + t + "%2F", "\"" + t + "\"",
+                "2F" + t + "2F"))
+        {
+            r.dispatch(null, line, 1, line);
+        }
+        assertEquals(9, out.size(), out.toString());
+        for (String l : out)
+        {
+            assertFalse(l.contains(t.substring(4)), "a token's body reached the fallback line: " + l);
+            assertFalse(l.contains(t.substring(10, 20)), "part of a token reached the fallback line: " + l);
+        }
+        // What isn't a long base64url run is left alone.
+        r.dispatch(null, "short ids abc-123 and " + "k".repeat(42), 0, "");
+        assertTrue(out.get(9).contains("abc-123 and " + "k".repeat(42)), out.get(9));
 
         out.clear();
         now[0] = 10_000_000_000L; // a new second

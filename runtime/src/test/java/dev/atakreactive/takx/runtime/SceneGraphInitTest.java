@@ -24,6 +24,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  */
 class SceneGraphInitTest
 {
+    /** The classes the JavaFX host initialises on the EDT after the first JFXPanel (its SceneGraphInit, #41). */
+    private static final String[] SCENE_GRAPH_CLASSES = {"javafx.scene.Node", "com.sun.javafx.scene.NodeHelper"};
+
     /**
      * Child JVM. Starts the toolkit with a plain JFXPanel and stalls the JavaFX thread, so only the EDT can initialise
      * anything; prints which classes are still uninitialised then, and right after building a ReactivePanel in the
@@ -81,7 +84,7 @@ class SceneGraphInitTest
         javax.swing.SwingUtilities.invokeAndWait(() -> {
             final ReactivePanel p = ReactivePanel.builder("scene-graph-first", SceneGraphInitTest.class)
                     .webRoot("testweb").bridge(new TestBridge()).build();
-            b.append("jfxPanelsAtInit=").append(ReactiveRuntime.jfxPanelsAtSceneGraphInit())
+            b.append("jfxPanelsAtInit=").append(dev.atakreactive.takx.javafx.TakxJavaFx.diagnostics().jfxPanelsAtSceneGraphInit())
                     .append(" webViewQueuedAfterInit=").append(p.webViewQueuedAfterSceneGraphInit()).append('\n');
         });
         System.out.print(b);
@@ -94,6 +97,7 @@ class SceneGraphInitTest
         final Path java = Path.of(System.getProperty("java.home"), "bin", "java");
         final List<String> cmd = new java.util.ArrayList<>(List.of(java.toString(), "-cp",
                 System.getProperty("java.class.path"), "-Dprojectdata.dir=" + System.getProperty("projectdata.dir"),
+                "-Duser.home=" + System.getProperty("user.home"),
                 SceneGraphInitTest.class.getName()));
         cmd.addAll(List.of(args));
         final Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
@@ -118,7 +122,7 @@ class SceneGraphInitTest
     private static String pending(ClassLoader l) throws Exception
     {
         final StringBuilder b = new StringBuilder();
-        for (String name : ReactiveRuntime.SCENE_GRAPH_CLASSES)
+        for (String name : SCENE_GRAPH_CLASSES)
         {
             if (shouldBeInitialized(Class.forName(name, false, l))) b.append(' ').append(name);
         }

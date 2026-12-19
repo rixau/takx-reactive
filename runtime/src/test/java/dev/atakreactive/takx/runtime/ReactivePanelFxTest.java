@@ -118,7 +118,7 @@ class ReactivePanelFxTest
         await("takxready", () -> !bridge.ready.isEmpty(), LOAD);
         final String[] ua = new String[1];
         assertTrue(fx(() -> {
-            ua[0] = String.valueOf(panel.webView().getEngine().executeScript("navigator.userAgent"));
+            ua[0] = String.valueOf(PanelFx.webView(panel).getEngine().executeScript("navigator.userAgent"));
             return true;
         }));
         assertTrue(ua[0].endsWith(" TakxReactive/" + ReactiveRuntime.version()), ua[0]);
@@ -269,7 +269,7 @@ class ReactivePanelFxTest
         {
             assertEquals(RuntimeCompatibility.Status.INCOMPATIBLE, p.compatibility().status());
             await("the error page", () -> fx(() -> {
-                final javafx.scene.web.WebView v = p.webView();
+                final javafx.scene.web.WebView v = PanelFx.webView(p);
                 if (v == null) return false;
                 final Object t = v.getEngine().executeScript(
                         "(document.getElementById('takx-version-error') && document.body.textContent) || ''");

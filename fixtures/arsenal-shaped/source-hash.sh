@@ -17,7 +17,7 @@ if [ "${1:-}" = --paths ]; then LIST=1; shift; fi
 [ $# -gt 0 ] || { echo "usage: source-hash.sh [--root DIR] [--paths] SET|PATH..." >&2; exit 2; }
 
 BRIDGE=(lib/src/main lib/build.gradle build.gradle version.txt)
-RUNTIME=(runtime/src/main runtime/src/devOnly runtime/src/legal runtime/build.gradle build.gradle version.txt)
+RUNTIME=(runtime/src/main runtime/src/devOnly runtime/build.gradle build.gradle version.txt)
 GRADLE_PLUGIN=(gradle-plugin/src/main gradle-plugin/build.gradle build.gradle version.txt)
 F=fixtures/arsenal-shaped
 # The fixture jar merges in the bridge, compiles against the runtime and is built by the Gradle plugin (#266), so their

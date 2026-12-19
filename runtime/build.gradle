@@ -1,27 +1,38 @@
-// The shared TAKX plugin that owns OpenJFX. JavaFX can only load once per JVM,
-// so app plugins use this runtime (via @PluginDependency) instead of bundling it.
-// See #6.
+// The takx-reactive runtime: a library each plugin bundles, relocated into its own package by the Gradle plugin
+// (#298, #303, #304). It no longer carries JavaFX: it runs on the JavaFX host (plugin.takx-reactive-javafx,
+// javafx-host/), the one OpenJFX and once-per-process setup in a TAKX, through the host's API (javafx-host/api/
+// host-api.txt). One copy per plugin; the JVM-wide state (console listener, navigation hook, host-event routing,
+// plugin ids, panel counts) lives in the host.
 version = rootProject.repoVersion
 
+evaluationDependsOn(':javafx-host')
+
+// The lowest host API level this runtime calls (#304): the host's level 2 services (routeConsole,
+// installNavigationPolicy, subscribeHostEvent, claimPlugin). Generated into RuntimeBuildInfo.HOST_API, which the
+// runtime compares with TakxJavaFx.apiLevel() before it opens a panel, and stamped in the jar manifest as
+// TAKX-Reactive-JavaFX-Api, which the Gradle plugin copies into every plugin jar and preflight reads (#303, #307).
+// Raise it with the first call of a later level's API; never above the host's own level (checkBuildStamps).
+def requiredHostApi = 2
+
 configurations {
-    // Bundled into the plugin jar under lib/, as in the spike. Not transitive:
-    // OpenJFX's POMs select the platform jar with Maven profiles Gradle ignores,
-    // so each module is listed with its classifier instead.
+    // OpenJFX to compile against and to test on, never bundled: in TAKX it comes from the host's private module. Not
+    // transitive: OpenJFX's POMs select the platform jar with Maven profiles Gradle ignores, so each module is listed
+    // with its classifier instead.
     openjfx { transitive = false }
-    // The `win` jars are never bundled as they are: the Windows overlay below is made from them
-    // (#102).
-    openjfxWin { transitive = false }
     compileOnly.extendsFrom openjfx
-    // The tests run real JavaFX (a WebView loading from the asset server), on exactly the lib/ set the jar ships:
-    // the linux jars plus the Windows overlay (testRuntimeOnly below), so the same tests run on Linux and Windows.
+    // The tests run real JavaFX on the set the host jar ships: the linux jars plus the host's Windows overlay
+    // (testRuntimeOnly below), so the same tests run on Linux and Windows (#102).
     testImplementation.extendsFrom openjfx
 }
 
 dependencies {
     rootProject.openjfxModules.each { m ->
         openjfx "org.openjfx:javafx-${m}:${rootProject.openjfxVersion}:linux"
-        openjfxWin "org.openjfx:javafx-${m}:${rootProject.openjfxVersion}:win"
     }
+    // The host's API. compileOnly: the host is a TAKX plugin of its own, never in a plugin jar or the runtime's POM.
+    compileOnly project(':javafx-host')
+    testImplementation project(':javafx-host')
+    testRuntimeOnly project(':javafx-host').openjfxWinOverlayJars
 
     testImplementation platform('org.junit:junit-bom:5.11.4')
     testImplementation 'org.junit.jupiter:junit-jupiter'
@@ -42,6 +53,7 @@ def buildInfoTask = { String name, String dir, boolean release ->
         def v = project.version.toString()
         inputs.property('version', v)
         inputs.property('release', release)
+        inputs.property('hostApi', requiredHostApi)
         outputs.dir(out)
         doLast {
             def f = out.get().file('dev/atakreactive/takx/runtime/RuntimeBuildInfo.java').asFile
@@ -54,6 +66,8 @@ final class RuntimeBuildInfo
     static final String VERSION = "${v}";
     /** True unless built with -PtakxReactiveDevBuild=true. */
     static final boolean RELEASE = ${release};
+    /** The lowest JavaFX host API level this runtime needs (runtime/build.gradle's requiredHostApi, #304). */
+    static final int HOST_API = ${requiredHostApi};
 
     private RuntimeBuildInfo()
     {
@@ -98,98 +112,15 @@ if (!releaseBuild) {
     sourceSets.test.java.srcDir('src/devTest/java')
 }
 
-// One runtime jar for Linux and Windows (#102). lib/ keeps
-// the six `linux` jars unchanged and adds, per module, a "Windows overlay" jar holding exactly the entries of the `win`
-// jar that the `linux` jar doesn't have: the Windows glass/D3D classes, their shaders and the DLLs. Every other entry
-// of the `win` jars must be byte-identical to the `linux` one, apart from KNOWN_BUILD_ONLY_DIFFERENCES (build stamps
-// and build paths), or the build fails. JavaFX then picks its platform itself, as it does from the classpath: glass
-// and prism choose by os.name, and NativeLibLoader extracts System.mapLibraryName(name) (libglass.so or glass.dll)
-// from the module's resources. Nothing Windows-specific is ever loaded on Linux.
-def openjfxWinOverlayDir = layout.buildDirectory.dir('openjfx-win-overlay')
-def winOverlayName = { String m -> "javafx-${m}-${rootProject.openjfxVersion}-win-overlay.jar".toString() }
-// Entries both jars have whose bytes differ only by when or where OpenJFX built them (checked for 21.0.5):
-// VersionInfo's build timestamp, the binary CSS files' source paths, and the nested SWT interop jar.
-def KNOWN_BUILD_ONLY_DIFFERENCES = [
-    base: ['com/sun/javafx/runtime/VersionInfo.class'],
-    graphics: ['javafx-swt.jar'],
-    controls: ['com/sun/javafx/scene/control/skin/caspian/caspian.bss',
-               'com/sun/javafx/scene/control/skin/caspian/fxvk.bss',
-               'com/sun/javafx/scene/control/skin/modena/blackOnWhite.bss',
-               'com/sun/javafx/scene/control/skin/modena/modena.bss',
-               'com/sun/javafx/scene/control/skin/modena/whiteOnBlack.bss',
-               'com/sun/javafx/scene/control/skin/modena/yellowOnBlack.bss'],
-]
-def openjfxWinOverlay = tasks.register('openjfxWinOverlay') {
-    def linuxJars = configurations.openjfx
-    def winJars = configurations.openjfxWin
-    def modules = rootProject.openjfxModules
-    def v = rootProject.openjfxVersion
-    def out = openjfxWinOverlayDir
-    inputs.files(linuxJars).withPropertyName('linux')
-    inputs.files(winJars).withPropertyName('win')
-    inputs.property('known', KNOWN_BUILD_ONLY_DIFFERENCES)
-    outputs.dir(out)
-    doLast {
-        def dir = out.get().asFile
-        project.delete(dir)
-        dir.mkdirs()
-        def find = { files, String m, String os ->
-            def f = files.files.find { it.name == "javafx-${m}-${v}-${os}.jar".toString() }
-            if (f == null) throw new GradleException("javafx-${m}-${v}-${os}.jar was not resolved")
-            f
-        }
-        modules.each { String m ->
-            new java.util.zip.ZipFile(find(linuxJars, m, 'linux')).withCloseable { lz ->
-                new java.util.zip.ZipFile(find(winJars, m, 'win')).withCloseable { wz ->
-                    def known = (KNOWN_BUILD_ONLY_DIFFERENCES[m] ?: []) as Set
-                    def winOnly = []
-                    def unexpected = []
-                    wz.entries().toList().findAll { !it.directory }.each { e ->
-                        def le = lz.getEntry(e.name)
-                        if (le == null || le.directory) { winOnly << e; return }
-                        if (e.name == 'META-INF/MANIFEST.MF' || known.contains(e.name)) return
-                        if (le.size != e.size || le.crc != e.crc) unexpected << e.name
-                    }
-                    if (unexpected) {
-                        throw new GradleException("javafx-${m}-${v}: the linux and win jars differ in ${unexpected.size()} " +
-                            "shared entries, so one lib/ can't serve both: ${unexpected.sort().take(10)}. See " +
-                            '#102 before changing the OpenJFX version.')
-                    }
-                    if (winOnly.isEmpty()) return
-                    def target = new File(dir, winOverlayName(m))
-                    // Reproducible: sorted entries, fixed times, the directories the entries need.
-                    def fixedTime = new GregorianCalendar(1980, Calendar.FEBRUARY, 1).timeInMillis
-                    def names = winOnly*.name.sort()
-                    def dirs = new TreeSet<String>()
-                    names.each { n -> def i = n.lastIndexOf('/'); while (i > 0) { dirs << n.substring(0, i + 1); i = n.lastIndexOf('/', i - 1) } }
-                    new java.util.zip.ZipOutputStream(new FileOutputStream(target)).withCloseable { zo ->
-                        def put = { String name, byte[] bytes ->
-                            def ze = new java.util.zip.ZipEntry(name)
-                            ze.time = fixedTime
-                            zo.putNextEntry(ze)
-                            if (bytes != null) zo.write(bytes)
-                            zo.closeEntry()
-                        }
-                        put('META-INF/', null)
-                        put('META-INF/MANIFEST.MF', ("Manifest-Version: 1.0\r\n" +
-                            "Implementation-Title: takx-reactive Windows overlay of org.openjfx:javafx-${m}:${v}:win\r\n" +
-                            "Implementation-Version: ${v}\r\n" +
-                            "TAKX-Reactive-Overlay: the entries of javafx-${m}-${v}-win.jar that javafx-${m}-${v}-linux.jar lacks\r\n\r\n").getBytes('UTF-8'))
-                        dirs.findAll { it != 'META-INF/' }.each { put(it, null) }
-                        names.each { n -> put(n, wz.getInputStream(wz.getEntry(n)).withCloseable { it.bytes }) }
-                    }
-                    logger.lifecycle("${target.name}: ${names.size()} entries from javafx-${m}-${v}-win.jar")
-                }
-            }
-        }
+// A JavaFX host at API level 1 (src/oldHostTest): RuntimeCopiesFxTest loads it into one runtime copy, in place of the
+// real host, to show "JavaFX host too old" (#304). Compiled on its own, never in a jar.
+sourceSets {
+    oldHostTest {
+        java.srcDir('src/oldHostTest/java')
     }
 }
-// Third-party notices (#102): src/legal/THIRD-PARTY-NOTICES
-// names every bundled native library and its licence; src/legal/openjfx/ is OpenJFX 21.0.5's legal/ folder, unchanged.
-def legalDir = file('src/legal')
-def openjfxWinOverlayJars = files(openjfxWinOverlayDir.map { d -> project.fileTree(d).include('*.jar') }).builtBy(openjfxWinOverlay)
-dependencies {
-    testRuntimeOnly openjfxWinOverlayJars
+configurations {
+    oldHostTestCompileOnly.extendsFrom openjfx
 }
 
 def testDataDir = layout.buildDirectory.dir('test-data')
@@ -199,6 +130,15 @@ test {
     // launcher points the runtime at it, not into ~/.takx-reactive or ~/.java/webview.
     doFirst { delete testDataDir }
     systemProperty 'projectdata.dir', testDataDir.get().asFile.absolutePath
+    // A home of their own (runbook #319): WebKit's default data directory (~/.java/webview) and OpenJFX's native cache
+    // (~/.openjfx) live under user.home, and the tests must never write the real one.
+    def testHome = layout.buildDirectory.dir('test-home')
+    doFirst { delete testHome }
+    systemProperty 'user.home', testHome.get().asFile.absolutePath
+    def oldHost = sourceSets.oldHostTest.output.classesDirs
+    inputs.files(oldHost).withPropertyName('oldHostClasses')
+    dependsOn tasks.named('oldHostTestClasses')
+    doFirst { systemProperty 'takxReactive.oldHostClasses', oldHost.singleFile.absolutePath }
     // HostEventFixturesTest runs the spec's host event fixtures against the bus (#51).
     systemProperty 'takxReactive.repoRoot', rootProject.projectDir.absolutePath
     inputs.dir(rootProject.file('spec/fixtures')).withPropertyName('specFixtures')
@@ -225,6 +165,9 @@ def hiddenXmlDomTest = tasks.register('hiddenXmlDomTest', Test) {
     def dataDir = layout.buildDirectory.dir('test-data-hidden-xml-dom')
     doFirst { delete dataDir }
     systemProperty 'projectdata.dir', dataDir.get().asFile.absolutePath
+    def testHome = layout.buildDirectory.dir('test-home-hidden-xml-dom')
+    doFirst { delete testHome }
+    systemProperty 'user.home', testHome.get().asFile.absolutePath
     def cp = sourceSets.test.runtimeClasspath
     inputs.files(cp).withPropertyName('hiddenXmlDomClasspath')
     doFirst { systemProperty 'takxReactive.hiddenXmlDomClasspath', cp.asPath }
@@ -236,42 +179,41 @@ def hiddenXmlDomTest = tasks.register('hiddenXmlDomTest', Test) {
 }
 tasks.named('check') { dependsOn hiddenXmlDomTest }
 
+// The jar keeps its 0.2 file name for now: the CLI, the session scripts and CI still look for it by that name until
+// they move to the split model (#307, #310). It is a library, not a TAKX plugin: installed on its own in TAKX it has
+// no JavaFX and nothing to start.
 base {
     archivesName = 'plugin.takx-reactive-runtime'
 }
 
+def runtimeManifest = { String title, String build ->
+    ['Implementation-Title': title,
+     'Implementation-Version': project.version,
+     'TAKX-Reactive-Build': build,
+     // The lowest JavaFX host API level this runtime needs (#304): the Gradle plugin copies it into each plugin jar.
+     'TAKX-Reactive-JavaFX-Api': requiredHostApi.toString()]
+}
+
 jar {
-    into('lib') { from configurations.openjfx; from openjfxWinOverlayJars }
-    // Third-party notices for the bundled OpenJFX and its natives (both platforms), and OpenJFX's own legal files.
-    into('META-INF') { from(legalDir) { include 'THIRD-PARTY-NOTICES' } }
-    into('META-INF/legal') { from(legalDir) { include 'openjfx/**' } }
     manifest {
-        attributes('Implementation-Title': 'takx-reactive runtime',
-                   'Implementation-Version': project.version,
-                   'TAKX-Reactive-Build': releaseBuild ? 'release' : 'dev')
+        attributes(runtimeManifest('takx-reactive runtime', releaseBuild ? 'release' : 'dev'))
     }
 }
 
-// build/libs/plugin.takx-reactive-runtime-<v>-dev.jar. Installed into TAKX it is renamed to the release jar's name
-// (plugin.takx-reactive-runtime-<v>.jar), replacing it: two runtimes in one TAKX would load JavaFX twice.
+// build/libs/plugin.takx-reactive-runtime-<v>-dev.jar: the dev build (#71), which a plugin bundles with
+// -PtakxReactiveDevJar=true (#303).
 def devJar = tasks.register('devJar', Jar) {
     archiveClassifier = 'dev'
     from sourceSets.dev.output
-    into('lib') { from configurations.openjfx; from openjfxWinOverlayJars }
-    // Third-party notices for the bundled OpenJFX and its natives (both platforms), and OpenJFX's own legal files.
-    into('META-INF') { from(legalDir) { include 'THIRD-PARTY-NOTICES' } }
-    into('META-INF/legal') { from(legalDir) { include 'openjfx/**' } }
     manifest {
-        attributes('Implementation-Title': 'takx-reactive runtime (dev build)',
-                   'Implementation-Version': project.version,
-                   'TAKX-Reactive-Build': 'dev')
+        attributes(runtimeManifest('takx-reactive runtime (dev build)', 'dev'))
     }
 }
 tasks.named('assemble') { dependsOn devJar }
 // Both runtime jars carry the content hash of what they're built from (#209; root build.gradle's takxSourceHash), which
-// fixtures/arsenal-shaped/check-fresh.sh recomputes and checkBuildStamps checks.
-def takxRuntimeSources = ['runtime/src/main', 'runtime/src/devOnly', 'runtime/src/legal', 'runtime/build.gradle',
-                          'build.gradle', 'version.txt']
+// fixtures/arsenal-shaped/check-fresh.sh recomputes and checkBuildStamps checks. Keep in step with source-hash.sh.
+def takxRuntimeSources = ['runtime/src/main', 'runtime/src/devOnly', 'runtime/build.gradle', 'build.gradle',
+                          'version.txt']
 tasks.named('jar') { rootProject.takxStampSources(it, takxRuntimeSources) }
 devJar.configure { rootProject.takxStampSources(it, takxRuntimeSources) }
 
@@ -280,115 +222,64 @@ def devSourcesJar = tasks.register('devSourcesJar', Jar) {
     from sourceSets.dev.allJava
 }
 
-// Both jars carry the stamp they were built for: the release jar `release` (unless the whole build asked for a
-// dev build), the dev jar always `dev`. Part of `check`, so `./gradlew build` and CI fail on a wrong stamp.
-// Both also carry the same OpenJFX for Linux and Windows (#102):
-// lib/ is exactly the six `linux` jars, unchanged from Maven Central, plus the three Windows overlays, and each
-// platform's natives and glass/prism classes are there.
-def openjfxNativeChecks = [
-    ("javafx-graphics-${rootProject.openjfxVersion}-linux.jar".toString()):
-        ['libglass.so', 'libglassgtk3.so', 'libprism_es2.so', 'libprism_sw.so', 'libjavafx_font.so',
-         'com/sun/glass/ui/gtk/GtkApplication.class', 'com/sun/prism/es2/ES2Pipeline.class'],
-    ("javafx-media-${rootProject.openjfxVersion}-linux.jar".toString()): ['libjfxmedia.so'],
-    ("javafx-web-${rootProject.openjfxVersion}-linux.jar".toString()): ['libjfxwebkit.so'],
-    (winOverlayName('graphics')):
-        ['glass.dll', 'prism_d3d.dll', 'prism_sw.dll', 'javafx_font.dll', 'decora_sse.dll', 'msvcp140.dll',
-         'vcruntime140.dll', 'com/sun/glass/ui/win/WinApplication.class', 'com/sun/prism/d3d/D3DPipeline.class'],
-    (winOverlayName('media')): ['jfxmedia.dll'],
-    (winOverlayName('web')): ['jfxwebkit.dll'],
-]
+// What both jars must be (#304, reworked from the 0.2 shared-runtime checks, whose OpenJFX checks moved to the host's
+// checkHostJar): the build stamp they were built for (the release jar `release` unless the whole build asked for a dev
+// build, the dev jar always `dev`); the content hash of their sources; the dev-server waiting page and the panel test
+// hook in every dev jar and in no release jar; a library only, so no lib/, no JavaFX, no JavaFX host classes and no
+// OpenJFX notices; and the minimum host API level, which is RuntimeBuildInfo.HOST_API and no higher than the level the
+// host in this repo provides (javafx-host/api/host-api.txt). Part of `check`, so `./gradlew build` and CI fail on any.
+def hostApiFile = rootProject.file('javafx-host/api/host-api.txt')
 def checkBuildStamps = tasks.register('checkBuildStamps') {
     def jars = [(tasks.named('jar')): (releaseBuild ? 'release' : 'dev'), (devJar): 'dev']
     jars.keySet().each { dependsOn it }
     def expected = jars.collectEntries { t, mode -> [(t.get().archiveFile.get().asFile): mode] }
     inputs.files(expected.keySet())
-    def linuxJars = configurations.openjfx
-    inputs.files(linuxJars).withPropertyName('openjfxLinux')
-    def expectedLib = (rootProject.openjfxModules.collect { "javafx-${it}-${rootProject.openjfxVersion}-linux.jar".toString() } +
-        ['graphics', 'media', 'web'].collect { winOverlayName(it) }).sort()
+    inputs.file(hostApiFile).withPropertyName('hostApi')
+    def wantApi = requiredHostApi.toString()
     doLast {
-        def mavenCrc = linuxJars.files.collectEntries { f ->
-            def c = new java.util.zip.CRC32(); c.update(f.bytes); [(f.name): c.value]
+        def hostLevel = hostApiFile.readLines('UTF-8').findAll { it.startsWith('level ') }
+            .collect { it.split(' ')[1] as int }.max()
+        if (hostLevel == null || requiredHostApi > hostLevel) {
+            throw new GradleException("the runtime needs JavaFX host API ${requiredHostApi}, but ${hostApiFile} only " +
+                "goes up to ${hostLevel}")
         }
         expected.each { File jarFile, String mode ->
-            new java.util.zip.ZipFile(jarFile).withCloseable { z ->
-                def lib = z.entries().toList().findAll { it.name.startsWith('lib/') && !it.directory }
-                def libNames = lib*.name.collect { it.substring(4) }.sort()
-                if (libNames != expectedLib) {
-                    throw new GradleException("${jarFile.name} has lib/ ${libNames}, expected ${expectedLib}")
-                }
-                // The notices: present, and naming every native library lib/ bundles (api-ms-win-*.dll and
-                // libavplugin-*.so by their family), with OpenJFX's legal files for every bundled module.
-                def noticesEntry = z.getEntry('META-INF/THIRD-PARTY-NOTICES')
-                if (noticesEntry == null) throw new GradleException("${jarFile.name} has no META-INF/THIRD-PARTY-NOTICES")
-                def notices = z.getInputStream(noticesEntry).withCloseable { it.getText('UTF-8') }
-                rootProject.openjfxModules.each { m ->
-                    ['LICENSE', 'ADDITIONAL_LICENSE_INFO', 'ASSEMBLY_EXCEPTION'].each { f ->
-                        if (z.getEntry("META-INF/legal/openjfx/javafx.${m}/${f}") == null) {
-                            throw new GradleException("${jarFile.name} lacks META-INF/legal/openjfx/javafx.${m}/${f}")
-                        }
-                    }
-                }
-                ['javafx.graphics/jpeg_fx.md', 'javafx.graphics/mesa3d.md', 'javafx.media/gstreamer.md',
-                 'javafx.media/glib.md', 'javafx.media/libffi.md', 'javafx.media/directshow.md',
-                 'javafx.web/webkit.md', 'javafx.web/icu_web.md', 'javafx.web/libxml2.md', 'javafx.web/libxslt.md'].each { f ->
-                    if (z.getEntry("META-INF/legal/openjfx/${f}") == null) throw new GradleException("${jarFile.name} lacks META-INF/legal/openjfx/${f}")
-                    if (!notices.contains("META-INF/legal/openjfx/${f}") && !notices.contains(f.substring(f.indexOf('/') + 1))) {
-                        throw new GradleException("META-INF/THIRD-PARTY-NOTICES doesn't point at ${f}")
-                    }
-                }
-                def unlisted = []
-                lib.each { e ->
-                    def n = e.name.substring(4)
-                    if (mavenCrc.containsKey(n) && mavenCrc[n] != e.crc) {
-                        throw new GradleException("${jarFile.name}: lib/${n} differs from the Maven Central jar")
-                    }
-                    def inner = new java.util.zip.ZipInputStream(z.getInputStream(e)).withCloseable { zi ->
-                        def names = [] as Set
-                        for (def ie = zi.nextEntry; ie != null; ie = zi.nextEntry) names << ie.name
-                        names
-                    }
-                    inner.findAll { it ==~ /[^\/]+\.(so|dll)/ }.each { lib1 ->
-                        def named = lib1.startsWith('api-ms-win-') ? notices.contains('api-ms-win-core-*.dll')
-                            : lib1.startsWith('libavplugin-') ? notices.contains('libavplugin-*.so')
-                            : (notices =~ /(?<![\w.-])${java.util.regex.Pattern.quote(lib1)}(?![\w-])/).find()
-                        if (!named) unlisted << "lib/${n}!/${lib1}"
-                    }
-                    def want = openjfxNativeChecks[n]
-                    if (!want) return
-                    def missing = want.findAll { !inner.contains(it) }
-                    if (missing) throw new GradleException("${jarFile.name}: lib/${n} lacks ${missing}")
-                }
-                if (unlisted) {
-                    throw new GradleException("${jarFile.name}: META-INF/THIRD-PARTY-NOTICES doesn't name ${unlisted}")
-                }
+            def names = new java.util.zip.ZipFile(jarFile).withCloseable { z -> z.entries().toList()*.name }
+            def foreign = names.findAll {
+                it.startsWith('lib/') || it.startsWith('javafx/') || it.startsWith('com/sun/javafx/') ||
+                    it.startsWith('com/sun/webkit/') || it.startsWith('com/sun/glass/') || it.startsWith('com/sun/prism/') ||
+                    it.startsWith('dev/atakreactive/takx/javafx/') || it.startsWith('META-INF/legal/') ||
+                    it == 'META-INF/THIRD-PARTY-NOTICES' || it ==~ /.*\.(so|dll|dylib)/
             }
-
-            def stamp = new java.util.jar.JarFile(jarFile).withCloseable { it.manifest.mainAttributes.getValue('TAKX-Reactive-Build') }
+            if (foreign) {
+                throw new GradleException("${jarFile.name} is the runtime library and must not carry JavaFX, the JavaFX " +
+                    "host or their files (they are the host's, #304): ${foreign.take(10)}")
+            }
+            def attrs = new java.util.jar.JarFile(jarFile).withCloseable { it.manifest.mainAttributes }
+            def stamp = attrs.getValue('TAKX-Reactive-Build')
             if (stamp != mode) {
                 throw new GradleException("${jarFile.name} says TAKX-Reactive-Build: ${stamp}, expected ${mode}")
             }
+            if (attrs.getValue('TAKX-Reactive-JavaFX-Api') != wantApi) {
+                throw new GradleException("${jarFile.name} says TAKX-Reactive-JavaFX-Api: " +
+                    "${attrs.getValue('TAKX-Reactive-JavaFX-Api')}, expected ${wantApi}")
+            }
             // The content hash of its sources (#209), as check-fresh.sh recomputes it.
-            def srcAttrs = new java.util.jar.JarFile(jarFile).withCloseable { it.manifest.mainAttributes }
             def wantHash = rootProject.takxSourceHash(takxRuntimeSources)
-            if (srcAttrs.getValue('TAKX-Reactive-Source-Hash') != wantHash ||
-                srcAttrs.getValue('TAKX-Reactive-Sources') != takxRuntimeSources.join(' ')) {
+            if (attrs.getValue('TAKX-Reactive-Source-Hash') != wantHash ||
+                attrs.getValue('TAKX-Reactive-Sources') != takxRuntimeSources.join(' ')) {
                 throw new GradleException("${jarFile.name} says TAKX-Reactive-Source-Hash: " +
-                    "${srcAttrs.getValue('TAKX-Reactive-Source-Hash')} over ${srcAttrs.getValue('TAKX-Reactive-Sources')}, " +
+                    "${attrs.getValue('TAKX-Reactive-Source-Hash')} over ${attrs.getValue('TAKX-Reactive-Sources')}, " +
                     "expected ${wantHash} over ${takxRuntimeSources.join(' ')}")
             }
             // The dev-server waiting page (#77): in every dev jar, in no release jar.
-            def waitPage = new java.util.jar.JarFile(jarFile).withCloseable { j ->
-                j.entries().toList().findAll { it.name.startsWith(devWaitEntry) && !it.directory }*.name.sort()
-            }
+            def waitPage = names.findAll { it.startsWith(devWaitEntry) && !it.endsWith('/') }.sort()
             def expectedPage = mode == 'dev' ? [devWaitEntry + 'index.html', devWaitEntry + 'wait.js'] : []
             if (waitPage != expectedPage) {
                 throw new GradleException("${jarFile.name} (${mode}) has the dev-server waiting page files ${waitPage}, expected ${expectedPage}")
             }
             // The panel test hook (#150): in every dev jar, in no release jar.
-            def hookClasses = new java.util.jar.JarFile(jarFile).withCloseable { j ->
-                j.entries().toList().findAll { it.name.startsWith(testHookEntry) }*.name
-            }
+            def hookClasses = names.findAll { it.startsWith(testHookEntry) }
             // #228: the dialog operations (PanelTestHookDialogs) are hook code too, matched by the same prefix.
             for (String c : [testHookEntry + '.class', testHookEntry + 'Dialogs.class']) {
                 if (mode == 'dev' && !hookClasses.contains(c)) {
@@ -398,17 +289,17 @@ def checkBuildStamps = tasks.register('checkBuildStamps') {
             if (mode == 'release' && hookClasses) {
                 throw new GradleException("${jarFile.name} (release) contains the panel test hook: ${hookClasses}")
             }
-            logger.lifecycle("${jarFile.name}: TAKX-Reactive-Build: ${stamp}, dev-server waiting page: ${waitPage ? 'yes' : 'no'}, " +
-                "panel test hook: ${hookClasses ? 'yes' : 'no'}, " +
-                "OpenJFX for linux and win (${jarFile.length().intdiv(1024 * 1024)} MB)")
+            logger.lifecycle("${jarFile.name}: TAKX-Reactive-Build: ${stamp}, JavaFX host API >= ${wantApi}, " +
+                "dev-server waiting page: ${waitPage ? 'yes' : 'no'}, panel test hook: ${hookClasses ? 'yes' : 'no'}, " +
+                "no JavaFX (${jarFile.length().intdiv(1024)} KB)")
         }
     }
 }
 tasks.named('check') { dependsOn checkBuildStamps }
 
 // dev.atakreactive:takx-runtime (release, the default) and dev.atakreactive:takx-runtime-dev (asked for by name).
-// App plugins use the runtime with `compileOnly`; TAKX loads it from its own plugin jar. The POMs have no
-// dependencies: OpenJFX is bundled in the jar under lib/ and the TAKX jars are compileOnly.
+// The takx-reactive Gradle plugin bundles and relocates it into each plugin jar (#303). The POMs have no dependencies:
+// OpenJFX and the JavaFX host are provided in TAKX by plugin.takx-reactive-javafx, and the TAKX jars are compileOnly.
 apply plugin: 'maven-publish'
 rootProject.configureTakxPublishing(project)
 publishing {
@@ -417,8 +308,9 @@ publishing {
             artifactId = 'takx-runtime'
             from components.java
             rootProject.takxPom(pom, 'takx-reactive runtime',
-                'Shared TAKX 5.8 plugin that owns OpenJFX and hosts takx-reactive panels (release build). Installed ' +
-                'in TAKX as plugin.takx-reactive-runtime-<version>.jar; app plugins compile against it.')
+                'The takx-reactive runtime library (release build): hosts takx-reactive panels in a TAKX 5.8 plugin. ' +
+                'Bundled and relocated into each plugin by the takx-reactive Gradle plugin; runs on the JavaFX host, ' +
+                'plugin.takx-reactive-javafx, installed in TAKX.')
         }
         takxRuntimeDev(MavenPublication) {
             artifactId = 'takx-runtime-dev'
@@ -427,8 +319,8 @@ publishing {
             artifact(tasks.named('javadocJar')) { classifier = 'javadoc' }
             rootProject.takxPom(pom, 'takx-reactive runtime (dev build)',
                 'Dev build of dev.atakreactive:takx-runtime: honours the dev-server URL override used by ' +
-                '`takx-reactive dev`, and opens the panel test hook when asked (#150). Never install it in a fielded TAKX. Installed under the release name, ' +
-                'plugin.takx-reactive-runtime-<version>.jar.')
+                '`takx-reactive dev`, and opens the panel test hook when asked (#150). Bundled by the takx-reactive ' +
+                'Gradle plugin with -PtakxReactiveDevJar=true; never ship such a plugin to a fielded TAKX.')
         }
     }
 }

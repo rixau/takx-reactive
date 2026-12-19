@@ -259,7 +259,7 @@ class DevServerReconnectFxTest
         // the WebView alive, and its route is gone.
         dev.stop();
         awaitWaitingPage(p, w);
-        final java.lang.ref.WeakReference<javafx.scene.web.WebView> view = new java.lang.ref.WeakReference<>(p.webView());
+        final java.lang.ref.WeakReference<javafx.scene.web.WebView> view = new java.lang.ref.WeakReference<>(PanelFx.webView(p));
         onEdt(() -> {
             p.destroy();
             return null;
@@ -338,12 +338,12 @@ class DevServerReconnectFxTest
 
     private static String location(ReactivePanel p) throws Exception
     {
-        return fx(() -> p.webView() == null ? null : p.webView().getEngine().getLocation());
+        return fx(() -> PanelFx.webView(p) == null ? null : PanelFx.webView(p).getEngine().getLocation());
     }
 
     private static Object js(ReactivePanel p, String script) throws Exception
     {
-        return fx(() -> p.webView() == null ? null : p.webView().getEngine().executeScript(script));
+        return fx(() -> PanelFx.webView(p) == null ? null : PanelFx.webView(p).getEngine().executeScript(script));
     }
 
     /** Runs {@code c} on the FX thread and waits for it from the test thread (never from the EDT). */

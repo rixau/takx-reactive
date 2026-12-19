@@ -309,6 +309,12 @@ function Test-RuntimeJar([string]$jar) {
         $manifest = ''
         if ($mf) { $r = New-Object IO.StreamReader($mf.Open()); try { $manifest = $r.ReadToEnd() } finally { $r.Dispose() } }
     } finally { $z.Dispose() }
+    # takx-reactive 0.3 (#298, #304): the runtime is a library and JavaFX is the JavaFX host's, which this kit doesn't
+    # install yet (#310). Such a jar stamps the host API it needs; it can only go through the kit's motions.
+    if ($manifest -match '(?m)^TAKX-Reactive-JavaFX-Api: ') {
+        Warn "$(Split-Path -Leaf $jar) is a takx-reactive 0.3 runtime library: no JavaFX of its own, so a real TAKX also needs the JavaFX host (#310)"
+        return
+    }
     foreach ($m in @('graphics', 'media', 'web')) {
         if (-not ($names | Where-Object { $_ -match "^lib/javafx-$m-[0-9.]+-win-overlay\.jar$" })) {
             Stop-Smoke $EXIT_USAGE "$(Split-Path -Leaf $jar) has no lib/javafx-$m-*-win-overlay.jar: not a runtime that runs on Windows (#102)"
