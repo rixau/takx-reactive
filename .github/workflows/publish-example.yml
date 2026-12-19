@@ -240,19 +240,6 @@ jobs:
         run: ./scripts/download-takx-jar.sh
         env:
           GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
-      # The repo's build logic (build-logic/, #309: the example's bundling) needs ASM from Maven Central, which rate-limits
-      # the runners' shared addresses (429) for longer than Gradle's ~1 minute of retries (gradle.properties). Fetch it
-      # first, as test.yml's takx-e2e does: a 429, and only a 429, gets two more tries, 2 and 4 minutes later.
-      - name: Fetch the build logic's dependencies
-        run: |
-          set -o pipefail
-          for wait in 120 240 0; do
-            rc=0; ./gradlew --no-daemon -q help 2>&1 | tee "$RUNNER_TEMP/build-logic.log" || rc=$?
-            [ "$rc" = 0 ] && break
-            if [ "$wait" = 0 ] || ! grep -q 'Received status code 429 from server' "$RUNNER_TEMP/build-logic.log"; then exit "$rc"; fi
-            echo "::warning title=Maven Central 429::Maven Central rate-limited this runner; trying again in ${wait}s"
-            sleep "$wait"
-          done
       # Builds, stages example + runtime + SHA256SUMS in preview/, and runs check-example-preview.sh on it, which
       # also fails if any file, in any jar at any depth, contains the token.
       - name: Build the example and runtime jars

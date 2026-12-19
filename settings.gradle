@@ -1,9 +1,3 @@
-pluginManagement {
-    // The repo's build logic (#309): the takx-reactive Gradle plugin's bundling and relocation, compiled from
-    // gradle-plugin/'s sources, for the in-repo example (dev.atakreactive.takx-reactive.in-repo). Not published.
-    includeBuild('build-logic')
-}
-
 rootProject.name = 'takx-reactive'
 
 // The Java side of the repo. sdk/, cli/ and example/web/ are npm projects and

@@ -1,4 +1,0 @@
-// The repo's own build logic (#309): an included build (root settings.gradle, pluginManagement), so the in-repo example
-// plugin bundles and relocates the runtime and the bridge with the takx-reactive Gradle plugin's own code
-// (gradle-plugin/src/main/java), not a copy of it. Never published.
-rootProject.name = 'takx-reactive-build-logic'

@@ -3,16 +3,13 @@
 //
 // The 0.3 model (#298, #309): the example bundles its own copy of the runtime and the bridge, relocated into
 // takxr.takx_reactive_example, and runs on the JavaFX host (plugin.takx-reactive-javafx, javafx-host/), which TAKX
-// loads from its own jar (@PluginDependency on ExamplePlugin). The bundling is the takx-reactive Gradle plugin's own
-// code (dev.atakreactive.takx-reactive.in-repo, build-logic/), fed with this build's runtime and bridge jars.
+// loads from its own jar (@PluginDependency on ExamplePlugin). The relocation and the jar checks are the takx-reactive
+// Gradle plugin's own code (gradle-plugin/, InRepoBundle), loaded when the jar task runs and fed with this build's
+// runtime and bridge jars.
 //
 //   ./gradlew :example:jar      build/libs/plugin.takx-reactive-example-<v>.jar      the release runtime (published)
 //   ./gradlew :example:devJar   build/libs/plugin.takx-reactive-example-<v>-dev.jar  the dev runtime: the panel test hook
 //                               (#150) and the dev-server override; for e2e tests only, never for a fielded TAKX
-plugins {
-    id 'dev.atakreactive.takx-reactive.in-repo'
-}
-
 version = file('version.txt').text.trim()
 
 base {
@@ -23,10 +20,16 @@ base {
 // the JavaFX host aren't on this classpath at all, so example code can't use them by accident.
 evaluationDependsOn(':runtime')
 evaluationDependsOn(':lib')
+configurations {
+    // The takx-reactive Gradle plugin's jar and its ASM: the relocator and the jar checks, run by the jar tasks below.
+    // Resolved only when a jar task runs, so configuring the build fetches nothing.
+    takxBundler { canBeConsumed = false; canBeResolved = true }
+}
 dependencies {
     compileOnly project(':runtime')
     compileOnly project(':lib')
     testImplementation project(':lib')
+    takxBundler project(':gradle-plugin')
 
     // Plain unit tests of the example's pure helpers (HeadlessGate, PageCheckRun); no TAKX, no JavaFX.
     testImplementation platform('org.junit:junit-bom:5.11.4')
@@ -178,11 +181,48 @@ def exampleJarChecks = { Jar t, boolean dev ->
         }
     }
 }
-// The runtime (release or dev) and the bridge, relocated, with the Gradle plugin's checks (build-logic/); then the
-// example's own checks above, on the relocated jar.
+// The runtime (release or dev) and the bridge, bundled and relocated with the Gradle plugin's own code and checks
+// (InRepoBundle: what dev.atakreactive.takx-reactive does to a plugin's jar), then the example's own checks above, on
+// the relocated jar.
+def takxBundler = configurations.takxBundler
+def mainOutput = sourceSets.main.output
+def withBundler = { Closure body ->
+    // The Gradle plugin's jar and ASM only; the Gradle API comes from this build script's own loader (the parent).
+    def urls = takxBundler.files.findAll { it.name ==~ /(gradle-plugin|asm)[-.].*\.jar/ }.collect { it.toURI().toURL() }
+    def loader = new URLClassLoader(urls as URL[], buildscript.classLoader)
+    try {
+        body(loader.loadClass('dev.atakreactive.takx.gradle.InRepoBundle'))
+    } finally {
+        loader.close()
+    }
+}
 [(tasks.named('jar')): false, (devJar): true].each { jarTask, dev ->
-    takxReactiveInRepo.bundle(jarTask, pluginId: examplePluginId, devJar: dev,
-        runtime: project(':runtime').tasks.named(dev ? 'devJar' : 'jar'), bridge: project(':lib').tasks.named('jar'),
-        version: rootProject.repoVersion.toString(), takxJars: rootProject.takxJars, takxJarList: takxJarList)
-    jarTask.configure { exampleJarChecks(it, dev) }
+    def runtimeJar = project(':runtime').tasks.named(dev ? 'devJar' : 'jar').flatMap { it.archiveFile }
+    def bridgeJar = project(':lib').tasks.named('jar').flatMap { it.archiveFile }
+    def version = rootProject.repoVersion.toString()
+    jarTask.configure { Jar t ->
+        t.inputs.files(runtimeJar, bridgeJar).withPropertyName('takxReactiveBundle')
+        t.inputs.files(takxBundler).withPropertyName('takxBundler')
+        t.inputs.property('takxReactiveDevJar', dev)
+        // As the Gradle plugin packs them: their classes and resources, not their META-INF, but their services files.
+        t.from({ [runtimeJar, bridgeJar].collect { zipTree(it) } }) { exclude 'META-INF/**', 'lib/**' }
+        t.from({ [runtimeJar, bridgeJar].collect { zipTree(it) } }) { include 'META-INF/services/**' }
+        t.manifest.attributes('TAKX-Reactive-Version': version,
+                              'TAKX-Reactive-Model': 'bundled',
+                              'TAKX-Reactive-Runtime-Build': dev ? 'dev' : 'release',
+                              'TAKX-Reactive-Package': 'takxr.' + examplePluginId.replaceAll(/[.-]/, '_'))
+        t.doFirst {
+            withBundler { b ->
+                t.manifest.attributes('TAKX-Reactive-JavaFX-Api': b.javaFxApi(runtimeJar.get().asFile))
+                b.checkBundle(t, runtimeJar.get().asFile, bridgeJar.get().asFile, dev, version)
+            }
+        }
+        t.doLast {
+            withBundler { b ->
+                b.relocateAndCheck(t, examplePluginId, dev, rootProject.takxJars,
+                    takxJarList ? file(takxJarList) : null, mainOutput)
+            }
+        }
+        exampleJarChecks(t, dev)
+    }
 }
