@@ -116,7 +116,7 @@ Since 0.3 the one jar a TAKX user installs is the JavaFX host, `dev.atakreactive
 | There, and Central's `.sha1` (and `.sha256`) equal this build's jar | Skipped: the upload leaves it out of the bundle. The host build is reproducible (#301), so an unchanged host gives the same bytes; this is the normal case for a takx-reactive release that doesn't touch the host. |
 | There with other bytes | The run stops, dry runs included (`publish-maven.sh own-versions` in `build`, and again in `upload`): Central never replaces a version, so bump `javafx-host/version.txt`. A PR that changes the host without a bump goes red in its publish dry run. Only a Central that doesn't answer clearly (a 5xx, a timeout) is a warning in a dry run. |
 
-The host's bytes include its manifest's source hash (`takxHostSources` in `javafx-host/build.gradle`), so a change to what it covers after a host version is published needs a host version bump; the publish dry run fails until it has one. #356 narrows what the hash covers, so unrelated root changes stop affecting the host.
+The host's bytes include its manifest's source hash (`takxHostSources` in `javafx-host/build.gradle`), so a change to what it covers after a host version is published needs a host version bump; the publish dry run fails until it has one. Since #356 the hash covers `javafx-host/` (its sources, `api/`, `build.gradle`, `version.txt`, `openjfx.properties`) and the root `LICENSE`, so unrelated root changes don't affect the host, while an OpenJFX bump (`javafx-host/openjfx.properties`) does.
 
 The example kit (`build-example.sh`) and the Arsenal C2 host upload apply the same rule with `scripts/check-host-on-central.sh`: a host labelled with a version Central holds with other bytes never goes out.
 
