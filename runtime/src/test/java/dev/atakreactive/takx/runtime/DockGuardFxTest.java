@@ -28,7 +28,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@link DockGuard} with real Swing windows playing TAKX's dock (#333): a main window (a {@link JFrame}), a flap window
  * it owns (a {@link JDialog}, where TAKX first opens a pinned panel), and a holder around the panel (the dockable's
  * pane, which TAKX's dock moves). TAKX's startup layout load drops the panel by taking the holder out of the flap and
- * putting it nowhere; the guard must put it back then, and only then.
+ * putting it nowhere; the guard must put it back then, and only then. TAKX queues that load while the plugins' dock
+ * tasks run, so a test of the race queues the drop on the EDT before it docks.
  */
 class DockGuardFxTest
 {
@@ -104,6 +105,12 @@ class DockGuardFxTest
             }
         }
 
+        /** EDT. Queues TAKX's layout load, which drops the panel, as TAKX does while the dock task runs. */
+        void loadQueued()
+        {
+            SwingUtilities.invokeLater(this::out);
+        }
+
         /** EDT. As ReactiveDocking.dock: the panel is opened in the flap window, then guarded. */
         DockGuard dock()
         {
@@ -149,12 +156,9 @@ class DockGuardFxTest
     void aPanelDroppedBeforeItSettledIsDockedAgain() throws Exception
     {
         final Dock d = dock();
-        onEdt(d::dock);
-        drainEdt();
-        assertTrue(d.guard.armed(), "in the flap window, the panel hasn't settled yet");
         onEdt(() -> {
-            d.out(); // TAKX's layout load
-            return null;
+            d.loadQueued(); // TAKX's layout load, queued while the plugin docks
+            return d.dock();
         });
         drainEdt();
         assertEquals(1, d.redocks.get(), "re-docked once");
@@ -200,7 +204,7 @@ class DockGuardFxTest
         });
         drainEdt();
         assertEquals(0, d.redocks.get());
-        assertTrue(d.guard.armed());
+        assertFalse(d.guard.armed(), "placed and left alone for an EDT turn");
     }
 
     @Test
@@ -251,12 +255,13 @@ class DockGuardFxTest
     void aDestroyedPanelIsNotDockedAgain() throws Exception
     {
         final Dock d = dock();
-        onEdt(d::dock);
         onEdt(() -> {
-            // The plugin's stop(): removeComponent, then destroy, in one EDT task.
-            d.out();
-            d.destroyed.set(true);
-            return null;
+            // The plugin's stop(), queued before the guard's first check: removeComponent, then destroy, in one task.
+            SwingUtilities.invokeLater(() -> {
+                d.out();
+                d.destroyed.set(true);
+            });
+            return d.dock();
         });
         drainEdt();
         assertEquals(0, d.redocks.get());
@@ -297,10 +302,9 @@ class DockGuardFxTest
             d.into(d.flap);
             SwingUtilities.invokeLater(d::out);
         };
-        onEdt(d::dock);
         onEdt(() -> {
-            d.out();
-            return null;
+            d.loadQueued();
+            return d.dock();
         });
         for (int i = 0; i < 4 * DockGuard.MAX_REDOCKS; i++) drainEdt();
         assertEquals(DockGuard.MAX_REDOCKS, d.redocks.get(), "at most MAX_REDOCKS re-docks");
@@ -313,17 +317,98 @@ class DockGuardFxTest
     void dockingAgainReplacesTheGuard() throws Exception
     {
         final Dock d = dock();
-        final DockGuard first = onEdt(d::dock);
-        final DockGuard second = onEdt(d::dock);
-        assertFalse(first.armed(), "the earlier dock call's guard is gone");
-        assertTrue(second.armed());
-        onEdt(() -> {
-            d.out();
-            return null;
+        final DockGuard[] guards = onEdt(() -> {
+            final DockGuard first = d.dock();
+            d.loadQueued();
+            return new DockGuard[] {first, d.dock()};
         });
+        assertFalse(guards[0].armed(), "the earlier dock call's guard is gone");
         drainEdt();
         assertEquals(1, d.redocks.get(), "one guard, one re-dock");
         assertEquals(1, onEdt(() -> countListeners(d.panel)), "one hierarchy listener left on the panel");
+    }
+
+    @Test
+    void aPanelInAWindowOfItsOwnFromTheStartIsLeftAloneAfterAnEdtTurn() throws Exception
+    {
+        // Review of #349, case A: popped out from the start (an externalized rect, a saved layout), the panel never
+        // shows in the main window or a second window. Minutes later the person closes it.
+        final Dock d = dock();
+        onEdt(() -> {
+            final JDialog own = new JDialog(d.main, "dock guard test: own window");
+            own.setSize(200, 200);
+            windows.add(own);
+            own.setVisible(true);
+            d.into(own);
+            return d.watch();
+        });
+        drainEdt();
+        assertFalse(d.guard.armed(), "placed and left alone for an EDT turn");
+        onEdt(() -> {
+            d.out(); // the person closes it
+            return null;
+        });
+        drainEdt();
+        assertEquals(0, d.redocks.get(), "a close after startup is never re-docked");
+    }
+
+    @Test
+    void aBackTabThatNeverShowsIsLeftAloneAfterAnEdtTurn() throws Exception
+    {
+        // Review of #349, case B: TAKX puts the panel in its main window behind another panel's tab, so it never
+        // shows. Later the person collapses it, or the test hook hides it.
+        final Dock d = dock();
+        final JPanel backTab = onEdt(() -> {
+            final JPanel tab = new JPanel(new BorderLayout());
+            tab.setVisible(false); // the hidden tab
+            d.main.getContentPane().add(tab, BorderLayout.CENTER);
+            tab.add(d.holder, BorderLayout.CENTER);
+            d.main.validate();
+            return tab;
+        });
+        onEdt(d::watch);
+        assertFalse(onEdt(d.panel::isShowing), "the back tab isn't showing");
+        assertSame(d.main, d.window());
+        drainEdt();
+        assertFalse(d.guard.armed(), "placed and left alone for an EDT turn");
+        onEdt(() -> {
+            backTab.remove(d.holder); // collapsed or hidden later
+            return null;
+        });
+        drainEdt();
+        assertEquals(0, d.redocks.get(), "a collapse after startup is never re-docked");
+    }
+
+    @Test
+    void afterAReDockTheFlapWindowIsNotYetSettled() throws Exception
+    {
+        // After a re-dock, the next panel's re-dock can push this one out of the shared flap window again before TAKX
+        // can move it to the main window: the guard stays armed until it is in the main window.
+        final Dock d = dock();
+        onEdt(() -> {
+            d.loadQueued();
+            return d.dock();
+        });
+        drainEdt();
+        assertEquals(1, d.redocks.get());
+        assertTrue(d.guard.armed(), "back in the flap window after a re-dock: not settled");
+        onEdt(() -> {
+            d.out(); // the next panel's re-dock pushes it out
+            return null;
+        });
+        drainEdt();
+        assertEquals(2, d.redocks.get(), "pushed out again before it settled: re-docked again");
+        onEdt(() -> {
+            final JPanel tab = new JPanel(new BorderLayout());
+            tab.setVisible(false);
+            d.out();
+            d.main.getContentPane().add(tab, BorderLayout.CENTER);
+            tab.add(d.holder, BorderLayout.CENTER);
+            d.main.validate();
+            return null;
+        });
+        drainEdt();
+        assertFalse(d.guard.armed(), "in the main window, even behind another tab: settled");
     }
 
     private static int countListeners(JComponent panel)

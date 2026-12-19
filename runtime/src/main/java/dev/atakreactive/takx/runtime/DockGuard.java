@@ -19,17 +19,21 @@ import javax.swing.SwingUtilities;
  *
  * <p>From the dock call until the panel first settles, a panel that loses its window and is still outside every
  * window when the EDT has run everything queued before that moment is docked again (the {@code redock} callback:
- * {@code IUISpaceManager.showComponent}). The check waits that EDT turn because TAKX
- * moves a pinned panel in steps: it first opens it in a flap window, and a panel docked next can push it out of that
- * window before TAKX's own queued move puts it into the main window. The panel has <i>settled</i> once it is
- * showing in a {@link Frame} (TAKX's main window) or in a window other than the first it was put in (popped out by a
- * saved layout). From then on the guard is gone, so it never undoes a collapse, close or removal by the person or the
- * plugin. It also stops when the panel is destroyed, after {@link #MAX_REDOCKS} re-docks, or when the panel is docked
- * again (that call gets a guard of its own).
+ * {@code IUISpaceManager.showComponent}). The check waits that EDT turn because TAKX moves a pinned panel in steps:
+ * it first opens it in a flap window, and a panel docked next can push it out of that window before TAKX's own
+ * queued move puts it into the main window.
  *
- * <p>Pinned panels only: an unpinned (flap) panel lives in its flap window and never settles by this rule, so a guard
- * would fight every collapse. Kept free of the TAKX API so the runtime's tests can drive it with plain Swing windows.
- * EDT only.
+ * <p>The panel has <i>settled</i> once it is showing in a {@link Frame} (TAKX's main window) or in a window other
+ * than the first it was put in, or once it is still in a window one EDT turn after it was placed: TAKX's layout load
+ * is queued by then, so a panel it left alone stays alone (a back tab that never shows, a panel in a window of its
+ * own). After a re-dock it settles only in the main window (shown or not) or another window than its first. From
+ * then on the guard is gone, so it never undoes a collapse, close or removal by the person or the plugin. It also
+ * stops when the panel is destroyed, after {@link #MAX_REDOCKS} re-docks, or when the panel is docked again (that
+ * call gets a guard of its own).
+ *
+ * <p>Pinned panels only (#333's case): an unpinned (flap) panel's first window is its flap, which it shares with
+ * other panels, so a drop there can't be told from a collapse. Kept free of the TAKX API so the runtime's tests can
+ * drive it with plain Swing windows. EDT only.
  */
 final class DockGuard implements HierarchyListener
 {
@@ -48,6 +52,7 @@ final class DockGuard implements HierarchyListener
     private Window firstWindow;
     private boolean armed = true;
     private boolean checkQueued;
+    private boolean placedCheckQueued;
     private int redocks;
 
     /** What the guard reports. */
@@ -127,7 +132,34 @@ final class DockGuard implements HierarchyListener
             return;
         }
         if (firstWindow == null) firstWindow = w;
-        if (panel.isShowing() && (w instanceof Frame || w != firstWindow)) disarm();
+        if (panel.isShowing() && (w instanceof Frame || w != firstWindow))
+        {
+            disarm();
+            return;
+        }
+        if (!placedCheckQueued)
+        {
+            placedCheckQueued = true;
+            SwingUtilities.invokeLater(this::placedCheck);
+        }
+    }
+
+    /**
+     * The startup bound (#333 review): a panel that is still in a window when the EDT has run everything queued
+     * before it was placed was left alone by TAKX's layout load, which, if it comes at all, is already queued by then
+     * (TAKX queues it while the plugins' dock tasks run). The guard then has nothing left to do: it never re-docks a
+     * panel closed or collapsed later, also one that never shows (a back tab) or opens in a window of its own (popped
+     * out). After a re-dock, being placed is not enough: the panel is back in the flap window, where the next panel's
+     * re-dock can push it out again, so the guard waits until it is in TAKX's main window (shown or not) or another
+     * window than its first.
+     */
+    private void placedCheck()
+    {
+        placedCheckQueued = false;
+        if (!armed) return;
+        final Window w = SwingUtilities.getWindowAncestor(panel);
+        if (w == null) return; // dropped or pushed out: check() decides
+        if (redocks == 0 || w instanceof Frame || w != firstWindow) disarm();
     }
 
     private void check()
