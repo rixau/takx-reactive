@@ -71,7 +71,7 @@ const REPO_PROPERTY = /(?:^|\s)(?:"-Dmaven\.repo\.local=([^"]*)"|'-Dmaven\.repo\
  */
 export function localMavenRepo(env: NodeJS.ProcessEnv, cwd: string): MavenRepo {
   const home = env.HOME || homedir();
-  const m2 = join(home, '.m2', 'repository');
+  const m2 = resolve(home, '.m2', 'repository');
   // Named in the environment: written into the scaffold, unless it is the default Gradle finds anyway.
   const named = (p: string, source: string): MavenRepo => {
     const path = resolve(cwd, p);
