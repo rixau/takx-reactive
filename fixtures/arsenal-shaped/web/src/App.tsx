@@ -59,11 +59,20 @@ export function App({ hostReady }: { hostReady: Promise<HostReady> }) {
         setVisible(data === true);
       }),
     ];
+    // Read the visibility again now that the listener is in place (#361). The first read ran during the first render,
+    // and React runs this effect in a later task, sometimes seconds later while TAKX moves the panel at startup: a
+    // dropDownVisible sent in between reached no listener, and the page kept the old value. From here on every change
+    // arrives as an event, and window._takxPanel always holds the last one sent.
+    setVisible(panelVisible());
     let live = true;
     hostReady.then((how) => {
       if (!live) return;
       setReady(how);
-      if (how !== 'timeout') readAuth('startup');
+      // The bridges (and window._takxPanel) may have arrived after the first render: read it now that they're there.
+      if (how !== 'timeout') {
+        setVisible(panelVisible());
+        readAuth('startup');
+      }
     });
     return () => {
       live = false;

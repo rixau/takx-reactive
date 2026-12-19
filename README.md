@@ -501,8 +501,12 @@ custom bridges) needs four things. Moving a 0.1 page: [`docs/migrating-0.1-to-0.
   is there before any bridge. Use it to choose a code path (TAKX or ATAK or a browser), then wait for the bridges as
   above.
 - **Visibility:** `visibilitychange` never fires in a TAKX panel. Listen for `takx:dropDownVisible` (`true`/`false`) and
-  read the current value with `window._takxPanel.isVisible()`. Events emitted while the panel is hidden are queued
-  and arrive right after `dropDownVisible` `true` (see above), so the page doesn't need to re-read its state.
+  read the current value with `window._takxPanel.isVisible()`. Read it after the listener is added, in the same task
+  or later (and again on `takxready` if `_takxPanel` wasn't there yet): an event sent before the listener existed is
+  not repeated. In React, a value read during the first render and a listener added in `useEffect` leave a gap, since
+  the effect runs in a later task, at startup sometimes seconds later; read again in the effect (#361). Events emitted
+  while the panel is hidden are queued and arrive right after `dropDownVisible` `true` (see above), so the page doesn't
+  need to re-read its state.
 
 ## Custom bridges
 
