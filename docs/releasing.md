@@ -56,7 +56,9 @@ Then **delete the repository-level `NPM_TOKEN`**. A repository secret is availab
 4. **The Gradle plugin goes to Maven Central** (#267, decided 2026-12-18). `publish.yml` stages the plugin and its
    marker into the Central bundle (see "The Gradle plugin"); there is no Gradle Plugin Portal step. Nothing to do
    unless that changes.
-5. Merge to the branch you will publish from (normally `main`).
+5. **The JavaFX host's version.** If the host jar's bytes changed since its version went to Central, bump
+   `javafx-host/version.txt`; if they didn't, leave it. See "When the JavaFX host needs a version bump".
+6. Merge to the branch you will publish from (normally `main`).
 
 ## Dry run
 
@@ -153,3 +155,29 @@ On a fresh run the jars are the staged bytes `maven-publish` uploaded. On `resum
 | `release` failed | Re-run it. It is idempotent: an existing release at the same commit counts as done. Or by hand, from a checkout of that commit: `scripts/publish-release-assets.sh collect --mode resume-npm --npm <folder with both tarballs> --out <empty folder>`, then `gh release create v<version> --target <commit> --generate-notes <folder>/*`. |
 
 Never unpublish from npm to "redo" a version: npm never lets that version be used again.
+
+## When the JavaFX host needs a version bump (#356)
+
+The JavaFX host (`dev.atakreactive:takx-javafx`, installed as `plugin.takx-reactive-javafx-<hv>.jar`) has its own version, `javafx-host/version.txt`, and a release carries it only when Central doesn't hold that version with the same bytes yet (#311). Central never replaces a version, so: **bump `javafx-host/version.txt` when the host jar's bytes change, and only then.** A takx-reactive release that doesn't touch the host leaves it alone, and the host rebuilds byte-identical.
+
+What goes into the host jar's bytes (also listed in `javafx-host/build.gradle`, "What goes into the host jar"):
+
+| In the jar | Comes from |
+|---|---|
+| `dev/atakreactive/takx/javafx/*.class` | `javafx-host/src/main`, plus `HostBuildInfo` generated from `javafx-host/version.txt` and the OpenJFX version |
+| `lib/javafx-*-linux.jar`, `lib/javafx-*-win-overlay.jar` | OpenJFX from Maven Central at `javafx-host/openjfx.properties` (version and modules), the overlays made by `javafx-host/build.gradle` |
+| `META-INF/THIRD-PARTY-NOTICES`, `META-INF/legal/openjfx/` | `javafx-host/src/legal` |
+| `META-INF/LICENSE` | the root `LICENSE`, the Java side's licence text (`license.txt`'s `java=` line) |
+| `META-INF/MANIFEST.MF` | the host version, the OpenJFX version, the API level (`javafx-host/api/host-api.txt`), and `TAKX-Reactive-Source-Hash` over `TAKX-Reactive-Sources`: `javafx-host/src/main`, `src/legal`, `api`, `build.gradle`, `version.txt`, `openjfx.properties` and the root `LICENSE` |
+| entry times, order and Unix modes | fixed (1980-02-01, sorted, `644`/`755`), whatever the checkout's file times or umask |
+
+Not in it: `version.txt` (takx-reactive's version), the root `build.gradle`'s text, `license.txt`'s other lines, other projects, and the commit. (The POM's `<scm><tag>` names the commit, but the release compares the jar, and a skipped host's POM isn't uploaded.) The OpenJFX version moved from the root `build.gradle` to `javafx-host/openjfx.properties` for this reason: it is the host's.
+
+**A bump is needed after:**
+- any change to `javafx-host/src/main`, `src/legal`, `api`, `build.gradle` (even a comment: the source hash covers it) or `openjfx.properties`;
+- a change to the root `LICENSE`, or to `license.txt`'s `java=` line;
+- a change of build environment that changes the compiled classes or the jar: the JDK the release builds with (CI's Temurin 17), the Gradle version (`gradle/wrapper`), or the root `build.gradle`'s settings every project shares (the `javac` options, the `META-INF/LICENSE` rule). These don't change the source hash, so the release finds them by comparing bytes with Central (#311): a real run stops and asks for the bump, a dry run warns.
+
+**No bump** for a takx-reactive version change, edits to the root `build.gradle` that don't reach the host's build, `javafx-host/src/test`, docs, or any other project.
+
+CI checks this rule in the `javafx-host` job with `scripts/check-host-bytes.sh`: it builds the host's jar, sources and javadoc jars in copies of the checkout, once as is and once with `version.txt` bumped and unrelated edits to the root `build.gradle`, `license.txt` and `README.md` (and another umask), and fails unless all three have the same sha256. A third copy with a host change must give other bytes, so the check can tell them apart. Run it locally the same way (no TAKX, no display; it needs the TAKX compile jars like any build).

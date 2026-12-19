@@ -462,6 +462,12 @@ jobs:
           ./gradlew :javafx-host:clean :javafx-host:jar :javafx-host:sourcesJar :javafx-host:javadocJar
           sha256sum javafx-host/build/libs/plugin.takx-reactive-javafx-$HV*.jar | tee /tmp/second.sha
           diff /tmp/first.sha /tmp/second.sha || { echo "::error::two builds of the host jar differ"; exit 1; }
+      # The host has its own version, and a release skips it when Central already holds the same bytes (#311), so an
+      # untouched host must rebuild byte-identical when only takx-reactive's version or unrelated root build files
+      # change (#356). Builds it in copies of the checkout: as is, with version.txt and the root build.gradle changed,
+      # and with a host change.
+      - name: The host jar doesn't depend on takx-reactive's version
+        run: timeout 45m scripts/check-host-bytes.sh
       - name: Keep JVM crash logs
         if: ${{ failure() }}
         uses: actions/upload-artifact@v7
