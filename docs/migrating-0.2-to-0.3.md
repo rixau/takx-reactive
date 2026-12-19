@@ -27,7 +27,8 @@ With `dev.atakreactive.takx-reactive` 0.3 (see [building.md](building.md#the-tak
   old packages, so move such a name into code.
 - **A jar nested in your plugin jar is not relocated.** A helper jar under `lib/` compiled against the runtime or the
   bridge would reach classes that no longer exist under those names, so the jar task fails and names the nested jar
-  and its entry (`lib/helper.jar!/com/acme/Helper.class`). Build that code as part of the plugin (its own sources or
+  and its entry (`lib/helper.jar!/com/acme/Helper.class`). That goes for any zip in the jar, whatever its name, and a
+  nested zip the jar task can't read fails it too. Build that code as part of the plugin (its own sources or
   a dependency, which are unpacked and relocated) instead of nesting it as a jar.
 - **The Gradle plugin has a dependency now**, ASM (`org.ow2.asm:asm` and `asm-commons`, for its relocator), from
   Maven Central. A build whose `pluginManagement { repositories { } }` takes the plugin from a local or private

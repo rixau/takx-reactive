@@ -162,7 +162,7 @@ class BundleFunctionalTest
         f.write("src/main/resources/lib/helper.jar", "");
         Files.copy(helper, f.project.resolve("src/main/resources/lib/helper.jar"), StandardCopyOption.REPLACE_EXISTING);
         contains(f.fail("jar"), "plugin.dev.test.nested-0.1.0.jar: 1 entries still name the runtime's or the bridge's own "
-            + "package after relocation (the plugin would reach another copy, or none): "
+            + "package after relocation, or cannot be checked for it (the plugin would reach another copy, or none): "
             + "[lib/helper.jar!/com/acme/helper/Helper.class (names dev.atakreactive.takx.bridge; nested jars are not "
             + "relocated)]");
         assertFalse(f.jarFile("dev.test.nested").exists(), "the bad jar is removed");
@@ -234,7 +234,7 @@ class BundleFunctionalTest
         // Text resources are not rewritten: one that names a runtime class is a leftover.
         f.write("src/main/resources/config/panel.properties", "impl=dev.atakreactive.takx.runtime.ReactiveRuntime\n");
         contains(f.fail("jar"), "plugin.dev.test.left-0.1.0.jar: 1 entries still name the runtime's or the bridge's own "
-            + "package after relocation (the plugin would reach another copy, or none): "
+            + "package after relocation, or cannot be checked for it (the plugin would reach another copy, or none): "
             + "[config/panel.properties (names dev.atakreactive.takx.runtime)]");
         assertFalse(f.jarFile("dev.test.left").exists(), "the bad jar is removed");
 

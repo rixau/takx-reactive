@@ -1,6 +1,5 @@
 package dev.atakreactive.takx.gradle;
 
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
@@ -16,14 +15,13 @@ import java.util.Enumeration;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
-import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
 import org.objectweb.asm.ClassReader;
@@ -50,7 +48,7 @@ import org.objectweb.asm.commons.Remapper;
  * {@code META-INF/services} files (their names and their lines).</li>
  * </ul>
  * Entries under {@code web/} are copied byte for byte and never renamed. Nested jars are copied byte for byte too: they
- * are not relocated. Then {@link #leftovers} scans the whole jar, nested jars included, and the build fails on any
+ * are not relocated. Then {@link #leftovers} scans the whole jar, nested jars (any zip) included, and the build fails on any
  * reference to the old packages left outside {@link #ALLOWLIST}.
  */
 final class Relocator
@@ -309,76 +307,123 @@ final class Relocator
      * Every entry of {@code jar} outside {@link #ALLOWLIST} that still mentions an old package, with what it says:
      * class files' constant pools and every other entry's bytes, read as Latin-1.
      *
-     * <p>A nested {@code *.jar} (a helper under {@code lib/}, say) is opened and its entries scanned the same way, down
-     * to {@link #MAX_NESTING} levels (a jar deeper than that is reported, unopened), because its compressed bytes hide what it says (#331). The relocator never
-     * rewrites a nested jar, so a reference there is always reported, as {@code <jar>!/<entry>}; inside a nested jar
-     * only its own {@code META-INF/maven/} is skipped. A {@code *.jar} entry that isn't a readable zip is scanned as
-     * bytes.
+     * <p>An entry that is itself a zip, whatever its name ({@code lib/helper.jar}, {@code .zip}, {@code .war}, none;
+     * class loaders load jars under any name), is opened and its entries scanned the same way, down to
+     * {@link #MAX_NESTING} levels, because its compressed bytes hide what it says (#331). It counts as a zip by its
+     * signature: a local file header at its start, or an end-of-central-directory record at its end (so a jar with a
+     * launcher script prepended counts too), and it is read through its central directory, as Java's class loaders
+     * read it. The relocator never rewrites a nested jar, so a reference there is always reported, as
+     * {@code <jar>!/<entry>}; inside a nested jar only its own {@code META-INF/maven/} is skipped. What the scan can't
+     * check is reported too, never trusted: a zip nested deeper than {@link #MAX_NESTING}, a zip that can't be opened,
+     * and a nested entry that can't be read. The other entries of that nested jar are still scanned.
      */
     static List<String> leftovers(File jar)
     {
         List<String> found = new ArrayList<>();
+        Scan scan = new Scan(jar.toPath());
         try (ZipFile z = new ZipFile(jar)) {
-            Enumeration<? extends ZipEntry> entries = z.entries();
-            while (entries.hasMoreElements()) {
-                ZipEntry e = entries.nextElement();
-                String name = e.getName();
-                if (allowlisted(name)) continue;
-                scanEntry("", name, e.isDirectory() ? null : read(z, e), 0, found);
-            }
+            scan.zip(z, "", 0, found);
         } catch (IOException e) {
             throw new UncheckedIOException("cannot read " + jar, e);
+        } finally {
+            scan.close();
         }
         return found;
     }
 
-    /** How deep {@link #leftovers} opens jars inside jars. */
+    /** How deep {@link #leftovers} opens zips inside zips. */
     static final int MAX_NESTING = 4;
     private static final String NESTED_NOTE = "; nested jars are not relocated";
 
-    /** One entry ({@code b} null for a directory), at {@code outer} ("" or "{@code a.jar!/}"), into {@code found}. */
-    private static void scanEntry(String outer, String name, byte[] b, int depth, List<String> found)
+    /**
+     * Whether {@code b} is a zip: a local file header at the start, or an end-of-central-directory record whose
+     * comment ends exactly at the end (a prefixed jar, an empty zip).
+     */
+    static boolean looksLikeZip(byte[] b)
     {
-        String where = outer + name;
-        String note = outer.isEmpty() ? "" : NESTED_NOTE;
-        if (LEFTOVER.matcher(name).find()) {
-            found.add(where + " (its path" + note + ")");
-            return;
+        if (b.length >= 4 && b[0] == 'P' && b[1] == 'K' && b[2] == 3 && b[3] == 4) return true;
+        for (int p = b.length - 22; p >= 0 && p >= b.length - 22 - 0xFFFF; p--) {
+            if (b[p] == 'P' && b[p + 1] == 'K' && b[p + 2] == 5 && b[p + 3] == 6
+                && p + 22 + ((b[p + 20] & 0xFF) | (b[p + 21] & 0xFF) << 8) == b.length) {
+                return true;
+            }
         }
-        if (b == null) return;
-        if (name.toLowerCase(Locale.ROOT).endsWith(".jar")) {
-            if (depth < MAX_NESTING) {
-                List<String> nested = scanNested(where + "!/", b, depth + 1);
-                if (nested != null) {
-                    found.addAll(nested);
-                    return;
+        return false;
+    }
+
+    /** One {@link #leftovers} run: nested zips go through temp files beside the scanned jar, removed at the end. */
+    private static final class Scan
+    {
+        private final Path jar;
+        private Path dir;
+        private int count;
+
+        Scan(Path jar)
+        {
+            this.jar = jar;
+        }
+
+        /** The entries of {@code z}, at {@code prefix} ("" for the jar itself, else "{@code a.jar!/}"), into {@code found}. */
+        void zip(ZipFile z, String prefix, int depth, List<String> found) throws IOException
+        {
+            boolean nested = !prefix.isEmpty();
+            String note = nested ? NESTED_NOTE : "";
+            Enumeration<? extends ZipEntry> entries = z.entries();
+            while (entries.hasMoreElements()) {
+                ZipEntry e = entries.nextElement();
+                String name = e.getName();
+                if (nested ? name.startsWith("META-INF/maven/") : allowlisted(name)) continue;
+                String where = prefix + name;
+                if (LEFTOVER.matcher(name).find()) {
+                    found.add(where + " (its path" + note + ")");
+                    continue;
                 }
-            } else if (b.length >= 4 && b[0] == 'P' && b[1] == 'K' && b[2] == 3 && b[3] == 4) {
-                // Unscanned is refused, not trusted.
+                if (e.isDirectory()) continue;
+                byte[] b;
+                try {
+                    b = read(z, e);
+                } catch (IOException | RuntimeException x) {
+                    if (!nested) throw x;
+                    found.add(where + " (cannot be read, so it was not checked: " + x + ")");
+                    continue;
+                }
+                if (looksLikeZip(b)) {
+                    nested(where, b, depth, found);
+                    continue;
+                }
+                Matcher m = LEFTOVER.matcher(new String(b, StandardCharsets.ISO_8859_1));
+                if (m.find()) found.add(where + " (names " + m.group().replace('/', '.') + note + ")");
+            }
+        }
+
+        private void nested(String where, byte[] b, int depth, List<String> found) throws IOException
+        {
+            if (depth >= MAX_NESTING) {
                 found.add(where + " (a jar nested more than " + MAX_NESTING + " deep, which the scan does not open)");
                 return;
             }
-        }
-        Matcher m = LEFTOVER.matcher(new String(b, StandardCharsets.ISO_8859_1));
-        if (m.find()) found.add(where + " (names " + m.group().replace('/', '.') + note + ")");
-    }
-
-    /** The leftovers inside a nested jar's bytes, or null when they aren't a zip with at least one entry. */
-    private static List<String> scanNested(String prefix, byte[] b, int depth)
-    {
-        List<String> found = new ArrayList<>();
-        boolean any = false;
-        try (ZipInputStream in = new ZipInputStream(new ByteArrayInputStream(b))) {
-            for (ZipEntry e; (e = in.getNextEntry()) != null; ) {
-                any = true;
-                String name = e.getName();
-                if (name.startsWith("META-INF/maven/")) continue;
-                scanEntry(prefix, name, e.isDirectory() ? null : in.readAllBytes(), depth, found);
+            if (dir == null) dir = Files.createTempDirectory(jar.toAbsolutePath().getParent(), jar.getFileName() + ".scan-");
+            Path tmp = dir.resolve(count++ + ".zip");
+            Files.write(tmp, b);
+            try (ZipFile inner = new ZipFile(tmp.toFile())) {
+                zip(inner, where + "!/", depth + 1, found);
+            } catch (IOException | RuntimeException x) {
+                found.add(where + " (looks like a zip but cannot be read, so it was not checked: " + x + ")");
+            } finally {
+                Files.deleteIfExists(tmp);
             }
-        } catch (IOException | RuntimeException e) {
-            return null;
         }
-        return any ? found : null;
+
+        void close()
+        {
+            if (dir == null) return;
+            try (Stream<Path> files = Files.list(dir)) {
+                files.forEach(Relocator::deleteQuietly);
+            } catch (IOException ignored) {
+                // best effort, as below
+            }
+            deleteQuietly(dir);
+        }
     }
 
     static boolean allowlisted(String entry)
