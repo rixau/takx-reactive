@@ -80,7 +80,8 @@ for n in sorted(set(ia) | set(ib)):
     elif (x.CRC, x.file_size) != (y.CRC, y.file_size):
         print(f"     {n}: other bytes")
         if n == 'META-INF/MANIFEST.MF':
-            for l in sorted(set(a.read(n).decode().splitlines()) ^ set(b.read(n).decode().splitlines())):
+            main = lambda z: z.read(n).decode().replace('\r\n ', '').replace('\n ', '').splitlines()
+            for l in sorted(set(main(a)) ^ set(main(b))):
                 print(f"       {l}")
     elif (x.date_time, x.external_attr, x.compress_type, x.extra) != (y.date_time, y.external_attr, y.compress_type, y.extra):
         print(f"     {n}: same bytes, other time, mode or zip metadata ({oct(x.external_attr >> 16)} vs {oct(y.external_attr >> 16)})")
