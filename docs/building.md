@@ -197,7 +197,12 @@ runtime, at the same version. Applied, it:
   (the lowest JavaFX host API level the bundled runtime needs: the runtime's own `TAKX-Reactive-JavaFX-Api`, else 1);
 - fails the jar (and deletes it) when: the runtime and the bridge resolve to different versions, or not to
   `version`; the runtime's `TAKX-Reactive-Build` is not the jar's kind; a release jar contains the panel test hook;
-  anything outside `web/` still names `dev.atakreactive.takx.runtime` or `.bridge` after relocation; a plugin class
+  anything outside `web/` still names `dev.atakreactive.takx.runtime` or `.bridge` after relocation, including inside
+  a jar nested in the plugin jar (a helper under `lib/`, say): nested jars are copied as they are, never relocated,
+  so the scan opens every entry that is a zip by its signature, whatever its name (`.jar`, `.zip`, `.war`, none; a
+  jar with a launcher script prepended too), four levels deep, and names the jar and the entry,
+  `lib/helper.jar!/com/acme/Helper.class` (#331). What it can't check fails the jar too: a zip nested deeper, a zip
+  that can't be opened, a nested entry that can't be read; a plugin class
   (`@AppPlugin` and the like) lacks `@PluginDependency("plugin.takx-reactive-javafx")`, or any class keeps
   `@PluginDependency("plugin.takx-reactive-runtime")`; the runtime or the bridge is missing; or it bundles JavaFX,
   the JavaFX host, or any jar TAKX ships, whole or unpacked. What TAKX ships comes from the TAKX install's own jars,

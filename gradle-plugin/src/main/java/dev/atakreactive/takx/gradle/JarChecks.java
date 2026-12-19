@@ -224,7 +224,8 @@ final class JarChecks
             }
             List<String> left = Relocator.leftovers(jarFile);
             if (!left.isEmpty()) {
-                problems.add(left.size() + " entries still name the runtime's or the bridge's own package after relocation "
+                problems.add(left.size() + " entries still name the runtime's or the bridge's own package after relocation, "
+                    + "or cannot be checked for it "
                     + "(the plugin would reach another copy, or none): " + left.subList(0, Math.min(5, left.size())));
             }
             problems.addAll(PluginDependencies.problems(PluginDependencies.read(jarFile)));
