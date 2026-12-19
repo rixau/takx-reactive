@@ -906,7 +906,13 @@ jobs:
             sleep "$wait"
           done
           MAVEN_REPO_LOCAL=$HOME/.m2/repository fixtures/arsenal-shaped/build.sh
-      - name: The runtime in TAKX (hook, hook-release, example-all and arsenal-fixture, on the JavaFX host)
+      # The multi-version fixture (#312): plugin A on this commit's runtime (from ~/.m2, as above), plugin B on the
+      # runtime of the pinned earlier commit in fixtures/multi-version/compat-commit, which compat-runtime.sh fetches
+      # and builds in a temporary worktree into a Maven repository of its own (about 1 minute).
+      - name: Build the multi-version fixture
+        if: steps.install.outputs.ready == 'true'
+        run: MAVEN_REPO_LOCAL=$HOME/.m2/repository MV_COMPAT_REPO=$RUNNER_TEMP/mv-compat-m2 fixtures/multi-version/build.sh
+      - name: The runtime in TAKX (hook, hook-release, example-all, arsenal-fixture and multi-version, on the JavaFX host)
         if: steps.install.outputs.ready == 'true'
         run: scripts/takx-ci-e2e.sh
         env:

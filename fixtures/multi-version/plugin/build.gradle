@@ -1,0 +1,51 @@
+// The multi-version fixture (#312): two TAKX app plugins from one source, built on two different takx-reactive lines,
+// so one TAKX runs two runtime copies of different versions side by side (#298).
+//
+//   -Pvariant=a  plugin A, plugin.multi-version-a-0.1.0.jar: this checkout's runtime and bridge, docked on the right
+//   -Pvariant=b  plugin B, plugin.multi-version-b-0.1.0.jar: the pinned earlier runtime and bridge
+//                (../compat-runtime.sh), docked on the left
+//
+// Each variant gets its own Java package (the sources in src/template are generated per variant: two plugins in one
+// TAKX must not share class names), its own plugin id (so its own relocated runtime package, takxr.multi_version_<v>,
+// its own page origin and its own test hook) and its own build directory. ../build.sh builds both as dev jars
+// (-PtakxReactiveDevJar=true: the dev runtime, with the panel test hook the e2e drives); there is no release jar.
+plugins {
+    id 'dev.atakreactive.takx-reactive'   // the version: settings.gradle (-PtakxReactiveVersion)
+}
+
+def variant = providers.gradleProperty('variant').getOrElse('')
+if (!(variant in ['a', 'b'])) throw new GradleException("-Pvariant=a or -Pvariant=b is required, got \"${variant}\"")
+def pkg = "dev.atakreactive.takx.fixture.multiversion.${variant}"
+// Different dock sides, so neither panel covers the other: both stay showing, and a host event to one is delivered at
+// once instead of queued for its show (#186), whatever the order the panels docked in.
+def side = variant == 'a' ? 'RIGHT' : 'LEFT'
+
+version = '0.1.0'
+layout.buildDirectory = file("build/${variant}")
+
+takxReactive {
+    pluginId = "multi-version-${variant}"
+    javaPackage = pkg
+    // A static page: no npm, no web build.
+    webDir = file('../web')
+    webDist = file('../web')
+    buildWeb = false
+}
+
+// src/template/*.java.in with the variant's package, letter and dock side.
+def templates = file('src/template')
+def generated = layout.buildDirectory.dir('generated/multi-version')
+def generate = tasks.register('generateVariantSources') {
+    inputs.dir(templates)
+    inputs.property('variant', variant)
+    outputs.dir(generated)
+    doLast {
+        def out = new File(generated.get().asFile, pkg.replace('.', '/'))
+        out.mkdirs()
+        templates.listFiles().findAll { it.name.endsWith('.java.in') }.each { f ->
+            new File(out, f.name - '.in').setText(f.getText('UTF-8')
+                .replace('@PACKAGE@', pkg).replace('@VARIANT@', variant.toUpperCase()).replace('@SIDE@', side), 'UTF-8')
+        }
+    }
+}
+sourceSets.main.java.srcDir(generate)

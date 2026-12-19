@@ -1,0 +1,46 @@
+package @PACKAGE@;
+
+import dev.atakreactive.takx.bridge.BridgeInfo;
+import dev.atakreactive.takx.runtime.BridgeMethod;
+import dev.atakreactive.takx.runtime.ReactiveRuntime;
+
+/**
+ * {@code window._mv}: what the page needs to tell the two runtime copies apart, and the restart (#312). Plain strings,
+ * so the same page works on both takx-reactive lines.
+ */
+public final class MvBridge
+{
+    static final String NAME = "_mv";
+
+    private final MultiVersionPlugin plugin;
+
+    MvBridge(MultiVersionPlugin plugin)
+    {
+        this.plugin = plugin;
+    }
+
+    /** This copy as JSON: plugin id, runtime and bridge versions, the runtime's (relocated) class, start() count. */
+    @BridgeMethod
+    public String info()
+    {
+        return "{\"plugin\":\"" + MultiVersionPlugin.PLUGIN_ID + "\",\"variant\":\"@VARIANT@\""
+                + ",\"runtime\":\"" + ReactiveRuntime.version() + "\""
+                + ",\"bridge\":\"" + BridgeInfo.VERSION + "\""
+                + ",\"runtimeClass\":\"" + ReactiveRuntime.class.getName() + "\""
+                + ",\"starts\":" + MultiVersionPlugin.STARTS.get() + "}";
+    }
+
+    /** A round trip through this copy's bridge: {@code <plugin id>:<s>}. */
+    @BridgeMethod
+    public String echo(String s)
+    {
+        return MultiVersionPlugin.PLUGIN_ID + ":" + s;
+    }
+
+    /** Stops and starts this plugin (its panel and page go, and come back as new ones): "scheduled" or "busy". */
+    @BridgeMethod
+    public String restartPlugin()
+    {
+        return plugin.restartSoon() ? "scheduled" : "busy";
+    }
+}

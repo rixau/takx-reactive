@@ -1,0 +1,212 @@
+package @PACKAGE@;
+
+import dev.atakreactive.takx.bridge.TakxBridge;
+import dev.atakreactive.takx.runtime.ReactiveDocking;
+import dev.atakreactive.takx.runtime.ReactivePanel;
+import dev.atakreactive.takx.runtime.ReactiveRuntime;
+import gov.takx.api.configuration.IProgramEnvironment;
+import gov.takx.api.plugin.annotations.AppPlugin;
+import gov.takx.api.plugin.annotations.PluginDependency;
+import gov.takx.api.plugin.annotations.PluginDescriptor;
+import gov.takx.api.plugin.annotations.PluginSpecification;
+import gov.takx.api.plugin.app.AAppPlugin;
+import gov.takx.api.plugin.app.IImmutableAppInstance;
+import gov.takx.api.plugin.support.SupportedPlatformVersion;
+import gov.takx.api.ui.ComponentPosition;
+import gov.takx.api.ui.IUISpaceManager;
+import jakarta.inject.Inject;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import javax.swing.SwingUtilities;
+import java.net.URL;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * Multi-version fixture plugin @VARIANT@ (#312), generated from fixtures/multi-version/plugin/src/template. Plugin A and
+ * plugin B are this one source built twice, each on its own takx-reactive line (A: this checkout's, B: a pinned earlier
+ * one, ../compat-runtime.sh), each with its runtime and bridge bundled and relocated into its own package. In TAKX
+ * both run on the JavaFX host alone.
+ *
+ * <p>No test code beyond what the e2e needs to drive it from outside through each plugin's own panel test hook:
+ * <ul>
+ *   <li>The open order: with {@value #GATE_ENV} set, the panel is created and docked only once a file named after the
+ *   plugin id exists in that directory, so the e2e decides which runtime copy starts JavaFX's use first (A first, B
+ *   first, both at once). Unset, the panel opens at once.</li>
+ *   <li>{@code window._mv} ({@link MvBridge}): what this copy is (plugin id, runtime and bridge versions, the runtime's
+ *   relocated class), an echo, and a stop and start of this plugin through TAKX's app instance.</li>
+ *   <li>{@code window._takx}: the core bridge, for the host event bus (an A to B inbox event).</li>
+ * </ul>
+ */
+@AppPlugin(
+        spec = @PluginSpecification(
+                family = MultiVersionPlugin.FAMILY,
+                type = MultiVersionPlugin.TYPE,
+                version = TakxReactiveBuildInfo.VERSION,
+                iconPath = "icons/multi-version.png",
+                minimumSupportedVersion = SupportedPlatformVersion.V5_8),
+        descriptor = @PluginDescriptor(
+                name = MultiVersionPlugin.TYPE,
+                description = "takx-reactive multi-version test fixture @VARIANT@",
+                longDescription = "takx-reactive's multi-version fixture, plugin @VARIANT@: one of two plugins on "
+                        + "different takx-reactive versions in one TAKX, driven through the panel test hook."))
+@PluginDependency("plugin.takx-reactive-javafx")
+public class MultiVersionPlugin extends AAppPlugin
+{
+    static final String FAMILY = "@PACKAGE@";
+    static final String TYPE = "Multi-version fixture @VARIANT@";
+    static final String TITLE = "Multi-version @VARIANT@";
+    /** takx-reactive's plugin id (the Gradle plugin's pluginId): the panel's owner, origin, hook and log tag. */
+    static final String PLUGIN_ID = TakxReactiveBuildInfo.PLUGIN_ID;
+    /** The directory the e2e opens the panel through (see the class comment). */
+    static final String GATE_ENV = "TAKX_MV_GATE_DIR";
+    static final long GATE_WAIT_MS = 600_000;
+    /** How long a restart waits for the old panel to go, and for TAKX's stop() and start(). */
+    static final long RESTART_WAIT_MS = 20_000;
+    /** How long a restart leaves the plugin stopped. */
+    static final long DOWN_MS = 4_000;
+
+    static final Logger log = LoggerFactory.getLogger(PLUGIN_ID);
+    /** start() calls since the plugin was loaded: 2 after one restart. */
+    static final AtomicInteger STARTS = new AtomicInteger();
+
+    private final IUISpaceManager uiSpaceManager;
+    private final IProgramEnvironment programEnvironment;
+    private final AtomicBoolean restarting = new AtomicBoolean();
+    private volatile boolean running;
+    private volatile ReactivePanel panel; // created and destroyed on the EDT
+
+    @Inject
+    public MultiVersionPlugin(IUISpaceManager uiSpaceManager, IProgramEnvironment programEnvironment)
+    {
+        this.uiSpaceManager = uiSpaceManager;
+        this.programEnvironment = programEnvironment;
+    }
+
+    @Override
+    public void start()
+    {
+        final int n = STARTS.incrementAndGet();
+        running = true;
+        log.info("[{}] start() #{}: takx-reactive runtime {} as {}", PLUGIN_ID, n, ReactiveRuntime.version(),
+                ReactiveRuntime.class.getName());
+        final String gate = System.getenv(GATE_ENV);
+        if (gate == null || gate.isBlank())
+        {
+            SwingUtilities.invokeLater(this::showPanel);
+            return;
+        }
+        final Path file = Path.of(gate, PLUGIN_ID);
+        final Thread t = new Thread(() -> {
+            final long t0 = System.currentTimeMillis();
+            while (running && !Files.exists(file))
+            {
+                if (System.currentTimeMillis() - t0 > GATE_WAIT_MS)
+                {
+                    log.warn("[{}] gate {} not opened within {} ms: no panel", PLUGIN_ID, file, GATE_WAIT_MS);
+                    return;
+                }
+                try
+                {
+                    Thread.sleep(50);
+                } catch (InterruptedException e)
+                {
+                    return;
+                }
+            }
+            if (!running) return;
+            log.info("[{}] gate open after {} ms", PLUGIN_ID, System.currentTimeMillis() - t0);
+            SwingUtilities.invokeLater(this::showPanel);
+        }, PLUGIN_ID + "-gate");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** EDT. */
+    private void showPanel()
+    {
+        if (panel != null || !running) return;
+        final ReactivePanel p = ReactivePanel.builder(PLUGIN_ID, MultiVersionPlugin.class)
+                .bridge(new TakxBridge(programEnvironment))
+                .addBridge(MvBridge.NAME, new MvBridge(this))
+                .build();
+        final URL icon = MultiVersionPlugin.class.getClassLoader().getResource("icons/multi-version.png");
+        ReactiveDocking.dock(uiSpaceManager, ReactiveDocking.descriptor(p, TITLE, icon)
+                .setComponentPosition(ComponentPosition.@SIDE@).build(), p);
+        panel = p;
+        log.info("[{}] panel opened (@SIDE@) at {}", PLUGIN_ID, p.origin());
+    }
+
+    @Override
+    public void stop()
+    {
+        log.info("[{}] stop()", PLUGIN_ID);
+        running = false;
+        SwingUtilities.invokeLater(this::hidePanel);
+    }
+
+    /** EDT. */
+    private void hidePanel()
+    {
+        final ReactivePanel p = panel;
+        if (p == null) return;
+        uiSpaceManager.removeComponent(p);
+        // Only the plugin destroys its panel; TAKX moving or hiding it just pauses it.
+        p.destroy();
+        panel = null;
+        log.info("[{}] panel destroyed", PLUGIN_ID);
+    }
+
+    @Override
+    public void shutdown()
+    {
+        log.info("[{}] shutdown()", PLUGIN_ID);
+    }
+
+    /**
+     * Stops this plugin and starts it again through TAKX's app instance, as TAKX's plugin manager does, on a thread of
+     * its own (TAKX's stop() and start() wait for the EDT, and the page that asked is destroyed on the way). False if
+     * a restart is already running.
+     */
+    boolean restartSoon()
+    {
+        if (!restarting.compareAndSet(false, true)) return false;
+        final Thread t = new Thread(() -> {
+            try
+            {
+                Thread.sleep(300); // let the bridge call that asked return to its page first
+                final IImmutableAppInstance app = delegate == null ? null : delegate.getMyAppInstance();
+                if (app == null)
+                {
+                    log.error("[{}] restart: no app instance", PLUGIN_ID);
+                    return;
+                }
+                log.info("[{}] restart: stop()", PLUGIN_ID);
+                app.stop();
+                final long t0 = System.currentTimeMillis();
+                while (panel != null && System.currentTimeMillis() - t0 < RESTART_WAIT_MS) Thread.sleep(50);
+                log.info("[{}] restart: stopped (panel {})", PLUGIN_ID, panel == null ? "gone" : "still there");
+                // Stay stopped a moment, so the e2e sees the other plugin's panel answer while this one is down.
+                Thread.sleep(DOWN_MS);
+                log.info("[{}] restart: start()", PLUGIN_ID);
+                app.start();
+                log.info("[{}] restart: started (running={})", PLUGIN_ID, app.isRunning());
+            } catch (InterruptedException e)
+            {
+                Thread.currentThread().interrupt();
+            } catch (Exception e)
+            {
+                log.error("[{}] restart failed", PLUGIN_ID, e);
+            } finally
+            {
+                restarting.set(false);
+            }
+        }, PLUGIN_ID + "-restart");
+        t.setDaemon(true);
+        t.start();
+        return true;
+    }
+}
