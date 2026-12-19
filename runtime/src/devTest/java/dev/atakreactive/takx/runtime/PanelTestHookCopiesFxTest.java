@@ -15,6 +15,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -113,6 +114,19 @@ class PanelTestHookCopiesFxTest
             final Map<?, ?> cross = ask(ha, Json.obj().string("op", "eval").string("plugin", "hookcopies-b")
                     .string("script", "return 1"));
             assertEquals("no-panel", cross.get("error"), cross.toString());
+
+            // A third copy whose first panel claims an id another plugin has (#306 review): the host refuses the
+            // claim, and the copy never starts a hook, so a's hook.json and socket stay a's.
+            final String aState = Files.readString(ha.resolve(PanelTestHook.STATE));
+            final CopyControl c = RuntimeCopiesFxTest.newCopy("hook-copy-c", null);
+            assertThrows(Exception.class, () -> c.openPanel("hookcopies-a"));
+            Thread.sleep(500); // a hook would start on a thread of its own
+            assertEquals(aState, Files.readString(ha.resolve(PanelTestHook.STATE)));
+            assertTrue(PanelTestHook.answers(ha.resolve(PanelTestHook.SOCKET)));
+            final Class<?> ch = c.getClass().getClassLoader().loadClass(RuntimeCopiesFxTest.RUNTIME_PACKAGE + "PanelTestHook");
+            final Method running = ch.getDeclaredMethod("running");
+            running.setAccessible(true);
+            assertNull(running.invoke(null), "the refused copy opened a hook");
 
             // One copy's hook closing leaves the other's.
             closeHook(a);

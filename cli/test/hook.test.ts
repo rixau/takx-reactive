@@ -489,6 +489,14 @@ describe('takx-reactive hook', () => {
       expect(a.requests).toEqual([]);
     });
 
+    it('--help says what exit 2 means with several hooks', async () => {
+      const r = await runCliAsync(['hook', '--help']);
+      expect(r.status).toBe(0);
+      const text = r.stdout.replace(/\s+/g, ' ');
+      expect(text).toContain('2 when no hook answers, or the plugin\'s own hook (or a shared one) could not open, even while other plugins\' hooks answer');
+      expect(text).toContain('no-panel and ambiguous-hook included');
+    });
+
     it('a shared hook of a runtime before #306 still serves every plugin', async () => {
       const f = fakeHook();
       const r = await hook(f.dir, 'eval', 'any-plugin', 'return 1', '--timeout', '5000');

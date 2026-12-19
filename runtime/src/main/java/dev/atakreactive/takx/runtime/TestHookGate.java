@@ -16,7 +16,8 @@ import java.util.function.UnaryOperator;
  * <b>A release build refuses it</b>: it logs one line naming the setting and opens nothing. The hook's classes
  * ({@code PanelTestHook}, from {@code src/devOnly/java}) aren't even in the release jar ({@code checkBuildStamps}
  * checks that), so a stray setting on a fielded TAKX can't open a socket. A dev build starts the hook once, on a
- * thread of its own (never the EDT that creates the first panel), the first time the runtime initialises.
+ * thread of its own (never the EDT that creates the first panel), with the copy's first panel whose plugin id was
+ * claimed.
  */
 final class TestHookGate
 {
@@ -50,8 +51,8 @@ final class TestHookGate
     }
 
     /**
-     * Called by {@link ReactiveRuntime#ensureInitialized(String)} with the owner of this copy's first panel, once per
-     * runtime copy. Any thread; never waits.
+     * Called by {@link ReactiveRuntime#startTestHook} with the owner of each panel, once that owner's id is claimed;
+     * only the first call that finds the hook asked for starts it (once per runtime copy). Any thread; never waits.
      */
     static Outcome startIfAsked(String plugin)
     {

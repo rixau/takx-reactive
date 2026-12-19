@@ -61,25 +61,14 @@ public final class ReactiveRuntime
     /**
      * Initialises this runtime copy, once: first the JavaFX host's process-wide setup
      * ({@link TakxJavaFx#ensureInitialized()}, once per JVM whichever plugin comes first: implicit exit off, the
-     * HTTP/2 loader off, the GTK scale), then this copy's own services (the panel test hook in a dev build; the asset
-     * server, bridge executors and watchdog start with their first panel). Must run before the first JFXPanel;
+     * HTTP/2 loader off, the GTK scale), then this copy's own services (the asset server, bridge executors and
+     * watchdog start with their first panel; the panel test hook with {@link #startTestHook}). Must run before the first JFXPanel;
      * {@link ReactivePanel} calls it first thing. Any thread; never waits on the JavaFX thread.
      *
      * @throws IllegalStateException the JavaFX host is missing or too old ({@link JavaFxHost#problem()}), or it
      *                               refused to start JavaFX (another copy of JavaFX runs in this JVM)
      */
     static void ensureInitialized()
-    {
-        ensureInitialized(null);
-    }
-
-    /**
-     * {@link #ensureInitialized()} for a panel of {@code owner}: also starts this copy's panel test hook, if asked for
-     * in a dev build, named for the owner of the copy's first panel ({@code <dir>/plugins/<owner>/}, #306).
-     *
-     * @param owner the plugin id of the panel being created; null starts no hook
-     */
-    static void ensureInitialized(String owner)
     {
         JavaFxHost.requireUsable();
         TakxJavaFx.ensureInitialized();
@@ -94,10 +83,17 @@ public final class ReactiveRuntime
                     ReactiveRuntime.class.getPackageName(), TakxJavaFx.hostVersion(), TakxJavaFx.apiLevel(),
                     JavaFxHost.REQUIRED_API, TakxJavaFx.diagnostics().initCount(), Thread.currentThread().getName());
         }
-        // The panel test hook (#150): only if asked for, and only in a dev build; a release build logs and refuses.
-        // Starts on its own thread, so the EDT creating the first panel never waits for it. One hook per runtime copy,
-        // in a directory of its plugin's (#306).
-        if (owner != null) TestHookGate.startIfAsked(owner);
+    }
+
+    /**
+     * Starts this copy's panel test hook (#150), if asked for in a dev build (a release build logs and refuses), named
+     * for {@code owner}: {@code <dir>/plugins/<owner>/} (#306). Only the first call per copy does anything. Called by
+     * {@link ReactivePanel} after {@link #ensureInitialized()} and after the owner's id is claimed. The hook starts on
+     * its own thread, so the EDT creating the panel never waits for it. Any thread.
+     */
+    static void startTestHook(String owner)
+    {
+        TestHookGate.startIfAsked(owner);
     }
 
     /**

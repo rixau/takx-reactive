@@ -88,7 +88,9 @@ export const hook = defineCommand({
     'the dialog to close, and prints the dialog with button and closed. closed false (still open at the',
     'end) is printed but exits 1 unless --allow-open. A password field reads as masked.',
     'Both run on the EDT; JavaFX dialogs are not seen. The hook never answers a dialog by itself.',
-    `Exit 0 on success, 1 when the operation fails (its error code on stderr), ${EXIT_NO_HOOK} when no hook answers.`,
+    `Exit 0 on success; 1 when the operation fails (its error code on stderr, no-panel and ambiguous-hook`,
+    `included); ${EXIT_NO_HOOK} when no hook answers, or the plugin's own hook (or a shared one) could not open, even`,
+    'while other plugins\' hooks answer.',
   ],
   async run({ flags, positionals, cwd, env, log }) {
     const [opName, ...rest] = positionals;

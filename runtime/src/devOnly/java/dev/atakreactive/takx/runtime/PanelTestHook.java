@@ -14,6 +14,9 @@ import java.io.OutputStream;
 import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
 import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
@@ -56,8 +59,10 @@ import java.util.concurrent.atomic.AtomicLong;
  * names ({@code TAKX_REACTIVE_TEST_HOOK}) and {@code pluginId} the owner of the copy's first panel. A copy's hook sees
  * only its own copy's panels ({@link PanelRegistry} is per copy); {@code takx-reactive hook} finds every hook under
  * {@code <base>} and routes a request by plugin. {@code <base>} and {@code <base>/plugins} must be private as the
- * hook's own directory must (created so if missing). A copy never removes a socket another hook still listens on: a
- * socket left in its directory is removed only once nothing answers on it.
+ * hook's own directory must (created so if missing). A copy never removes a socket another hook still listens on: the
+ * hook holds an exclusive lock on {@code hook.lock} in its directory for its whole life, and a copy that can't get it
+ * opens nothing; with the lock, a socket left in the directory is removed only once nothing answers on it, and a
+ * socket that fails to bind is never removed (it isn't this hook's).
  * <p>
  * <b>Transport and authentication.</b> A Unix domain socket, {@code <dir>/hook.sock}, in a directory that must be the
  * current user's and closed to everyone else (mode {@code 0700}; the hook creates it so if it doesn't exist and refuses
@@ -133,6 +138,12 @@ final class PanelTestHook implements AutoCloseable
     static final int VERSION = 1;
     static final String SOCKET = "hook.sock";
     static final String STATE = "hook.json";
+    /**
+     * A lock file next to the socket (#306 review): the hook holds an exclusive lock on it for its whole life, so a
+     * second hook for the same directory (another runtime copy for the same plugin id, in this JVM or another) is
+     * refused before it looks at, removes or binds anything. The OS releases it if the process dies.
+     */
+    static final String LOCK = "hook.lock";
     /** The subdirectory of the session's hook directory that holds one directory per plugin's hook (#306). */
     static final String PLUGINS = "plugins";
     /** The longest Unix socket path: Linux's {@code sun_path} is 108 bytes with its terminating NUL. */
@@ -186,6 +197,8 @@ final class PanelTestHook implements AutoCloseable
     private final SessionToken token;
     private final byte[] tokenBytes;
     private final ServerSocketChannel server;
+    /** The hook's lock on {@link #LOCK}, released by {@link #close}. */
+    private final FileLock lock;
     private final Semaphore slots = new Semaphore(MAX_CONNECTIONS);
     /** Connections being answered {@code busy} while their request is read and dropped (#220); past it: closed at once. */
     private final Semaphore busyAnswers = new Semaphore(MAX_CONNECTIONS);
@@ -197,8 +210,9 @@ final class PanelTestHook implements AutoCloseable
     private final String pendingKey;
 
     private PanelTestHook(Path dir, Path socket, Path socketDir, Path state, String plugin, SessionToken token,
-            ServerSocketChannel server)
+            ServerSocketChannel server, FileLock lock)
     {
+        this.lock = lock;
         this.dir = dir;
         this.plugin = plugin;
         this.socket = socket;
@@ -340,6 +354,64 @@ final class PanelTestHook implements AutoCloseable
         privateDir(d, -1);
         final int me = processUid(d);
         checkPrivateDir(d, me);
+        // One hook per directory, decided by the lock before anything in it is looked at (#306 review): a copy that
+        // doesn't get it never removes, binds or writes anything, so it can't take a live hook's socket or hook.json.
+        final FileLock lock = lockDir(d);
+        boolean done = false;
+        try
+        {
+            final PanelTestHook hook = openLocked(d, me, from, plugin, bases, lock);
+            done = true;
+            return hook;
+        } finally
+        {
+            if (!done) release(lock);
+        }
+    }
+
+    /**
+     * The exclusive lock on {@code <d>/hook.lock}, or {@link SocketInUse} if another hook (in this JVM or another)
+     * holds it.
+     */
+    static FileLock lockDir(Path d) throws IOException
+    {
+        final Path lf = d.resolve(LOCK);
+        final FileChannel ch = FileChannel.open(lf, Set.of(StandardOpenOption.CREATE, StandardOpenOption.WRITE,
+                LinkOption.NOFOLLOW_LINKS), PosixFilePermissions.asFileAttribute(FILE_MODE));
+        FileLock l = null;
+        try
+        {
+            l = ch.tryLock();
+        } catch (OverlappingFileLockException held)
+        {
+            // another runtime copy in this JVM holds it
+        } finally
+        {
+            if (l == null) ch.close();
+        }
+        if (l == null)
+        {
+            throw new SocketInUse("another panel test hook holds " + lf + " (another runtime copy for the same "
+                    + "plugin id?); its socket and hook.json are left alone");
+        }
+        return l;
+    }
+
+    private static void release(FileLock lock)
+    {
+        try
+        {
+            lock.channel().close(); // releases the lock
+        } catch (IOException ignored)
+        {
+            // closed anyway
+        }
+    }
+
+    /** {@link #open(Path, String, String, List)} once the directory's lock is held. */
+    private static PanelTestHook openLocked(Path d, int me, String from, String plugin, List<Path> bases, FileLock lock)
+            throws IOException
+    {
         // From here on the directory is known to be private: a failure is recorded in hook.json for the client (#172).
         final Path inDir = d.resolve(SOCKET);
         Path sockDir = null;
@@ -375,16 +447,25 @@ final class PanelTestHook implements AutoCloseable
         }
         final ServerSocketChannel server = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
         final PanelTestHook hook;
+        boolean bound = false;
         try
         {
             server.bind(UnixDomainSocketAddress.of(sock));
+            bound = true;
             Files.setPosixFilePermissions(sock, FILE_MODE);
-            hook = new PanelTestHook(d, sock, sockDir, d.resolve(STATE), plugin, SessionToken.random(), server);
+            hook = new PanelTestHook(d, sock, sockDir, d.resolve(STATE), plugin, SessionToken.random(), server, lock);
             hook.writeState();
         } catch (IOException | RuntimeException e)
         {
             server.close();
-            Files.deleteIfExists(sock);
+            if (!bound)
+            {
+                // Not this hook's socket (#306 review): something else bound it after the check. Neither it nor
+                // hook.json is touched.
+                if (sockDir != null) Files.deleteIfExists(sockDir); // ours, and still empty
+                throw new SocketInUse("could not bind " + sock + ": " + e.getMessage() + "; left alone");
+            }
+            Files.deleteIfExists(sock); // the socket this hook bound
             if (sockDir != null) Files.deleteIfExists(sockDir);
             writeFailure(d, e.getMessage());
             throw e;
@@ -618,6 +699,7 @@ final class PanelTestHook implements AutoCloseable
         {
             // best effort; the session removes the directory anyway
         }
+        release(lock); // last: until here no other hook may open in this directory
         synchronized (PanelTestHook.class)
         {
             if (running == this) running = null;

@@ -25,6 +25,12 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -204,10 +210,103 @@ class PanelTestHookPerPluginTest
         // Another copy for the same id (the host refuses a second claim, so this is only a guard): refused, nothing
         // of the live hook's touched, hook.json not overwritten with an error.
         final Exception e = assertThrows(IOException.class, () -> openInOtherCopy(otherCopyOfTheHook(), base, "alpha"));
-        assertTrue(e.getMessage().contains("already listens"), e.getMessage());
+        assertTrue(e.getMessage().contains("holds") && e.getMessage().contains("left alone"), e.getMessage());
         assertEquals(json, Files.readString(a.resolve(PanelTestHook.STATE)));
         assertTrue(PanelTestHook.answers(a.resolve(PanelTestHook.SOCKET)));
         assertEquals("alpha", ping(a).get("plugin"));
+    }
+
+    /**
+     * #306 review: two copies for the same plugin id reaching their first panel together. Exactly one opens a hook, and
+     * the other touches neither its socket nor its hook.json (it used to delete the live socket when its own bind
+     * failed, and to overwrite hook.json with its error). Many rounds, both copies released by one barrier.
+     */
+    @Test
+    void twoCopiesRacingForOneIdNeverTakeTheWinnersSocketOrHookJson() throws Exception
+    {
+        final Path base = tmp.resolve("hook");
+        final Path a = base.resolve(PanelTestHook.PLUGINS).resolve("alpha");
+        final Class<?> other = otherCopyOfTheHook();
+        final Method open = other.getDeclaredMethod("openForPlugin", Path.class, String.class, String.class, List.class);
+        open.setAccessible(true);
+        final ExecutorService ex = Executors.newFixedThreadPool(2);
+        try
+        {
+            for (int round = 0; round < 200; round++)
+            {
+                final CyclicBarrier go = new CyclicBarrier(2);
+                final Future<Object> mine = ex.submit(() -> {
+                    go.await(10, TimeUnit.SECONDS);
+                    return PanelTestHook.openForPlugin(base, "race", "alpha", List.of());
+                });
+                final Future<Object> theirs = ex.submit(() -> {
+                    go.await(10, TimeUnit.SECONDS);
+                    try
+                    {
+                        return open.invoke(null, base, "race", "alpha", List.of());
+                    } catch (InvocationTargetException e)
+                    {
+                        throw (Exception) e.getCause();
+                    }
+                });
+                final Object h1 = openedOrNull(mine);
+                final Object h2 = openedOrNull(theirs);
+                try
+                {
+                    assertTrue((h1 == null) != (h2 == null), "round " + round + ": exactly one copy opens a hook ("
+                            + h1 + ", " + h2 + ")");
+                    final Map<?, ?> st = state(a);
+                    assertNull(st.get("error"), "round " + round + ": hook.json overwritten: " + st);
+                    assertEquals(a.resolve(PanelTestHook.SOCKET).toString(), st.get("socket"));
+                    assertTrue(PanelTestHook.answers(a.resolve(PanelTestHook.SOCKET)),
+                            "round " + round + ": the winner's socket was removed");
+                    assertEquals("alpha", ping(a).get("plugin"), "round " + round);
+                } finally
+                {
+                    for (Object h : new Object[] {h1, h2}) if (h != null) ((AutoCloseable) h).close();
+                }
+                assertFalse(Files.exists(a.resolve(PanelTestHook.SOCKET), LinkOption.NOFOLLOW_LINKS));
+            }
+        } finally
+        {
+            ex.shutdownNow();
+        }
+    }
+
+    /** The hook a racing open returned, or null if it was refused with an IOException. */
+    private static Object openedOrNull(Future<Object> f) throws Exception
+    {
+        try
+        {
+            return f.get(30, TimeUnit.SECONDS);
+        } catch (ExecutionException e)
+        {
+            if (e.getCause() instanceof IOException) return null;
+            throw e;
+        }
+    }
+
+    /** A socket something listens on without holding the lock (not a hook of ours): left alone, nothing written. */
+    @Test
+    void aListeningSocketThatIsNoHooksIsLeftAloneToo() throws Exception
+    {
+        final Path base = tmp.resolve("hook");
+        final Path a = base.resolve(PanelTestHook.PLUGINS).resolve("alpha");
+        Files.createDirectories(a);
+        for (Path d : List.of(base, base.resolve(PanelTestHook.PLUGINS), a))
+        {
+            Files.setPosixFilePermissions(d, PosixFilePermissions.fromString("rwx------"));
+        }
+        try (ServerSocketChannel s = ServerSocketChannel.open(StandardProtocolFamily.UNIX))
+        {
+            s.bind(UnixDomainSocketAddress.of(a.resolve(PanelTestHook.SOCKET)));
+            final IOException e = assertThrows(IOException.class,
+                    () -> PanelTestHook.openForPlugin(base, "test", "alpha", List.of()));
+            assertTrue(e.getMessage().contains("already listens"), e.getMessage());
+            assertTrue(PanelTestHook.answers(a.resolve(PanelTestHook.SOCKET)));
+            assertFalse(Files.exists(a.resolve(PanelTestHook.STATE)), "no hook.json written");
+        }
+        assertNull(PanelTestHook.running());
     }
 
     @Test
