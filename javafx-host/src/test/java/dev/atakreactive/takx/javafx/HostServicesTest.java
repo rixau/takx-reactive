@@ -2,6 +2,7 @@ package dev.atakreactive.takx.javafx;
 
 import org.junit.jupiter.api.Test;
 
+import java.lang.ref.Reference;
 import java.lang.ref.WeakReference;
 import java.util.List;
 
@@ -20,6 +21,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * cross-copy panel counts, used by two runtime copies in two class loaders over the one host loader. The console and
  * navigation services are in {@link HostServicesFxTest}. Each test uses its own ids and topics (the host is one per
  * JVM, and this class's tests share a JVM).
+ * <p>
+ * The host holds a claim's key weakly (a copy's class, here {@code RuntimeCopy.class} through its copy), so a test
+ * keeps each key or copy in a local and ends with {@link Reference#reachabilityFence}: otherwise a GC after the key's
+ * last use closes the claim mid-test (#329).
  */
 class HostServicesTest
 {
@@ -51,6 +56,8 @@ class HostServicesTest
         assertEquals(0, a.publish("ev-b/inbox", "1"));
         assertEquals(0, a.publish("ev-b/inbox/x/y", "1"));
         assertEquals(1, a.received().size());
+        Reference.reachabilityFence(a);
+        Reference.reachabilityFence(b);
     }
 
     @Test
@@ -66,6 +73,7 @@ class HostServicesTest
         assertEquals(0, TakxJavaFx.hostEventSubscribers("idem-a/t"));
         assertEquals(0, a.publish("idem-a/t", "2"));
         assertEquals(1, a.received().size());
+        Reference.reachabilityFence(a);
     }
 
     @Test
@@ -81,6 +89,7 @@ class HostServicesTest
         assertEquals(1, a.received().size());
         bad.close();
         assertFalse(bad.isOpen());
+        Reference.reachabilityFence(a);
     }
 
     @Test
@@ -95,18 +104,21 @@ class HostServicesTest
         assertEquals(1, a.publish("race/t", "1"));
         assertEquals(0, secondGot[0]);
         first.close();
+        Reference.reachabilityFence(a);
     }
 
     @Test
     void publishRefusesMissingFields()
     {
         final Object src = new Object();
-        final PluginClaim c = TakxJavaFx.claimPlugin("fields-x", new Object());
+        final Object key = new Object();
+        final PluginClaim c = TakxJavaFx.claimPlugin("fields-x", key);
         assertThrows(NullPointerException.class, () -> c.publishHostEvent(null, "1", null, src));
         assertThrows(NullPointerException.class, () -> c.publishHostEvent("x/t", null, null, src));
         assertThrows(NullPointerException.class, () -> c.publishHostEvent("x/t", "1", null, null));
         assertEquals(0, c.publishHostEvent("x/t", "1", null, src)); // panel may be null (Java)
         c.close();
+        Reference.reachabilityFence(key);
     }
 
     /** {@code from} is the claim's id, always: a plugin can't publish as another (#328 review). */
@@ -115,7 +127,8 @@ class HostServicesTest
     {
         final java.util.List<String> got = new java.util.concurrent.CopyOnWriteArrayList<>();
         final HostRegistration r = TakxJavaFx.subscribeHostEvent("stamp/t", (t, p, f, pn, s) -> got.add(f + "|" + pn));
-        final PluginClaim x = TakxJavaFx.claimPlugin("stamp-x", new Object());
+        final Object key = new Object();
+        final PluginClaim x = TakxJavaFx.claimPlugin("stamp-x", key);
         assertEquals(1, x.publishHostEvent("stamp/t", "1", "panel", new Object()));
         assertEquals(1, x.publishHostEvent("stamp/t", "2", null, new Object()));
         assertEquals(java.util.List.of("stamp-x|panel", "stamp-x|null"), got);
@@ -125,6 +138,7 @@ class HostServicesTest
         assertTrue(e.getMessage().contains("claim is closed"), e.getMessage());
         assertEquals(2, got.size());
         r.close();
+        Reference.reachabilityFence(key);
     }
 
     /** A registration the copy no longer holds is dropped by the host: weak, so nothing pins the copy. */
@@ -197,9 +211,12 @@ class HostServicesTest
         }
         for (String good : new String[]{"a", "a.b_c-1", "...", "x".repeat(64), "takx-x", "unknown2"})
         {
-            final PluginClaim c = TakxJavaFx.claimPlugin(good, new Object());
+            final Object key = new Object();
+            final PluginClaim c = TakxJavaFx.claimPlugin(good, key);
             assertEquals(good, c.pluginId());
+            assertTrue(c.isOpen(), good);
             c.close();
+            Reference.reachabilityFence(key);
         }
     }
 
@@ -241,6 +258,7 @@ class HostServicesTest
         assertTrue(again.isOpen());
         assertEquals(0, again.openPanels());
         again.close();
+        Reference.reachabilityFence(key);
     }
 
     // --- a copy whose class loader is dropped leaves nothing behind
