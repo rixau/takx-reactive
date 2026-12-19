@@ -8,6 +8,9 @@ on:
   # checks at all, which reads identically to "checks passed" in the UI.
   pull_request:
 
+# Every job sets up Java from javafx-host/jdk-version.txt, the exact Temurin patch that builds the JavaFX host (#360):
+# the host's bytes depend on the JDK, and a release compares them with Maven Central's (docs/releasing.md).
+#
 # The TAKX jars these jobs compile against are proprietary. They are
 # downloaded into the gitignored takx/ folder and never uploaded as artifacts.
 #
@@ -78,7 +81,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version-file: javafx-host/jdk-version.txt
       - uses: gradle/actions/setup-gradle@v6
       - uses: actions/setup-node@v7
         with:
@@ -148,6 +151,9 @@ jobs:
       # publish-example-ac2.sh against a local stand-in for Arsenal C2's upload API (#156): no token, no network.
       - name: Test the Arsenal C2 upload script
         run: scripts/test-publish-example-ac2.sh
+      # The JDK pin (#360): check-jdk-pin.sh against stand-in JDKs, and every workflow's setup-java on the pin.
+      - name: Test the JDK pin
+        run: scripts/test/check-jdk-pin.test.sh
 
   # Needs no TAKX jar, so it also runs on fork PRs: a break in the example's web
   # app shows up even when example-build is skipped.
@@ -183,7 +189,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version-file: javafx-host/jdk-version.txt
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
@@ -229,7 +235,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version-file: javafx-host/jdk-version.txt
       - uses: gradle/actions/setup-gradle@v6
       - name: Build and test the Gradle plugin (TestKit)
         run: ./gradlew :gradle-plugin:check
@@ -270,7 +276,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version-file: javafx-host/jdk-version.txt
       - uses: gradle/actions/setup-gradle@v6
       - name: Download the TAKX jars
         run: ./scripts/download-takx-jar.sh
@@ -298,8 +304,11 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version-file: javafx-host/jdk-version.txt
       - uses: gradle/actions/setup-gradle@v6
+      # The host's bytes depend on the JDK (#360): the exact Temurin patch javafx-host/jdk-version.txt pins.
+      - name: The JDK is the pinned Temurin patch
+        run: scripts/check-jdk-pin.sh
       - name: Download the TAKX jars
         run: ./scripts/download-takx-jar.sh
         env:
@@ -440,8 +449,11 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version-file: javafx-host/jdk-version.txt
       - uses: gradle/actions/setup-gradle@v6
+      # The host's bytes depend on the JDK (#360): the exact Temurin patch javafx-host/jdk-version.txt pins.
+      - name: The JDK is the pinned Temurin patch
+        run: scripts/check-jdk-pin.sh
       - name: Download the TAKX jars
         run: ./scripts/download-takx-jar.sh
         env:
@@ -498,7 +510,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version-file: javafx-host/jdk-version.txt
       - uses: gradle/actions/setup-gradle@v6
       - name: Download the TAKX jars
         run: ./scripts/download-takx-jar.sh
@@ -582,7 +594,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version-file: javafx-host/jdk-version.txt
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
@@ -739,7 +751,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version-file: javafx-host/jdk-version.txt
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
@@ -786,7 +798,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version-file: javafx-host/jdk-version.txt
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
@@ -836,7 +848,7 @@ jobs:
         if: steps.install.outputs.ready == 'true'
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version-file: javafx-host/jdk-version.txt
       - uses: actions/setup-node@v7
         if: steps.install.outputs.ready == 'true'
         with:
