@@ -1,18 +1,32 @@
 // The example TAKX plugin: plugin classes plus the example/web bundle under web/.
 // It has its own version (example/version.txt) and release cadence.
+//
+// The 0.3 model (#298, #309): the example bundles its own copy of the runtime and the bridge, relocated into
+// takxr.takx_reactive_example, and runs on the JavaFX host (plugin.takx-reactive-javafx, javafx-host/), which TAKX
+// loads from its own jar (@PluginDependency on ExamplePlugin). The bundling is the takx-reactive Gradle plugin's own
+// code (dev.atakreactive.takx-reactive.in-repo, build-logic/), fed with this build's runtime and bridge jars.
+//
+//   ./gradlew :example:jar      build/libs/plugin.takx-reactive-example-<v>.jar      the release runtime (published)
+//   ./gradlew :example:devJar   build/libs/plugin.takx-reactive-example-<v>-dev.jar  the dev runtime: the panel test hook
+//                               (#150) and the dev-server override; for e2e tests only, never for a fielded TAKX
+plugins {
+    id 'dev.atakreactive.takx-reactive.in-repo'
+}
+
 version = file('version.txt').text.trim()
 
 base {
     archivesName = 'plugin.takx-reactive-example'
 }
 
-// The runtime plugin provides ReactivePanel and owns JavaFX. Compile-only: TAKX loads it from its own jar
-// (@PluginDependency on ExamplePlugin), so nothing of it is bundled here. JavaFX isn't on this classpath at all,
-// so example code can't use it by accident.
+// The runtime and the bridge are compiled against as they are and bundled into the jar relocated (below). JavaFX and
+// the JavaFX host aren't on this classpath at all, so example code can't use them by accident.
+evaluationDependsOn(':runtime')
+evaluationDependsOn(':lib')
 dependencies {
     compileOnly project(':runtime')
-    // The bridge (lib/) is compiled into the plugin jar: each app plugin carries its own bridge version.
-    implementation project(':lib')
+    compileOnly project(':lib')
+    testImplementation project(':lib')
 
     // Plain unit tests of the example's pure helpers (HeadlessGate, PageCheckRun); no TAKX, no JavaFX.
     testImplementation platform('org.junit:junit-bom:5.11.4')
@@ -114,34 +128,61 @@ if (exampleVersionSuffix && !(exampleVersionSuffix ==~ /-[0-9A-Za-z.-]+(\+[0-9A-
     throw new GradleException("exampleVersionSuffix '${exampleVersionSuffix}' is not a semver pre-release/build suffix")
 }
 
-jar {
-    inputs.property('exampleVersionSuffix', exampleVersionSuffix)
-    dependsOn webBuild
-    into('web') { from new File(webDir, 'dist') }
-    // The bridge's classes, merged in: TAKX loads them from this plugin's own module.
-    dependsOn ':lib:jar'
-    from({ zipTree(project(':lib').tasks.named('jar').get().archiveFile) }) { exclude 'META-INF/**' }
+// The plugin id the runtime and the bridge are relocated for: the jar's name without plugin. (as the Gradle plugin's
+// takxReactive.pluginId), so takxr.takx_reactive_example.
+def examplePluginId = 'takx-reactive-example'
+def takxJarList = System.getenv('TAKX_JAR_LIST') ?: rootProject.file("takx/takx-jars-${rootProject.takxVersion}.txt").path
+
+// The release jar and the dev jar: the same classes and page, each with its own runtime build.
+def exampleJar = { Jar t, boolean dev ->
+    t.inputs.property('exampleVersionSuffix', exampleVersionSuffix)
+    t.dependsOn webBuild
+    t.into('web') { from new File(webDir, 'dist') }
     // The example plugin is GPLv3 like the rest of the Java side (license.txt's java=, #109).
-    if (!rootProject.takxLicensePending) metaInf { from(rootProject.takxLicenseFile) }
-    manifest {
+    if (!rootProject.takxLicensePending) t.metaInf { from(rootProject.takxLicenseFile) }
+    t.manifest {
         // -PexampleVersionSuffix marks a preview build's manifest (publish-example.yml: "-pr12+0fd87e3"). The jar's
         // name and @AppPlugin keep example/version.txt, so a preview installs over, and as, that version.
         attributes('Implementation-Title': 'takx-reactive example',
                    'Implementation-Version': project.version.toString() + exampleVersionSuffix)
     }
-    // A jar without the page would install fine and show a blank panel.
-    doLast { task ->
+}
+jar { exampleJar(it, false) }
+def devJar = tasks.register('devJar', Jar) {
+    description = 'The example with the dev runtime bundled (panel test hook, #150): for e2e tests, never fielded.'
+    group = 'build'
+    archiveClassifier = 'dev'
+    from sourceSets.main.output
+    exampleJar(it, true)
+}
+tasks.named('assemble') { dependsOn devJar }
+// After the relocation: a jar without the page would install fine and show a blank panel; the bridge and the runtime
+// are where the relocation put them; the test hook is in the dev jar only.
+def exampleJarChecks = { Jar t, boolean dev ->
+    t.doLast { task ->
         def jarFile = task.destinationDirectory.get().file(task.archiveFileName.get()).asFile
         // Entry names, not zipTree's extracted file paths (backslashes on Windows, #107).
         def names = new java.util.zip.ZipFile(jarFile).withCloseable { z -> z.entries().collect { it.name } }
+        def pkg = 'takxr/' + examplePluginId.replaceAll(/[.-]/, '_')
         ['web/index.html', 'dev/atakreactive/takx/example/ExamplePlugin.class',
-         'dev/atakreactive/takx/bridge/TakxBridge.class', 'dev/atakreactive/takx/bridge/BridgeBuildInfo.class'].each { req ->
-            if (!names.any { it.endsWith(req) }) {
+         "${pkg}/bridge/TakxBridge.class", "${pkg}/bridge/BridgeBuildInfo.class", "${pkg}/runtime/ReactivePanel.class"].each { req ->
+            if (!names.contains(req.toString())) {
+                jarFile.delete()
                 throw new GradleException("${jarFile.name} is missing ${req}")
             }
         }
-        // App plugins share the runtime's JavaFX; a second copy would clash in one JVM (spike FINDINGS).
-        def bundled = names.findAll { it ==~ /(.*\/)?(javafx|dev\/atakreactive\/takx\/runtime)\/.*/ || it ==~ /.*javafx-.*\.jar/ }
-        if (bundled) throw new GradleException("${jarFile.name} bundles JavaFX or the runtime: ${bundled.take(5)}")
+        def hook = names.any { it.startsWith("${pkg}/runtime/PanelTestHook") }
+        if (hook != dev) {
+            jarFile.delete()
+            throw new GradleException("${jarFile.name} ${dev ? 'lacks' : 'carries'} the panel test hook")
+        }
     }
+}
+// The runtime (release or dev) and the bridge, relocated, with the Gradle plugin's checks (build-logic/); then the
+// example's own checks above, on the relocated jar.
+[(tasks.named('jar')): false, (devJar): true].each { jarTask, dev ->
+    takxReactiveInRepo.bundle(jarTask, pluginId: examplePluginId, devJar: dev,
+        runtime: project(':runtime').tasks.named(dev ? 'devJar' : 'jar'), bridge: project(':lib').tasks.named('jar'),
+        version: rootProject.repoVersion.toString(), takxJars: rootProject.takxJars, takxJarList: takxJarList)
+    jarTask.configure { exampleJarChecks(it, dev) }
 }

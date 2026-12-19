@@ -1,18 +1,23 @@
 #!/usr/bin/env bash
-# The Arsenal-shaped fixture (#184) in an isolated TAKX session beside the owner's TAKX, driven only through the dev
-# runtime's panel test hook (#150): e2e/fixture-e2e.mjs is the session's --cmd, the fixture runs no checks of its own
-# (--checks none). After the session, the session's copies of TAKX's logs are checked for ERROR lines from the runtime
+# The Arsenal-shaped fixture (#184) in an isolated TAKX session beside the owner's TAKX, driven only through the panel
+# test hook (#150) of the dev runtime its dev jar bundles: e2e/fixture-e2e.mjs is the session's --cmd, the fixture runs
+# no checks of its own (--checks none). TAKX gets the JavaFX host (plugin.takx-reactive-javafx, #301) and the plugins,
+# each carrying its own runtime (#309): no shared runtime jar. After the session, the session's copies of TAKX's logs are checked for ERROR lines from the runtime
 # or the fixture (TAKX's exit included). The example plugin is installed alongside, so a check can show that the
-# fixture's slow async call leaves another plugin's panel responsive (#189). Prints one line per check; exit 0 only if
+# fixture's slow async call leaves another plugin's panel responsive (#189). Its release jar by default: until one hook
+# per plugin (#306), each dev runtime copy opens the session's one hook socket and the last one wins, so the fixture's
+# must be the only one, and that check samples the fixture's page and calls only. ARSENAL_E2E_EXAMPLE_DEV=1 installs the
+# example's dev jar (./gradlew :example:devJar) and samples its panel too; make it the default with #306. Prints one line per check; exit 0 only if
 # every check passed: EXPECTED_CHECKS lines, all PASS. The store checks (#231) install plugins into the session's copy
 # of TAKX only; owner-side-unchanged checks, before and after the session, that the install's plugins/ listing, the
 # owner's TAKX (pid and start time) and /tmp/jcommoncommo are as they were.
 #
 # Usage: fixtures/arsenal-shaped/e2e/run.sh [--no-build] [takx-session.sh options, e.g. --out DIR]
-#   --no-build  use the dev runtime jar, the example jar, the fixture jar and the CLI already built (CI builds them in
-#               an earlier step)
-#   (default)   build them: ./gradlew :runtime:devJar :example:jar, fixtures/arsenal-shaped/build.sh (which publishes this
-#               checkout's Gradle plugin, bridge and runtime to a scratch Maven repository first, or uses $MAVEN_REPO_LOCAL), the CLI
+#   --no-build  use the JavaFX host jar, the example jar, the fixture's dev jar and the CLI already built (CI builds
+#               them in an earlier step)
+#   (default)   build them: ./gradlew :javafx-host:jar :example:jar, fixtures/arsenal-shaped/build.sh (which publishes
+#               this checkout's Gradle plugin, bridge and runtime to a scratch Maven repository first, or uses
+#               $MAVEN_REPO_LOCAL), the CLI
 # Either way the jars must have been built from this checkout's sources as they are now (check-fresh.sh, by content),
 # or it stops and says what to rebuild.
 # --out DIR keeps the session's output there (default: a new temp dir, printed at the end). The install is $TAKX_HOME
@@ -21,8 +26,8 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 FIXTURE=$(cd "$HERE/.." && pwd)
 ROOT=$(cd "$FIXTURE/../.." && pwd)
-V=$(tr -d '[:space:]' <"$ROOT/version.txt")
 EV=$(tr -d '[:space:]' <"$ROOT/example/version.txt")
+HV=$(tr -d '[:space:]' <"$ROOT/javafx-host/version.txt")
 BUILD=1 OUT="" PASS=()
 while [ $# -gt 0 ]; do
   case $1 in
@@ -33,26 +38,33 @@ while [ $# -gt 0 ]; do
 done
 
 if [ "$BUILD" = 1 ]; then
-  (cd "$ROOT" && timeout 900 ./gradlew --no-daemon -q :runtime:devJar :example:jar)
+  (cd "$ROOT" && timeout 900 ./gradlew --no-daemon -q :javafx-host:jar "$([ "${ARSENAL_E2E_EXAMPLE_DEV:-0}" = 1 ] && echo :example:devJar || echo :example:jar)")
   timeout 1500 "$FIXTURE/build.sh"   # publishes this checkout's Gradle plugin, bridge and runtime first (or checks $MAVEN_REPO_LOCAL's)
   [ -d "$ROOT/cli/node_modules" ] || (cd "$ROOT/cli" && timeout 600 npm ci --no-audit --no-fund --loglevel=error)
   [ -f "$ROOT/cli/dist/index.cjs" ] || (cd "$ROOT/cli" && timeout 600 npm run build --silent)
 fi
 
-RT=$ROOT/runtime/build/libs/plugin.takx-reactive-runtime-$V-dev.jar
-JAR=$FIXTURE/plugin/build/libs/plugin.arsenal-shaped-fixture-0.1.0.jar
-EX=$ROOT/example/build/libs/plugin.takx-reactive-example-$EV.jar
-for f in "$RT" "$JAR" "$EX" "$ROOT/cli/dist/index.cjs"; do
+HOST=$ROOT/javafx-host/build/libs/plugin.takx-reactive-javafx-$HV.jar
+# The fixture's dev jar (build.sh: -PtakxReactiveDevJar=true), under the release jar's name.
+JAR=$FIXTURE/plugin/build/dev-libs/plugin.arsenal-shaped-fixture-0.1.0.jar
+EXAMPLE_HOOK=${ARSENAL_E2E_EXAMPLE_DEV:-0}
+case $EXAMPLE_HOOK in
+  0) EX=$ROOT/example/build/libs/plugin.takx-reactive-example-$EV.jar ;;
+  1) EX=$ROOT/example/build/libs/plugin.takx-reactive-example-$EV-dev.jar ;;
+  *) echo "arsenal-shaped e2e: ARSENAL_E2E_EXAMPLE_DEV must be 0 or 1, got '$EXAMPLE_HOOK'" >&2; exit 64 ;;
+esac
+for f in "$HOST" "$JAR" "$EX" "$ROOT/cli/dist/index.cjs"; do
   [ -f "$f" ] || { echo "arsenal-shaped e2e: $f is missing$([ "$BUILD" = 0 ] && echo ' (--no-build: build it first)')" >&2; exit 5; }
 done
 # Either way the jars must have been built from this checkout's sources as they are now (a jar from an older build
 # passes the version check: version.txt is the same for the whole release). By content, not file times (#209).
-"$FIXTURE/check-fresh.sh" "rebuild: ./gradlew :runtime:devJar" "$RT" runtime
+"$FIXTURE/check-fresh.sh" "rebuild: ./gradlew :javafx-host:jar" "$HOST" host
 "$FIXTURE/check-fresh.sh" "rebuild: fixtures/arsenal-shaped/build.sh" "$JAR" fixture
+# The dev jar, not the release one: the hook is in the fixture's own runtime now.
+build=$(unzip -p "$JAR" META-INF/MANIFEST.MF 2>/dev/null | tr -d '\r' | sed -n 's/^TAKX-Reactive-Runtime-Build: //p')
+[ "$build" = dev ] || { echo "arsenal-shaped e2e: $JAR is not a dev jar (TAKX-Reactive-Runtime-Build: ${build:-none}): rebuild: fixtures/arsenal-shaped/build.sh" >&2; exit 1; }
 STAGE=$(mktemp -d "${TMPDIR:-/tmp}/arsenal-e2e.XXXXXX")
 trap 'rm -rf "$STAGE"' EXIT
-# The dev runtime under the release jar's name (#148): two runtime jars would load JavaFX twice.
-cp "$RT" "$STAGE/plugin.takx-reactive-runtime-$V.jar"
 if [ -z "$OUT" ]; then OUT=$(mktemp -d "${TMPDIR:-/tmp}/arsenal-e2e-session.XXXXXX"); fi
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
@@ -75,10 +87,10 @@ owner_side "$STAGE/owner-side/before"
 
 rc=0
 timeout --kill-after=30 900 "$ROOT/scripts/takx-session.sh" --isolated --cap 600 \
-  --jar "$STAGE/plugin.takx-reactive-runtime-$V.jar" --jar "$JAR" --jar "$EX" \
+  --jar "$HOST" --jar "$JAR" --jar "$EX" \
   --app 'dev.atakreactive.takx.fixture.arsenal/Arsenal-shaped fixture' --app 'dev.atakreactive.takx.example/takx-reactive Example' \
   --checks none --expect arsenal-shaped-e2e \
-  --cmd "FIXTURE_JAR=$(printf %q "$JAR") node $(printf %q "$HERE/fixture-e2e.mjs")" \
+  --cmd "FIXTURE_JAR=$(printf %q "$JAR") EXAMPLE_HOOK=$EXAMPLE_HOOK node $(printf %q "$HERE/fixture-e2e.mjs")" \
   --out "$OUT" ${PASS[@]+"${PASS[@]}"} || rc=$?
 
 # The session's console shows the session's lines; the checks' own lines are in cmd.out.

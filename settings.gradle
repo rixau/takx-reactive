@@ -1,9 +1,15 @@
+pluginManagement {
+    // The repo's build logic (#309): the takx-reactive Gradle plugin's bundling and relocation, compiled from
+    // gradle-plugin/'s sources, for the in-repo example (dev.atakreactive.takx-reactive.in-repo). Not published.
+    includeBuild('build-logic')
+}
+
 rootProject.name = 'takx-reactive'
 
 // The Java side of the repo. sdk/, cli/ and example/web/ are npm projects and
 // are built with npm, not Gradle (example's jar task runs the web build).
 include 'lib'      // bridge jar
-include 'runtime'  // shared TAKX plugin that owns OpenJFX
-include 'example'  // example TAKX plugin
+include 'runtime'  // the runtime library each plugin bundles, relocated (#304)
+include 'example'  // example TAKX plugin: bundles the runtime and the bridge, runs on the JavaFX host (#309)
 include 'gradle-plugin'  // the takx-reactive Gradle plugin (dev.atakreactive.takx-reactive, #262)
 include 'javafx-host'  // plugin.takx-reactive-javafx: the one OpenJFX per TAKX and its once-per-process setup (#301)

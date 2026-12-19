@@ -29,8 +29,9 @@ import java.util.concurrent.ConcurrentLinkedDeque;
 
 /**
  * Example app plugin: docks a {@link ReactivePanel} showing the bundled {@code web/} page. It has no JavaFX of its
- * own; the shared runtime plugin ({@code plugin.takx-reactive-runtime}) provides the panel, the WebView and the
- * asset server. The page is the Home page: connection state and every version (#11).
+ * own: it carries its own copy of the runtime and the bridge, relocated into its package by the build (#309), and the
+ * JavaFX host plugin ({@code plugin.takx-reactive-javafx}) provides OpenJFX and its once-per-process setup. The page
+ * is the Home page: connection state and every version (#11).
  */
 @AppPlugin(
         spec = @PluginSpecification(
@@ -43,7 +44,7 @@ import java.util.concurrent.ConcurrentLinkedDeque;
                 name = ExamplePlugin.DISPLAY_NAME,
                 description = "Example React panel for takx-reactive",
                 longDescription = "Example plugin for takx-reactive: a React UI in a docked TAKX panel."))
-@PluginDependency("plugin.takx-reactive-runtime")
+@PluginDependency("plugin.takx-reactive-javafx")
 public class ExamplePlugin extends AAppPlugin
 {
     static final String FAMILY = "dev.atakreactive.takx.example";

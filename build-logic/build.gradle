@@ -1,0 +1,70 @@
+// The in-repo bundling plugin (#309), dev.atakreactive.takx-reactive.in-repo: the takx-reactive Gradle plugin's relocator
+// and jar checks (gradle-plugin/src/main/java, compiled here from the same sources) applied to an in-repo plugin, which
+// bundles the runtime and the bridge from this build's projects (:runtime, :lib) instead of from Maven. See
+// src/main/java/dev/atakreactive/takx/gradle/InRepoBundlePlugin.java. Not published; the published plugin is gradle-plugin/.
+plugins {
+    id 'java-gradle-plugin'
+}
+
+def repoRoot = file('..')
+
+repositories {
+    mavenCentral()
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 17
+    options.encoding = 'UTF-8'
+}
+
+// The Gradle plugin's sources, as they are in this checkout, plus the in-repo entry point.
+sourceSets.main.java.srcDir(new File(repoRoot, 'gradle-plugin/src/main/java'))
+
+// PluginBuildInfo, which gradle-plugin/build.gradle generates from version.txt and the root build's TAKX version.
+def genDir = layout.buildDirectory.dir('generated/sources/buildinfo/java')
+def generateBuildInfo = tasks.register('generateBuildInfo') {
+    def v = new File(repoRoot, 'version.txt').text.trim()
+    def m = new File(repoRoot, 'build.gradle').text =~ /(?m)^def takxVersion = '([^']+)'/
+    if (!m.find()) throw new GradleException("no `def takxVersion = '...'` line in ${repoRoot}/build.gradle")
+    def takx = m.group(1)
+    inputs.property('version', v)
+    inputs.property('takxVersion', takx)
+    outputs.dir(genDir)
+    doLast {
+        def f = genDir.get().file('dev/atakreactive/takx/gradle/PluginBuildInfo.java').asFile
+        f.parentFile.mkdirs()
+        f.text = """package dev.atakreactive.takx.gradle;
+
+/** Generated from version.txt by build-logic/build.gradle (as gradle-plugin/build.gradle does). */
+final class PluginBuildInfo
+{
+    static final String VERSION = "${v}";
+    static final String TAKX_VERSION = "${takx}";
+
+    private PluginBuildInfo()
+    {
+    }
+}
+"""
+    }
+}
+sourceSets.main.java.srcDir(generateBuildInfo)
+
+// The same ASM as the published plugin (gradle-plugin/build.gradle's asmVersion).
+def asmVersion = (new File(repoRoot, 'gradle-plugin/build.gradle').text =~ /(?m)^def asmVersion = '([^']+)'/).with {
+    if (!it.find()) throw new GradleException('no `def asmVersion = ...` line in gradle-plugin/build.gradle')
+    it.group(1)
+}
+dependencies {
+    implementation "org.ow2.asm:asm:${asmVersion}"
+    implementation "org.ow2.asm:asm-commons:${asmVersion}"
+}
+
+gradlePlugin {
+    plugins {
+        takxReactiveInRepo {
+            id = 'dev.atakreactive.takx-reactive.in-repo'
+            implementationClass = 'dev.atakreactive.takx.gradle.InRepoBundlePlugin'
+        }
+    }
+}

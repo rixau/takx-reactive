@@ -33,16 +33,20 @@ trap 'rm -rf "$WORK"' EXIT
 add_license() { [ -n "${NO_LICENSE:-}" ] || { mkdir -p "$1/META-INF" && cp "$REPO/LICENSE" "$1/META-INF/LICENSE"; }; }
 
 # fake_bridge_jar <jar> <bridge version> <takx version> [<extra class dir to merge>]
+# With PKG=<package> the bridge is relocated there and the manifest says TAKX-Reactive-Package: <package>, as in a
+# plugin jar that bundles it (#309).
 fake_bridge_jar() {
-  local d; d=$(mktemp -d "$WORK/jar.XXXX")
-  mkdir -p "$d/src/dev/atakreactive/takx/bridge" "$d/out"; add_license "$d/out"
-  cat > "$d/src/dev/atakreactive/takx/bridge/BridgeInfo.java" <<EOF
-package dev.atakreactive.takx.bridge;
+  local d pkg=${PKG:-dev.atakreactive.takx}; d=$(mktemp -d "$WORK/jar.XXXX")
+  local dir=${pkg//.//}/bridge
+  mkdir -p "$d/src/$dir" "$d/out"; add_license "$d/out"
+  cat > "$d/src/$dir/BridgeInfo.java" <<EOF
+package $pkg.bridge;
 public final class BridgeInfo {
     public static void main(String[] args) { System.out.println("bridge=$2"); System.out.println("takx=$3"); }
 }
 EOF
-  javac -d "$d/out" "$d/src/dev/atakreactive/takx/bridge/BridgeInfo.java" && mkdir -p "$(dirname "$1")" && jar cf "$1" -C "$d/out" .
+  if [ -n "${PKG:-}" ]; then printf 'TAKX-Reactive-Package: %s\n' "$PKG" >"$d/manifest"; else : >"$d/manifest"; fi
+  javac -d "$d/out" "$d/src/$dir/BridgeInfo.java" && mkdir -p "$(dirname "$1")" && jar cfm "$1" "$d/manifest" -C "$d/out" .
 }
 
 # fake_runtime_jar <jar> <version>
@@ -106,7 +110,7 @@ build_template() {
   fake_bridge_jar "$t/lib/build/libs/takx-bridge-$V.jar" "$V" "$TAKX"
   fake_runtime_jar "$t/runtime/build/libs/plugin.takx-reactive-runtime-$V.jar" "$V"
   fake_runtime_jar "$t/runtime/build/libs/plugin.takx-reactive-runtime-$V-dev.jar" "$V"
-  fake_bridge_jar "$t/example/build/libs/plugin.takx-reactive-example-0.1.0.jar" "$V" "$TAKX"
+  PKG=takxr.takx_reactive_example fake_bridge_jar "$t/example/build/libs/plugin.takx-reactive-example-0.1.0.jar" "$V" "$TAKX"
   fake_plugin_jar "$t/gradle-plugin/build/libs/gradle-plugin-$V.jar" "$V"
 }
 
@@ -401,11 +405,15 @@ fresh; NO_LICENSE=1 fake_runtime_jar "$FX/runtime/build/libs/plugin.takx-reactiv
 expect_fail "the dev runtime without META-INF/LICENSE" runtime-jars "the dev runtime jar has no META-INF/LICENSE"
 
 echo "example-jar"
-fresh; fake_bridge_jar "$FX/example/build/libs/plugin.takx-reactive-example-0.1.0.jar" 0.0.0 "$TAKX"
+fresh; PKG=takxr.takx_reactive_example fake_bridge_jar "$FX/example/build/libs/plugin.takx-reactive-example-0.1.0.jar" 0.0.0 "$TAKX"
 expect_fail "the example's bridge reports another version" example-jar 'the bridge inside the example jar reports bridge=0.0.0'
+fresh; fake_bridge_jar "$FX/example/build/libs/plugin.takx-reactive-example-0.1.0.jar" "$V" "$TAKX"
+expect_fail "the example jar doesn't bundle the bridge (no TAKX-Reactive-Package, #309)" example-jar 'the example jar has no TAKX-Reactive-Package'
+fresh; PKG=takxr.takx_reactive_example fake_bridge_jar "$FX/example/build/libs/plugin.takx-reactive-example-0.1.0-dev.jar" 0.0.0 "$TAKX"
+expect_pass "the example's dev jar beside the release jar is not checked (#309)" example-jar
 fresh; rm "$FX"/example/build/libs/*.jar
 expect_fail "the example jar isn't built" example-jar 'no example/build/libs/plugin.takx-reactive-example-*.jar'
-fresh; NO_LICENSE=1 fake_bridge_jar "$FX/example/build/libs/plugin.takx-reactive-example-0.1.0.jar" "$V" "$TAKX"
+fresh; NO_LICENSE=1 PKG=takxr.takx_reactive_example fake_bridge_jar "$FX/example/build/libs/plugin.takx-reactive-example-0.1.0.jar" "$V" "$TAKX"
 expect_fail "the example jar without META-INF/LICENSE" example-jar "the example jar has no META-INF/LICENSE"
 
 echo "gradle-plugin-jar"

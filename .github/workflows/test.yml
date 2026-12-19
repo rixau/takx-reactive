@@ -833,10 +833,12 @@ jobs:
             echo "installing: $missing"
             sudo apt-get update -q && sudo apt-get install -y --no-install-recommends $missing
           fi
-      - name: Build the runtime (release and dev), the example and the CLI
+      # The JavaFX host and the example (its own runtime bundled, #309) for example-all and arsenal-fixture; the runtime
+      # jars for the hook suites, which still install the old shared runtime until #306/#310.
+      - name: Build the JavaFX host, the example, the runtime (release and dev) and the CLI
         if: steps.install.outputs.ready == 'true'
         run: |
-          ./gradlew :runtime:jar :runtime:devJar :example:jar
+          ./gradlew :javafx-host:jar :example:jar :runtime:jar :runtime:devJar
           (cd cli && npm ci && npm run build)
       # The Arsenal-shaped fixture (#184), built outside the root build against the artifacts in ~/.m2.
       - name: Build the Arsenal-shaped fixture
@@ -856,7 +858,7 @@ jobs:
             sleep "$wait"
           done
           MAVEN_REPO_LOCAL=$HOME/.m2/repository fixtures/arsenal-shaped/build.sh
-      - name: The runtime in TAKX (no default suites while the example and the fixture move to the JavaFX host, #304 to #309)
+      - name: The runtime in TAKX (example-all and arsenal-fixture on the JavaFX host; the hook suites wait for #306/#310)
         if: steps.install.outputs.ready == 'true'
         run: scripts/takx-ci-e2e.sh
         env:
@@ -880,7 +882,7 @@ jobs:
         run: |
           FILES=$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" \
             --paginate --jq '.[].filename')
-          if echo "$FILES" | grep -qE '^(lib|runtime|javafx-host|example|fixtures|cli/src/templates)/|^cli/test/scaffold-build\.sh$|^scripts/check-release\.sh$|^scripts/(takx-session|takx-ci-e2e)\.sh$|^scripts/(windows-smoke\.ps1|test/windows-smoke\.test\.ps1|test/fake-takx\.cs|test/send-ctrl-c\.cs)$|^(build|settings)\.gradle$|^gradle/|^version\.txt$'; then
+          if echo "$FILES" | grep -qE '^(lib|runtime|javafx-host|example|fixtures|build-logic|cli/src/templates)/|^cli/test/scaffold-build\.sh$|^scripts/check-release\.sh$|^scripts/(takx-session|takx-ci-e2e)\.sh$|^scripts/(windows-smoke\.ps1|test/windows-smoke\.test\.ps1|test/fake-takx\.cs|test/send-ctrl-c\.cs)$|^(build|settings)\.gradle$|^gradle/|^version\.txt$'; then
             echo "::warning title=TAKX jar jobs deferred::This fork PR changes lib/, runtime/, javafx-host/, example/, fixtures/, init's templates or the Gradle build, but lib-compile, runtime-compile, javafx-host, runtime-windows, windows-smoke-kit, example-build, arsenal-fixture-build and takx-e2e did not run (they need the private TAKX jars and install). Re-push the branch to this repo to verify before merge."
           else
             echo "::notice title=TAKX jar jobs skipped::Fork PR does not touch the Java builds; lib-compile, runtime-compile, javafx-host, runtime-windows, windows-smoke-kit, example-build, arsenal-fixture-build and takx-e2e run on the branch after merge."

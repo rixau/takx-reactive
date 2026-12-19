@@ -1,24 +1,22 @@
 #!/usr/bin/env bash
 # takx-ci-e2e.sh: the runtime in a real TAKX, as CI runs it (#150, part 3): isolated sessions (scripts/takx-session.sh
 # --isolated) on the TAKX install at $TAKX_HOME (CI: scripts/takx-ci-install.sh fetch), against the jars and the CLI
-# already built in this checkout. Prints only what may go in a public log.
+# already built in this checkout. Each session installs the JavaFX host (plugin.takx-reactive-javafx, #301) and the
+# plugins, which carry their own runtime (#309); never a shared runtime jar. Prints only what may go in a public log.
 #
 #   TAKX_HOME=/path/to/install scripts/takx-ci-e2e.sh [--out DIR] [SUITE...]
 #
-# Suites (none by default during the 0.3.0 split, see below; run them by name):
+# Suites (default: example-all and arsenal-fixture):
+#   example-all     the example's own checks, `--checks all` (Test page, demo pages, panel lifecycle): the host and the
+#                   example's release jar (./gradlew :javafx-host:jar :example:jar)
+#   arsenal-fixture the Arsenal-shaped fixture driven through its own runtime's test hook (fixtures/arsenal-shaped/e2e/
+#                   run.sh, #184): the host, the fixture's dev jar and the example's release jar; build them first
+#                   (./gradlew :javafx-host:jar :example:jar, fixtures/arsenal-shaped/build.sh)
 #   hook            the example driven only through the dev runtime's panel test hook (example/e2e/run-hook-e2e.sh)
 #   hook-release    the release runtime refuses the hook (run-hook-e2e.sh --release)
-#   example-all     the example's own checks, `--checks all` (Test page, demo pages, panel lifecycle), release runtime
-#   arsenal-fixture the Arsenal-shaped fixture driven through the hook (fixtures/arsenal-shaped/e2e/run.sh, #184); its
-#                   jar must be built first (fixtures/arsenal-shaped/build.sh). Not a default suite during the 0.3.0
-#                   split (#298): the fixture is built on the bundled model (#303: its own relocated runtime, a
-#                   dependency on the JavaFX host), while this session still installs the shared runtime and the
-#                   example on it, and two JavaFX owners can't share a TAKX. #309 moves the fixture, the example and
-#                   this suite to the host and makes it a default suite again.
-# The 0.3.0 split, #304: the runtime is now a library without JavaFX, so the shared runtime jar these suites install
-# can't run the example any more (the example still depends on it, not on the JavaFX host). hook, hook-release and
-# example-all are therefore not default suites until #306 and #309 move the example and the hook to the host; they
-# still run when named, and fail. Until then the runtime is checked in TAKX by hand (#304's PR).
+# hook and hook-release are not default suites during the 0.3.0 split (#298): run-hook-e2e.sh still installs the old
+# shared runtime, which can't run the example since #304. #306 moves the hook to one per plugin and #310 moves these
+# suites to the host and makes them default suites again; until then they still run when named, and fail.
 #
 # Public logs: a session's console lines are printed with every line that names something on the private TAKX jar
 # list removed ($TAKX_JAR_LIST, else takx/takx-jars-<v>.txt; scripts/download-takx-jar.sh --list-only). Without the
@@ -29,7 +27,6 @@
 # Exit 0 if every suite passed, else 1 (each suite still runs). 64 on bad usage, 5 without a TAKX install.
 set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-V=$(tr -d '[:space:]' <"$ROOT/version.txt")
 EV=$(tr -d '[:space:]' <"$ROOT/example/version.txt")
 TAKX=$(sed -n "s/^def takxVersion = '\(.*\)'.*/\1/p" "$ROOT/build.gradle")
 OUT="" KEEP=0 SUITES=()
@@ -42,7 +39,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ ${#SUITES[@]} -eq 0 ]; then
-  echo "::notice title=TAKX e2e suites not run::The runtime is a library on the JavaFX host since #304, and the example, the hook suites and the Arsenal-shaped fixture still install the old shared runtime; #306 and #309 move them to the host and make them default suites again."
+  SUITES=(example-all arsenal-fixture)
+  echo "::notice title=TAKX e2e hook suites not run::hook and hook-release still install the old shared runtime, which can't run the example since #304; #306 and #310 move them to the JavaFX host and make them default suites again."
 fi
 [ -n "${TAKX_HOME:-}" ] && [ -x "$TAKX_HOME/TAKX" ] || { echo "takx-ci-e2e: TAKX_HOME must be a TAKX install (scripts/takx-ci-install.sh fetch)" >&2; exit 5; }
 if [ -z "$OUT" ]; then OUT=$(mktemp -d "${TMPDIR:-/tmp}/takx-ci-e2e.XXXXXX"); else mkdir -p "$OUT"; fi
@@ -99,7 +97,8 @@ run_suite() { # name command...
   [ "$rc" = 0 ] || RC=1
 }
 
-RT=$ROOT/runtime/build/libs/plugin.takx-reactive-runtime-$V.jar
+HV=$(tr -d '[:space:]' <"$ROOT/javafx-host/version.txt")
+HOST=$ROOT/javafx-host/build/libs/plugin.takx-reactive-javafx-$HV.jar
 EX=$ROOT/example/build/libs/plugin.takx-reactive-example-$EV.jar
 for s in "${SUITES[@]}"; do
   mkdir -p "$OUT/$s"
@@ -107,8 +106,8 @@ for s in "${SUITES[@]}"; do
     hook) run_suite hook timeout --kill-after=30 1200 "$ROOT/example/e2e/run-hook-e2e.sh" --no-build ;;
     hook-release) run_suite hook-release timeout --kill-after=30 1200 "$ROOT/example/e2e/run-hook-e2e.sh" --release --no-build ;;
     example-all)
-      for f in "$RT" "$EX"; do [ -f "$f" ] || { echo "takx-ci-e2e: $f is missing (build it first)" >&2; exit 5; }; done
-      run_suite example-all timeout --kill-after=30 1500 "$ROOT/scripts/takx-session.sh" --isolated --jar "$RT" --jar "$EX" \
+      for f in "$HOST" "$EX"; do [ -f "$f" ] || { echo "takx-ci-e2e: $f is missing (build it first)" >&2; exit 5; }; done
+      run_suite example-all timeout --kill-after=30 1500 "$ROOT/scripts/takx-session.sh" --isolated --jar "$HOST" --jar "$EX" \
         --app 'dev.atakreactive.takx.example/takx-reactive Example' --expect takx-reactive-example --checks all --cap 1200 ;;
     arsenal-fixture) run_suite arsenal-fixture timeout --kill-after=30 1200 "$ROOT/fixtures/arsenal-shaped/e2e/run.sh" --no-build ;;
   esac

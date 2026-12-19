@@ -28,7 +28,8 @@
 #                    its own LICENSE with that text                                      needs: SDK and CLI built
 #   bridge-jar       the built bridge jar's BridgeInfo reports version.txt and TAKX      needs: ./gradlew :lib:build
 #   runtime-jars     the runtime release and dev jars' RuntimeBuildInfo.VERSION          needs: ./gradlew :runtime:build
-#   example-jar      the bridge inside the example plugin jar reports version.txt        needs: ./gradlew :example:build
+#   example-jar      the bridge inside the example plugin jar (relocated into its        needs: ./gradlew :example:build
+#                    TAKX-Reactive-Package, #309) reports version.txt
 #                    (all three jars also carry the root LICENSE as META-INF/LICENSE once license.txt's java= is real)
 #   gradle-plugin-jar  the Gradle plugin jar's PluginBuildInfo.VERSION (the takx-reactive line it builds against, and
 #                    its own version on Central, #268) is version.txt, and its META-INF/LICENSE is cli/LICENSE once
@@ -507,9 +508,9 @@ is_secret() { # <path>
   return 1
 }
 
-bridge_reports() { # <jar> <what> -> checks BridgeInfo's output
+bridge_reports() { # <jar> <what> [<package the bridge is in>] -> checks BridgeInfo's output
   local out
-  out=$(java -cp "$1" dev.atakreactive.takx.bridge.BridgeInfo 2>&1) || { fail "$2: BridgeInfo didn't run: $out"; return; }
+  out=$(java -cp "$1" "${3:-dev.atakreactive.takx}.bridge.BridgeInfo" 2>&1) || { fail "$2: BridgeInfo didn't run: $out"; return; }
   note "$1: $(echo "$out" | paste -sd' ' -)"
   echo "$out" | grep -qx "bridge=$V" || fail "$2 reports $(echo "$out" | grep '^bridge=' || echo 'no bridge='), version.txt is \"$V\""
   echo "$out" | grep -qx "takx=$TAKX" || fail "$2 reports $(echo "$out" | grep '^takx=' || echo 'no takx='), build.gradle's takxVersion is \"$TAKX\""
@@ -551,11 +552,14 @@ check_gradle_plugin_jar() {
 }
 
 check_example_jar() {
-  local jars; jars=$(ls "$ROOT"/example/build/libs/plugin.takx-reactive-example-*.jar 2>/dev/null | grep -vE -- '-(sources|javadoc)\.jar$')
+  # The release jar: not -sources/-javadoc, nor the dev jar (#309: :example:devJar, the dev runtime bundled).
+  local jars pkg; jars=$(ls "$ROOT"/example/build/libs/plugin.takx-reactive-example-*.jar 2>/dev/null | grep -vE -- '-(sources|javadoc|dev)\.jar$')
   if [ -z "$jars" ]; then fail "no example/build/libs/plugin.takx-reactive-example-*.jar: build it first (./gradlew :example:build)"; return; fi
   if [ "$(echo "$jars" | wc -l)" -ne 1 ]; then fail "more than one example jar: $(echo "$jars" | paste -sd' ' -)"; return; fi
-  # The bridge a plugin ships is the copy merged into its jar.
-  bridge_reports "$jars" "the bridge inside the example jar"
+  # The bridge a plugin ships is the copy bundled into its jar, relocated into the package its manifest names (#309).
+  pkg=$(unzip -p "$jars" META-INF/MANIFEST.MF 2>/dev/null | tr -d '\r' | sed -n 's/^TAKX-Reactive-Package: //p')
+  if [ -z "$pkg" ]; then fail "the example jar has no TAKX-Reactive-Package: it doesn't bundle the runtime and the bridge (#309)"; return; fi
+  bridge_reports "$jars" "the bridge inside the example jar" "$pkg"
   jar_license "$jars" "the example jar"
 }
 
