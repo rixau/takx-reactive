@@ -820,7 +820,8 @@ jobs:
   # The runtime in a real TAKX (#150, part 3), each suite an isolated session (scripts/takx-session.sh --isolated) on
   # Xvfb with only the JavaFX host and the plugins installed, each plugin with its own runtime (#309, #310): the
   # example's dev jar driven only through its runtime's panel test hook, the example's release jar refusing the hook,
-  # the example's own checks (`--checks all`), and the Arsenal-shaped fixture through its own hook. About 6.5 min of sessions on a 4-vCPU runner (scripts/README.md, "TAKX in
+  # the example's own checks (`--checks all`), the Arsenal-shaped fixture through its own hook, and two plugins on different
+  # runtime versions in one TAKX (multi-version, #312, four sessions). About 12 min of sessions on a 4-vCPU runner (scripts/README.md, "TAKX in
   # CI"). TAKX isn't public: the owner packs an install and uploads it to the private release
   # (scripts/takx-ci-install.sh pack) and its sha256 is pinned in scripts/takx-ci-install.sh; with no pin this job only
   # reports that it was skipped, and passes. The install and the sessions' output (TAKX's logs) are TAKX's: never cache them
@@ -876,7 +877,7 @@ jobs:
       - name: Install the X server and TAKX's system libraries
         if: steps.install.outputs.ready == 'true'
         run: |
-          pkgs="xvfb xauth x11-utils jq libgtk-3-0t64 libasound2t64 libgl1 libglx-mesa0 libgl1-mesa-dri fontconfig fonts-dejavu-core libxtst6 libxi6 libxrender1 libxxf86vm1"
+          pkgs="xvfb xauth x11-utils x11-apps jq libgtk-3-0t64 libasound2t64 libgl1 libglx-mesa0 libgl1-mesa-dri fontconfig fonts-dejavu-core libxtst6 libxi6 libxrender1 libxxf86vm1"
           missing=$(for p in $pkgs; do dpkg-query -W -f='${Status}\n' "$p" 2>/dev/null | grep -q 'install ok installed' || echo "$p"; done)
           if [ -n "$missing" ]; then
             echo "installing: $missing"
@@ -906,7 +907,13 @@ jobs:
             sleep "$wait"
           done
           MAVEN_REPO_LOCAL=$HOME/.m2/repository fixtures/arsenal-shaped/build.sh
-      - name: The runtime in TAKX (hook, hook-release, example-all and arsenal-fixture, on the JavaFX host)
+      # The multi-version fixture (#312): plugin A on this commit's runtime (from ~/.m2, as above), plugin B on the
+      # runtime of the pinned earlier commit in fixtures/multi-version/compat-commit, which compat-runtime.sh fetches
+      # and builds in a temporary worktree into a Maven repository of its own (about 1 minute).
+      - name: Build the multi-version fixture
+        if: steps.install.outputs.ready == 'true'
+        run: MAVEN_REPO_LOCAL=$HOME/.m2/repository MV_COMPAT_REPO=$RUNNER_TEMP/mv-compat-m2 fixtures/multi-version/build.sh
+      - name: The runtime in TAKX (hook, hook-release, example-all, arsenal-fixture and multi-version, on the JavaFX host)
         if: steps.install.outputs.ready == 'true'
         run: scripts/takx-ci-e2e.sh
         env:
