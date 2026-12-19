@@ -16,9 +16,13 @@
 #
 # Exit codes: 0 every check finished green (success, skipped and neutral count as green); 1 finished with failures,
 # each failed job printed with its URL and the end of its log, and a Maven Central 429 flagged "rate-limited, rerun
-# once"; 2 the deadline passed (--timeout, default 2700 s = 45 min) or no check appeared within --grace; 3 a gh/API
-# error that retries didn't cure (network errors and 5xx retried with backoff, bounded by the deadline; 4xx at once);
-# 64 usage.
+# once" only when the 429 caused the job's last failure; 2 the deadline passed (--timeout, default 2700 s = 45 min,
+# including a gh call the deadline cut short) or no check appeared within --grace; 3 a gh/API error that retries
+# didn't cure (network errors and 5xx retried with backoff, bounded by the deadline; 4xx at once); 64 usage.
+#
+# The whole run ends within --timeout plus 10 s: every gh call is capped by the time left (and by
+# CI_WAIT_CALL_TIMEOUT), killed 5 s after its cap if it ignores SIGTERM, and none starts after the deadline. Failed
+# jobs' logs are fetched only in the time left; once the deadline has passed they are skipped, and the report says so.
 #
 # Knobs for tests: CI_WAIT_RETRIES (tries per call, default 4), CI_WAIT_RETRY_DELAY (first backoff in seconds,
 # doubling, default 5), CI_WAIT_CALL_TIMEOUT (seconds per gh call, default 60). Tested in test/ci-wait.test.sh.
@@ -59,6 +63,7 @@ esac
 RETRIES=${CI_WAIT_RETRIES:-4} RETRY_DELAY=${CI_WAIT_RETRY_DELAY:-5} CALL_TIMEOUT=${CI_WAIT_CALL_TIMEOUT:-60}
 [[ $RETRIES =~ ^[1-9][0-9]?$ && $RETRY_DELAY =~ ^[0-9]{1,4}$ && $CALL_TIMEOUT =~ ^[1-9][0-9]{0,4}$ ]] \
   || bad_usage "CI_WAIT_RETRIES, CI_WAIT_RETRY_DELAY and CI_WAIT_CALL_TIMEOUT must be whole numbers"
+KILL_AFTER=5   # seconds a gh call that ignores SIGTERM gets before SIGKILL
 for tool in gh jq timeout; do
   command -v "$tool" > /dev/null || { echo "ci-wait: needs $tool on PATH" >&2; exit 3; }
 done
@@ -68,31 +73,50 @@ DEADLINE=$((START + TIMEOUT))
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/ci-wait.XXXXXX") || exit 3
 trap 'rm -rf "$WORK"' EXIT
 log() { echo "[ci-wait +$(( $(date +%s) - START ))s] $*"; }
+WHAT="--$MODE $TARGET" STATE=''
+timed_out() { log "$WHAT: timed out after ${TIMEOUT}s${STATE:+ with $STATE}: $1"; exit 2; }
+
+# gh_capped <out> <err> <gh args...>: gh, capped by CI_WAIT_CALL_TIMEOUT and by the time left (SIGKILL KILL_AFTER s
+# after the cap). Never starts after the deadline (returns 124). CUT=1 when the deadline, not the per-call cap, set it.
+gh_capped() {
+  local out=$1 err=$2 left
+  shift 2
+  left=$((DEADLINE - $(date +%s))) CUT=0 CALL=$CALL_TIMEOUT
+  if [ "$left" -le 0 ]; then CUT=1; echo "the deadline had passed" > "$err"; return 124; fi
+  if [ "$left" -lt "$CALL" ]; then CALL=$left CUT=1; fi
+  timeout -k "$KILL_AFTER" "$CALL" gh "$@" > "$out" 2> "$err"
+}
+deadline_cut() { [ "$CUT" = 1 ] && { [ "$1" = 124 ] || [ "$1" = 137 ]; }; }
 
 if [ -z "$REPO" ]; then
-  REPO=$(timeout "$CALL_TIMEOUT" gh repo view --json nameWithOwner --jq .nameWithOwner 2> /dev/null) || REPO=''
-  [ -n "$REPO" ] || bad_usage "can't tell the repository from this directory; pass -R owner/repo"
+  rc=0; gh_capped "$WORK/repo" "$WORK/err" repo view --json nameWithOwner --jq .nameWithOwner || rc=$?
+  deadline_cut "$rc" && timed_out "gh repo view was cut off at the deadline"
+  REPO=$(cat "$WORK/repo")
+  [ "$rc" = 0 ] && [ -n "$REPO" ] || bad_usage "can't tell the repository from this directory; pass -R owner/repo"
 fi
 [[ $REPO =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || bad_usage "-R needs owner/repo, not '$REPO'"
 
-# api <out file> <endpoint> [gh api args...]: the response in <out file>, or exit 3. A 4xx other than 403/429 (rate
-# limits) fails at once; anything else is tried CI_WAIT_RETRIES times with doubling backoff, never past the deadline.
+# api <out file> <endpoint> [gh api args...]: the response in <out file>; exit 2 when the deadline cuts it short,
+# exit 3 on an API error. A 4xx other than 403/429 (rate limits) fails at once; anything else is tried
+# CI_WAIT_RETRIES times with doubling backoff, never past the deadline.
 api() {
-  local out=$1 endpoint=$2 try=1 delay=$RETRY_DELAY left call
+  local out=$1 endpoint=$2 try=1 delay=$RETRY_DELAY left rc why
   shift 2
   while :; do
-    left=$((DEADLINE - $(date +%s))); call=$CALL_TIMEOUT
-    [ "$left" -gt 0 ] && [ "$left" -lt "$call" ] && call=$left
-    [ "$left" -le 0 ] && call=5   # a last look after the deadline; never open-ended
-    if timeout "$call" gh api "$endpoint" "$@" > "$out" 2> "$WORK/err"; then return 0; fi
-    local why
-    why=$(grep -v '^[[:space:]]*$' "$WORK/err" | tail -1); [ -n "$why" ] || why="gh api gave up after ${call}s or exited non-zero"
+    rc=0; gh_capped "$out" "$WORK/err" api "$endpoint" "$@" || rc=$?
+    [ "$rc" = 0 ] && return 0
+    deadline_cut "$rc" && timed_out "gh api $endpoint was cut off at the deadline"
+    why=$(grep -v '^[[:space:]]*$' "$WORK/err" | tail -1)
+    [ -n "$why" ] || why="gh api exited $rc (124/137: cut off after ${CALL}s)"
     if grep -Eq 'HTTP 4[0-9][0-9]' "$WORK/err" && ! grep -Eq 'HTTP (403|429)' "$WORK/err"; then
       echo "ci-wait: gh api $endpoint failed: $why" >&2; exit 3
     fi
-    left=$((DEADLINE - $(date +%s)))
-    if [ "$try" -ge "$RETRIES" ] || [ "$left" -le "$delay" ]; then
+    if [ "$try" -ge "$RETRIES" ]; then
       echo "ci-wait: gh api $endpoint failed after $try tries: $why" >&2; exit 3
+    fi
+    left=$((DEADLINE - $(date +%s)))
+    if [ "$left" -le "$delay" ]; then
+      timed_out "no time left to retry gh api $endpoint after: $why"
     fi
     echo "ci-wait: gh api $endpoint failed (try $try of $RETRIES): $why; trying again in ${delay}s" >&2
     sleep "$delay"; try=$((try + 1)); delay=$((delay * 2))
@@ -152,18 +176,32 @@ collect_run() {
 green() { case $1 in success|skipped|neutral) return 0 ;; *) return 1 ;; esac; }
 
 # The end of a failed job's log: the lines up to its last ##[error] (after it come only post-job steps), else the
-# last ones; and a flag when Maven Central (or Gradle fetching from it) answered 429.
+# last ones. Flagged as rate-limited only when a Maven Central 429 caused that last failure: a 429 line inside the
+# printed window or in Gradle's last "What went wrong" block, after the failing step's start and after
+# gradlew-429.sh's last "trying again" (a 429 that was retried, followed by a real error, is not the cause). Fetched only in the time left before the deadline.
 show_log() {
-  local job=$1 run=$2 n
-  if ! timeout "$CALL_TIMEOUT" gh api "repos/$REPO/actions/jobs/$job/logs" > "$WORK/job.log" 2> "$WORK/err"; then
-    echo "    (no log: $(tail -1 "$WORK/err"))"; return
+  local job=$1 run=$2 n from cut wrong rc=0
+  gh_capped "$WORK/job.log" "$WORK/err" api "repos/$REPO/actions/jobs/$job/logs" || rc=$?
+  if [ "$rc" != 0 ]; then
+    if [ "$CUT" = 1 ] && grep -qx 'the deadline had passed' "$WORK/err"; then
+      echo "    (log skipped: the --timeout deadline has passed; open the URL above)"
+    elif deadline_cut "$rc"; then echo "    (log cut off at the --timeout deadline; open the URL above)"
+    else echo "    (no log: $(tail -1 "$WORK/err"))"; fi
+    return
   fi
   sed -i 's/^[0-9]\{4\}-[0-9][0-9]-[0-9][0-9]T[0-9:.]*Z //' "$WORK/job.log"
   n=$(grep -n '^##\[error\]' "$WORK/job.log" | tail -1 | cut -d: -f1)
   [ -n "$n" ] || n=$(wc -l < "$WORK/job.log")
   echo "    --- log, last $LOG_LINES lines up to line $n ---"
   head -n "$n" "$WORK/job.log" | tail -n "$LOG_LINES" | sed 's/^/    | /'
-  if grep -i '429' "$WORK/job.log" | grep -Eqi 'maven|sonatype|Received status code 429'; then
+  from=$(( n > LOG_LINES ? n - LOG_LINES + 1 : 1 ))
+  cut=$(head -n "$n" "$WORK/job.log" | grep -n -E '^##\[group\]Run |rate-limited this runner; trying again' | tail -1 | cut -d: -f1)
+  cut=${cut:-0}
+  # Gradle's last "What went wrong" block counts too, even when it starts above the printed window.
+  wrong=$(head -n "$n" "$WORK/job.log" | grep -n '^\* What went wrong:' | tail -1 | cut -d: -f1)
+  [ -n "$wrong" ] && [ "$wrong" -lt "$from" ] && from=$wrong   # then cut below still applies
+  [ "$cut" -ge "$from" ] && from=$((cut + 1))
+  if sed -n "${from},${n}p" "$WORK/job.log" | grep -i '429' | grep -Eqi 'maven|sonatype|Received status code 429'; then
     echo "    RATE-LIMITED: Maven Central answered 429 (Too Many Requests). Not this change's fault: rerun once"
     echo "    (gh run rerun ${run:-<run id>} --failed -R $REPO); if it fails the same way again, it's real."
   fi
@@ -187,8 +225,12 @@ report_failures() {
   done < "$WORK/items.tsv"
 }
 
-SHA='' SHA_SINCE=$START LAST=''
+SHA='' SHA_SINCE=$START LAST='' POLLED=0 pending=''
 while :; do
+  if [ "$POLLED" = 1 ] && [ "$(date +%s)" -ge "$DEADLINE" ]; then
+    log "$WHAT: timed out after ${TIMEOUT}s with $STATE; still running: ${pending:-none}"; exit 2
+  fi
+  POLLED=1
   case $MODE in
     pr)
       api "$WORK/pull.json" "repos/$REPO/pulls/$TARGET"
@@ -219,7 +261,7 @@ while :; do
     exit 1
   fi
 
-  state="$done_n/$total finished, $failed_n failed"
+  state="$done_n/$total finished, $failed_n failed"; STATE=$state
   if [ "$state" != "$LAST" ]; then
     if [ "$total" -eq 0 ]; then log "$WHAT: no checks yet (waiting up to ${GRACE}s for the first)"
     else log "$WHAT: $state; running: $pending"; fi

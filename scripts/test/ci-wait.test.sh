@@ -44,6 +44,7 @@ for ((i = n; i >= 1; i--)); do
   if [ -f "$f" ]; then cat "$f"; exit 0; fi
   if [ -f "$f.err" ]; then cat "$f.err" >&2; exit 1; fi
   if [ -f "$f.hang" ]; then exec sleep 30; fi
+  if [ -f "$f.hangterm" ]; then trap '' TERM; exec sleep 30; fi   # ignores SIGTERM (inherited by sleep)
 done
 case $key in   # nothing scripted: GitHub's empty answers
   checks-*) echo '{"total_count":0,"check_runs":[]}' ;;
@@ -225,6 +226,83 @@ else bad "hanging gh (took ${TOOK:-?}s)"; fi
 fresh; echo '<html>Unicorn!</html>' > "$WORK/gh/runs-aaaaaaa.1"
 if run 3 --sha "$A" "${FAST[@]}" && has "wasn't the JSON expected"; then ok "an answer that isn't JSON: exit 3"
 else bad "non-JSON answer"; fi
+
+# --- the deadline bounds every call (#368 review) -----------------------------------------------------------------
+fresh; checks "$A" "build:in_progress::501" > "$WORK/gh/checks-aaaaaaa.1"
+runs "$A" "Test:in_progress::700" > "$WORK/gh/runs-aaaaaaa.1"; : > "$WORK/gh/runs-aaaaaaa.2.hang"
+if CT=30 run 2 --sha "$A" "${FAST[@]}" --timeout 3 && has "timed out after 3s with 0/2 finished" \
+  && has "actions/runs?head_sha=$A&per_page=100 was cut off at the deadline" && [ "$TOOK" -le 5 ]; then
+  ok "a call that hangs near the deadline is capped by the time left, not CI_WAIT_CALL_TIMEOUT: exit 2 (${TOOK}s for --timeout 3)"
+else bad "call capped by the time left (took ${TOOK:-?}s)"; fi
+
+fresh; : > "$WORK/gh/pull.1.hang"
+if CT=30 run 2 --pr 12 "${FAST[@]}" --timeout 2 && has "pulls/12 was cut off at the deadline" && ! has "failed after" \
+  && [ "$TOOK" -le 4 ]; then
+  ok "a call the deadline cuts short exits 2 (timed out), not 3 (${TOOK}s)"
+else bad "deadline-cut call exit code (took ${TOOK:-?}s)"; fi
+
+fresh; checks "$A" "a:completed:failure:501" "b:completed:failure:502" "c:completed:failure:503" \
+  "d:completed:failure:504" "e:completed:failure:505" > "$WORK/gh/checks-aaaaaaa.1"
+for j in 501 502 503 504 505; do : > "$WORK/gh/log-$j.1.hang"; done
+if CT=30 run 1 --sha "$A" "${FAST[@]}" --timeout 4 && has "FAILED: e (failure)" \
+  && [ "$(grep -c 'log cut off at the --timeout deadline\|log skipped: the --timeout deadline has passed' "$WORK/out")" = 5 ] \
+  && has "log skipped" && [ "$TOOK" -le 6 ]; then
+  ok "five failed jobs whose logs hang: still exit 1 within --timeout (logs cut, then skipped; ${TOOK}s for --timeout 4)"
+else bad "hanging log fetches (took ${TOOK:-?}s)"; fi
+
+fresh; checks "$A" "build:in_progress::501" > "$WORK/gh/checks-aaaaaaa.1"; : > "$WORK/gh/runs-aaaaaaa.1.hangterm"
+if CT=1 RT=1 run 3 --sha "$A" "${FAST[@]}" && [ "$TOOK" -le 8 ]; then
+  ok "a gh that ignores SIGTERM is killed (timeout -k): ${TOOK}s for a 1s call cap"
+else bad "TERM-ignoring gh (took ${TOOK:-?}s)"; fi
+
+fresh; : > "$WORK/gh/repo.1.hang"
+mv "$WORK/bin/gh" "$WORK/bin/gh.real"
+cat > "$WORK/bin/gh" <<'HANG'
+#!/usr/bin/env bash
+if [ "$1 $2" = "repo view" ]; then echo "repo view" >> "$FAKE_GH/calls"; exec sleep 30; fi
+exec "$(dirname "$0")/gh.real" "$@"
+HANG
+chmod +x "$WORK/bin/gh"
+if CT=30 run 2 --sha "$A" --interval 1 --timeout 2 && has "gh repo view was cut off at the deadline" && [ "$TOOK" -le 4 ]; then
+  ok "gh repo view (no -R) is bounded by the deadline too (${TOOK}s)"
+else bad "unbounded gh repo view (took ${TOOK:-?}s)"; fi
+mv "$WORK/bin/gh.real" "$WORK/bin/gh"
+
+# --- the 429 flag only when a 429 caused the last failure ----------------------------------------------------------
+fresh; checks "$A" "build:completed:failure:501" > "$WORK/gh/checks-aaaaaaa.1"
+cat > "$WORK/gh/log-501.1" <<'LOG'
+Could not GET 'https://repo.maven.apache.org/maven2/org/ow2/asm/asm/9.8/asm-9.8.pom'. Received status code 429 from server: Too Many Requests
+BUILD FAILED in 1m 2s
+##[warning]Maven Central rate-limited this runner; trying again in 120s
+> Task :gradle-plugin:compileJava FAILED
+error: cannot find symbol
+BUILD FAILED in 40s
+##[error]Process completed with exit code 1.
+LOG
+if run 1 --sha "$A" "${FAST[@]}" && has "error: cannot find symbol" && ! has "RATE-LIMITED"; then
+  ok "a 429 that gradlew-429.sh retried, then a real compile error: not flagged as rate-limited"
+else bad "429 then real error"; fi
+
+fresh; checks "$A" "build:completed:failure:501" > "$WORK/gh/checks-aaaaaaa.1"
+{ echo "Could not GET 'https://repo.maven.apache.org/x.pom'. Received status code 429 from server"
+  seq 1 10 | sed 's/^/test output /'; echo "1 test failed"; echo "##[error]Process completed with exit code 1."; } > "$WORK/gh/log-501.1"
+if run 1 --sha "$A" "${FAST[@]}" --log-lines 3 && has "1 test failed" && ! has "RATE-LIMITED"; then
+  ok "a 429 above the printed window isn't the cause: not flagged"
+else bad "429 outside the window"; fi
+
+fresh; checks "$A" "build:completed:failure:501" > "$WORK/gh/checks-aaaaaaa.1"
+printf '%s\n' "##[group]Run ./gradlew build" "Received status code 429 from server: Too Many Requests" "BUILD SUCCESSFUL" \
+  "##[group]Run npm test" "1 test failed" "##[error]Process completed with exit code 1." > "$WORK/gh/log-501.1"
+if run 1 --sha "$A" "${FAST[@]}" && has "1 test failed" && ! has "RATE-LIMITED"; then
+  ok "a 429 in an earlier step isn't the cause: not flagged"
+else bad "429 in an earlier step"; fi
+
+fresh; checks "$A" "build:completed:failure:501" > "$WORK/gh/checks-aaaaaaa.1"
+{ echo "* What went wrong:"; echo "Could not GET 'https://repo.maven.apache.org/x.pom'. Received status code 429 from server"
+  seq 1 10 | sed 's/^/* Try: /'; echo "BUILD FAILED in 1m"; echo "##[error]Process completed with exit code 1."; } > "$WORK/gh/log-501.1"
+if run 1 --sha "$A" "${FAST[@]}" --log-lines 3 && has "RATE-LIMITED"; then
+  ok "a 429 in Gradle's last \"What went wrong\" block is flagged even above the printed window"
+else bad "429 as Gradle's failure cause"; fi
 
 # --- --run and --sha -----------------------------------------------------------------------------------------------
 fresh; echo '{"id":700,"name":"Test","status":"in_progress","conclusion":null,"html_url":"https://github.com/o/r/actions/runs/700"}' > "$WORK/gh/run.1"
