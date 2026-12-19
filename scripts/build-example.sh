@@ -18,7 +18,7 @@ EV=$(tr -d '[:space:]' < "$ROOT/example/version.txt")
 
 # checkBuildStamps checks both runtime jars' build stamps, lib/ set and notices (#102). No
 # tests: test.yml runs them on the same commit.
-(cd "$ROOT" && ./gradlew --no-daemon :runtime:checkBuildStamps :example:jar -PexampleVersionSuffix="$SUFFIX")
+"$ROOT/scripts/gradlew-429.sh" --no-daemon :runtime:checkBuildStamps :example:jar -PexampleVersionSuffix="$SUFFIX"
 
 rm -rf "$OUT" && mkdir -p "$OUT"
 cp "$ROOT/example/build/libs/plugin.takx-reactive-example-$EV.jar" "$OUT/"
