@@ -1111,10 +1111,13 @@ and `r.apps()` (the app plugins it added, and whether each runs):
 | `FAILED` | TAKX was called (or its internals were missing) and didn't deploy every jar; see the reason and TAKX's log |
 
 **What `load` refuses** (`REFUSED`, without calling TAKX): a path that isn't a regular `.jar` directly in
-`plugins/`; a takx-reactive 0.1/0.2 shared runtime jar, by name (`plugin.takx-reactive-runtime*`, `takx-runtime*`),
-which would bring a second OpenJFX into TAKX; more than 32 jars or more than **256 MiB** in one load
-(`MAX_JARS`, `MAX_LOAD_BYTES`: each jar is hashed again on the EDT right before TAKX reads it, and TAKX's window
-doesn't respond meanwhile; split it, or leave the jars in `plugins/` for TAKX's next start); a jar whose bytes changed
+`plugins/`; a takx-reactive runtime that no plugin build relocated, by name (`plugin.takx-reactive-runtime*`,
+`takx-runtime*`) or by content (a class under `dev/atakreactive/takx/runtime/`, whatever the jar is called): a 0.1/0.2
+shared runtime would bring a second OpenJFX into TAKX (rebuild its plugins on 0.3), and the 0.3 runtime library isn't
+a TAKX plugin; the JavaFX host, by name (`plugin.takx-reactive-javafx*`, `takx-javafx-<v>.jar`) or by content
+(installed with [`install-runtime`](#installing-the-javafx-host) and a TAKX restart); more than 32 jars or more
+than **256 MiB** in one load (`MAX_JARS`, `MAX_LOAD_BYTES`: each jar is hashed again on the EDT right before TAKX
+reads it, and TAKX's window doesn't respond meanwhile; split it, or leave the jars in `plugins/` for TAKX's next start); a jar whose bytes changed
 after the check; and a jar whose module name is prefix-ambiguous with a deployed module's or another jar's in the
 same call (next paragraph). Every load is logged with the calling class, each jar's name and sha256, and the outcome.
 

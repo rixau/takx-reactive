@@ -8,7 +8,8 @@
 # takx-reactive.json: pluginId, webDist and buildWeb=false in a takxReactive { } block). The plugin bundles the
 # bridge and the runtime from the same repository, relocated into takxr.<plugin id>. The script then checks the jar:
 # the relocated runtime and bridge at version.txt, nothing left in their own packages, the bundled-model manifest,
-# web/, and no JavaFX or TAKX jars. It also checks that the JavaFX host (dev.atakreactive:takx-javafx at
+# web/, no JavaFX or TAKX jars, and that the relocated runtime's TakxPlugins.load still refuses an unrelocated runtime
+# and the JavaFX host by content (#371). It also checks that the JavaFX host (dev.atakreactive:takx-javafx at
 # javafx-host/version.txt), which TAKX needs beside such a plugin, is in the repository.
 #
 # Usage: scripts/check-local-consumer.sh [--example] [--out DIR]
@@ -33,7 +34,7 @@ while [ $# -gt 0 ]; do
   case $1 in
     --example) MODE=example ;;
     --out) OUT=${2:?--out needs a directory}; shift ;;
-    -h|--help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 64 ;;
   esac
   shift
@@ -278,4 +279,87 @@ for line in "TAKX-Reactive-Model: bundled" "TAKX-Reactive-Version: $VERSION" "TA
 done
 OUT_BRIDGE=$(java -cp "$JAR" "$RELOC.bridge.BridgeInfo")
 grep -qx "bridge=$VERSION" <<<"$OUT_BRIDGE" || { echo "bridge in $JAR reports: $OUT_BRIDGE" >&2; exit 1; }
+# TakxPlugins.load's content rules, run from the relocated runtime in this jar (#371): the relocator rewrites every
+# string naming the runtime's package, so a marker it could reach would look for the plugin's own runtime instead of
+# an unrelocated one. Through the relocated takxr.<id>.runtime.PluginJars: a 0.1/0.2 runtime under another name, the
+# real 0.3 runtime library and the real JavaFX host (renamed) are refused; this plugin's own jar (its relocated
+# runtime) under another name is not.
+PROBE=$OUT/probe
+mkdir -p "$PROBE/plugins"
+cat > "$PROBE/RefusalProbe.java" <<'EOF'
+import java.lang.reflect.Method;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+
+/** args: plugin jar, relocated package, runtime library jar, host jar, an empty plugins folder. Exits 1 on any failure. */
+public class RefusalProbe
+{
+    static final List<String> FAILURES = new ArrayList<>();
+
+    public static void main(String[] a) throws Exception
+    {
+        Path pluginJar = Path.of(a[0]);
+        Path dir = Path.of(a[4]).toRealPath();
+        try (URLClassLoader cl = new URLClassLoader(new URL[] {pluginJar.toUri().toURL()}, null))
+        {
+            Class<?> c = cl.loadClass(a[1] + ".runtime.PluginJars");
+            Method content = c.getDeclaredMethod("contentRefusal", Path.class);
+            Method refusal = c.getDeclaredMethod("refusal", Path.class, Path.class);
+            content.setAccessible(true);
+            refusal.setAccessible(true);
+            Path legacy = dir.resolve("plugin.renamed-0.2.0.jar");
+            try (ZipOutputStream z = new ZipOutputStream(Files.newOutputStream(legacy)))
+            {
+                z.putNextEntry(new ZipEntry("dev/atakreactive/takx/runtime/ReactiveRuntime.class"));
+                z.closeEntry();
+            }
+            Path lib = Files.copy(Path.of(a[2]), dir.resolve("plugin.lib-1.0.jar"), StandardCopyOption.REPLACE_EXISTING);
+            Path host = Files.copy(Path.of(a[3]), dir.resolve("plugin.fx-1.0.jar"), StandardCopyOption.REPLACE_EXISTING);
+            Path own = Files.copy(pluginJar, dir.resolve("plugin.other-1.0.jar"), StandardCopyOption.REPLACE_EXISTING);
+            refused(content, legacy, "holds an unrelocated takx-reactive runtime");
+            refused(content, lib, "holds an unrelocated takx-reactive runtime");
+            refused(content, host, "holds the takx-reactive JavaFX host");
+            // The reverse (#371): another jar with a relocated runtime, e.g. another build of this plugin, is not one.
+            check(own.getFileName() + " (a relocated runtime) by content", content.invoke(null, own), null);
+            check(own.getFileName() + " by name", refusal.invoke(null, own, dir), null);
+            Path named = Files.copy(legacy, dir.resolve("plugin.takx-reactive-runtime-0.2.0.jar"), StandardCopyOption.REPLACE_EXISTING);
+            String byName = (String) refusal.invoke(null, named, dir);
+            if (byName == null || !byName.contains("Rebuild the plugins that need it on takx-reactive 0.3") || byName.contains("install-runtime"))
+                FAILURES.add(named.getFileName() + " by name: " + byName);
+            java.lang.reflect.Field f = c.getDeclaredField("RUNTIME_PACKAGE");
+            f.setAccessible(true);
+            check("the relocated RUNTIME_PACKAGE", f.get(null), "dev/atakreactive/takx/runtime/");
+            if (!FAILURES.isEmpty())
+            {
+                FAILURES.forEach(x -> System.err.println("FAIL " + c.getName() + ": " + x));
+                System.exit(1);
+            }
+            System.out.println("refused by content from " + c.getName() + ": " + legacy.getFileName() + ", "
+                + lib.getFileName() + " (the 0.3 runtime library), " + host.getFileName() + " (the JavaFX host); not "
+                + own.getFileName() + " (a relocated runtime)");
+        }
+    }
+
+    static void refused(Method content, Path jar, String part) throws Exception
+    {
+        String why = (String) content.invoke(null, jar);
+        if (why == null || !why.contains(part)) FAILURES.add(jar.getFileName() + " not refused (" + part + "): " + why);
+    }
+
+    static void check(String what, Object got, Object want)
+    {
+        if (want == null ? got != null : !want.equals(got)) FAILURES.add(what + ": " + got + ", expected " + want);
+    }
+}
+EOF
+java "$PROBE/RefusalProbe.java" "$JAR" "$RELOC" "$M2/takx-runtime/$VERSION/takx-runtime-$VERSION.jar" \
+  "$M2/takx-javafx/$HOST_VERSION/takx-javafx-$HOST_VERSION.jar" "$PROBE/plugins" \
+  || { echo "$JAR: the relocated runtime's TakxPlugins.load content rules are wrong (#371)" >&2; exit 1; }
 echo "OK: $JAR (runtime and bridge $VERSION bundled in $RELOC; nothing unrelocated, no JavaFX or TAKX classes${TGZ:+; web/ built against $TGZ}; JavaFX host $HOST_VERSION in $REPO_LOCAL)"
