@@ -1,13 +1,10 @@
 package dev.atakreactive.takx.runtime;
 
-import com.sun.javafx.webkit.Accessor;
-import com.sun.webkit.PolicyClient;
-import com.sun.webkit.WebPage;
+import dev.atakreactive.takx.javafx.NavigationAction;
+import dev.atakreactive.takx.javafx.TakxJavaFx;
 import javafx.application.Platform;
 import javafx.scene.web.WebEngine;
 
-import java.lang.reflect.Field;
-import java.net.URL;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -15,10 +12,10 @@ import java.util.concurrent.atomic.AtomicLong;
  * all deciding with {@link NavigationPolicy}:
  * <ol>
  *   <li><b>WebKit's navigation policy.</b> JavaFX has no public "should override URL loading" hook, but its
- *   {@code WebPage} asks a {@link PolicyClient} before every navigation, redirect, form submit and new window, in
- *   every frame, before any request is sent. {@code WebEngine} leaves that client null (allow all); the lock sets
- *   it. The field is private, so it is set reflectively; the runtime bundles the exact OpenJFX version it was
- *   written for (21.0.5), and a test fails if this stops working.</li>
+ *   {@code WebPage} asks a policy client before every navigation, redirect, form submit and new window, in every
+ *   frame, before any request is sent. Setting that client is a JavaFX internal, so the JavaFX host does it against
+ *   the OpenJFX it bundles ({@link TakxJavaFx#installNavigationPolicy}, #302, #304); the decision is this lock's, and
+ *   it refuses any action it doesn't recognise. A test fails if this stops working.</li>
  *   <li><b>No popups.</b> {@code window.open} goes to the engine's popup handler, which returns no window.</li>
  *   <li><b>Location guard.</b> If the page's location ever moves to another origin anyway (layer 1 unavailable, or a
  *   path WebKit doesn't ask about), the load is cancelled and the panel's own page loaded again.</li>
@@ -42,7 +39,6 @@ final class NavigationLock
     private final DevServerWait devWait;
     /** URLs a plugin route answers (#227): never the panel's page (main frame), only a frame's or a sub-resource. */
     private final java.util.function.Predicate<String> routePage;
-    private volatile WebPage page;
 
     private NavigationLock(String owner, NavigationPolicy policy, String homeUrl, DevServerWait devWait,
                            java.util.function.Predicate<String> routePage)
@@ -102,23 +98,41 @@ final class NavigationLock
     {
         try
         {
-            final WebPage page = Accessor.getPageFor(eng);
-            final Field f = WebPage.class.getDeclaredField("policyClient");
-            f.setAccessible(true);
-            if (f.get(page) != null)
-            {
-                ReactiveRuntime.log.warn("[takx-reactive] {}: the WebView already has a navigation policy; replacing it",
-                        owner);
-            }
-            f.set(page, new Client());
-            this.page = page;
-            policyClientInstalled = true;
-        } catch (ReflectiveOperationException | RuntimeException e)
+            policyClientInstalled = TakxJavaFx.installNavigationPolicy(eng, this::permit);
+        } catch (RuntimeException | LinkageError e)
+        {
+            ReactiveRuntime.log.error("[takx-reactive] {}: the JavaFX host could not install the WebView navigation "
+                    + "policy ({})", owner, e.toString());
+        }
+        if (!policyClientInstalled)
         {
             // Only the location guard is left: navigations are still stopped, but after their request went out.
-            ReactiveRuntime.log.error("[takx-reactive] {}: could not install the WebView navigation policy ({}); "
-                    + "falling back to the location guard", owner, e.toString());
+            ReactiveRuntime.log.error("[takx-reactive] {}: no WebView navigation policy; falling back to the location "
+                    + "guard", owner);
         }
+    }
+
+    /**
+     * WebKit's question, through the host, on the FX thread. Fails closed: an action this runtime has no rule for (one
+     * a later host level added) is refused.
+     */
+    private boolean permit(NavigationAction action, String url, boolean mainFrame)
+    {
+        final NavigationPolicy.Action a = action == null ? null : switch (action)
+        {
+            case NAVIGATE -> NavigationPolicy.Action.NAVIGATE;
+            case REDIRECT -> NavigationPolicy.Action.REDIRECT;
+            case SUBMIT -> NavigationPolicy.Action.SUBMIT;
+            case NEW_WINDOW -> NavigationPolicy.Action.NEW_WINDOW;
+            default -> null;
+        };
+        if (a == null)
+        {
+            block(NavigationPolicy.Action.NAVIGATE, "(" + action + ", unknown to this runtime) " + url);
+            return false;
+        }
+        // A new window never replaces the page itself; the policy refuses every one anyway.
+        return decide(a, url, a != NavigationPolicy.Action.NEW_WINDOW && mainFrame);
     }
 
     /**
@@ -144,8 +158,8 @@ final class NavigationLock
             return true;
         }
         ReactiveRuntime.log.error("[takx-reactive] {}: NOT loading the panel's page: the WebView navigation policy "
-                + "could not be installed on this JavaFX, so the page could send requests to other origins. This "
-                + "runtime needs the OpenJFX it bundles (21.0.5) on the class path.", owner);
+                + "could not be installed on this JavaFX, so the page could send requests to other origins. The "
+                + "JavaFX host (plugin.takx-reactive-javafx) must provide it on the OpenJFX it bundles.", owner);
         eng.loadContent(BLOCKED_PAGE);
         return false;
     }
@@ -168,15 +182,9 @@ final class NavigationLock
         return blocked.get();
     }
 
-    private boolean decide(NavigationPolicy.Action action, URL url)
-    {
-        return decide(action, url, false);
-    }
-
     /** @param mainFrame the navigation would replace the panel's page itself */
-    private boolean decide(NavigationPolicy.Action action, URL url, boolean mainFrame)
+    private boolean decide(NavigationPolicy.Action action, String s, boolean mainFrame)
     {
-        final String s = url == null ? null : url.toExternalForm();
         if (mainFrame && routePage != null && s != null && routePage.test(s))
         {
             blockRoute(action, s);
@@ -215,19 +223,6 @@ final class NavigationLock
             ReactiveRuntime.log.warn("[takx-reactive] {}: blocked {} of the panel's page to {}: a plugin route is "
                     + "never opened as the page ({} blocked so far)", owner,
                     action.name().toLowerCase(java.util.Locale.ROOT).replace('_', ' '), forLogWithoutQuery(url), n);
-        }
-    }
-
-    /** True if {@code frame} is the page's main frame (the panel's page), or if that can't be told (fail closed). */
-    private boolean isMainFrame(long frame)
-    {
-        final WebPage p = page;
-        try
-        {
-            return p == null || frame == p.getMainFrame();
-        } catch (RuntimeException e)
-        {
-            return true;
         }
     }
 
@@ -278,57 +273,5 @@ final class NavigationLock
         }
         if (b.length() >= MAX_URL_IN_LOG && r.length() > MAX_URL_IN_LOG) b.append("…");
         return b.toString();
-    }
-
-    /** WebKit's questions, on the FX thread. */
-    private final class Client implements PolicyClient
-    {
-        @Override
-        public boolean permitNavigateAction(long frame, URL url)
-        {
-            return decide(NavigationPolicy.Action.NAVIGATE, url, isMainFrame(frame));
-        }
-
-        @Override
-        public boolean permitRedirectAction(long frame, URL url)
-        {
-            return decide(NavigationPolicy.Action.REDIRECT, url, isMainFrame(frame));
-        }
-
-        @Override
-        public boolean permitAcceptResourceAction(long frame, URL url)
-        {
-            return true; // what to do with a response already allowed by the checks above; nothing new is loaded
-        }
-
-        @Override
-        public boolean permitSubmitDataAction(long frame, URL url, String method)
-        {
-            return decide(NavigationPolicy.Action.SUBMIT, url, isMainFrame(frame));
-        }
-
-        @Override
-        public boolean permitResubmitDataAction(long frame, URL url, String method)
-        {
-            return decide(NavigationPolicy.Action.SUBMIT, url, isMainFrame(frame));
-        }
-
-        @Override
-        public boolean permitEnableScriptsAction(long frame, URL url)
-        {
-            return true;
-        }
-
-        @Override
-        public boolean permitNewPageAction(long frame, URL url)
-        {
-            return decide(NavigationPolicy.Action.NEW_WINDOW, url);
-        }
-
-        @Override
-        public boolean permitClosePageAction(long frame)
-        {
-            return true;
-        }
     }
 }

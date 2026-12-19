@@ -1,7 +1,9 @@
 package dev.atakreactive.takx.runtime;
 
-import com.sun.javafx.webkit.WebConsoleListener;
+import dev.atakreactive.takx.javafx.HostRegistration;
+import dev.atakreactive.takx.javafx.TakxJavaFx;
 import javafx.application.Platform;
+import javafx.scene.web.WebView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -20,9 +22,12 @@ import java.util.function.LongSupplier;
 /**
  * Routes WebView console output to the TAKX log, tagged with the plugin and the panel that own the WebView.
  * <p>
- * {@code WebConsoleListener.setDefaultListener} is one global handler per JVM (FINDINGS "Shared globals"), so the
- * runtime installs it once and looks up the owner of each message's WebView here. App plugins never install their
- * own; a second {@code setDefaultListener} would silently replace this one for every plugin.
+ * {@code WebConsoleListener.setDefaultListener} is one global handler per JVM, and every plugin bundles its own copy
+ * of this runtime, so the listener is the JavaFX host's (#302, #304): each panel's WebView is registered with
+ * {@link TakxJavaFx#routeConsole}, and the host hands that WebView's messages, raw, to this copy, which looks up the
+ * owner here. Escaping, cutting, rate limits and redaction stay in each copy. A WebView no copy routes is logged by
+ * the host as {@code [console:unknown/unknown]}. App plugins never install their own listener: a second
+ * {@code setDefaultListener} would silently replace the host's for every plugin.
  * <p>
  * One page can't affect another's logging (#10):
  * <ul>
@@ -40,7 +45,8 @@ import java.util.function.LongSupplier;
  *   redacts the session token.</li>
  * </ul>
  * The routing table is keyed by the view object (weakly, so a forgotten registration can't keep a WebView alive)
- * and is only touched on the JavaFX thread, where WebKit calls the listener.
+ * and is only touched on the JavaFX thread, where WebKit calls the listener. Each route holds its host registration
+ * strongly (the host holds it weakly) until {@link #unregister}, or until the WebView is collected.
  */
 final class ConsoleRouter
 {
@@ -88,6 +94,8 @@ final class ConsoleRouter
         final String panel;
         final String origin; // scheme://host:port whose URLs lose their query, or null
         final Sink sink;
+        /** The host's console route of this WebView ({@link #registerWithHost}), or null. */
+        HostRegistration hostRoute;
         long windowStart = Long.MIN_VALUE;
         int inWindow;
         long dropped;
@@ -102,7 +110,6 @@ final class ConsoleRouter
     }
 
     private static final ConsoleRouter INSTANCE = new ConsoleRouter(LOG);
-    private static boolean installed; // FX thread only
 
     private final Map<Object, Route> routes = new WeakHashMap<>();
     private final Map<String, AtomicLong> counts = new ConcurrentHashMap<>();
@@ -148,17 +155,6 @@ final class ConsoleRouter
         return INSTANCE;
     }
 
-    /** Installs the global WebKit console listener, once per JVM. FX thread, before the first WebView. */
-    static void installOnce()
-    {
-        if (!Platform.isFxApplicationThread()) throw new IllegalStateException("not on the JavaFX thread");
-        if (installed) return;
-        installed = true;
-        WebConsoleListener.setDefaultListener(
-                (view, message, line, source) -> INSTANCE.route(view, message, source, line));
-        ReactiveRuntime.log.info("[takx-reactive] WebView console routing installed");
-    }
-
     /** Routes the console of {@code view} to {@code sink}, tagged with {@code owner} and {@code panel}. */
     void register(Object view, String owner, String panel, Sink sink)
     {
@@ -175,11 +171,32 @@ final class ConsoleRouter
         routes.put(view, new Route(owner, panel, origin, sink));
     }
 
+    /**
+     * {@link #register(Object, String, String, String, Sink)}, and asks the JavaFX host to hand {@code view}'s console
+     * to this router ({@link TakxJavaFx#routeConsole}). FX thread, before the WebView's first load.
+     */
+    void registerWithHost(WebView view, String owner, String panel, String origin, Sink sink)
+    {
+        final Route r = new Route(owner, panel, origin, sink);
+        routes.put(view, r);
+        // The sink is handed the WebView by the host; it must not capture it, or the route (a value of the weak
+        // table, which holds the registration) would keep its own key alive.
+        r.hostRoute = TakxJavaFx.routeConsole(view, this::fromHost);
+    }
+
+    /** The host's console sink: FX thread, raw text. */
+    private void fromHost(WebView view, String message, int line, String source)
+    {
+        route(view, message, source, line);
+    }
+
     /** Stops routing {@code view}, first reporting any lines its rate limit dropped. FX thread. */
     void unregister(Object view)
     {
         final Route r = routes.remove(view);
-        if (r != null) reportDropped(r);
+        if (r == null) return;
+        reportDropped(r);
+        if (r.hostRoute != null) r.hostRoute.close();
     }
 
     /** Delivers one message to the view's owner; unregistered views go to the fallback as {@code unknown}. */

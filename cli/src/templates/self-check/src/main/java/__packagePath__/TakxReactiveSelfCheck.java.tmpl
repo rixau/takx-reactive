@@ -7,6 +7,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.swing.SwingUtilities;
+import java.awt.Frame;
+import java.awt.event.HierarchyEvent;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -17,6 +19,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -28,7 +31,8 @@ import java.util.function.Supplier;
  * <p>Inert unless {@code TAKX_REACTIVE_RESULTS_DIR} is set (a session of scripts/takx-session.sh). Then it writes
  * {@code <results dir>/<plugin id>.json} (the "Headless results channel" in takx-reactive's scripts/README.md) with:
  * the panel docked, the page loaded from the plugin's asset origin (or the dev server, with a dev runtime),
- * {@code takxready} received by the page, and the SDK, bridge and runtime versions compatible.
+ * {@code takxready} received by the page, the SDK, bridge and runtime versions compatible, and the runtime this
+ * plugin's own copy, bundled and relocated by the Gradle plugin, running on the JavaFX host.
  */
 public final class TakxReactiveSelfCheck
 {
@@ -55,6 +59,8 @@ public final class TakxReactiveSelfCheck
     private final TakxReactiveSelfCheckBridge pageBridge = new TakxReactiveSelfCheckBridge();
     private final List<String> checks = new ArrayList<>();
     private final String startedAt = Instant.now().toString();
+    /** When the panel was first showing in TAKX's main window (ms after start), or -1. Set on the EDT. */
+    private final AtomicLong shownInMainWindowAt = new AtomicLong(-1);
 
     private TakxReactiveSelfCheck(Path dir)
     {
@@ -75,6 +81,20 @@ public final class TakxReactiveSelfCheck
     void start(ReactivePanel panel)
     {
         if (dir == null || !started.compareAndSet(false, true)) return;
+        // Two pinned panels docked on the same side end up as tabs of one stack in TAKX's main window, and only the
+        // front tab is showing; the other shows only briefly while TAKX docks them, too briefly for a poll to be
+        // sure to see it (#333). So the panel is docked once it was showing in the main window and is still in it.
+        final long t0 = System.currentTimeMillis();
+        final Runnable seen = () -> {
+            if (panel.isShowing() && SwingUtilities.getWindowAncestor(panel) instanceof Frame)
+            {
+                shownInMainWindowAt.compareAndSet(-1, System.currentTimeMillis() - t0);
+            }
+        };
+        panel.addHierarchyListener(e -> {
+            if ((e.getChangeFlags() & HierarchyEvent.SHOWING_CHANGED) != 0) seen.run();
+        });
+        seen.run();
         final Thread t = new Thread(() -> run(panel), "takx-reactive-self-check");
         t.setDaemon(true);
         t.start();
@@ -83,9 +103,12 @@ public final class TakxReactiveSelfCheck
     private void run(ReactivePanel panel)
     {
         check("panel-docked", () -> {
-            final boolean showing = waitFor(() -> onEdt(panel::isShowing), DOCK_DEADLINE_MS);
-            expect(showing, "the docked panel is not showing after " + DOCK_DEADLINE_MS + " ms");
-            return "showing, " + onEdt(() -> panel.getWidth() + "x" + panel.getHeight());
+            final boolean docked = waitFor(() -> onEdt(() -> panel.isShowing() || (shownInMainWindowAt.get() >= 0
+                    && SwingUtilities.getWindowAncestor(panel) instanceof Frame)), DOCK_DEADLINE_MS);
+            expect(docked, "the docked panel is not showing after " + DOCK_DEADLINE_MS + " ms");
+            return onEdt(() -> panel.isShowing() ? "showing, " + panel.getWidth() + "x" + panel.getHeight()
+                    : "docked in TAKX's main window behind another tab (showing there " + shownInMainWindowAt.get()
+                            + " ms after docking)");
         });
         final boolean ready = waitFor(() -> pageBridge.report() != null, PAGE_DEADLINE_MS);
         check("takxready-received", () -> {
@@ -120,6 +143,18 @@ public final class TakxReactiveSelfCheck
             final RuntimeCompatibility.Result c = panel.compatibility();
             expect(c.status() == RuntimeCompatibility.Status.COMPATIBLE, "runtime check: " + c);
             return seen + ": " + c.status();
+        });
+        check("runtime-bundled", () -> {
+            // The Gradle plugin relocates the runtime into takxr.<plugin id, [.-] to _> and rewrites this class's
+            // references to it, so the class name is the copy this plugin bundles (#298, #303). The expected name is
+            // built from pieces that never spell the runtime's own package, which the relocation would rewrite too.
+            final String own = "takxr." + TakxReactiveBuildInfo.PLUGIN_ID.replaceAll("[.-]", "_")
+                    + ".runtime.ReactiveRuntime";
+            final String runtime = ReactiveRuntime.class.getName();
+            expect(runtime.equals(own), "the runtime class is " + runtime + ", not this plugin's bundled copy " + own);
+            final String host = panel.hostProblem();
+            expect(host == null, "the panel shows a JavaFX host problem: " + host);
+            return "runtime " + ReactiveRuntime.version() + " bundled as " + runtime + ", on the JavaFX host";
         });
         final String set = System.getenv(CHECKS_ENV);
         if (set != null && java.util.Arrays.asList(set.split(",")).contains("dev-hmr")) devChecks(ready);

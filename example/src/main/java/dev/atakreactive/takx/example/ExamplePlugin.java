@@ -29,8 +29,9 @@ import java.util.concurrent.ConcurrentLinkedDeque;
 
 /**
  * Example app plugin: docks a {@link ReactivePanel} showing the bundled {@code web/} page. It has no JavaFX of its
- * own; the shared runtime plugin ({@code plugin.takx-reactive-runtime}) provides the panel, the WebView and the
- * asset server. The page is the Home page: connection state and every version (#11).
+ * own: it carries its own copy of the runtime and the bridge, relocated into its package by the build (#309), and the
+ * JavaFX host plugin ({@code plugin.takx-reactive-javafx}) provides OpenJFX and its once-per-process setup. The page
+ * is the Home page: connection state and every version (#11).
  */
 @AppPlugin(
         spec = @PluginSpecification(
@@ -40,14 +41,21 @@ import java.util.concurrent.ConcurrentLinkedDeque;
                 iconPath = "icons/example.png",
                 minimumSupportedVersion = SupportedPlatformVersion.V5_8),
         descriptor = @PluginDescriptor(
-                name = ExamplePlugin.TYPE,
+                name = ExamplePlugin.DISPLAY_NAME,
                 description = "Example React panel for takx-reactive",
                 longDescription = "Example plugin for takx-reactive: a React UI in a docked TAKX panel."))
-@PluginDependency("plugin.takx-reactive-runtime")
+@PluginDependency("plugin.takx-reactive-javafx")
 public class ExamplePlugin extends AAppPlugin
 {
     static final String FAMILY = "dev.atakreactive.takx.example";
+    /** The TAKX app type: scripts, docs and tests start the example as {@code dev.atakreactive.takx.example/<TYPE>}. */
     static final String TYPE = "takx-reactive Example";
+    /**
+     * The {@code @PluginDescriptor} name, the name TAKX and plugin stores list the example under. Kept apart from
+     * {@link #TYPE}: a store keeps the name a plugin was first published under and refuses an upload that changes it
+     * (#323), while the app type stays what every {@code --app} uses.
+     */
+    static final String DISPLAY_NAME = "TAKX Reactive Example";
     /** Tags this plugin's log and console lines; also its results id. */
     static final String OWNER = "takx-reactive-example";
     static final String TITLE = "takx-reactive Example";

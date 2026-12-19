@@ -68,17 +68,4 @@ class UiZoomTest
         assertNull(UiZoom.parse("8.5"));
         assertNull(UiZoom.parse("NaN"));
     }
-
-    @Test
-    void javaFxGetsJava2DsScaleOnlyWhenNothingElseSetsIt()
-    {
-        assertEquals("2.0", ReactiveRuntime.glassScaleFor("Linux", null, null, 2.0));
-        assertEquals("1.5", ReactiveRuntime.glassScaleFor("Linux", null, "", 1.5));
-        assertNull(ReactiveRuntime.glassScaleFor("Linux", null, null, 1.0));
-        assertNull(ReactiveRuntime.glassScaleFor("Linux", "1", null, 2.0));
-        assertNull(ReactiveRuntime.glassScaleFor("Linux", null, "2", 2.0));
-        assertNull(ReactiveRuntime.glassScaleFor("Windows 11", null, null, 2.0));
-        assertNull(ReactiveRuntime.glassScaleFor(null, null, null, 2.0));
-        assertNull(ReactiveRuntime.glassScaleFor("Linux", null, null, Double.NaN));
-    }
 }

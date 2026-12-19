@@ -26,7 +26,11 @@
 #     previous head, so a release branch merged with its bump counts) (#320).
 # Both need github.actor AND github.triggering_actor to be the owner (a re-run by someone else keeps the original
 # actor). A push by anyone else, a push to any other branch, a push whose base can't be read and every pull_request
-# are dry runs. The `release` environment's approvals still stand between a real plan and any upload.
+# are dry runs. The `release` environment has no required reviewer: a real plan publishes without stopping, so this
+# script and `gates` are what stop a run that shouldn't publish.
+#
+# A dry run with release-key=true signs with the release environment's real key (in maven-publish, without uploading).
+# It used to wait for the owner's approval; it now needs the same owner and branch as a real run, or it is refused.
 
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -94,6 +98,15 @@ if [ "$EVENT" = workflow_dispatch ]; then
   [ "$DRY" = true ] || RELEASE_KEY=false
 fi
 
+# The real signing key is the release environment's secret, and no reviewer stands in front of it any more: a dry run
+# that asks for it must be the owner's, from main or release/*, like a real run.
+if [ "$RELEASE_KEY" = true ]; then
+  [ "$ACTOR" = "$OWNER" ] || die "only $OWNER can sign with the release key (github.actor is $ACTOR)"
+  [ "$TRIGGERING_ACTOR" = "$OWNER" ] || die "only $OWNER can sign with the release key (this run was started by $TRIGGERING_ACTOR)"
+  [[ "$REF" == refs/heads/main || "$REF" =~ ^refs/heads/release/[A-Za-z0-9._/-]+$ ]] \
+    || die "a run with the release key runs from main or a release/* branch, not $REF"
+fi
+
 # A push to main that changes version.txt publishes (#320), when the owner pushed it; anyone else's is a dry run.
 if [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ] && version_bumped; then
   if [ "$ACTOR" = "$OWNER" ] && [ "$TRIGGERING_ACTOR" = "$OWNER" ]; then
@@ -115,6 +128,11 @@ fi
 FILE_VERSION=$(tr -d '[:space:]' < "$ROOT/version.txt")
 VERSION=${IN_VER:-$FILE_VERSION}
 valid_version "$VERSION" || die "version.txt (\"$VERSION\") is not a canonical version"
+# The JavaFX host is released on its own version line (#298, #311): its version goes into a Central path, a POM, the
+# release asset's file name and the CLI's pin, so it follows the same rule. (A resume builds the commit on Central,
+# whose javafx-host/version.txt the build job reads; this checks this run's own.)
+HOST_VERSION=$(tr -d '[:space:]' < "$ROOT/javafx-host/version.txt" 2>/dev/null)
+valid_version "$HOST_VERSION" || die "javafx-host/version.txt (\"$HOST_VERSION\") is not a canonical version"
 
 # The commits this run may build: this run's own commit, or (resume-npm) the one the jars on Central were built from.
 CENTRAL_COMMIT=''
@@ -148,6 +166,7 @@ if [ "$CMD" = plan ]; then
     {
       echo "### Publish $VERSION: $([ "$DRY" = true ] && echo 'DRY RUN, nothing is published' || echo 'REAL PUBLISH')"
       echo "mode \`$MODE\`, commit \`$COMMIT\`, event \`$EVENT\`, central release \`$CENTRAL\`$([ "$RELEASE_KEY" = true ] && echo ', signed with the release key')"
+      echo "JavaFX host \`$HOST_VERSION\` (javafx-host/version.txt): carried when Central doesn't have it yet, skipped when Central holds it byte-identical, a failure when Central holds other bytes (#311)"
     } >> "$GITHUB_STEP_SUMMARY"
   fi
   exit 0

@@ -191,7 +191,7 @@ class CorelessPanelFxTest
     private static String page(ReactivePanel p, String js)
     {
         final FutureTask<String> t = new FutureTask<>(() -> {
-            final javafx.scene.web.WebView v = p.webView();
+            final javafx.scene.web.WebView v = PanelFx.webView(p);
             return v == null ? "" : String.valueOf(v.getEngine().executeScript(js));
         });
         Platform.runLater(t);

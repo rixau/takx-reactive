@@ -319,7 +319,7 @@ class AsyncBridgeFxTest
     private static Object evalInPage(ReactivePanel p, String js) throws Exception
     {
         final FutureTask<Object> t = new FutureTask<>(() -> {
-            final javafx.scene.web.WebView v = p.webView();
+            final javafx.scene.web.WebView v = PanelFx.webView(p);
             return v == null ? null : v.getEngine().executeScript(js);
         });
         Platform.runLater(t);

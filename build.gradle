@@ -1,10 +1,18 @@
-// Shared configuration for lib/, runtime/ and example/.
+// Shared configuration for lib/, runtime/, javafx-host/ and example/.
 //
 // TAKX's own jars are not on Maven Central. They are compile-only: TAKX supplies
 // them at runtime, and they must never end up inside a built jar.
 
 def takxVersion = '5.8.0'
-def openjfxVersion = '21.0.5'
+// The OpenJFX version and modules are the JavaFX host's (javafx-host/openjfx.properties, #356): they go into its jar,
+// so they live with it and its source hash covers them, not this file's.
+def openjfxProps = new Properties()
+file('javafx-host/openjfx.properties').withInputStream { openjfxProps.load(it) }
+def openjfxVersion = openjfxProps.getProperty('version', '').trim()
+def openjfxModulesList = openjfxProps.getProperty('modules', '').trim().split(/\s+/).findAll { it } as List
+if (!(openjfxVersion ==~ /[0-9]+(\.[0-9]+)*/) || !openjfxModulesList) {
+    throw new GradleException('javafx-host/openjfx.properties needs version=<OpenJFX version> and modules=<names>')
+}
 
 // Versions TAKX 5.8.0 ships under /opt/TAKX/modules. Compile against the same
 // ones so nothing compiles here that fails to link inside TAKX.
@@ -18,7 +26,7 @@ def takxShippedDeps = [
 def repoVersion = file('version.txt').text.trim()
 
 // license.txt holds each component's licence (#109, amending #100). The
-// Java side is its `java=` line: takx-bridge, takx-runtime, takx-runtime-dev and the example plugin, whose text is the
+// Java side is its `java=` line: takx-bridge, takx-runtime, takx-runtime-dev, takx-javafx and the example plugin, whose text is the
 // root LICENSE. (sdk= and cli= are the npm packages' and are checked by scripts/license-pack.mjs.) A value is PENDING
 // or exactly a key of scripts/license-ids.json, the one list every check uses (scripts/license-pack.mjs,
 // set-license.sh, check-license.sh); SPDX expressions (`A OR B`) aren't supported. The POM's <name> is the SPDX id
@@ -97,7 +105,7 @@ ext.takxJars = files({
     }
     resolvedTakxJars
 })
-ext.openjfxModules = ['base', 'graphics', 'controls', 'media', 'web', 'swing']
+ext.openjfxModules = openjfxModulesList
 ext.openjfxVersion = openjfxVersion
 ext.repoVersion = repoVersion
 ext.takxVersion = takxVersion

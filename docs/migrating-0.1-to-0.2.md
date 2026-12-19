@@ -3,6 +3,10 @@
 What changes for a plugin built on takx-reactive 0.1 when it moves to 0.2: the breaking changes first, each with what
 to do, then the new capabilities that replace 0.1's workarounds. Every section names the issue that made the change.
 
+> 0.2.0 was never published (#273); the next release after 0.1.1 is 0.3.0. Moving a 0.1 plugin to 0.3, the changes
+> here apply, then [migrating-to-0.3.md](migrating-to-0.3.md), which replaces the runtime-install section (Upgrading)
+> and adds 0.3's changes to the Gradle plugin and the test hook.
+
 ## The 0.1 workarounds and what replaces them
 
 Building a store-style plugin on 0.1 needed the workarounds #157 lists. Each one, with what replaces it in 0.2:

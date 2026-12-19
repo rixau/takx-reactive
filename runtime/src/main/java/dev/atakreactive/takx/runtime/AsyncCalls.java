@@ -226,8 +226,8 @@ final class AsyncCalls
     }
 
     /**
-     * One call. Static, not an inner class: TAKX indexes the runtime jar with Jandex 2.4.3, which fails on an inner
-     * class's constructor here (JandexIndexTest).
+     * One call. Static, not an inner class: TAKX indexes the plugin jar that bundles the runtime with Jandex 2.4.3,
+     * which fails on an inner class's constructor here (JandexIndexTest).
      */
     private static final class Pending implements Result
     {

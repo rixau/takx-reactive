@@ -4,7 +4,9 @@
   Windows and prints PASS/FAIL with the failing checks.
 
 .DESCRIPTION
-  One run = check that TAKX is closed, back up <TAKX>\plugins, install the runtime and example jars, start TAKX on a
+  One run = check that TAKX is closed, back up <TAKX>\plugins, install the JavaFX host and example jars (takx-reactive
+  0.3: the example carries its own runtime, #298, #310; any takx-reactive runtime, host or example already there is set
+  aside for the run), start TAKX on a
   fresh, throw-away ProjectData (never yours) with the example set to auto-start and its headless Test page flag
   (TAKX_REACTIVE_RESULTS_DIR, TAKX_REACTIVE_CHECKS=test-page), wait for the results JSON (with a cap), stop TAKX, put
   plugins\ back exactly, and give a verdict.
@@ -35,11 +37,12 @@ param(
     # The TAKX install folder. Default: $env:TAKX_HOME, then TAKX's uninstall entry in the registry, then a running
     # TAKX, then the usual folders.
     [string]$TakxHome,
-    # A folder or a .zip (a workflow artifact) holding plugin.takx-reactive-runtime-<v>.jar and
-    # plugin.takx-reactive-example-<v>.jar, and optionally SHA256SUMS (checked when present).
+    # A folder or a .zip (a workflow artifact) holding the JavaFX host, plugin.takx-reactive-javafx-<hv>.jar, and
+    # plugin.takx-reactive-example-<v>.jar, and optionally SHA256SUMS (checked when present). A 0.1/0.2 runtime jar
+    # (plugin.takx-reactive-runtime-*.jar) there is ignored: 0.3 plugins carry their own runtime.
     [string]$JarDir,
     # The jars one by one, instead of -JarDir.
-    [string]$RuntimeJar,
+    [string]$HostJar,
     [string]$ExampleJar,
     # Output folder: new or empty. Default: $env:SystemDrive\takx-reactive-smoke\<UTC time>. No spaces (it is passed to
     # TAKX's launcher as -J-Dprojectdata.dir=<out>\takx-data).
@@ -262,26 +265,30 @@ function Resolve-Jars {
             Expand-Archive -LiteralPath $JarDir -DestinationPath $dir -Force
         }
     }
-    $rt = $RuntimeJar; $ex = $ExampleJar
+    $hj = $HostJar; $ex = $ExampleJar
     if ($dir) {
         $all = @(Get-ChildItem -LiteralPath $dir -Recurse -File -Filter 'plugin.takx-reactive-*.jar')
-        $rts = @($all | Where-Object { $_.Name -match '^plugin\.takx-reactive-runtime-[0-9][^-]*\.jar$' })
+        $hosts = @($all | Where-Object { $_.Name -match '^plugin\.takx-reactive-javafx-[0-9][^-]*\.jar$' })
         $exs = @($all | Where-Object { $_.Name -match '^plugin\.takx-reactive-example-[0-9][^-]*\.jar$' })
-        if (-not $rt) {
-            if ($rts.Count -ne 1) { Stop-Smoke $EXIT_USAGE "expected one release runtime jar (plugin.takx-reactive-runtime-<v>.jar) in $dir, found $($rts.Count)" }
-            $rt = $rts[0].FullName
+        foreach ($r in @($all | Where-Object { $_.Name -match '^plugin\.takx-reactive-runtime-' })) {
+            Warn "ignoring $($r.Name): takx-reactive 0.3 plugins carry their own runtime and run on the JavaFX host (#298)"
+        }
+        if (-not $hj) {
+            if ($hosts.Count -ne 1) { Stop-Smoke $EXIT_USAGE "expected one JavaFX host jar (plugin.takx-reactive-javafx-<hv>.jar) in $dir, found $($hosts.Count)" }
+            $hj = $hosts[0].FullName
         }
         if (-not $ex) {
             if ($exs.Count -ne 1) { Stop-Smoke $EXIT_USAGE "expected one example jar (plugin.takx-reactive-example-<v>.jar) in $dir, found $($exs.Count)" }
             $ex = $exs[0].FullName
         }
         $sums = @(Get-ChildItem -LiteralPath $dir -Recurse -File -Filter 'SHA256SUMS')
-        if ($sums.Count -ge 1) { Test-Sums $sums[0].FullName @($rt, $ex) } else { Warn "no SHA256SUMS next to the jars; not checked" }
+        if ($sums.Count -ge 1) { Test-Sums $sums[0].FullName @($hj, $ex) } else { Warn "no SHA256SUMS next to the jars; not checked" }
     }
-    if (-not $rt -or -not $ex) { Stop-Smoke $EXIT_USAGE 'give -JarDir, or both -RuntimeJar and -ExampleJar' }
-    foreach ($j in @($rt, $ex)) { if (-not (Test-Path -LiteralPath $j -PathType Leaf)) { Stop-Smoke $EXIT_USAGE "no such jar: $j" } }
-    Test-RuntimeJar $rt
-    return @{ runtime = (Full $rt); example = (Full $ex) }
+    if (-not $hj -or -not $ex) { Stop-Smoke $EXIT_USAGE 'give -JarDir, or both -HostJar and -ExampleJar' }
+    foreach ($j in @($hj, $ex)) { if (-not (Test-Path -LiteralPath $j -PathType Leaf)) { Stop-Smoke $EXIT_USAGE "no such jar: $j" } }
+    $api = Test-HostJar $hj
+    Test-ExampleJar $ex $api
+    return @{ host = (Full $hj); example = (Full $ex) }
 }
 
 function Test-Sums([string]$sumsFile, [string[]]$jars) {
@@ -298,9 +305,7 @@ function Test-Sums([string]$sumsFile, [string[]]$jars) {
     }
 }
 
-# One runtime jar for Linux and Windows (#102): a runtime
-# without the Windows overlays can't run JavaFX on Windows.
-function Test-RuntimeJar([string]$jar) {
+function Read-Jar([string]$jar) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $z = [IO.Compression.ZipFile]::OpenRead($jar)
     try {
@@ -309,12 +314,46 @@ function Test-RuntimeJar([string]$jar) {
         $manifest = ''
         if ($mf) { $r = New-Object IO.StreamReader($mf.Open()); try { $manifest = $r.ReadToEnd() } finally { $r.Dispose() } }
     } finally { $z.Dispose() }
+    return @{ names = $names; manifest = $manifest }
+}
+function Manifest-Value([string]$manifest, [string]$key) {
+    if ($manifest -match "(?m)^$([regex]::Escape($key)): *([^\r\n]*)") { return $Matches[1].Trim() }
+    return ''
+}
+
+# The JavaFX host (#301): the one OpenJFX in TAKX, for Linux and Windows in one jar (#102). Without the Windows overlays
+# it can't run JavaFX on Windows. Returns its API level.
+function Test-HostJar([string]$jar) {
+    $j = Read-Jar $jar
+    $n = Split-Path -Leaf $jar
+    $level = Manifest-Value $j.manifest 'TAKX-Reactive-JavaFX-Api-Level'
+    if (-not (Manifest-Value $j.manifest 'TAKX-Reactive-JavaFX-Host-Version') -or $level -notmatch '^[1-9][0-9]*$') {
+        Stop-Smoke $EXIT_USAGE "$n is not the takx-reactive JavaFX host (no TAKX-Reactive-JavaFX-Host-Version and API level in its manifest)"
+    }
     foreach ($m in @('graphics', 'media', 'web')) {
-        if (-not ($names | Where-Object { $_ -match "^lib/javafx-$m-[0-9.]+-win-overlay\.jar$" })) {
-            Stop-Smoke $EXIT_USAGE "$(Split-Path -Leaf $jar) has no lib/javafx-$m-*-win-overlay.jar: not a runtime that runs on Windows (#102)"
+        if (-not ($j.names | Where-Object { $_ -match "^lib/javafx-$m-[0-9.]+-win-overlay\.jar$" })) {
+            Stop-Smoke $EXIT_USAGE "$n has no lib/javafx-$m-*-win-overlay.jar: not a JavaFX host that runs on Windows (#102)"
         }
     }
-    if ($manifest -notmatch '(?m)^TAKX-Reactive-Build: release\s*$') { Warn "$(Split-Path -Leaf $jar) is not stamped as a release build" }
+    Log "JavaFX host $(Manifest-Value $j.manifest 'TAKX-Reactive-JavaFX-Host-Version'), API level $level"
+    return [int]$level
+}
+
+# The example as takx-reactive 0.3 builds it (#309): its own runtime bundled, a release build (the panel test hook is
+# never in a release-built plugin), needing no newer JavaFX host API than the host given. A 0.1/0.2 example needs the
+# old shared runtime and can't run on the host.
+function Test-ExampleJar([string]$jar, [int]$hostLevel) {
+    $j = Read-Jar $jar
+    $n = Split-Path -Leaf $jar
+    if ((Manifest-Value $j.manifest 'TAKX-Reactive-Model') -ne 'bundled') {
+        Stop-Smoke $EXIT_USAGE "$n does not bundle its runtime (no TAKX-Reactive-Model: bundled): a takx-reactive 0.1/0.2 example, which needs the old shared runtime; use one built on 0.3"
+    }
+    $build = Manifest-Value $j.manifest 'TAKX-Reactive-Runtime-Build'
+    if ($build -ne 'release') { Warn "$n bundles a $(if ($build) { $build } else { 'unstamped' }) runtime, not a release build" }
+    $need = Manifest-Value $j.manifest 'TAKX-Reactive-JavaFX-Api'
+    if ($need -match '^[0-9]+$' -and [int]$need -gt $hostLevel) {
+        Stop-Smoke $EXIT_USAGE "$n needs JavaFX host API $need, the host given has ${hostLevel}: use the host built with it"
+    }
 }
 
 # -------------------------------------------------------------------------------------------------- processes
@@ -644,9 +683,9 @@ function Invoke-Smoke {
     }
 
     $jars = Resolve-Jars
-    Log "runtime: $($jars.runtime)"
+    Log "JavaFX host: $($jars.host)"
     Log "example: $($jars.example)"
-    $others = @(Get-ChildItem -LiteralPath $plugins -File -Filter '*.jar' | Where-Object { $_.Name -notmatch '^plugin\.takx-reactive-(runtime|example)-' })
+    $others = @(Get-ChildItem -LiteralPath $plugins -File -Filter '*.jar' | Where-Object { $_.Name -notmatch '^plugin\.takx-reactive-(runtime|javafx|example)-' })
     Log "other plugins left in place: $(if ($others.Count) { ($others | ForEach-Object { $_.Name }) -join ', ' } else { 'none' })"
 
     $script:DataDir = Join-Path $script:Out 'takx-data'
@@ -696,17 +735,18 @@ function Invoke-Smoke {
     }
     # What the run will change, recorded before it changes anything: the jars it sets aside (in the backup) and the
     # jars it installs, each with its length and sha256. Only these are ever undone.
-    $setAside = @(Get-ChildItem -LiteralPath $plugins -File -Filter 'plugin.takx-reactive-*.jar' | Where-Object { $_.Name -match '^plugin\.takx-reactive-(runtime|example)-' })
+    $setAside = @(Get-ChildItem -LiteralPath $plugins -File -Filter 'plugin.takx-reactive-*.jar' | Where-Object { $_.Name -match '^plugin\.takx-reactive-(runtime|javafx|example)-' })
     foreach ($f in $setAside) { $script:Pending.setAside[$f.Name] = $manifest[$f.Name] }
-    foreach ($j in @($jars.runtime, $jars.example)) { $script:Pending.installed[(Split-Path -Leaf $j)] = File-Sig $j }
+    foreach ($j in @($jars.host, $jars.example)) { $script:Pending.installed[(Split-Path -Leaf $j)] = File-Sig $j }
     Write-Pending $script:Pending
     $script:Restorable = @{ plugins = $plugins; backup = $backup; manifest = $manifest; ownerPrefs = $ownerPrefsBackup
         installed = $script:Pending.installed; setAside = $script:Pending.setAside
     }
 
-    # Install: the runtime and example jars replace any takx-reactive runtime or example there (all in the backup).
+    # Install: the host and example jars replace any takx-reactive runtime (0.1/0.2: a second JavaFX), host or example
+    # there (all in the backup).
     foreach ($f in $setAside) { Remove-Item -LiteralPath $f.FullName -Force; Log "set aside (in the backup): $($f.Name)" }
-    foreach ($j in @($jars.runtime, $jars.example)) { Copy-Item -LiteralPath $j -Destination $plugins; Log "installed $(Split-Path -Leaf $j)" }
+    foreach ($j in @($jars.host, $jars.example)) { Copy-Item -LiteralPath $j -Destination $plugins; Log "installed $(Split-Path -Leaf $j)" }
 
     Seed-Data $script:TakxDir $script:DataDir
     # Which ProjectData TAKX reports is judged by this marker, not by comparing path strings (8.3 names, case, links).

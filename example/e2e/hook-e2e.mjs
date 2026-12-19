@@ -20,7 +20,10 @@ const CLI = process.env.HOOK_CLI ?? join(ROOT, 'cli', 'dist', 'index.cjs');
 const RESULTS = process.env.TAKX_REACTIVE_RESULTS_DIR;
 const HOOK = process.env.TAKX_REACTIVE_TEST_HOOK;
 const OUT = process.env.TAKX_SESSION_DIR ?? '.';
-const PANEL = 'takx-reactive-example/web';
+const PLUGIN = 'takx-reactive-example';
+const PANEL = `${PLUGIN}/web`;
+/** The example's own hook (#306): each dev runtime copy opens one in <dir>/plugins/<plugin id>/. */
+const MY_HOOK = HOOK && join(HOOK, 'plugins', PLUGIN);
 const EXPECT_REFUSED = process.argv.includes('--expect-refused');
 const RESULTS_ID = 'hook-e2e';
 
@@ -80,13 +83,15 @@ async function driveThroughTheHook() {
     return `loaded ${r.location}`;
   });
   await check('hook-dir-private', () => {
+    // #306: the example's runtime copy has its own hook, in <dir>/plugins/<plugin id>/; every level is private.
     const mode = (p) => (statSync(p).mode & 0o777).toString(8);
-    const state = JSON.parse(readFileSync(join(HOOK, 'hook.json'), 'utf-8'));
-    expect(mode(HOOK) === '700', `dir mode ${mode(HOOK)}`);
-    expect(mode(join(HOOK, 'hook.json')) === '600', `hook.json mode ${mode(join(HOOK, 'hook.json'))}`);
+    const state = JSON.parse(readFileSync(join(MY_HOOK, 'hook.json'), 'utf-8'));
+    for (const d of [HOOK, join(HOOK, 'plugins'), MY_HOOK]) expect(mode(d) === '700', `${d} mode ${mode(d)}`);
+    expect(mode(join(MY_HOOK, 'hook.json')) === '600', `hook.json mode ${mode(join(MY_HOOK, 'hook.json'))}`);
     expect(mode(state.socket) === '600', `socket mode ${mode(state.socket)}`);
     expect(state.build === 'dev', `build ${state.build}`);
-    return `${HOOK} 700, hook.json and socket 600, runtime ${state.runtime} pid ${state.pid}`;
+    expect(state.plugin === PLUGIN, `plugin ${state.plugin}`);
+    return `${MY_HOOK} 700, hook.json and socket 600, runtime ${state.runtime} pid ${state.pid}`;
   });
   await check('hook-panels', () => {
     const list = ok(hook(['panels']), 'panels');
@@ -153,7 +158,7 @@ async function driveThroughTheHook() {
     return 'named';
   });
   await check('hook-wrong-token-refused', async () => {
-    const state = JSON.parse(readFileSync(join(HOOK, 'hook.json'), 'utf-8'));
+    const state = JSON.parse(readFileSync(join(MY_HOOK, 'hook.json'), 'utf-8'));
     const a = await raw(state.socket, JSON.stringify({ token: 'x'.repeat(43), op: 'panels' }));
     expect(a.ok === false && a.error === 'unauthorized', JSON.stringify(a));
     return 'unauthorized';

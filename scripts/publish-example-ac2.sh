@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Publishes the example plugin jar (or, once Arsenal C2 hosts library jars, the runtime jar) to Arsenal C2 (#156,
-# #156). Modelled on rixau/atak-reactive's scripts/publish-example.sh: the HTTP call
+# Publishes the example plugin jar (or, once Arsenal C2 hosts library jars, the JavaFX host jar the example runs on,
+# #311) to Arsenal C2 (#156). Modelled on rixau/atak-reactive's scripts/publish-example.sh: the HTTP call
 # `arsenal push` makes, without the CLI.
 #
 # Usage: scripts/publish-example-ac2.sh <jar> --version <x.y.z> --channel <alpha|beta|rc|release>
 #                                       [--timestamp <unix seconds>] [--pr <n>] [--dry-run]
 #
-#   <jar>        plugin.takx-reactive-example-<version>.jar, or plugin.takx-reactive-runtime-<version>.jar. Any other
-#                name is refused: the file name is what AC2 is to install the runtime under (TAKX resolves
-#                @PluginDependency("plugin.takx-reactive-runtime") by file name prefix, #148, AC2 #402).
-#   --version    the version in the jar's file name (example/version.txt, or version.txt for the runtime).
+#   <jar>        plugin.takx-reactive-example-<version>.jar, or plugin.takx-reactive-javafx-<version>.jar (the JavaFX
+#                host, #298). Any other name is refused, a 0.2 runtime jar's included: the file name is what AC2 is to
+#                install the host under (TAKX resolves @PluginDependency("plugin.takx-reactive-javafx") by file name
+#                prefix, #148, AC2 #402).
+#   --version    the version in the jar's file name (example/version.txt, or javafx-host/version.txt for the host).
 #   --channel    the AC2 channel. The release name is the bare version on `release`, and on every other channel
 #                <version>-<channel>.<timestamp>[.pr.<n>] (atak-reactive's scheme: later pushes sort higher, across
 #                PRs too, and every push of one commit gets the same name).
@@ -23,7 +24,7 @@ set -euo pipefail
 #   ARSENAL_TOKEN   API token with the publish scope. Required (dry runs too). Sent in a header file, never argv.
 #   ARSENAL_ORG     the namespace (user_rixau, org_...). Required.
 #   ARSENAL_PLUGIN  the AC2 plugin a TAKX jar's first push creates (AC2 #385): default dev.atakreactive.takx.example
-#                   for the example and dev.atakreactive.takx.runtime for the runtime. Sent on every push; AC2 accepts
+#                   for the example and dev.atakreactive.takx.javafx for the JavaFX host. Sent on every push; AC2 accepts
 #                   the name of the plugin a family is already linked to.
 #   ARSENAL_NOTES   release notes (optional).
 #   ARSENAL_URL     API base (default https://arsenalc2.com/api). Keep /api: the bare origin serves the portal.
@@ -67,8 +68,8 @@ URL="${ARSENAL_URL:-https://arsenalc2.com/api}"
 NAME=$(basename "$JAR")
 case "$NAME" in
     "plugin.takx-reactive-example-$VERSION.jar") KIND=example; DEFAULT_PLUGIN=dev.atakreactive.takx.example ;;
-    "plugin.takx-reactive-runtime-$VERSION.jar") KIND=runtime; DEFAULT_PLUGIN=dev.atakreactive.takx.runtime ;;
-    *) die "$NAME is neither plugin.takx-reactive-example-$VERSION.jar nor plugin.takx-reactive-runtime-$VERSION.jar" ;;
+    "plugin.takx-reactive-javafx-$VERSION.jar") KIND=host; DEFAULT_PLUGIN=dev.atakreactive.takx.javafx ;;
+    *) die "$NAME is neither plugin.takx-reactive-example-$VERSION.jar nor plugin.takx-reactive-javafx-$VERSION.jar" ;;
 esac
 PLUGIN="${ARSENAL_PLUGIN:-$DEFAULT_PLUGIN}"
 # AC2's rule for a new TAKX plugin's name (packageNameProblem in @arsenalc2/shared).
@@ -123,7 +124,7 @@ if [ "$STATUS" = 409 ]; then
         # to main, then the owner's run from a later main): AC2 <v> and GitHub example-v<v> would differ. Fail.
         release_variant_taken)
             if [ "$CHANNEL" = release ]; then
-                echo "::error title=Arsenal C2 already has a different $VERSION::release $RELEASE_NAME on $ARSENAL_ORG already holds a $KIND jar with different bytes (AC2 found no build with this sha256), possibly built from another commit. Nothing was replaced. Bump the version (example/version.txt, or version.txt for the runtime) to publish this build."
+                echo "::error title=Arsenal C2 already has a different $VERSION::release $RELEASE_NAME on $ARSENAL_ORG already holds a $KIND jar with different bytes (AC2 found no build with this sha256), possibly built from another commit. Nothing was replaced. Bump the version (example/version.txt, or javafx-host/version.txt for the host) to publish this build."
                 exit 1
             fi
             echo "::notice title=already on Arsenal C2::release $RELEASE_NAME already holds a $KIND jar of this commit for this flavor and minimum TAKX; not replacing it."

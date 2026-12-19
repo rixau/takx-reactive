@@ -18,17 +18,19 @@ what it didn't".
 - **Windows PowerShell 5.1**, which comes with Windows. PowerShell 7 works too. Nothing else needs installing.
 - **Permission to write `<TAKX>\plugins`.** If TAKX is under `C:\Program Files`, run PowerShell **as administrator**.
   The script checks this first and stops if it can't write there.
-- **About 1 GB free.** The runtime jar is about 86 MB, and JavaFX unpacks about 108 MB of native libraries into
+- **About 1 GB free.** The JavaFX host jar is about 86 MB, and JavaFX unpacks about 108 MB of native libraries into
   `%USERPROFILE%\.openjfx\cache` on first start. That cache is kept, as on Linux. TAKX also expands the plugin jars into
   its temp folder at every start.
 - **TAKX closed, with your work saved.** The script won't start while TAKX is running, and it never stops your TAKX.
 - **The script.** Either a checkout of this repo, or just `scripts\windows-smoke.ps1` saved anywhere.
-- **The two jars**: the runtime and the example. See the next section.
+- **The two jars**: the JavaFX host and the example. See the next section.
 
 ## Get the jars
 
-You need `plugin.takx-reactive-runtime-<v>.jar` (the release build, about 86 MB, which also runs on Windows, see
-#102) and `plugin.takx-reactive-example-<v>.jar`.
+You need the JavaFX host, `plugin.takx-reactive-javafx-<hv>.jar` (about 86 MB, OpenJFX for Linux and Windows, see
+#102), and `plugin.takx-reactive-example-<v>.jar`, built on takx-reactive 0.3, which carries its own runtime (#298).
+There is no runtime jar to install since 0.3: the script ignores one it finds among the jars, and sets aside any
+`plugin.takx-reactive-runtime-*` jar in `<TAKX>\plugins` for the run, since it would put a second JavaFX into TAKX.
 
 **There may be no GitHub release to download yet.** Previews became pre-releases (`example-preview-pr<N>`) only once
 the licence was set (#141, #109); until then they were workflow artifacts only
@@ -37,17 +39,21 @@ jars from it; otherwise use option A or option B.
 
 ### A. From a workflow run (recommended)
 
-Every same-repo PR that touches the example, the libraries or the runtime builds the example jar, the release runtime
-jar and a `SHA256SUMS` file. It uploads them as the workflow artifact `example-preview-pr<N>`, kept for 14 days.
+Every same-repo PR that touches the example, the libraries or the runtime builds the example jar, the JavaFX host jar
+and a `SHA256SUMS` file (the preview ships the host from #311 on; an older preview's runtime jar can't be used). It uploads them as the workflow artifact `example-preview-pr<N>`, kept for 14 days.
 The PR's "Example preview" comment links it. You need to be signed in to GitHub to download it.
 
-To build them from any branch (for example `release/0.2.0`), use a dry run, which creates no release:
+To build them from any branch (for example `release/0.3.0`), use a dry run, which creates no release:
 
 ```sh
-gh workflow run publish-example.yml -R rixau/takx-reactive --ref release/0.2.0 -f dry-run=true
-gh run list -R rixau/takx-reactive -w publish-example.yml -b release/0.2.0 -L 1     # note the run id; wait for it to finish
+gh workflow run publish-example.yml -R rixau/takx-reactive --ref release/0.3.0 -f dry-run=true
+gh run list -R rixau/takx-reactive -w publish-example.yml -b release/0.3.0 -L 1     # note the run id; wait for it to finish
 gh run download <run id> -R rixau/takx-reactive -n example-v0.2.0 -D takx-jars
 ```
+
+The artifact is named for the example's own version (`example/version.txt`, still 0.2.0 on `release/0.3.0`), not
+takx-reactive's; `gh run view <run id>` lists it. Use a branch with `javafx-host/` (0.3 on): an older branch's kit has a
+runtime jar and no host, which the script refuses.
 
 In a browser, the same files are at Actions → **Publish example** → the run → **Artifacts**. Pass the downloaded
 `.zip` as it is; the script unpacks it. When `SHA256SUMS` is there, the script checks both jars against it.
@@ -57,7 +63,7 @@ In a browser, the same files are at Actions → **Publish example** → the run 
 On Linux, with the TAKX jars available (`/opt/TAKX`, or `scripts/download-takx-jar.sh`):
 
 ```sh
-scripts/build-example.sh ~/takx-jars      # example + release runtime + SHA256SUMS, checked
+scripts/build-example.sh ~/takx-jars      # example + JavaFX host + SHA256SUMS, checked (#311)
 ```
 
 Copy the folder to the Windows machine.
@@ -69,8 +75,8 @@ $t = 'C:\Program Files\TAKX'
 $env:TAKX_PLATFORM_JAR      = "$t\load\platform-5.8.0.jar"
 $env:TAKX_KERNEL_ENGINE_JAR = "$t\modules\gov\tak\kernel\main\takkernel-engine-9.11.5.jar"
 $env:TAKX_KERNEL_SHARED_JAR = "$t\modules\gov\tak\kernel\main\takkernel-shared-9.11.5.jar"
-.\gradlew.bat :runtime:jar :example:jar
-# then: -RuntimeJar runtime\build\libs\plugin.takx-reactive-runtime-0.2.0.jar -ExampleJar example\build\libs\plugin.takx-reactive-example-0.2.0.jar
+.\gradlew.bat :javafx-host:jar :example:jar
+# then: -HostJar javafx-host\build\libs\plugin.takx-reactive-javafx-1.0.0.jar -ExampleJar example\build\libs\plugin.takx-reactive-example-<v>.jar
 ```
 
 ## Run it
@@ -113,8 +119,8 @@ throw-away ProjectData), `-Checks all` (every check set, not just the Test page)
 
 ## What it does to your machine
 
-- **`<TAKX>\plugins`** is copied to `<out>\plugins-backup` and hashed. Any `plugin.takx-reactive-runtime-*` or
-  `plugin.takx-reactive-example-*` jar already there is set aside, and the two jars are copied in. Afterwards, in a
+- **`<TAKX>\plugins`** is copied to `<out>\plugins-backup` and hashed. Any `plugin.takx-reactive-runtime-*`,
+  `plugin.takx-reactive-javafx-*` or `plugin.takx-reactive-example-*` jar already there is set aside, and the two jars are copied in. Afterwards, in a
   `finally` block that also runs on Ctrl-C, `plugins\` is put back byte for byte: what the run added is removed, and
   what it set aside is copied back. Files Windows still holds open are retried for 30 s. The last line says
   `plugins=restored`, or `NOT-RESTORED` with the backup's path. Your other plugins stay in place for the run and are
@@ -200,9 +206,10 @@ Attach to #113:
 The headless run checks behaviour through the bridge and Java. These need eyes and hands (#1 exit criteria: "HiDPI and
 Swing↔WebView keyboard focus are tested"). They run in your own TAKX, so do them after the scripted run:
 
-1. Close TAKX. Copy the two jars into `<TAKX>\plugins`. If an older `plugin.takx-reactive-runtime-*` or
-   `plugin.takx-reactive-example-*` jar is there, move it out first and note where it went.
-2. Start TAKX normally, and start **takx-reactive Example** from **Plugins**.
+1. Close TAKX. Copy the two jars into `<TAKX>\plugins`. If a `plugin.takx-reactive-runtime-*` (0.1/0.2), an older
+   `plugin.takx-reactive-javafx-*` or `plugin.takx-reactive-example-*` jar is there, move it out first and note where
+   it went.
+2. Start TAKX normally, and start **TAKX Reactive Example** (app type `takx-reactive Example`) from **Plugins**.
 3. Check each item below.
 4. Close TAKX, remove the two jars, and move back anything you moved out.
 
@@ -228,7 +235,7 @@ Swing↔WebView keyboard focus are tested"). They run in your own TAKX, so do th
 
 The `windows-smoke-kit` job (`.github/workflows/test.yml`) runs on `windows-latest`, without TAKX:
 
-- **The jars build on Windows.** The example plugin jar and the release runtime jar build there, and the example's
+- **The jars build on Windows.** The example plugin jar (its runtime bundled) and the JavaFX host jar build there, and the example's
   results file is written and replaced in a folder whose path has spaces and non-ASCII characters (`ResultsFileTest`).
 - **The script, on Windows PowerShell 5.1 and on PowerShell 7, against a fake `TAKX.exe`** that reports what it was
   given (`scripts/test/windows-smoke.test.ps1`):
@@ -240,19 +247,22 @@ The `windows-smoke-kit` job (`.github/workflows/test.yml`) runs on `windows-late
   - `-Restore` after you added or replaced jars and changed settings since the run;
   - a reused process id now belonging to your own TAKX, which is refused and never killed;
   - Ctrl-C (exit 130, `INTERRUPTED`);
-  - the lock, a dry run, bad jars, a `SHA256SUMS` mismatch, and the artifact zip as downloaded.
+  - the lock, a dry run, bad jars (a host without the Windows overlays, a 0.2 kit with a runtime jar and no host, a 0.2
+    example without its own runtime, an example needing a newer host API), a `SHA256SUMS` mismatch, and the artifact
+    zip as downloaded.
 
   After every outcome of a run, `plugins\` is byte-identical to before (after `-Restore`, except for what you changed since), your ProjectData is unchanged or reported, and no TAKX
   process is left. The jars the job just built pass the script's checks.
 - **The CLI on Windows** (#107): `init --local`, `build` (real Gradle through
-  `gradlew.bat`), and `preflight` against a stand-in install with the runtime just built. `dev` and `build --install`
+  `gradlew.bat`), and `preflight` against a stand-in install with the JavaFX host just built. `dev` and `build --install`
   refuse there.
-- **The runtime's tests** (`runtime-windows`, #102): JavaFX picks Windows glass, a Windows pipeline and WebKit's DLL
-  from the overlays, and every runtime test passes.
+- **The runtime's and the JavaFX host's tests** (`runtime-windows`, #102): JavaFX picks Windows glass, a Windows
+  pipeline and WebKit's DLL from the host's overlays, every runtime and host test passes, and the host jar built there
+  passes its checks.
 
 Not proven until this smoke test runs:
 
 - TAKX's own launcher, log and auto-start behaviour on Windows (assumptions 1–5 above);
-- TAKX's module system loading the runtime's Windows overlays and DLLs inside TAKX;
+- TAKX's module system loading the JavaFX host's Windows overlays and DLLs inside TAKX;
 - the panel docking and the Test page passing in a real TAKX window;
 - HiDPI, focus and rendering (the checklist).

@@ -22,7 +22,8 @@ too noisy to measure at these sizes.
 RSS outside the heap grew unevenly (+91, +11, +37, +5 MB per run). No growth above the harness's thresholds was found, but 5 runs can't rule out a
 slow one, and no longer soak test was run.
 
-**Startup.** The runtime jar is **86 MB**. JavaFX copies **108 MiB** of native libraries into `~/.openjfx/cache`.
+**Startup.** The runtime jar is **86 MB** (since 0.3 the JavaFX host jar holds the same OpenJFX instead, see "What
+changed in 0.3.0"). JavaFX copies **108 MiB** of native libraries into `~/.openjfx/cache`.
 Loading them takes **about 0.5 s the first time TAKX opens a React panel, and about 0.9 s on every later start**: the
 cache makes later starts slower, because OpenJFX hashes the cached copy to check it.
 
@@ -43,6 +44,22 @@ the figures should still hold (expected, not verified):
   against 0.1.0's 86.1 MB; the bundled OpenJFX is the same, so the native libraries and startup figures are too.
 
 Re-running the harness (`example/PERF.md`) on 0.2.0 would replace this section with numbers.
+
+## What changed in 0.3.0
+
+0.3.0 hasn't been measured again either. It moves JavaFX out of the runtime into the JavaFX host and has each plugin
+bundle its own runtime (#298). On the paths measured here (expected, not verified):
+
+- **The same OpenJFX, from another jar.** The JavaFX host (`plugin.takx-reactive-javafx-1.0.0.jar`, 85 960 605 bytes
+  in a build of `release/0.3.0`) carries the same OpenJFX 21.0.5 for Linux and the Windows overlay that the runtime jar
+  did, so the native libraries, their 108 MiB cache and the startup figures above are unchanged. The runtime jar is a
+  library of about 0.3 MB now, with no OpenJFX.
+- **Each plugin carries its own runtime and bridge.** A plugin jar grows by them, relocated: the scaffold's release jar
+  is 582 KB with 289 entries (four under `web/`), most of them the runtime's and the bridge's classes. Each plugin's copy is loaded by
+  that plugin's class loader, so N takx-reactive plugins load N copies of the runtime's classes; the JavaFX classes
+  and WebKit are still loaded once.
+- **Bridge calls, event delivery and painting** run in the plugin's own runtime copy, with the same code paths as 0.2;
+  the host only adds per-WebView console routing and the cross-plugin host event table, neither on a measured path.
 
 ## Setup
 

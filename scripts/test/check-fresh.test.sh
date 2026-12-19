@@ -24,13 +24,14 @@ check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 checkout() {
   local c=$1 f=$1/fixtures/arsenal-shaped
   mkdir -p "$f/e2e" "$f/plugin/src/main/java" "$f/web/src" "$c/lib/src/main/java/b" "$c/runtime/src/main/java/r" \
-    "$c/runtime/src/devOnly/java" "$c/runtime/src/legal" "$c/runtime/build/libs" "$c/cli/dist" "$c/scripts" \
-    "$c/gradle-plugin/src/main/java/g"
+    "$c/runtime/src/devOnly/java" "$c/runtime/build/libs" "$c/cli/dist" "$c/scripts" \
+    "$c/gradle-plugin/src/main/java/g" "$c/javafx-host/src/main/java/h"
   cp "$REPO/fixtures/arsenal-shaped/"{check-fresh.sh,source-hash.sh,build.sh,check-jar-guard.sh} "$f/"
   cp "$REPO/fixtures/arsenal-shaped/e2e/run.sh" "$f/e2e/"
   echo $V >"$c/version.txt"
   # run.sh installs the example alongside (#189): it only needs its jar to exist.
   mkdir -p "$c/example/build/libs"; echo $V >"$c/example/version.txt"; echo 'jar' >"$c/example/build/libs/plugin.takx-reactive-example-$V.jar"
+  echo 'jar' >"$c/example/build/libs/plugin.takx-reactive-example-$V-dev.jar"
   echo 'root build' >"$c/build.gradle"
   echo 'lib build' >"$c/lib/build.gradle"
   echo 'runtime build' >"$c/runtime/build.gradle"
@@ -40,7 +41,9 @@ checkout() {
   echo 'gradle plugin build' >"$c/gradle-plugin/build.gradle"
   echo 'class G {}' >"$c/gradle-plugin/src/main/java/g/G.java"
   echo 'class Hook {}' >"$c/runtime/src/devOnly/java/Hook.java"
-  echo 'notices' >"$c/runtime/src/legal/NOTICES"
+  echo 1.0.0 >"$c/javafx-host/version.txt"
+  echo 'host build' >"$c/javafx-host/build.gradle"
+  echo 'class H {}' >"$c/javafx-host/src/main/java/h/H.java"
   echo 'class P {}' >"$f/plugin/src/main/java/P.java"
   echo 'plugin build' >"$f/plugin/build.gradle"
   echo 'app' >"$f/web/src/main.ts"
@@ -51,7 +54,7 @@ checkout() {
   chmod +x "$c/scripts/takx-session.sh"
 }
 # A jar at $3 stamped the way the build stamps it: the hash of checkout $1's SET $2 as it is now. Optional $4: a
-# manifest without the stamp.
+# manifest without the stamp. With STAMP_BUILD set, also TAKX-Reactive-Runtime-Build: $STAMP_BUILD (a plugin jar).
 stamp() {
   local c=$1 set=$2 jar=$3 hash paths
   hash=$("$c/fixtures/arsenal-shaped/source-hash.sh" "$set")
@@ -61,6 +64,9 @@ stamp() {
 import sys, zipfile, textwrap
 jar, h, paths, plain = sys.argv[1:5]
 attrs = [('Manifest-Version', '1.0'), ('Implementation-Version', '9.9.9')]
+import os
+if os.environ.get('STAMP_BUILD'):
+    attrs.append(('TAKX-Reactive-Runtime-Build', os.environ['STAMP_BUILD']))
 if not plain:
     attrs += [('TAKX-Reactive-Source-Hash', h), ('TAKX-Reactive-Sources', paths)]
 def wrap(line):  # 72-byte manifest lines with continuation lines, as java.util.jar writes them
@@ -134,6 +140,7 @@ O=$W/other
 checkout "$O"                                       # another worktree, on an older branch
 echo 'class A { /* mine */ }' >"$A/lib/src/main/java/b/A.java"; echo 'class R { /* mine */ }' >"$A/runtime/src/main/java/r/R.java"
 stamp "$A" bridge "$M2/takx-bridge/$V/takx-bridge-$V.jar"; stamp "$A" runtime "$M2/takx-runtime/$V/takx-runtime-$V.jar"
+stamp "$A" runtime "$M2/takx-runtime-dev/$V/takx-runtime-dev-$V.jar"   # the dev runtime the fixture's dev jar bundles (#309)
 fresh "$A" "$M2/takx-bridge/$V/takx-bridge-$V.jar" bridge; expect_rc "shared repo: this worktree's own publish" $? 0
 touch -d '-1 hour' "$A/lib/src/main/java/b/A.java" "$A/runtime/src/main/java/r/R.java"
 stamp "$O" bridge "$M2/takx-bridge/$V/takx-bridge-$V.jar"; stamp "$O" runtime "$M2/takx-runtime/$V/takx-runtime-$V.jar"
@@ -149,8 +156,17 @@ stamp "$A" gradle-plugin "$GP"; mkdir -p "$(dirname "$MARKER")"; echo '<project/
 expect_rc "build.sh MAVEN_REPO_LOCAL=<shared repo with another worktree's jars>" $? 1
 check "  says to publish again" 'grep -q "publish again" "$W/log" && ! grep -q "web app (npm)" "$W/log"'
 
+# ... and a stale dev runtime alone (#309: build.sh also builds the fixture's dev jar, which bundles it)
+stamp "$A" bridge "$M2/takx-bridge/$V/takx-bridge-$V.jar"; stamp "$A" runtime "$M2/takx-runtime/$V/takx-runtime-$V.jar"
+stamp "$O" runtime "$M2/takx-runtime-dev/$V/takx-runtime-dev-$V.jar"
+(cd "$A" && MAVEN_REPO_LOCAL="$W/shared-m2" PATH="$W/nobin:$PATH" timeout 60 fixtures/arsenal-shaped/build.sh) >"$W/log" 2>&1
+expect_rc "build.sh MAVEN_REPO_LOCAL=<repo with another worktree's dev runtime>" $? 1
+check "  names the dev runtime, says to publish again, builds nothing" \
+  'grep -q "takx-runtime-dev" "$W/log" && grep -q "publish again" "$W/log" && ! grep -q "web app (npm)" "$W/log"'
+
 # --- the Gradle plugin (#266): the fixture is built with it, so a stale one is refused like the bridge and runtime
 stamp "$A" bridge "$M2/takx-bridge/$V/takx-bridge-$V.jar"; stamp "$A" runtime "$M2/takx-runtime/$V/takx-runtime-$V.jar"
+stamp "$A" runtime "$M2/takx-runtime-dev/$V/takx-runtime-dev-$V.jar"
 fresh "$A" "$GP" gradle-plugin; expect_rc "shared repo: this worktree's Gradle plugin" $? 0
 echo 'class G { /* edited */ }' >"$A/gradle-plugin/src/main/java/g/G.java"
 fresh "$A" "$GP" gradle-plugin; expect_rc "Gradle plugin jar older than a gradle-plugin/ edit" $? 1
@@ -164,14 +180,32 @@ rm "$MARKER"
 expect_rc "build.sh MAVEN_REPO_LOCAL=<repo without the Gradle plugin's marker>" $? 1
 check "  says to publish first, builds nothing" 'grep -q "publishToMavenLocal at the repo root first" "$W/log" && ! grep -q "web app (npm)" "$W/log"'
 
-# --- run.sh --no-build refuses a stale dev runtime or fixture jar before starting a session
-RT=$A/runtime/build/libs/plugin.takx-reactive-runtime-$V-dev.jar
-FJ=$A/fixtures/arsenal-shaped/plugin/build/libs/plugin.arsenal-shaped-fixture-0.1.0.jar
-stamp "$O" runtime "$RT"; stamp "$A" fixture "$FJ"
+# --- run.sh --no-build refuses a stale JavaFX host or fixture jar, or a fixture release jar, before starting a session
+# (#309: the session installs the host and the fixture's dev jar, which bundles the runtime with the test hook)
+HJ=$A/javafx-host/build/libs/plugin.takx-reactive-javafx-1.0.0.jar
+FJ=$A/fixtures/arsenal-shaped/plugin/build/dev-libs/plugin.arsenal-shaped-fixture-0.1.0.jar
+echo 'class H { /* other */ }' >"$O/javafx-host/src/main/java/h/H.java"
+stamp "$O" host "$HJ"; STAMP_BUILD=dev stamp "$A" fixture "$FJ"
 (cd "$A" && timeout 60 fixtures/arsenal-shaped/e2e/run.sh --no-build) >"$W/log" 2>&1
-expect_rc "run.sh --no-build: dev runtime from another checkout" $? 1
-check "  says to rebuild the dev runtime, starts no session" 'grep -q "runtime:devJar" "$W/log" && ! grep -q "must not start" "$W/log"'
-stamp "$A" runtime "$RT"
+expect_rc "run.sh --no-build: JavaFX host jar from another checkout" $? 1
+check "  says to rebuild the host, starts no session" 'grep -q "javafx-host:jar" "$W/log" && ! grep -q "must not start" "$W/log"'
+stamp "$A" host "$HJ"
+# The example's dev jar (#309): one built before an edit of its own sources, or of the runtime it bundles, is refused.
+EJ=$A/example/build/libs/plugin.takx-reactive-example-$V-dev.jar
+mkdir -p "$A/example/src/main/java"; echo 'class E {}' >"$A/example/src/main/java/E.java"
+stamp "$A" example "$EJ"
+echo 'class E { /* edited after the example was built */ }' >"$A/example/src/main/java/E.java"
+(cd "$A" && timeout 60 fixtures/arsenal-shaped/e2e/run.sh --no-build) >"$W/log" 2>&1
+expect_rc "run.sh --no-build: example jar older than an example edit" $? 1
+check "  says to rebuild the example, starts no session" 'grep -q ":example:jar :example:devJar" "$W/log" && ! grep -q "must not start" "$W/log"'
+stamp "$A" example "$EJ"
+check "  the example set covers the runtime it bundles" \
+  '[ "$("$A/fixtures/arsenal-shaped/source-hash.sh" --paths example | grep -cx "runtime/src/main")" = 1 ]'
+STAMP_BUILD=release stamp "$A" fixture "$FJ"
+(cd "$A" && timeout 60 fixtures/arsenal-shaped/e2e/run.sh --no-build) >"$W/log" 2>&1
+expect_rc "run.sh --no-build: the fixture's release jar where the dev jar belongs" $? 1
+check "  says it is not a dev jar, starts no session" 'grep -q "not a dev jar" "$W/log" && ! grep -q "must not start" "$W/log"'
+STAMP_BUILD=dev stamp "$A" fixture "$FJ"
 echo 'more app' >>"$A/fixtures/arsenal-shaped/web/src/main.ts"
 (cd "$A" && timeout 60 fixtures/arsenal-shaped/e2e/run.sh --no-build) >"$W/log" 2>&1
 expect_rc "run.sh --no-build: fixture jar older than a web edit" $? 1

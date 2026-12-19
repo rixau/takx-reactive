@@ -154,8 +154,9 @@ Isolated (#150):
 
 Panel test hook (#150):
   Every session gives its TAKX, --cmd and --hand-over command TAKX_REACTIVE_TEST_HOOK=<dir>, a private directory (mode
-  700) of the session's. A dev runtime (takx-runtime-dev) opens its panel test hook there (a Unix socket and hook.json);
-  `takx-reactive hook <op>` finds it through the variable. A release runtime ignores it.
+  700) of the session's. Each dev runtime copy (one per plugin) opens its own panel test hook in <dir>/plugins/<plugin
+  id>/ (a Unix socket and hook.json, #306); `takx-reactive hook <op>` finds them all through the variable and routes
+  by plugin. A release runtime ignores it.
 
 Hold:
   --hold              Take the lock, put back any plugins a killed session set aside, and start TAKX (the
@@ -405,11 +406,13 @@ stop_takx() {
 # owner's TAKX must never load a jar under test, never runs on the owner's ProjectData with one, and never runs with
 # a different plugin set (owner_plugins_ready).
 # The panel test hook's directory (#150): private to the session (mode 700), so only the session's user reaches the
-# socket a dev runtime opens in it. A Unix socket's path is limited (~107 bytes), so a long --out uses a temp dir. An
-# isolated session's is in its work dir (removed with it, also by the slot watchdog). If <dir>/hook.sock is still too
-# long (a long TAKX_SLOTS_DIR), the runtime puts the socket in a short private dir of its own, takx-hook-<n> under
-# $XDG_RUNTIME_DIR or /tmp, names it in hook.json and removes it when TAKX exits (#172); hook_dir_remove removes it too if
-# TAKX was killed. A hook that could not open says why in hook.json: the session warns and summary.json has it (hookError).
+# sockets the dev runtimes open in it: each runtime copy (one per plugin, #304) its own, in <dir>/plugins/<plugin id>/
+# (#306; a runtime before #306 used <dir> itself). A Unix socket's path is limited (~107 bytes), so a long --out uses a
+# temp dir (room is kept for plugins/<id of up to 32>/hook.sock). An isolated session's is in its work dir (removed with
+# it, also by the slot watchdog). If a hook.sock is still too long (a long TAKX_SLOTS_DIR or plugin id), the runtime
+# puts the socket in a short private dir of its own, takx-hook-<n> under $XDG_RUNTIME_DIR or /tmp, names it in hook.json
+# and removes it when TAKX exits (#172); hook_dir_remove removes it too if TAKX was killed. A hook that could not open
+# says why in its hook.json: the session warns and summary.json has it (hookError; "<plugin>: <why>" per hook, joined).
 HOOK_DIR=""
 HOOK_ERROR=""
 hook_dir_create() {
@@ -418,26 +421,34 @@ hook_dir_create() {
 }
 hook_dir_classic() {
   local d=$OUT/hook
-  if [ $((${#d} + 10)) -gt 100 ]; then
+  # <d>/plugins/<id>/hook.sock: 9 + an id of up to 32 + 10, within a socket path's 107 bytes (#306).
+  if [ $((${#d} + 52)) -gt 107 ]; then
     d=$(mktemp -d "${TMPDIR:-/tmp}/takx-hook.XXXXXX") || { log "cannot create a directory for the panel test hook"; return 1; }
   fi
   hook_dir_create "$d"
 }
 hook_dir_remove() {
-  local st sock sd
+  local st sock sd who err
   if [ -n "$HOOK_DIR" ] && [ -d "$HOOK_DIR" ]; then
-    st=$HOOK_DIR/hook.json
-    if [ -f "$st" ] && [ ! -L "$st" ]; then
-      HOOK_ERROR=$(jq -r '.error // empty' "$st" 2>/dev/null) || HOOK_ERROR=""
-      [ -n "$HOOK_ERROR" ] && warn "the panel test hook did not open: $HOOK_ERROR"
+    HOOK_ERROR=""
+    # The session's hook dir itself (a runtime before #306), then each plugin's (#306). Only real files and dirs.
+    for st in "$HOOK_DIR/hook.json" "$HOOK_DIR"/plugins/*/hook.json; do
+      [ -f "$st" ] && [ ! -L "$st" ] && [ ! -L "$(dirname -- "$st")" ] || continue
+      who=""
+      [ "$(dirname -- "$st")" != "$HOOK_DIR" ] && who="$(basename -- "$(dirname -- "$st")"): "
+      err=$(jq -r '.error // empty' "$st" 2>/dev/null) || err=""
+      if [ -n "$err" ]; then
+        warn "the panel test hook ${who:+of ${who%: } }did not open: $err"
+        HOOK_ERROR="${HOOK_ERROR:+$HOOK_ERROR; }$who$err"
+      fi
       # A short socket dir (#172) left by a TAKX that was killed: only a real takx-hook-<n> directory of this user's.
       sock=$(jq -r '.socket // empty' "$st" 2>/dev/null) || sock=""
       sd=$(dirname -- "$sock")
-      if [ -n "$sock" ] && [ "$sd" != "$HOOK_DIR" ] && [[ $(basename -- "$sd") =~ ^takx-hook-[0-9]+$ ]] &&
+      if [ -n "$sock" ] && [ "$sd" != "$(dirname -- "$st")" ] && [[ $(basename -- "$sd") =~ ^takx-hook-[0-9]+$ ]] &&
         [ -d "$sd" ] && [ ! -L "$sd" ] && [ "$(stat -c %u -- "$sd")" = "$(id -u)" ]; then
         rm -rf -- "$sd"
       fi
-    fi
+    done
     rm -rf -- "$HOOK_DIR"
   fi
   return 0
@@ -3108,7 +3119,7 @@ fi
 seed_data || { log "could not seed $DATA_DIR"; exit "$EXIT_ENV"; }
 # The panel test hook's directory (#150); an isolated session made it in its work dir.
 if [ "$ISOLATED" = 0 ]; then hook_dir_classic || exit "$EXIT_ENV"; fi
-log "panel test hook: TAKX_REACTIVE_TEST_HOOK=$HOOK_DIR (a dev runtime opens its socket there; takx-reactive hook finds it)"
+log "panel test hook: TAKX_REACTIVE_TEST_HOOK=$HOOK_DIR (each dev runtime opens its hook in plugins/<plugin id>/ there; takx-reactive hook finds them)"
 log "apps to start (${APP_MODE}): ${APPS[*]:-none}; expected results: ${EXPECTS[*]:-none}; checks: $CHECKS"
 
 # One run = start TAKX on the session's ProjectData, run --cmd, wait for the results. Between runs TAKX is

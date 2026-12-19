@@ -255,9 +255,10 @@ if (cd "$C" && ./gradlew -q :lib:jar :lib:sourcesJar :lib:javadocJar :runtime:ja
     unzip -p "$jar" META-INF/LICENSE 2>/dev/null | cmp -s - "$ROOT/LICENSE" && ok "$(basename "$jar"): META-INF/LICENSE is the GPL text" \
       || bad "$(basename "$jar"): no META-INF/LICENSE"
   done
+  # The runtime bundles no third-party code since #304 (OpenJFX and its notices are the JavaFX host's).
   for jar in "$C"/runtime/build/libs/plugin.takx-reactive-runtime-*.jar; do
-    unzip -Z1 "$jar" | grep -qx META-INF/THIRD-PARTY-NOTICES && ok "$(basename "$jar"): next to META-INF/THIRD-PARTY-NOTICES" \
-      || bad "$(basename "$jar"): no META-INF/THIRD-PARTY-NOTICES"
+    unzip -Z1 "$jar" | grep -qx META-INF/THIRD-PARTY-NOTICES && bad "$(basename "$jar"): has META-INF/THIRD-PARTY-NOTICES, but bundles no third-party code" \
+      || ok "$(basename "$jar"): no third-party notices (nothing third-party bundled)"
   done
 elif grep -qE 'not found. Looked in|does not point at a file' "$TMP/jars.log"; then
   echo "skip jar META-INF/LICENSE checks: the TAKX jars aren't available here"

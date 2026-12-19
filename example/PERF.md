@@ -22,7 +22,7 @@ harness in the example: the Perf page (`VITE_PERF`, the `@perf` alias), `window.
 ## Running it
 
 ```sh
-./gradlew :runtime:jar :example:jar -PexamplePerf=true   # the runtime jar is a release build by default
+./gradlew :javafx-host:jar :example:jar -PexamplePerf=true   # the example bundles the release runtime by default
 TAKX_REACTIVE_PERF_ITEMS=250 example/scripts/perf-session.sh --checks perf-compare
 ```
 

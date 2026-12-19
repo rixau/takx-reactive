@@ -3,11 +3,13 @@
 // repository, filled by `./gradlew publishToMavenLocal` in the repo; settings.gradle and gradle.properties), and a web
 // app that lives in another directory (../web), built separately (../build.sh) and copied into the jar's web/.
 //
-// The plugin provides the TAKX compile jars, the bridge (merged in) and runtime (compile-only) dependencies, the Java
-// settings, the web-bundle checks and the jar guard (no JavaFX, runtime or TAKX jars or classes in the jar). What is
-// here is the fixture's own: its store items, its contract test, the source-hash stamp and its own jar checks.
+// The plugin provides the TAKX compile jars, the bridge and the runtime (both bundled, relocated into
+// takxr.arsenal_shaped_fixture, #303), the Java settings, the web-bundle checks and the jar guard (no JavaFX, JavaFX host,
+// unrelocated runtime or TAKX jars or classes in the jar). In TAKX it runs on the JavaFX host alone
+// (plugin.takx-reactive-javafx, ArsenalShapedPlugin's @PluginDependency, #309). What is here is the fixture's own: its
+// store items, its contract test, the source-hash stamp and its own jar checks.
 //
-//   ../build.sh   (or: gradle -p plugin jar test -PtakxReactiveVersion=<v> [-PwebDist=<dir>])
+//   ../build.sh   (or: gradle -p plugin jar test -PtakxReactiveVersion=<v> [-PwebDist=<dir>] [-PtakxReactiveDevJar=true])
 plugins {
     id 'dev.atakreactive.takx-reactive'   // the version: settings.gradle (-PtakxReactiveVersion)
 }
@@ -24,6 +26,13 @@ takxReactive {
     // ../build.sh builds the web app (and runs ../check-no-sdk.sh on it) before Gradle runs.
     buildWeb = false
     // version: the Gradle plugin's own (settings.gradle), so the bridge and runtime are the same takx-reactive line.
+}
+
+// The dev jar (-PtakxReactiveDevJar=true: the dev runtime bundled, with the panel test hook e2e/ drives, #150) goes to
+// build/dev-libs under the release jar's name, so ../build.sh keeps both: build/libs for the release jar, build/dev-libs
+// for the e2e (../e2e/run.sh). Never ship the dev jar to a fielded TAKX.
+if (providers.gradleProperty('takxReactiveDevJar').getOrElse('false') == 'true') {
+    tasks.named('jar') { destinationDirectory = layout.buildDirectory.dir('dev-libs') }
 }
 
 dependencies {
@@ -121,7 +130,9 @@ jar {
         def names = new java.util.zip.ZipFile(jarFile).withCloseable { z -> z.entries().collect { it.name } }
         def problems = []
         ['web/index.html', 'dev/atakreactive/takx/fixture/arsenal/ArsenalShapedPlugin.class', 'store/catalog.tsv',
-         'dev/atakreactive/takx/bridge/TakxBridge.class'].each { if (!names.contains(it)) problems << "missing ${it}" }
+         // The bridge and runtime as the Gradle plugin bundles them, relocated (#303).
+         'takxr/arsenal_shaped_fixture/bridge/TakxBridge.class',
+         'takxr/arsenal_shaped_fixture/runtime/ReactivePanel.class'].each { if (!names.contains(it)) problems << "missing ${it}" }
         def nested = names.findAll { it.endsWith('.jar') }
         if (nested) problems << "carries a jar: ${nested.take(5)}"
         if (problems) {

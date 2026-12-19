@@ -111,8 +111,103 @@ class PluginJarsTest
     {
         final Path dir = plugins();
         final Path rt = Files.writeString(dir.resolve("plugin.takx-reactive-runtime-9.9.9.jar"), "r");
-        assertTrue(PluginJars.refusal(rt, dir).contains("install-runtime"));
+        assertRebuildOn03(PluginJars.refusal(rt, dir));
         final Path maven = Files.writeString(dir.resolve("takx-runtime-0.2.0.jar"), "r");
-        assertTrue(PluginJars.refusal(maven, dir).contains("install-runtime"));
+        assertRebuildOn03(PluginJars.refusal(maven, dir));
+    }
+
+    /** The runtime's refusal tells the reader to rebuild on 0.3, not to swap the runtime with install-runtime (#371). */
+    private static void assertRebuildOn03(String why)
+    {
+        assertNotNull(why);
+        assertTrue(why.contains("Rebuild the plugins that need it on takx-reactive 0.3"), why);
+        assertFalse(why.contains("install-runtime"), why);
+    }
+
+    @Test
+    void refusesTheJavaFxHostByEitherName() throws Exception
+    {
+        final Path dir = plugins();
+        for (String n : new String[] {"plugin.takx-reactive-javafx-1.0.0.jar", "PLUGIN.TAKX-REACTIVE-JAVAFX-2.jar",
+            "takx-javafx-1.0.0.jar"})
+        {
+            final Path host = Files.writeString(dir.resolve(n), "h");
+            final String why = PluginJars.refusal(host, dir);
+            assertNotNull(why, n);
+            assertTrue(why.contains("JavaFX host") && why.contains("install-runtime"), why);
+        }
+        assertFalse(PluginJars.isHostJar("plugin.takx-reactive-example-0.3.0.jar"));
+        assertFalse(PluginJars.isHostJar("takx-javafxish-1.0.jar"));
+        assertFalse(PluginJars.isHostJar("plugin.store-1.0.jar"));
+    }
+
+    /** The unrelocated packages, spelled out: what a 0.1/0.2 runtime jar, the 0.3 library and the host hold. */
+    @Test
+    void theMarkersAreTheUnrelocatedPackages()
+    {
+        assertEquals("dev/atakreactive/takx/runtime/", PluginJars.RUNTIME_PACKAGE);
+        assertEquals("dev/atakreactive/takx/runtime/ReactiveRuntime.class", PluginJars.RUNTIME_MARKER);
+        assertEquals("dev/atakreactive/takx/javafx/", PluginJars.HOST_PACKAGE);
+    }
+
+    private Path jar(String name, String... entries) throws Exception
+    {
+        final Path p = plugins().resolve(name);
+        try (java.util.zip.ZipOutputStream z = new java.util.zip.ZipOutputStream(Files.newOutputStream(p)))
+        {
+            for (String e : entries)
+            {
+                z.putNextEntry(new java.util.zip.ZipEntry(e));
+                z.write(1);
+                z.closeEntry();
+            }
+        }
+        return p;
+    }
+
+    @Test
+    void refusesAnUnrelocatedRuntimeByContentUnderAnyName() throws Exception
+    {
+        // A 0.1/0.2 shared runtime renamed: its classes and the OpenJFX it bundled.
+        final String legacy = PluginJars.contentRefusal(jar("plugin.zz-1.0.jar", "META-INF/MANIFEST.MF",
+                "dev/atakreactive/takx/runtime/ReactiveRuntime.class", "javafx/scene/Node.class"));
+        assertNotNull(legacy);
+        assertTrue(legacy.contains("unrelocated takx-reactive runtime"), legacy);
+        assertRebuildOn03(legacy);
+        // The 0.3 runtime library, or any part of a runtime, even without ReactiveRuntime.
+        assertNotNull(PluginJars.contentRefusal(jar("lib-1.0.jar", "dev/atakreactive/takx/runtime/TakxPlugins.class")));
+        // A multi-release copy.
+        assertNotNull(PluginJars.contentRefusal(jar("mr-1.0.jar",
+                "META-INF/versions/17/dev/atakreactive/takx/runtime/ReactiveRuntime.class")));
+    }
+
+    @Test
+    void refusesTheJavaFxHostByContentUnderAnyName() throws Exception
+    {
+        final String why = PluginJars.contentRefusal(jar("plugin.renamed-1.0.jar",
+                "dev/atakreactive/takx/javafx/TakxJavaFx.class", "lib/javafx-web-21.jar"));
+        assertNotNull(why);
+        assertTrue(why.contains("JavaFX host") && why.contains("install-runtime"), why);
+        assertNotNull(PluginJars.contentRefusal(jar("mr-host-1.0.jar",
+                "META-INF/versions/21/dev/atakreactive/takx/javafx/TakxJavaFx.class")));
+    }
+
+    /**
+     * What may be hot-loaded: a 0.3 plugin, whose runtime is relocated into its own package (another build of the
+     * caller's own plugin id included, #371), and a 0.1/0.2 plugin, which carries only the bridge.
+     */
+    @Test
+    void acceptsRelocatedRuntimesAndPluginsThatOnlyReferToThePackages() throws Exception
+    {
+        assertNull(PluginJars.contentRefusal(jar("plugin.a-1.0.jar", "com/example/App.class",
+                "takxr/com_example_app/runtime/ReactiveRuntime.class", "takxr/com_example_app/bridge/TakxBridge.class")));
+        assertNull(PluginJars.contentRefusal(jar("plugin.b-1.0.jar",
+                "takxr/dev/atakreactive/takx/runtime/ReactiveRuntime.class")));
+        assertNull(PluginJars.contentRefusal(jar("plugin.c-0.2.0.jar", "com/example/App.class",
+                "dev/atakreactive/takx/bridge/TakxBridge.class")));
+        // Resources and look-alike packages aren't classes of the runtime.
+        assertNull(PluginJars.contentRefusal(jar("plugin.d-1.0.jar", "dev/atakreactive/takx/runtime/README.txt",
+                "dev/atakreactive/takx/runtimex/A.class", "dev/atakreactive/takx/javafxy/B.class",
+                "META-INF/versions/17/takxr/x/runtime/A.class")));
     }
 }

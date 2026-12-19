@@ -7,6 +7,7 @@
 //   npm:     { "<package>": { "<version>": "<dist.integrity>" | null } }   null = published and unpublished
 //   portal:  { user, password, states: ["VALIDATING", "PUBLISHED", ...] }   one state per status call, the last repeats
 //   central: { present: ["<artifactId>", ...] }                            POMs served under /maven2/ (any group)
+//            status: <code>                                             every /maven2/ request answers <code> (a 5xx)
 // Every request is logged as "<METHOD> <path>"; an uploaded bundle is saved as <log file>.bundle.zip.
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -51,6 +52,7 @@ createServer((req, res) => {
     }
 
     if (url.pathname.startsWith('/maven2/')) {
+      if (config.central?.status) { res.writeHead(config.central.status); res.end('unavailable'); return; }
       // /maven2/<group path>/<artifactId>/<version>/<artifactId>-<version>.pom, the group under dev.atakreactive.
       const m = url.pathname.match(/^\/maven2\/dev\/atakreactive\/(?:[^/]+\/)*?([^/]+)\/[^/]+\/\1-[^/]+\.pom$/);
       if (m && (config.central?.present ?? []).includes(m[1])) { res.writeHead(200); res.end('<project/>'); return; }

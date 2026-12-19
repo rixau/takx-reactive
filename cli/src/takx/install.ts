@@ -5,6 +5,7 @@ import { inspectTakxInstall, type ResolvedTakxHome } from '../lib/takxHome';
 import type { Logger } from '../lib/log';
 import { moveFile, openBackup, restoreHint, type Backup, type BackupRecord, type MoveFile } from './backup';
 import { checkSessionLock, start as startTakx } from './process';
+import { HOST_ID, HOST_JAR } from '../preflight/host';
 import { RUNTIME_JAR } from '../preflight/runtime';
 
 /**
@@ -18,8 +19,10 @@ import { RUNTIME_JAR } from '../preflight/runtime';
  * Every function takes the TAKX home explicitly.
  */
 
-/** The runtime's plugin id: `plugin.takx-reactive-runtime-<v>.jar`, release and dev builds alike (#71). */
+/** The 0.1/0.2 shared runtime's plugin id: `plugin.takx-reactive-runtime-<v>.jar`, release and dev builds alike (#71). */
 export const RUNTIME_ID = 'takx-reactive-runtime';
+/** The JavaFX host's plugin id (0.3, #298): `plugin.takx-reactive-javafx-<host version>.jar`. */
+export { HOST_ID };
 
 /**
  * A version as it ends a plugin jar's name, by Gradle/semver rules: at least major.minor,
@@ -31,11 +34,12 @@ export const RUNTIME_ID = 'takx-reactive-runtime';
 const VERSION_SUFFIX = String.raw`\d+\.\d+(?:\.\d+)*(?:[-+._~][0-9A-Za-z]+)*`;
 
 /**
- * Every jar TAKX would take for the runtime: it resolves `@PluginDependency("plugin.takx-reactive-runtime")` by
- * this prefix (#6), and preflight counts runtimes the same way. The prefix is ours alone,
- * so installing a runtime moves all of them: there must only ever be one.
+ * Every jar TAKX would take for the runtime or the host: it resolves `@PluginDependency("plugin.takx-reactive-runtime")`
+ * and `@PluginDependency("plugin.takx-reactive-javafx")` by these prefixes (#6), and preflight counts them the same
+ * way. The prefixes are ours alone, so installing the host moves every host jar: there must only ever be one.
  */
-export { RUNTIME_JAR };
+export { HOST_JAR, RUNTIME_JAR };
+const BY_PREFIX: Record<string, RegExp> = { [RUNTIME_ID]: RUNTIME_JAR, [HOST_ID]: HOST_JAR };
 
 function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -54,10 +58,11 @@ export function parseJarName(name: string, id: string): { id: string; version: s
 
 /**
  * Whether a file in `plugins/` belongs to `id`: the one rule for what installing `id` moves out and what
- * restoring a backup of `id` may put back. For the runtime, every `plugin.takx-reactive-runtime-*.jar`.
+ * restoring a backup of `id` may put back. For the runtime, every `plugin.takx-reactive-runtime-*.jar`; for the host,
+ * every `plugin.takx-reactive-javafx-*.jar`.
  */
 export function ownsJar(name: string, id: string): boolean {
-  return (id === RUNTIME_ID ? RUNTIME_JAR : jarPattern(id)).test(name);
+  return (BY_PREFIX[id] ?? jarPattern(id)).test(name);
 }
 
 /** Jars of `id` in `pluginsDir` (any version), sorted. */
@@ -90,13 +95,13 @@ export function checkPluginsWritable(pluginsDir: string): void {
 export interface InstallOptions {
   /** The TAKX install (from `resolveTakxHome`). */
   takx: ResolvedTakxHome;
-  /** The id the jar's name must carry (the project's plugin id, or {@link RUNTIME_ID}). */
+  /** The id the jar's name must carry (the project's plugin id, or {@link HOST_ID}). */
   id: string;
-  /** Install under this file name instead of the jar's own (e.g. the runtime from ~/.m2). */
+  /** Install under this file name instead of the jar's own (e.g. the host downloaded under its Maven name). */
   as?: string;
   /**
    * Other files in `plugins/`, by name, to move into the same backup folder before the jar goes in (`install-runtime`:
-   * the runtime under its Maven Central name, #182). Each must be a plain file name in `plugins/`.
+   * a 0.1/0.2 runtime, and the host or runtime under its Maven Central name, #182, #307). Each must be a plain file name in `plugins/`.
    */
   alsoMove?: string[];
   env?: NodeJS.ProcessEnv;
@@ -181,6 +186,22 @@ export function install(jar: string, opts: InstallOptions): InstallResult {
 }
 
 /**
+ * A failed install that couldn't move back every jar it had moved out of `plugins/` (#201, #337): `plugins/` is not as it
+ * was, so TAKX must not be started again until the user has put them back with the commands in the hint.
+ */
+export class MoveBackError extends CliError {
+  constructor(
+    message: string,
+    hint: string,
+    /** The jars still in the backup folder, by name. */
+    readonly left: string[],
+  ) {
+    super(message, 1, hint);
+    this.name = 'MoveBackError';
+  }
+}
+
+/**
  * A failed install moves back the jars it already moved out (best effort, #201). Returns the error to throw: it says
  * whether `plugins/` is as it was, and otherwise gives the exact commands that put back what is still in the backup.
  */
@@ -202,14 +223,14 @@ function undoMoves(backup: Backup, pd: string, move: MoveFile, why: string): Cli
     return new CliError(`${why}. Nothing was installed: the ${n} jar${n > 1 ? 's' : ''} moved out of ${pd} ${n > 1 ? 'were' : 'was'} moved back.`);
   }
   const cmds = restoreHint({ dir, pluginsDir: pd, jars: left });
-  return new CliError(
+  return new MoveBackError(
     `${why}. Nothing was installed, and moving ${left.length > 1 ? `${left.length} jars` : 'a jar'} back into ${pd} failed too (${reason}).`,
-    1,
     [`They are kept in ${dir}. To put ${left.length > 1 ? 'them' : 'it'} back, run:`, ...cmds].join('\n  '),
+    left,
   );
 }
 
-/** How many jars of `id` `plugins/` holds (for the runtime, any `plugin.takx-reactive-runtime-*.jar`); 0 if it can't be read. */
+/** How many jars of `id` `plugins/` holds (for the runtime or the host, any jar with its prefix); 0 if it can't be read. */
 export function countJarsOf(pluginsDir: string, id: string): number {
   try {
     return jarsOf(pluginsDir, id).length;
@@ -219,11 +240,30 @@ export function countJarsOf(pluginsDir: string, id: string): number {
 }
 
 /**
+ * Whether TAKX must stay stopped after a failed install: the install couldn't move back a jar it had moved out
+ * ({@link MoveBackError}), so TAKX would run without it (#201, #337). If so, logs why, naming the jars; the caller then
+ * rethrows the failure, whose hint gives the commands that put them back. Every caller that stopped TAKX for an
+ * install (`restartAfterInstall`, `dev`) asks this before starting it again.
+ */
+export function keepTakxStopped(failure: unknown, o: { pluginsDir: string; id: string; before: number; what: string; log: Logger }): boolean {
+  const left = failure instanceof MoveBackError ? failure.left : [];
+  if (!left.length) return false;
+  const them = left.length > 1 ? 'them' : 'it';
+  const lost = o.before > 0 && countJarsOf(o.pluginsDir, o.id) === 0;
+  o.log.error(
+    `TAKX was not started again: the failed install moved ${left.length} jar${left.length > 1 ? 's' : ''} out of ${o.pluginsDir} and couldn't put ${them} back` +
+      ` (${left.join(', ')}), so TAKX would run without ${lost ? `the ${o.what}` : them}. Put ${them} back first (the error below gives the commands), then start TAKX.`,
+  );
+  return true;
+}
+
+/**
  * After `install()` (`build --install` and `install-runtime` alike): start TAKX again if it was stopped for the
- * install or `--start` asked for it, then rethrow the install's failure, if any. A failed install that left fewer jars
- * of `id` in `plugins/` than were there before it (it moved some out and couldn't put them back) doesn't start TAKX,
- * which would run without them, and says so (#201). A failed first install (none before) starts TAKX as before.
- * Returns the started TAKX's pid, or null.
+ * install or `--start` asked for it, then rethrow the install's failure, if any. A failed install that couldn't move
+ * back a jar it had moved out ({@link MoveBackError}: an older jar of `id`, or one of `alsoMove`, such as a 0.1/0.2
+ * runtime) doesn't start TAKX, which would run without it; it says so, and the error it rethrows gives the commands
+ * that put the jars back (#201, #337). A failed install that moved nothing, or moved everything back, starts TAKX as
+ * before. Returns the started TAKX's pid, or null.
  */
 export async function restartAfterInstall(opts: {
   failure: unknown;
@@ -235,7 +275,7 @@ export async function restartAfterInstall(opts: {
   id: string;
   /** Jars of `id` in `plugins/` before the install ({@link countJarsOf}). */
   before: number;
-  /** What `id` is, for the messages: "runtime", "plugin". */
+  /** What `id` is, for the messages: "JavaFX host", "plugin". */
   what: string;
   log: Logger;
   env: NodeJS.ProcessEnv;
@@ -244,14 +284,7 @@ export async function restartAfterInstall(opts: {
   let started: number | null = null;
   if (opts.stopped || opts.start) {
     const pd = inspectTakxInstall(takx, undefined, env).pluginsDir;
-    const now = failure ? countJarsOf(pd, opts.id) : opts.before;
-    if (now < opts.before) {
-      const gone = opts.before - now;
-      log.error(
-        `TAKX was not started again: the failed install moved ${gone} ${opts.what} jar${gone > 1 ? 's' : ''} out of ${pd} and couldn't put ${gone > 1 ? 'them' : 'it'} back` +
-          `${now === 0 ? `, so TAKX would run without the ${opts.what}` : ''}. Put ${gone > 1 ? 'them' : 'it'} back first (the error below gives the commands), then start TAKX.`,
-      );
-    } else {
+    if (!keepTakxStopped(failure, { pluginsDir: pd, id: opts.id, before: opts.before, what: opts.what, log })) {
       try {
         started = await startTakx({ takx, log, env });
       } catch (e) {

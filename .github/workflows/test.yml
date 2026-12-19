@@ -8,6 +8,9 @@ on:
   # checks at all, which reads identically to "checks passed" in the UI.
   pull_request:
 
+# Every job sets up Java from javafx-host/jdk-version.txt, the exact Temurin patch that builds the JavaFX host (#360):
+# the host's bytes depend on the JDK, and a release compares them with Maven Central's (docs/releasing.md).
+#
 # The TAKX jars these jobs compile against are proprietary. They are
 # downloaded into the gitignored takx/ folder and never uploaded as artifacts.
 #
@@ -78,7 +81,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version-file: javafx-host/jdk-version.txt
       - uses: gradle/actions/setup-gradle@v6
       - uses: actions/setup-node@v7
         with:
@@ -122,6 +125,11 @@ jobs:
       - name: Test download-takx-jar.sh (no network or TAKX needed)
         if: ${{ !cancelled() }}
         run: scripts/test/download-takx-jar.test.sh
+      # The one way agents wait for CI (#367): pending/green/failed, deadlines, grace, API errors, stale SHAs, on a stub gh.
+      - name: Test ci-wait.sh (no network needed)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: scripts/test/ci-wait.test.sh
 
   # The decision log is private (#161): nothing in the tree is, or links into, a decision log.
   decision-log-private:
@@ -148,6 +156,9 @@ jobs:
       # publish-example-ac2.sh against a local stand-in for Arsenal C2's upload API (#156): no token, no network.
       - name: Test the Arsenal C2 upload script
         run: scripts/test-publish-example-ac2.sh
+      # The JDK pin (#360): check-jdk-pin.sh against stand-in JDKs, and every workflow's setup-java on the pin.
+      - name: Test the JDK pin
+        run: scripts/test/check-jdk-pin.test.sh
 
   # Needs no TAKX jar, so it also runs on fork PRs: a break in the example's web
   # app shows up even when example-build is skipped.
@@ -173,8 +184,9 @@ jobs:
 
   # The release-readiness check (#101) for everything that needs no TAKX jar:
   # versions, the built SDK's and CLI's stamps, a non-local init scaffold's coordinates, and the npm tarballs'
-  # contents. Runs on fork PRs too. The jar stamps are checked in lib-compile, runtime-compile and example-build
-  # (`scripts/check-release.sh bridge-jar|runtime-jars|example-jar`), and the Gradle plugin's in gradle-plugin (`gradle-plugin-jar`); publish.yml runs the registry checks first (scripts/README.md).
+  # contents. Runs on fork PRs too. The jar stamps are checked in lib-compile, runtime-compile, javafx-host and
+  # example-build (`scripts/check-release.sh bridge-jar|runtime-jars|host-jar|example-jar`), and the Gradle plugin's in
+  # gradle-plugin (`gradle-plugin-jar`); publish.yml runs the registry checks first (scripts/README.md).
   release-check:
     runs-on: ubuntu-latest
     steps:
@@ -182,7 +194,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version-file: javafx-host/jdk-version.txt
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
@@ -228,7 +240,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version-file: javafx-host/jdk-version.txt
       - uses: gradle/actions/setup-gradle@v6
       - name: Build and test the Gradle plugin (TestKit)
         run: ./gradlew :gradle-plugin:check
@@ -244,8 +256,14 @@ jobs:
                    takx-reactive/dev.atakreactive.takx-reactive.gradle.plugin/$V/dev.atakreactive.takx-reactive.gradle.plugin-$V.pom; do
             [ -f "$D/$f" ] || { echo "::error::$f was not installed"; exit 1; }
           done
-          if grep -q '<dependency>' "$D/takx-gradle-plugin/$V/takx-gradle-plugin-$V.pom"; then
-            echo "::error::the Gradle plugin's POM declares dependencies"; exit 1
+          # Its only dependencies: the relocator's ASM (#303), asm and asm-commons at one version.
+          DEPS=$(python3 -c 'import sys, xml.etree.ElementTree as ET
+          ns = {"m": "http://maven.apache.org/POM/4.0.0"}
+          deps = ET.parse(sys.argv[1]).getroot().findall(".//m:dependencies/m:dependency", ns)
+          print(" ".join(sorted(d.findtext("m:groupId", "", ns) + ":" + d.findtext("m:artifactId", "", ns) for d in deps)))' \
+            "$D/takx-gradle-plugin/$V/takx-gradle-plugin-$V.pom")
+          if [ "$DEPS" != "org.ow2.asm:asm org.ow2.asm:asm-commons" ]; then
+            echo "::error::the Gradle plugin's POM must declare exactly org.ow2.asm:asm and org.ow2.asm:asm-commons, declares: ${DEPS:-none}"; exit 1
           fi
           unzip -p "$D/takx-gradle-plugin/$V/takx-gradle-plugin-$V.jar" META-INF/MANIFEST.MF | tr -d '\r' \
             | grep -q '^TAKX-Reactive-Source-Hash: ' || { echo "::error::the plugin jar has no TAKX-Reactive-Source-Hash"; exit 1; }
@@ -263,7 +281,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version-file: javafx-host/jdk-version.txt
       - uses: gradle/actions/setup-gradle@v6
       - name: Download the TAKX jars
         run: ./scripts/download-takx-jar.sh
@@ -278,6 +296,9 @@ jobs:
       - name: Bridge reports the version in version.txt
         run: scripts/check-release.sh bridge-jar
 
+  # What 0.3 ships for Java (#298, #310): the runtime library each plugin bundles (release and dev builds) and the JavaFX
+  # host it runs on, as Maven artifacts and as built jars, and a plugin outside the repo that bundles the runtime. The
+  # host's own tests and its reproducibility are the javafx-host job's.
   runtime-compile:
     runs-on: ubuntu-latest
     if: >-
@@ -288,8 +309,11 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version-file: javafx-host/jdk-version.txt
       - uses: gradle/actions/setup-gradle@v6
+      # The host's bytes depend on the JDK (#360): the exact Temurin patch javafx-host/jdk-version.txt pins.
+      - name: The JDK is the pinned Temurin patch
+        run: scripts/check-jdk-pin.sh
       - name: Download the TAKX jars
         run: ./scripts/download-takx-jar.sh
         env:
@@ -302,53 +326,36 @@ jobs:
       # first; the release build below (the default) runs every test again and proves they are ignored there.
       - name: Test the runtime's dev build
         run: xvfb-run -a ./gradlew :runtime:test -PtakxReactiveDevBuild=true
-      - name: Build and test the runtime plugin jar (release build)
+      - name: Build and test the runtime library jar (release build)
         run: xvfb-run -a ./gradlew :runtime:build
       - name: Runtime jar is a release build
         run: |
           JAR=runtime/build/libs/plugin.takx-reactive-runtime-$(tr -d '[:space:]' < version.txt).jar  # release; not -dev/-sources/-javadoc (#71)
           unzip -p "$JAR" META-INF/MANIFEST.MF | tr -d '\r' | grep -qx 'TAKX-Reactive-Build: release' \
             || { echo "::error::$JAR is not stamped as a release build"; exit 1; }
-      # One runtime jar for Linux and Windows (#102): lib/ is
-      # the six linux jars plus the Windows overlays of graphics, media and web, with each OS's natives, and nothing
-      # else (no TAKX jars). checkBuildStamps checks the same for both jars inside `build`; this checks the jars as
-      # shipped, release and dev.
-      - name: Runtime jars bundle OpenJFX for Linux and Windows
+      # The runtime is a library on the JavaFX host since #304: OpenJFX, its natives and notices are the host's (the
+      # javafx-host job checks them). checkBuildStamps checks the same inside `build`; this checks the jars as shipped,
+      # release and dev: no lib/, no JavaFX or host classes, no natives, and the minimum host API stamped.
+      - name: Runtime jars are a library without JavaFX
         run: |
           V=$(tr -d '[:space:]' < version.txt)
-          FX=21.0.5
           for JAR in runtime/build/libs/plugin.takx-reactive-runtime-$V.jar runtime/build/libs/plugin.takx-reactive-runtime-$V-dev.jar; do
-            EXPECTED=$( (for m in base graphics controls media web swing; do echo "lib/javafx-$m-$FX-linux.jar"; done
-                         for m in graphics media web; do echo "lib/javafx-$m-$FX-win-overlay.jar"; done) | sort)
-            GOT=$(unzip -Z1 "$JAR" | grep '^lib/.' | sort)
-            [ "$GOT" = "$EXPECTED" ] || { echo "::error::$JAR lib/ is not the linux set plus the Windows overlays"; diff <(echo "$EXPECTED") <(echo "$GOT"); exit 1; }
-            has() { unzip -p "$JAR" "lib/$1" > /tmp/inner.jar && unzip -Z1 /tmp/inner.jar | grep -x "$2" > /dev/null \
-              || { echo "::error::$JAR: lib/$1 has no $2"; exit 1; }; }
-            for n in libglass.so libglassgtk3.so libprism_es2.so com/sun/glass/ui/gtk/GtkApplication.class; do has javafx-graphics-$FX-linux.jar $n; done
-            has javafx-media-$FX-linux.jar libjfxmedia.so
-            has javafx-web-$FX-linux.jar libjfxwebkit.so
-            for n in glass.dll prism_d3d.dll prism_sw.dll javafx_font.dll msvcp140.dll vcruntime140.dll com/sun/glass/ui/win/WinApplication.class com/sun/prism/d3d/D3DPipeline.class; do
-              has javafx-graphics-$FX-win-overlay.jar "$n"
-            done
-            has javafx-media-$FX-win-overlay.jar jfxmedia.dll
-            has javafx-web-$FX-win-overlay.jar jfxwebkit.dll
-            # The overlays hold only what the linux jars lack: no class or resource the linux jars already have.
-            for m in graphics media web; do
-              unzip -p "$JAR" lib/javafx-$m-$FX-linux.jar > /tmp/l.jar; unzip -p "$JAR" lib/javafx-$m-$FX-win-overlay.jar > /tmp/w.jar
-              DUP=$(comm -12 <(unzip -Z1 /tmp/l.jar | grep -v '/$' | sort) <(unzip -Z1 /tmp/w.jar | grep -v '/$' | grep -vx 'META-INF/MANIFEST.MF' | sort))
-              [ -z "$DUP" ] || { echo "::error::$JAR: the javafx-$m overlay repeats linux entries: $(echo "$DUP" | head -5)"; exit 1; }
-            done
+            BAD=$(unzip -Z1 "$JAR" | grep -E '^(lib/|javafx/|com/sun/(javafx|webkit|glass|prism)/|dev/atakreactive/takx/javafx/|META-INF/legal/)|\.(so|dll|dylib)$' || true)
+            [ -z "$BAD" ] || { echo "::error::$JAR carries JavaFX or host files: $(echo "$BAD" | head -5)"; exit 1; }
+            API=$(unzip -p "$JAR" META-INF/MANIFEST.MF | tr -d '\r' | sed -n 's/^TAKX-Reactive-JavaFX-Api: //p')
+            [ -n "$API" ] || { echo "::error::$JAR has no TAKX-Reactive-JavaFX-Api"; exit 1; }
             if unzip -Z1 "$JAR" | grep -qE '(platform|takkernel-(engine|shared))-[0-9.]+\.jar$'; then echo "::error::$JAR bundles a TAKX compile jar"; exit 1; fi
-            # Third-party notices for the bundled OpenJFX and its natives (checkBuildStamps checks every native is named).
-            for f in META-INF/THIRD-PARTY-NOTICES META-INF/legal/openjfx/javafx.web/webkit.md META-INF/legal/openjfx/javafx.media/gstreamer.md META-INF/legal/openjfx/javafx.base/LICENSE; do
-              unzip -Z1 "$JAR" | grep -x "$f" > /dev/null || { echo "::error::$JAR has no $f"; exit 1; }
-            done
-            echo "$JAR: $(( $(stat -c %s "$JAR") / 1048576 )) MB, OpenJFX for linux and win, with notices"
+            echo "$JAR: $(( $(stat -c %s "$JAR") / 1024 )) KB, no JavaFX, needs JavaFX host API $API"
           done
-      # The runtime's version is the other half of the bridge/runtime compatibility check
-      # (#9), for the release and the dev jar. Part of the release check (#101).
-      - name: Runtime jars report the version in version.txt
-        run: scripts/check-release.sh runtime-jars
+      # The JavaFX host the runtime runs on (#301): plugin.takx-reactive-javafx-<hv>.jar, the one jar TAKX gets besides
+      # the plugins.
+      - name: Build the JavaFX host jar
+        run: ./gradlew :javafx-host:jar
+      # The runtime's version is the other half of the bridge/runtime check (#9; a build-time check since #303), for
+      # the release and the dev jar, with the dev-only test hook and the host API level each needs, no higher than the
+      # host's; the host's version and API level. Part of the release check (#101).
+      - name: Runtime library and JavaFX host jars report their versions (release check)
+        run: scripts/check-release.sh runtime-jars host-jar
       - name: Runtime jar declares jdk.jsobject
         run: |
           JAR=runtime/build/libs/plugin.takx-reactive-runtime-$(tr -d '[:space:]' < version.txt).jar  # release; not -dev/-sources/-javadoc (#71)
@@ -360,13 +367,14 @@ jobs:
         run: |
           ./gradlew publishToMavenLocal
           V=$(tr -d '[:space:]' < version.txt)
+          HV=$(tr -d '[:space:]' < javafx-host/version.txt)
           M2=~/.m2/repository/dev/atakreactive
           for a in takx-bridge takx-runtime takx-runtime-dev; do
             for f in $a-$V.pom $a-$V.jar $a-$V-sources.jar $a-$V-javadoc.jar; do
               [ -f "$M2/$a/$V/$f" ] || { echo "::error::$f was not installed"; exit 1; }
             done
             POM=$M2/$a/$V/$a-$V.pom
-            # No TAKX jars and no JavaFX (bundled in the runtime, compileOnly elsewhere): no dependencies at all.
+            # No TAKX jars and no JavaFX or JavaFX host (provided in TAKX by the host, compileOnly here): no dependencies at all.
             if grep -q '<dependency>' "$POM"; then echo "::error::$a's POM declares dependencies"; cat "$POM"; exit 1; fi
             for tag in name description url license scm developer; do
               grep -q "<$tag>" "$POM" || { echo "::error::$a's POM has no <$tag>"; exit 1; }
@@ -380,20 +388,30 @@ jobs:
             || { echo "::error::takx-runtime is not a release build"; exit 1; }
           [ "$(stamp "$M2/takx-runtime-dev/$V/takx-runtime-dev-$V.jar")" = dev ] \
             || { echo "::error::takx-runtime-dev is not a dev build"; exit 1; }
+          # A library since #304: OpenJFX is the JavaFX host's, never in the runtime.
           for a in takx-runtime takx-runtime-dev; do
-            for f in lib/javafx-web-21.0.5-linux.jar lib/javafx-web-21.0.5-win-overlay.jar; do
-              unzip -Z1 "$M2/$a/$V/$a-$V.jar" | grep -x "$f" > /dev/null \
-                || { echo "::error::$a does not bundle $f (OpenJFX for Linux and Windows)"; exit 1; }
-            done
+            if unzip -Z1 "$M2/$a/$V/$a-$V.jar" | grep -qE '^(lib/|javafx/)'; then
+              echo "::error::$a bundles OpenJFX (it belongs to the JavaFX host)"; exit 1
+            fi
           done
+          # The JavaFX host (dev.atakreactive:takx-javafx) at its own version: the same bytes TAKX installs as
+          # plugin.takx-reactive-javafx-<hv>.jar, and no dependencies (OpenJFX is under its lib/, the TAKX jars compileOnly).
+          H=$M2/takx-javafx/$HV
+          for f in takx-javafx-$HV.pom takx-javafx-$HV.jar takx-javafx-$HV-sources.jar takx-javafx-$HV-javadoc.jar; do
+            [ -f "$H/$f" ] || { echo "::error::$f was not installed"; exit 1; }
+          done
+          if grep -q '<dependency>' "$H/takx-javafx-$HV.pom"; then echo "::error::takx-javafx's POM declares dependencies"; exit 1; fi
+          cmp "$H/takx-javafx-$HV.jar" "javafx-host/build/libs/plugin.takx-reactive-javafx-$HV.jar" \
+            || { echo "::error::takx-javafx-$HV.jar is not the plugin.takx-reactive-javafx-$HV.jar TAKX installs"; exit 1; }
+          echo "takx-javafx $HV: the host jar TAKX installs, $(( $(stat -c %s "$H/takx-javafx-$HV.jar") / 1048576 )) MB"
       # The scratch plugin's web app installs the SDK from its `npm pack` tarball.
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: sdk/package-lock.json
-      # A plugin outside the repo builds against them: bridge `implementation`, runtime `compileOnly`, mavenLocal(),
-      # and a web app with the SDK as a `file:` dependency on its `npm pack` tarball.
+      # A plugin outside the repo builds against them with the Gradle plugin from mavenLocal() (the runtime and bridge
+      # bundled and relocated, #308), and a web app with the SDK as a `file:` dependency on its `npm pack` tarball.
       - name: Scratch plugin builds against the installed artifacts and the packed SDK
         run: ./scripts/check-local-consumer.sh
       # With the TAKX jars here, the tests also build the jars (bridge, runtime, example) and check META-INF/LICENSE.
@@ -423,11 +441,67 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
-  # The runtime's tests on Windows (#102). The test
-  # classpath is the jar's own lib/ set (the linux jars plus the Windows overlays), so this is the Windows half of
-  # "one runtime jar for both": JavaFX must pick Windows glass, a Windows pipeline and WebKit's DLL from the overlay
-  # (OpenJfxPlatformFxTest), and every FX test must pass on it. A test that can't run on Windows is skipped with a
-  # reason; the last step fails on a skip without one. TAKX itself on Windows is the owner's smoke test (#113).
+  # The JavaFX host (#301): plugin.takx-reactive-javafx, the one OpenJFX per TAKX with its once-per-process setup. Its
+  # tests run real JavaFX (xvfb), the API signature test (api/host-api.txt) and checkHostJar run in `build`, and the jar
+  # must be reproducible: a second clean build gives the same bytes.
+  javafx-host:
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version-file: javafx-host/jdk-version.txt
+      - uses: gradle/actions/setup-gradle@v6
+      # The host's bytes depend on the JDK (#360): the exact Temurin patch javafx-host/jdk-version.txt pins.
+      - name: The JDK is the pinned Temurin patch
+        run: scripts/check-jdk-pin.sh
+      - name: Download the TAKX jars
+        run: ./scripts/download-takx-jar.sh
+        env:
+          GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
+      - name: Install xvfb
+        run: command -v xvfb-run || (sudo apt-get update && sudo apt-get install -y xvfb)
+      - name: Build and test the JavaFX host jar
+        run: xvfb-run -a ./gradlew :javafx-host:build
+      # Its version (javafx-host/version.txt) and API level (api/host-api.txt) as built, OpenJFX for both platforms,
+      # and no runtime or bridge in it (#310). Part of the release check (#101).
+      - name: Host jar reports its version and API level (release check)
+        run: scripts/check-release.sh host-jar
+      - name: The host jar is reproducible
+        run: |
+          HV=$(tr -d '[:space:]' < javafx-host/version.txt)
+          ls javafx-host/build/libs/
+          sha256sum javafx-host/build/libs/plugin.takx-reactive-javafx-$HV*.jar | tee /tmp/first.sha
+          ./gradlew :javafx-host:clean :javafx-host:jar :javafx-host:sourcesJar :javafx-host:javadocJar
+          sha256sum javafx-host/build/libs/plugin.takx-reactive-javafx-$HV*.jar | tee /tmp/second.sha
+          diff /tmp/first.sha /tmp/second.sha || { echo "::error::two builds of the host jar differ"; exit 1; }
+      # The host has its own version, and a release skips it when Central already holds the same bytes (#311), so an
+      # untouched host must rebuild byte-identical when only takx-reactive's version or unrelated root build files
+      # change (#356). Builds it in copies of the checkout: as is, with version.txt and the root build.gradle changed,
+      # and with a host change.
+      - name: The host jar doesn't depend on takx-reactive's version
+        run: timeout 45m scripts/check-host-bytes.sh
+      - name: Keep JVM crash logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: hs_err-javafx-host-${{ github.run_attempt }}
+          path: |
+            **/hs_err_pid*.log
+            **/replay_pid*.log
+          if-no-files-found: ignore
+          retention-days: 30
+
+  # The runtime library's and the JavaFX host's tests on Windows (#102, #310). The test classpath is the host jar's own
+  # lib/ set (the linux jars plus the Windows overlays), so this is the Windows half of "one host jar for both": JavaFX
+  # must pick Windows glass, a Windows pipeline and WebKit's DLL from the overlay (OpenJfxPlatformFxTest), and every FX
+  # test must pass on it. The host jar is built and checked (checkHostJar, check-release.sh host-jar) here too: it is
+  # what a Windows TAKX installs. A test that can't run on Windows is skipped with a reason; the last step fails on a
+  # skip without one. TAKX itself on Windows is the owner's smoke test (#113).
   runtime-windows:
     runs-on: windows-latest
     if: >-
@@ -441,7 +515,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version-file: javafx-host/jdk-version.txt
       - uses: gradle/actions/setup-gradle@v6
       - name: Download the TAKX jars
         run: ./scripts/download-takx-jar.sh
@@ -451,14 +525,19 @@ jobs:
         run: ./gradlew :runtime:test -PtakxReactiveDevBuild=true
       - name: Keep the dev build's test reports
         run: cp -r runtime/build/test-results/test runtime/build/test-results-dev
-      - name: Build and test the runtime plugin jar on Windows (release build)
+      - name: Build and test the runtime library on Windows (release build)
         run: ./gradlew :runtime:build
+      # The JavaFX host on Windows (#301): its tests on the same one-jar-for-both lib/ set, and the jar TAKX installs.
+      - name: Build and test the JavaFX host on Windows
+        run: ./gradlew :javafx-host:build
+      - name: Runtime library and JavaFX host jars built on Windows (release check)
+        run: scripts/check-release.sh runtime-jars host-jar
       - name: Windows OpenJFX was used, and every skip has a reason
         run: |
           python - <<'PY'
           import glob, sys, xml.etree.ElementTree as ET
           bad, ran, skipped = [], 0, []
-          for d in ("runtime/build/test-results-dev", "runtime/build/test-results/test"):
+          for d in ("runtime/build/test-results-dev", "runtime/build/test-results/test", "javafx-host/build/test-results/test"):
               files = glob.glob(d + "/*.xml")
               if not files: bad.append(f"no test reports in {d}")
               for f in files:
@@ -475,6 +554,8 @@ jobs:
           print(f"{ran} test cases, {len(skipped)} skipped:")
           for s in skipped: print("  " + s)
           plat = [s for s in skipped if "OpenJfxPlatformFxTest" in s]
+          ran_host = any(True for f in glob.glob("javafx-host/build/test-results/test/*OpenJfxPlatformFxTest*.xml"))
+          if not ran_host: bad.append("the JavaFX host's OpenJfxPlatformFxTest did not run on Windows")
           if plat: bad.append(f"OpenJfxPlatformFxTest skipped on Windows: {plat}")
           for b in bad: print(f"::error::{b}")
           sys.exit(1 if bad else 0)
@@ -492,11 +573,13 @@ jobs:
 
   # The Windows smoke test kit (#107, docs/windows-smoke-test.md). No TAKX here: the owner runs the real thing (#113).
   # This proves what can be proven without it, on Windows:
-  # - the example plugin jar and the release runtime jar build (the example's npm runs as npm.cmd), and the example's
-  #   results file is written and replaced on Windows paths (ResultsFileTest, part of :example:build);
+  # - the example plugin jar (its own runtime bundled, #309) and the JavaFX host jar build (the example's npm runs as
+  #   npm.cmd), and the example's results file is written and replaced on Windows paths (ResultsFileTest, part of
+  #   :example:build);
   # - scripts/windows-smoke.ps1 on Windows PowerShell 5.1 and on PowerShell 7, end to end against a fake TAKX folder
   #   (scripts/test/windows-smoke.test.ps1): every verdict, plugins\ put back byte-identical after every outcome
-  #   (including a run killed halfway, then -Restore), the owner's ProjectData watched, the jars just built accepted;
+  #   (including a run killed halfway, then -Restore), the owner's ProjectData watched, the host and example jars just
+  #   built accepted (0.3 installs the host and the example, never a runtime jar, #310);
   # - the CLI commands 0.1.0 supports on Windows (#107) for real: init --local,
   #   build (gradlew.bat, real Gradle) and preflight; dev and build --install refuse.
   windows-smoke-kit:
@@ -516,7 +599,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version-file: javafx-host/jdk-version.txt
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
@@ -530,17 +613,18 @@ jobs:
         run: ./scripts/download-takx-jar.sh
         env:
           GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
-      - name: Build the example plugin jar (with its tests) and the release runtime jar on Windows
-        run: ./gradlew :example:build :runtime:jar
+      - name: Build the example plugin jar (with its tests) and the JavaFX host jar on Windows
+        run: scripts/gradlew-429.sh :example:build :javafx-host:jar
       - name: The example's results file works on Windows paths
         run: |
           R=example/build/test-results/test/TEST-dev.atakreactive.takx.example.ResultsFileTest.xml
           grep -o 'tests="[0-9]*" skipped="0" failures="0" errors="0"' "$R" || { cat "$R"; echo "::error::ResultsFileTest did not pass on Windows"; exit 1; }
+      # What a Windows TAKX gets in 0.3 (#298): the JavaFX host and the example, which carries its own runtime.
       - name: Stage the jars as a preview has them
         run: |
-          V=$(tr -d '[:space:]' < version.txt); EV=$(tr -d '[:space:]' < example/version.txt)
+          HV=$(tr -d '[:space:]' < javafx-host/version.txt); EV=$(tr -d '[:space:]' < example/version.txt)
           mkdir -p smoke-jars
-          cp "example/build/libs/plugin.takx-reactive-example-$EV.jar" "runtime/build/libs/plugin.takx-reactive-runtime-$V.jar" smoke-jars/
+          cp "example/build/libs/plugin.takx-reactive-example-$EV.jar" "javafx-host/build/libs/plugin.takx-reactive-javafx-$HV.jar" smoke-jars/
           ls -l smoke-jars
       - name: windows-smoke.ps1 on Windows PowerShell 5.1 (fake TAKX, the jars just built)
         shell: powershell
@@ -588,29 +672,32 @@ jobs:
           if (-not (Test-Path -LiteralPath $jar -PathType Leaf)) { Fail "build printed '$jar', which is not a file" }
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $z = [IO.Compression.ZipFile]::OpenRead($jar); $names = @($z.Entries | ForEach-Object FullName); $z.Dispose()
-          foreach ($e in 'web/index.html', 'dev/wincheck/app/WinCheckPlugin.class', 'dev/atakreactive/takx/bridge/TakxBridge.class') {
+          # The runtime and bridge as the Gradle plugin bundles them, relocated into takxr.<plugin id, [.-] to _> (#303).
+          foreach ($e in 'web/index.html', 'dev/wincheck/app/WinCheckPlugin.class', 'takxr/dev_wincheck_app/bridge/TakxBridge.class',
+                         'takxr/dev_wincheck_app/runtime/ReactiveRuntime.class') {
             if ($names -notcontains $e) { Fail "$jar has no $e" }
           }
           Write-Host "ok: takx-reactive build on Windows: $jar ($($names.Count) entries)"
-          # A stand-in TAKX folder (preflight reads it, never runs it) with the runtime jar just built installed.
+          # A stand-in TAKX folder (preflight reads it, never runs it) with the JavaFX host jar just built installed (#307).
           $fake = Join-Path $env:RUNNER_TEMP 'Fake TAKX'
           New-Item -ItemType Directory -Force (Join-Path $fake 'plugins'), (Join-Path $fake 'load'), (Join-Path $fake 'data\ProjectData') | Out-Null
           Set-Content -LiteralPath (Join-Path $fake 'TAKX.exe') -Value 'stand-in'
           Copy-Item $env:TAKX_PLATFORM_JAR (Join-Path $fake 'load\platform-5.8.0.jar')
           Set-Content -LiteralPath (Join-Path $fake 'common.vmoptions') -Value "-Dprojectdata.dir=$(Join-Path $fake 'data')"
-          Copy-Item (Get-ChildItem smoke-jars -Filter 'plugin.takx-reactive-runtime-*.jar').FullName (Join-Path $fake 'plugins')
+          $hv = (Get-Content -LiteralPath javafx-host/version.txt -Raw).Trim()
+          Copy-Item "javafx-host/build/libs/plugin.takx-reactive-javafx-$hv.jar" (Join-Path $fake 'plugins')
           Push-Location $p
           $pf = (node $cli preflight --json --takx $fake | Out-String) | ConvertFrom-Json
           Pop-Location
           $checks = @($pf.checks)
           Write-Host "preflight on Windows: $(($checks | ForEach-Object { "$($_.id)=$($_.status)" }) -join ' ')"
-          foreach ($id in 'takx.install', 'takx.version', 'takx.plugins', 'java', 'node', 'runtime.present', 'runtime.compatible', 'runtime.build') {
+          foreach ($id in 'takx.install', 'takx.version', 'takx.plugins', 'java', 'node', 'host.present', 'plugins.javafx') {
             $c = $checks | Where-Object id -eq $id
             if (-not $c -or $c.status -ne 'ok') { Fail "preflight check $id is not ok: $($c | ConvertTo-Json -Compress)" }
           }
           if (-not ($checks | Where-Object { $_.id -like 'project.*' })) { Fail 'preflight ran no project checks' }
           if ($pf.ok -ne $true) { Fail 'preflight failed a check' }
-          Write-Host 'ok: preflight on Windows passes on a stand-in TAKX with the runtime just built'
+          Write-Host 'ok: preflight on Windows passes on a stand-in TAKX with the JavaFX host just built'
           Push-Location $p
           foreach ($a in @(@('dev'), @('dev', 'serve'), @('build', '--install', '--yes'))) {
             $err = (node $cli @a 2>&1 | Out-String)
@@ -669,7 +756,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version-file: javafx-host/jdk-version.txt
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
@@ -682,9 +769,9 @@ jobs:
           GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
       # The jar task fails if web/index.html or the plugin class is missing.
       - name: Build the example plugin jar
-        run: ./gradlew :example:build
+        run: scripts/gradlew-429.sh :example:build
       - name: List the example jar
-        run: unzip -l example/build/libs/plugin.takx-reactive-example-*.jar
+        run: for j in example/build/libs/plugin.takx-reactive-example-*.jar; do unzip -l "$j"; done
       # The bridge a plugin actually ships is the copy inside its jar. Part of the release check (#101).
       - name: Example jar's bridge reports the version in version.txt
         run: scripts/check-release.sh example-jar
@@ -716,7 +803,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version-file: javafx-host/jdk-version.txt
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
@@ -736,8 +823,10 @@ jobs:
         run: unzip -l fixtures/arsenal-shaped/plugin/build/libs/plugin.arsenal-shaped-fixture-0.1.0.jar
 
   # The runtime in a real TAKX (#150, part 3), each suite an isolated session (scripts/takx-session.sh --isolated) on
-  # Xvfb: the example driven only through the dev runtime's panel test hook, the release runtime refusing the hook, and
-  # the example's own checks (`--checks all`). About 6.5 min of sessions on a 4-vCPU runner (scripts/README.md, "TAKX in
+  # Xvfb with only the JavaFX host and the plugins installed, each plugin with its own runtime (#309, #310): the
+  # example's dev jar driven only through its runtime's panel test hook, the example's release jar refusing the hook,
+  # the example's own checks (`--checks all`), the Arsenal-shaped fixture through its own hook, and two plugins on different
+  # runtime versions in one TAKX (multi-version, #312, four sessions). About 12 min of sessions on a 4-vCPU runner (scripts/README.md, "TAKX in
   # CI"). TAKX isn't public: the owner packs an install and uploads it to the private release
   # (scripts/takx-ci-install.sh pack) and its sha256 is pinned in scripts/takx-ci-install.sh; with no pin this job only
   # reports that it was skipped, and passes. The install and the sessions' output (TAKX's logs) are TAKX's: never cache them
@@ -765,7 +854,7 @@ jobs:
         if: steps.install.outputs.ready == 'true'
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version-file: javafx-host/jdk-version.txt
       - uses: actions/setup-node@v7
         if: steps.install.outputs.ready == 'true'
         with:
@@ -793,24 +882,43 @@ jobs:
       - name: Install the X server and TAKX's system libraries
         if: steps.install.outputs.ready == 'true'
         run: |
-          pkgs="xvfb xauth x11-utils jq libgtk-3-0t64 libasound2t64 libgl1 libglx-mesa0 libgl1-mesa-dri fontconfig fonts-dejavu-core libxtst6 libxi6 libxrender1 libxxf86vm1"
+          pkgs="xvfb xauth x11-utils x11-apps jq libgtk-3-0t64 libasound2t64 libgl1 libglx-mesa0 libgl1-mesa-dri fontconfig fonts-dejavu-core libxtst6 libxi6 libxrender1 libxxf86vm1"
           missing=$(for p in $pkgs; do dpkg-query -W -f='${Status}\n' "$p" 2>/dev/null | grep -q 'install ok installed' || echo "$p"; done)
           if [ -n "$missing" ]; then
             echo "installing: $missing"
             sudo apt-get update -q && sudo apt-get install -y --no-install-recommends $missing
           fi
-      - name: Build the runtime (release and dev), the example and the CLI
+      # The JavaFX host and the example's release and dev jars, each with its own runtime bundled (#309).
+      - name: Build the JavaFX host, the example (release and dev) and the CLI
         if: steps.install.outputs.ready == 'true'
         run: |
-          ./gradlew :runtime:jar :runtime:devJar :example:jar
+          scripts/gradlew-429.sh :javafx-host:jar :example:jar :example:devJar
           (cd cli && npm ci && npm run build)
       # The Arsenal-shaped fixture (#184), built outside the root build against the artifacts in ~/.m2.
       - name: Build the Arsenal-shaped fixture
         if: steps.install.outputs.ready == 'true'
+        # The Gradle plugin's ASM (#303) is the one dependency this job fetches from Maven Central (its Gradle cache is
+        # read-only outside main, and has everything else). Central rate-limits the runners' shared addresses: this job
+        # starts fetching last, after its long downloads, and got 429 (Too Many Requests) for the whole of Gradle's
+        # ~1 minute of retries (gradle.properties) twice. So a 429, and only a 429, gets two more tries, 2 and 4 minutes
+        # later; any other failure fails at once.
         run: |
-          ./gradlew publishToMavenLocal
+          set -o pipefail
+          for wait in 120 240 0; do
+            rc=0; ./gradlew publishToMavenLocal 2>&1 | tee "$RUNNER_TEMP/publish-local.log" || rc=$?
+            [ "$rc" = 0 ] && break
+            if [ "$wait" = 0 ] || ! grep -q 'Received status code 429 from server' "$RUNNER_TEMP/publish-local.log"; then exit "$rc"; fi
+            echo "::warning title=Maven Central 429::Maven Central rate-limited this runner; trying again in ${wait}s"
+            sleep "$wait"
+          done
           MAVEN_REPO_LOCAL=$HOME/.m2/repository fixtures/arsenal-shaped/build.sh
-      - name: The runtime in TAKX (hook, hook-release, example-all, arsenal-fixture)
+      # The multi-version fixture (#312): plugin A on this commit's runtime (from ~/.m2, as above), plugin B on the
+      # runtime of the pinned earlier commit in fixtures/multi-version/compat-commit, which compat-runtime.sh fetches
+      # and builds in a temporary worktree into a Maven repository of its own (about 1 minute).
+      - name: Build the multi-version fixture
+        if: steps.install.outputs.ready == 'true'
+        run: MAVEN_REPO_LOCAL=$HOME/.m2/repository MV_COMPAT_REPO=$RUNNER_TEMP/mv-compat-m2 fixtures/multi-version/build.sh
+      - name: The runtime in TAKX (hook, hook-release, example-all, arsenal-fixture and multi-version, on the JavaFX host)
         if: steps.install.outputs.ready == 'true'
         run: scripts/takx-ci-e2e.sh
         env:
@@ -834,8 +942,8 @@ jobs:
         run: |
           FILES=$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" \
             --paginate --jq '.[].filename')
-          if echo "$FILES" | grep -qE '^(lib|runtime|example|fixtures|cli/src/templates)/|^cli/test/scaffold-build\.sh$|^scripts/check-release\.sh$|^scripts/(takx-session|takx-ci-e2e)\.sh$|^scripts/(windows-smoke\.ps1|test/windows-smoke\.test\.ps1|test/fake-takx\.cs|test/send-ctrl-c\.cs)$|^(build|settings)\.gradle$|^gradle/|^version\.txt$'; then
-            echo "::warning title=TAKX jar jobs deferred::This fork PR changes lib/, runtime/, example/, fixtures/, init's templates or the Gradle build, but lib-compile, runtime-compile, runtime-windows, windows-smoke-kit, example-build, arsenal-fixture-build and takx-e2e did not run (they need the private TAKX jars and install). Re-push the branch to this repo to verify before merge."
+          if echo "$FILES" | grep -qE '^(lib|runtime|javafx-host|example|fixtures|cli/src/templates)/|^cli/test/scaffold-build\.sh$|^scripts/check-release\.sh$|^scripts/(takx-session|takx-ci-e2e)\.sh$|^scripts/(windows-smoke\.ps1|test/windows-smoke\.test\.ps1|test/fake-takx\.cs|test/send-ctrl-c\.cs)$|^(build|settings)\.gradle$|^gradle/|^version\.txt$'; then
+            echo "::warning title=TAKX jar jobs deferred::This fork PR changes lib/, runtime/, javafx-host/, example/, fixtures/, init's templates or the Gradle build, but lib-compile, runtime-compile, javafx-host, runtime-windows, windows-smoke-kit, example-build, arsenal-fixture-build and takx-e2e did not run (they need the private TAKX jars and install). Re-push the branch to this repo to verify before merge."
           else
-            echo "::notice title=TAKX jar jobs skipped::Fork PR does not touch the Java builds; lib-compile, runtime-compile, runtime-windows, windows-smoke-kit, example-build, arsenal-fixture-build and takx-e2e run on the branch after merge."
+            echo "::notice title=TAKX jar jobs skipped::Fork PR does not touch the Java builds; lib-compile, runtime-compile, javafx-host, runtime-windows, windows-smoke-kit, example-build, arsenal-fixture-build and takx-e2e run on the branch after merge."
           fi

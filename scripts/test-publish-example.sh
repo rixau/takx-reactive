@@ -2,8 +2,10 @@
 set -euo pipefail
 
 # Tests for publish-example.yml's scripts (#105), with no TAKX and no network:
-#   - check-example-preview.sh on made-up jars: a clean set passes; TAKX entries, TAKX jar names and hashes and the
-#     token are caught in the top-level jar, in a nested jar and in a jar nested two levels down;
+#   - check-example-preview.sh on made-up jars (the example and the JavaFX host it runs on, #311): a clean set passes;
+#     TAKX entries, TAKX jar names and hashes and the token are caught in the top-level jar, in a nested jar and in a
+#     jar nested two levels down; a runtime jar, the example's dev jar, a dev-runtime example and a jar that isn't the
+#     host (or is another host version) are refused;
 #   - publish-example-release.sh against a stub `gh`: refuses while license.txt's java= is PENDING, never attaches to a tag
 #     on another commit, replaces a preview, re-uploads a release only at its own commit.
 # Runs in a copy of the scripts it needs, so takx/ can hold a made-up "TAKX jar" for the hash rule.
@@ -35,21 +37,23 @@ tree() { rm -rf "$1"; mkdir -p "$1/META-INF" "$1/dev/atakreactive/x"; printf 'Ma
 # The made-up TAKX jar (its hash is "known" because it is in takx/).
 tree "$T/takxjar" 'X: 1'; mkjar "$T/takx-fake.jar" "$T/takxjar"; cp "$T/takx-fake.jar" "$R/takx/fake-takx.jar"
 
-# build_set <out dir> [hook]: example jar + runtime jar (lib/outer.jar!/inner/deep.jar) + SHA256SUMS.
-# hook is a function run on the trees before packing: $T/ex, $T/rt, $T/outer, $T/deep.
+# build_set <out dir> [hook]: example jar + JavaFX host jar (lib/outer.jar!/inner/deep.jar) + SHA256SUMS.
+# hook is a function run on the trees before packing: $T/ex, $T/host, $T/outer, $T/deep; it may set HOST_NAME.
+HOST_JAR=plugin.takx-reactive-javafx-1.0.0.jar
 build_set() {
     local out=$1 hook=${2:-}
-    tree "$T/ex" 'Implementation-Version: 0.1.0-pr7+abc1234'
-    tree "$T/rt" 'TAKX-Reactive-Build: release'
+    HOST_NAME=$HOST_JAR
+    tree "$T/ex" "$(printf 'Implementation-Version: 0.1.0-pr7+abc1234\nTAKX-Reactive-Model: bundled\nTAKX-Reactive-Runtime-Build: release')"
+    tree "$T/host" 'TAKX-Reactive-JavaFX-Host-Version: 1.0.0'
     tree "$T/outer" 'X: outer'; tree "$T/deep" 'X: deep'
     [ -z "$hook" ] || "$hook"
-    mkdir -p "$T/outer/inner" "$T/rt/lib"
+    mkdir -p "$T/outer/inner" "$T/host/lib"
     mkjar "$T/outer/inner/deep.jar" "$T/deep"
-    mkjar "$T/rt/lib/outer.jar" "$T/outer"
+    mkjar "$T/host/lib/outer.jar" "$T/outer"
     rm -rf "$out"; mkdir -p "$out"
     mkjar "$out/plugin.takx-reactive-example-0.1.0.jar" "$T/ex"
-    mkjar "$out/plugin.takx-reactive-runtime-0.1.0.jar" "$T/rt"
-    (cd "$out" && sha256sum plugin.takx-reactive-example-0.1.0.jar plugin.takx-reactive-runtime-0.1.0.jar > SHA256SUMS)
+    mkjar "$out/$HOST_NAME" "$T/host"
+    (cd "$out" && sha256sum plugin.takx-reactive-example-0.1.0.jar "$HOST_NAME" > SHA256SUMS)
 }
 guard_passes() { local log=$T/guard.log; if env "${@:2}" "$GUARD" "$T/set" > "$log" 2>&1; then ok "$1"; else bad "$1: $(tail -1 "$log")"; fi; }
 guard_fails() { # name expected-message hook [env...]
@@ -59,8 +63,8 @@ guard_fails() { # name expected-message hook [env...]
 }
 
 build_set "$T/set"
-guard_passes "clean set passes" FORBIDDEN_VALUE=s3cr3t-token EXPECT_EXAMPLE_VERSION=0.1.0-pr7+abc1234
-grep -q "plugin.takx-reactive-runtime-0.1.0.jar: .* 2 nested jar(s) checked at any depth, no token" "$T/guard.log" \
+guard_passes "clean set passes" FORBIDDEN_VALUE=s3cr3t-token EXPECT_EXAMPLE_VERSION=0.1.0-pr7+abc1234 EXPECT_HOST_VERSION=1.0.0
+grep -q "$HOST_JAR: .* 2 nested jar(s) checked at any depth, no token" "$T/guard.log" \
     && ok "the guard reaches the jar two levels down" || bad "nested count: $(cat "$T/guard.log")"
 
 h_ex_class() { mkdir -p "$T/ex/fake/takx/core/impl"; echo x > "$T/ex/fake/takx/core/impl/X.class"; }
@@ -69,7 +73,7 @@ h_deep_class() { mkdir -p "$T/deep/fake/takx/core/impl"; echo x > "$T/deep/fake/
 h_deep_name() { mkdir -p "$T/deep/lib"; echo x > "$T/deep/lib/x"; (cd "$T/deep/lib" && zip -qX fake-takx-core-1.0.jar x) && rm "$T/deep/lib/x"; }
 h_deep_compile_name() { mkdir -p "$T/deep/lib"; echo x > "$T/deep/lib/x"; (cd "$T/deep/lib" && zip -qX platform-5.8.0.jar x) && rm "$T/deep/lib/x"; }
 h_deep_hash() { mkdir -p "$T/deep/lib"; cp "$T/takx-fake.jar" "$T/deep/lib/innocent.jar"; }
-h_outer_hash() { mkdir -p "$T/rt/lib"; cp "$T/takx-fake.jar" "$T/rt/lib/innocent.jar"; }
+h_outer_hash() { mkdir -p "$T/host/lib"; cp "$T/takx-fake.jar" "$T/host/lib/innocent.jar"; }
 h_ex_token() { echo "const t = 's3cr3t-token'" > "$T/ex/leak.js"; }
 h_outer_token() { echo "s3cr3t-token" > "$T/outer/leak.txt"; }
 h_deep_token() { echo "s3cr3t-token" > "$T/deep/leak.txt"; }
@@ -88,6 +92,26 @@ guard_fails "token in the example jar" "plugin.takx-reactive-example-0.1.0.jar c
 guard_fails "token in a nested jar" "lib/outer.jar contains the CI token" h_outer_token FORBIDDEN_VALUE=s3cr3t-token
 guard_fails "token two levels down" "inner/deep.jar contains the CI token" h_deep_token FORBIDDEN_VALUE=s3cr3t-token
 guard_fails "wrong example version" "manifest says" "" EXPECT_EXAMPLE_VERSION=0.1.0
+# The split model (#309, #311): the example and the JavaFX host, never a runtime jar or a test-hook build.
+h_dev_runtime() { tree "$T/ex" "$(printf 'Implementation-Version: 0.1.0-pr7+abc1234\nTAKX-Reactive-Runtime-Build: dev')"; }
+guard_fails "an example bundling the dev runtime" "doesn't bundle a release-build runtime" h_dev_runtime
+h_not_host() { tree "$T/host" 'X: 1'; }
+guard_fails "a host-named jar that isn't the host" "is not the JavaFX host" h_not_host
+h_host_renamed() { HOST_NAME=plugin.takx-reactive-javafx-1.0.1.jar; }
+guard_fails "a host whose name and manifest disagree" "says host version 1.0.0" h_host_renamed
+guard_fails "another host version than expected" "is host 1.0.0, expected 1.0.1" "" EXPECT_HOST_VERSION=1.0.1
+h_runtime_instead() { HOST_NAME=plugin.takx-reactive-runtime-0.1.0.jar; }
+guard_fails "a runtime jar instead of the host" "is a runtime jar" h_runtime_instead
+build_set "$T/set"; cp "$T/set/$HOST_JAR" "$T/set/plugin.takx-reactive-runtime-0.3.0.jar"
+"$GUARD" "$T/set" > "$T/guard.log" 2>&1 && bad "a runtime jar beside the host passed" \
+    || { grep -qF 'is a runtime jar' "$T/guard.log" && ok "a runtime jar beside the host refused" || bad "runtime beside host: $(tail -1 "$T/guard.log")"; }
+build_set "$T/set"; mv "$T/set/plugin.takx-reactive-example-0.1.0.jar" "$T/set/plugin.takx-reactive-example-0.1.0-dev.jar"
+(cd "$T/set" && sha256sum plugin.takx-reactive-example-0.1.0-dev.jar "$HOST_JAR" > SHA256SUMS)
+"$GUARD" "$T/set" > "$T/guard.log" 2>&1 && bad "the example's dev jar passed" \
+    || { grep -qF "example's dev build" "$T/guard.log" && ok "the example's dev jar refused" || bad "dev jar: $(tail -1 "$T/guard.log")"; }
+build_set "$T/set"; rm "$T/set/$HOST_JAR"; (cd "$T/set" && sha256sum plugin.takx-reactive-example-0.1.0.jar > SHA256SUMS)
+"$GUARD" "$T/set" > "$T/guard.log" 2>&1 && bad "a set without the host passed" \
+    || { grep -qF 'expected one example jar, one JavaFX host jar' "$T/guard.log" && ok "a set without the host refused" || bad "no host: $(tail -1 "$T/guard.log")"; }
 build_set "$T/set"; cp "$T/takx-fake.jar" "$T/set/platform-5.8.0.jar"
 "$GUARD" "$T/set" > "$T/guard.log" 2>&1 && bad "extra file passed" || ok "extra file refused"
 
@@ -96,6 +120,51 @@ rm "$R/takx/takx-jars-5.8.0.txt"; build_set "$T/set"
 printf 'takx-version 5.8.0\njar fake-takx-core-1.0.jar\n fake/takx/core/impl/\n' > "$T/elsewhere.txt"
 build_set "$T/set" h_ex_class
 TAKX_JAR_LIST="$T/elsewhere.txt" "$GUARD" "$T/set" > "$T/guard.log" 2>&1 && bad "TAKX_JAR_LIST ignored" || ok "TAKX_JAR_LIST points at the list"
+
+# --- check-host-on-central.sh (#311): the kit's host vs Maven Central (a file:// fixture) ---------------------------
+mkdir -p "$R/javafx-host" "$R/lib" "$R/runtime" "$R/gradle-plugin"
+cp "$SRC/scripts/check-host-on-central.sh" "$SRC/scripts/publish-maven.sh" "$SRC/scripts/publish-coords.sh" "$R/scripts/"
+cp "$SRC/version.txt" "$R/"; echo 1.0.0 > "$R/javafx-host/version.txt"
+for d in javafx-host lib runtime gradle-plugin; do cp "$SRC/$d/build.gradle" "$R/$d/"; done
+HC="$R/central"; HJ="$T/host-check/plugin.takx-reactive-javafx-1.0.0.jar"
+mkdir -p "$(dirname "$HJ")"; printf 'PK host bytes' > "$HJ"
+hcheck() { # name expect(ok|fail:<msg>) [--dry-run] [jar]
+    local log=$T/hc.log
+    if CENTRAL_REPO_URL="file://$HC" "$R/scripts/check-host-on-central.sh" "${4:-$HJ}" ${3:+"$3"} > "$log" 2>&1; then
+        [ "$2" = ok ] && ok "$1" || bad "$1: passed"
+    else
+        [ "$2" != ok ] && grep -qF -- "${2#fail:}" "$log" && ok "$1" || bad "$1: $(tail -2 "$log" | tr '\n' ' ')"
+    fi
+}
+central_host() { # <content>: Central holds takx-javafx 1.0.0 with these bytes
+    local d="$HC/dev/atakreactive/takx-javafx/1.0.0"; rm -rf "$HC"; mkdir -p "$d"
+    printf '%s' "$1" > "$d/takx-javafx-1.0.0.jar"; echo '<project/>' > "$d/takx-javafx-1.0.0.pom"
+    sha1sum "$d/takx-javafx-1.0.0.jar" | cut -d' ' -f1 > "$d/takx-javafx-1.0.0.jar.sha1"
+    sha256sum "$d/takx-javafx-1.0.0.jar" | cut -d' ' -f1 > "$d/takx-javafx-1.0.0.jar.sha256"
+}
+rm -rf "$HC"; mkdir -p "$HC"
+hcheck "host version not on Central: ok" ok --dry-run
+central_host 'PK host bytes'; hcheck "host on Central byte-identical: ok" ok
+central_host 'PK other bytes'; hcheck "host on Central with other bytes: refused" "fail:with other bytes" ""
+hcheck "... in a preview (--dry-run) too" "fail:with other bytes" --dry-run
+cp "$HJ" "$T/plugin.takx-reactive-javafx-1.0.1.jar"
+hcheck "a host named for another version than javafx-host/version.txt: refused" "fail:is not plugin.takx-reactive-javafx-1.0.0.jar" "" "$T/plugin.takx-reactive-javafx-1.0.1.jar"
+# --require-on-central (#360, the Arsenal C2 host upload): only a host version Central already holds, byte-identical.
+hcheck_rc() { # name expected-exit message|'' args...
+    local name=$1 want=$2 msg=$3 log=$T/hc.log rc=0; shift 3
+    CENTRAL_REPO_URL="file://$HC" "$R/scripts/check-host-on-central.sh" "$HJ" "$@" > "$log" 2>&1 || rc=$?
+    if [ "$rc" = "$want" ] && { [ -z "$msg" ] || grep -qF -- "$msg" "$log"; }; then ok "$name"
+    else bad "$name: exit $rc, $(tail -2 "$log" | tr '\n' ' ')"; fi
+}
+rm -rf "$HC"; mkdir -p "$HC"
+hcheck_rc "--require-on-central: a host version not on Central is refused, exit 3" 3 "is not on Maven Central yet" --require-on-central
+hcheck_rc "... a dry run only warns" 0 "A real upload would stop here" --dry-run --require-on-central
+hcheck_rc "... options in either order" 0 "A real upload would stop here" --require-on-central --dry-run
+central_host 'PK host bytes'
+hcheck_rc "--require-on-central: the host on Central byte-identical passes" 0 "byte-identical" --require-on-central
+central_host 'PK other bytes'
+hcheck_rc "--require-on-central: other bytes on Central fail with exit 1, not 3" 1 "with other bytes" --require-on-central
+hcheck_rc "an unknown option is refused" 2 "unknown argument --bogus" --bogus
 
 # --- publish-example-release.sh against a stub gh -------------------------------------------------------------------
 # State: $S/tags/<tag> holds its commit; $S/rel/<tag>/ holds the assets. Every call is logged to $S/calls.

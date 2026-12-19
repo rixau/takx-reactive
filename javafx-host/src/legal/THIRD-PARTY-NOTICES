@@ -1,5 +1,4 @@
-THIRD-PARTY NOTICES: takx-reactive runtime (plugin.takx-reactive-runtime, dev.atakreactive:takx-runtime and
-dev.atakreactive:takx-runtime-dev)
+THIRD-PARTY NOTICES: takx-reactive JavaFX host (plugin.takx-reactive-javafx, dev.atakreactive:takx-javafx)
 
 This jar's lib/ folder bundles OpenJFX 21.0.5 for Linux x64 and Windows x64, unmodified, as published by Gluon
 on Maven Central (org.openjfx:javafx-{base,graphics,controls,media,web,swing}:21.0.5, classifiers linux and win).

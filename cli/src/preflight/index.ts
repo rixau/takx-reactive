@@ -2,24 +2,25 @@ import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:
 import { basename, join } from 'node:path';
 import { CliError } from '../lib/errors';
 import { type Logger } from '../lib/log';
-import { CLI_VERSION } from '../lib/version';
+import { JAVAFX_HOST_VERSION } from '../lib/version';
 import { findProjectRoot, parseProjectConfig, PROJECT_MARKER, type ProjectConfig } from '../lib/project';
 import { readTakxVersion, resolveTakxHome, type ResolvedTakxHome } from '../lib/takxHome';
 import { portFree, readProperties, resolveViteBase, rootAbsoluteUrls } from './project';
 import {
-  checkCompatibility,
-  incompatiblePlugins,
-  isRuntimeJar,
-  javafxEntries,
-  listMavenRuntimeJars,
-  listPluginJars,
-  listRuntimeJars,
-  readRuntimeJar,
-  takxRuntimeName,
-  UNKNOWN,
-  versionLine,
-  type RuntimeJarInfo,
-} from './runtime';
+  classifyPlugins,
+  HOST_DEPENDENCY,
+  HOST_ID,
+  listHostJars,
+  listLegacyRuntimeJars,
+  listMavenHostJars,
+  listRuntimeLibraryJars,
+  readHostJar,
+  takxHostName,
+  type HostJarInfo,
+  type InstalledPlugin,
+} from './host';
+import { javafxEntries } from './runtime';
+import { jarsOf } from '../takx/install';
 import { MAX_GRADLE_JAVA, MIN_JAVA, MIN_NODE, probeJava, probeNode } from './toolchain';
 
 /**
@@ -32,7 +33,7 @@ import { MAX_GRADLE_JAVA, MIN_JAVA, MIN_NODE, probeJava, probeNode } from './too
 export type CheckStatus = 'ok' | 'warn' | 'fail';
 
 export interface CheckResult {
-  /** Stable id, e.g. `takx.version`, `runtime.compatible`. */
+  /** Stable id, e.g. `takx.version`, `host.present`. */
   id: string;
   title: string;
   status: CheckStatus;
@@ -47,14 +48,14 @@ export interface PreflightOptions {
   /** `--takx <path>`, already absolute. */
   takx?: string;
   env?: NodeJS.ProcessEnv;
-  /** `preflight --dev`: checks for `dev` (a dev runtime, which `dev` installs if missing; a free dev port). */
+  /** `preflight --dev`: checks for `dev` (a free dev port; the project's own dev jar isn't reported as a dev build). */
   dev?: boolean;
   /** Dev port override (`--port`); default the marker's `devPort`. */
   port?: number;
   platform?: NodeJS.Platform;
   /**
    * Run the Java and Node checks (default true). `build --install` passes false: it reads only the TAKX and
-   * runtime checks, and probing Java starts a JVM (`java -version`) whose answer it would throw away (#257).
+   * host checks, and probing Java starts a JVM (`java -version`) whose answer it would throw away (#257).
    */
   toolchain?: boolean;
 }
@@ -66,7 +67,12 @@ export interface PreflightResult {
   takx: { home: string; source: ResolvedTakxHome['source']; version: string | null } | null;
   /** The project, or null outside one (machine checks only). */
   project: { root: string; pluginId: string | null; bridgeVersion: string | null } | null;
-  runtime: RuntimeJarInfo | null;
+  /** The JavaFX host installed, when there is exactly one readable host jar. */
+  host: HostJarInfo | null;
+  /** The plugins in `plugins/` (not the host or a runtime), classified by model. */
+  plugins: InstalledPlugin[];
+  /** 0.1/0.2 shared runtimes in `plugins/` (`plugin.takx-reactive-runtime-*.jar`). */
+  legacyRuntimes: string[];
   checks: CheckResult[];
 }
 
@@ -82,7 +88,7 @@ export async function runPreflight(opts: PreflightOptions = {}): Promise<Preflig
   const add = (id: string, title: string, status: CheckStatus, message: string, fix?: string) =>
     checks.push({ id, title, status, message, ...(status !== 'ok' && fix ? { fix } : {}) });
 
-  // ---- Project (read first: the runtime check needs its bridge version) ----
+  // ---- Project (read first: dev's checks need its plugin id) ----
   const root = findProjectRoot(cwd);
   let config: ProjectConfig | null = null;
   let markerError: string | null = null;
@@ -184,151 +190,160 @@ export async function runPreflight(opts: PreflightOptions = {}): Promise<Preflig
     else add('node', `Node ${MIN_NODE}+`, 'ok', `Node ${n.version} (${n.node})`);
   }
 
-  // ---- Runtime plugin ----
-  // TAKX resolves @PluginDependency("plugin.takx-reactive-runtime") by file-name prefix (#148).
-  const dependency = '@PluginDependency("plugin.takx-reactive-runtime")';
-  let runtime: RuntimeJarInfo | null = null;
+  // ---- The JavaFX host and the plugins on it (the 0.3 split model, #298, #307) ----
+  // TAKX resolves @PluginDependency("plugin.takx-reactive-javafx") by file-name prefix, as it did the runtime (#148).
+  let host: HostJarInfo | null = null;
+  let plugins: InstalledPlugin[] = [];
+  let legacy: string[] = [];
   if (pluginsDir) {
-    const jars = listRuntimeJars(pluginsDir);
-    const maven = listMavenRuntimeJars(pluginsDir);
-    const mavenNote = maven.length ? ` (${maven.join(', ')} is there under its Maven Central name, which TAKX can't resolve)` : '';
-    if (jars.length === 0) {
-      if (dev) add('runtime.present', 'Runtime plugin', 'warn', `No plugin.takx-reactive-runtime-*.jar in ${pluginsDir}${mavenNote}.`, '`takx-reactive dev` installs the dev runtime.');
-      else add('runtime.present', 'Runtime plugin', 'fail', `No plugin.takx-reactive-runtime-*.jar in ${pluginsDir}${mavenNote}; plugins that need it fail to deploy.`, `Install plugin.takx-reactive-runtime-${bridgeVersion ?? CLI_VERSION}.jar (dev.atakreactive:takx-runtime) into ${pluginsDir}: \`takx-reactive install-runtime\`${bridgeVersion && bridgeVersion !== CLI_VERSION ? ` --version ${bridgeVersion}` : ''} downloads, checks and installs it.`);
-    } else if (jars.length > 1) {
+    const installHint = `\`takx-reactive install-runtime\` downloads, checks and installs it (plugin.${HOST_ID}-${JAVAFX_HOST_VERSION}.jar).`;
+    const hosts = listHostJars(pluginsDir);
+    const mavenHosts = listMavenHostJars(pluginsDir);
+    legacy = listLegacyRuntimeJars(pluginsDir);
+    const library = listRuntimeLibraryJars(pluginsDir);
+    const classified = classifyPlugins(pluginsDir);
+    plugins = classified.plugins;
+    const own = new Set(root && config && dev ? jarsOf(pluginsDir, config.pluginId) : []);
+
+    const t = 'JavaFX host';
+    if (hosts.length === 0) {
+      const mavenNote = mavenHosts.length ? ` (${mavenHosts.join(', ')} is there under its Maven Central name, which TAKX can't resolve)` : '';
+      add('host.present', t, 'fail', `No plugin.${HOST_ID}-*.jar in ${pluginsDir}${mavenNote}; every takx-reactive 0.3 plugin needs it and fails to deploy without it.`, installHint);
+    } else if (hosts.length > 1) {
       add(
-        'runtime.present',
-        'Runtime plugin',
-        'fail',
-        `${jars.length} runtime jars in ${pluginsDir}: ${jars.join(', ')}. TAKX resolves ${dependency} by file-name prefix and treats more than one match as ambiguous, so every plugin that depends on the runtime fails to deploy.`,
-        `Replace a runtime, never add one beside it: keep exactly one and move the others out of ${pluginsDir} (or run \`takx-reactive install-runtime\`, which leaves exactly one).`,
-      );
-    } else {
-      const file = join(pluginsDir, jars[0]!);
-      try {
-        runtime = readRuntimeJar(file);
-        add('runtime.present', 'Runtime plugin', 'ok', `${jars[0]} (runtime ${runtime.version})`);
-      } catch (e) {
-        add('runtime.present', 'Runtime plugin', 'fail', `${file} isn't a readable jar: ${(e as Error).message}.`, 'Reinstall the runtime jar.');
-      }
-    }
-
-    // The runtime under its Maven Central file name (#148). Reported only when there is one.
-    if (maven.length > 0) {
-      const t = 'Maven-named runtime';
-      const names = maven.join(', ');
-      if (jars.length > 0) {
-        add(
-          'runtime.mavenName',
-          t,
-          'warn',
-          `${names} in ${pluginsDir} is the runtime under its Maven Central file name. TAKX deploys it as a separate module nothing depends on, and unpacks it (~86 MB) into its temp folder on every start.`,
-          `Remove ${names} from ${pluginsDir}; don't rename it while ${jars.join(', ')} is there (two runtimes make every dependent plugin fail). \`takx-reactive install-runtime\` moves it out for you.`,
-        );
-      } else {
-        const target = takxRuntimeName(maven[0]!)!;
-        const rename = maven.length === 1
-          ? `Rename ${maven[0]} to ${target} (move it, don't copy it), or run \`takx-reactive install-runtime\`, which installs the runtime under that name and moves ${maven[0]} out.`
-          : `Rename one of them to plugin.takx-reactive-runtime-<version>.jar (e.g. ${maven[0]} to ${target}) and remove the others: TAKX needs exactly one runtime. Or run \`takx-reactive install-runtime\`, which does that.`;
-        add(
-          'runtime.mavenName',
-          t,
-          dev ? 'warn' : 'fail',
-          `${names} in ${pluginsDir} is the runtime under its Maven Central file name, and the only runtime. TAKX can't resolve ${dependency} from that name, so every plugin that depends on the runtime fails to deploy.`,
-          rename,
-        );
-      }
-    }
-  }
-
-  if (runtime) {
-    // Compatibility with the project's bridge (#9).
-    const title = 'Runtime compatible';
-    const devFix = '`takx-reactive dev` installs a dev runtime matching the bridge.';
-    if (!root) {
-      add('runtime.compatible', title, 'ok', `runtime ${runtime.version}; not in a project, so no bridge to compare against`);
-    } else {
-      const c = checkCompatibility(bridgeVersion, runtime.version);
-      if (c.status === 'compatible') {
-        add('runtime.compatible', title, 'ok', `runtime ${c.runtime} and the project's bridge ${c.bridge} share major.minor`);
-      } else if (c.status === 'skipped') {
-        const which = c.bridge === 'unknown' ? `the project's bridge version (takxReactive.version in gradle.properties)` : `the runtime's version (${basename(runtime.file)})`;
-        add('runtime.compatible', title, 'warn', `Can't check: ${which} is unknown (bridge ${c.bridge}, runtime ${c.runtime}).`, c.bridge === 'unknown' ? 'Set takxReactive.version in gradle.properties.' : 'Install a released runtime jar, which carries its version.');
-      } else {
-        const fix = c.bridgeLine
-          ? `Install plugin.takx-reactive-runtime ${c.bridgeLine}.x, or set takxReactive.version to ${c.runtime} and rebuild the plugin.`
-          : 'Fix the version, or install a released runtime jar.';
-        add('runtime.compatible', title, dev ? 'warn' : 'fail', `Incompatible: ${c.problem}.`, dev ? devFix : fix);
-      }
-    }
-
-    // Release or dev build (#7, #71).
-    const t = 'Runtime build';
-    if (runtime.build === 'release') {
-      if (dev) add('runtime.build', t, 'warn', 'Release build installed; it ignores the dev-server override.', '`takx-reactive dev` replaces it with the dev runtime (and says how to restore it).');
-      else add('runtime.build', t, 'ok', 'release build');
-    } else if (runtime.build === 'dev') {
-      if (dev) add('runtime.build', t, 'ok', 'dev build');
-      else add('runtime.build', t, 'warn', 'Dev build installed: fine for development, never for a fielded TAKX.', 'Put the release runtime back before shipping this TAKX: `takx-reactive dev --restore-runtime`, or install dev.atakreactive:takx-runtime by hand.');
-    } else {
-      add('runtime.build', t, 'warn', `${basename(runtime.file)} has no TAKX-Reactive-Build stamp, so release or dev is unknown.`, 'Install a runtime jar built by takx-reactive 0.1.0 or later.');
-    }
-  }
-
-  // ---- Other plugins' bridge against the runtime (#148) ----
-  // Normally the installed runtime. Under --dev, the runtime `dev` is about to install instead: a dev build of the
-  // project's takxReactive.version, which replaces whatever is installed (dev.ts), so that is what other plugins'
-  // panels will meet. Without a known project version, --dev falls back to the installed runtime.
-  const devTarget = dev && root && bridgeVersion && bridgeVersion !== UNKNOWN ? bridgeVersion : null;
-  const target: { version: string; what: string } | null = devTarget
-    ? { version: devTarget, what: `the dev runtime \`dev\` installs, ${devTarget} from the project's takxReactive.version` }
-    : runtime
-      ? { version: runtime.version, what: `the installed runtime ${runtime.version}` }
-      : null;
-  if (pluginsDir && target) {
-    const t = "Other plugins' bridge";
-    const rl = versionLine(target.version);
-    const line = rl ? `${rl}.x` : target.version;
-    const { mismatched, skipped, compatible } = incompatiblePlugins(pluginsDir, target.version);
-    const unknownNote = skipped.length ? `; ${skipped.length} with an unknown bridge version skipped (${skipped.map((p) => basename(p.file)).join(', ')})` : '';
-    if (target.version === UNKNOWN) {
-      add('plugins.bridgeVersion', t, 'ok', `runtime version unknown (${basename(runtime!.file)}), so nothing to compare`);
-    } else if (mismatched.length > 0) {
-      const one = mismatched.length === 1;
-      const list = mismatched.map((m) => `${basename(m.plugin.file)} (bridge ${m.plugin.version})`).join(', ');
-      add(
-        'plugins.bridgeVersion',
+        'host.present',
         t,
-        'warn',
-        `${mismatched.length} installed plugin${one ? '' : 's'} bundle${one ? 's' : ''} a takx-reactive bridge whose major.minor differs from ${target.what}${rl ? ` (${line})` : ''}, so that runtime refuses ${one ? 'its panel' : 'their panels'}: ${list}${unknownNote}.`,
-        `Rebuild those plugins against takx-reactive ${line}, or remove them. One runtime serves every plugin: replace it, never add a second.`,
+        'fail',
+        `${hosts.length} JavaFX host jars in ${pluginsDir}: ${hosts.join(', ')}. TAKX resolves @PluginDependency("${HOST_DEPENDENCY}") by file-name prefix and treats more than one match as ambiguous, so every plugin that depends on the host fails to deploy.`,
+        `Keep exactly one: \`takx-reactive install-runtime\` installs one and moves the others out of ${pluginsDir}.`,
       );
-    } else if (compatible.length > 0) {
-      add('plugins.bridgeVersion', t, 'ok', `${compatible.length} plugin${compatible.length === 1 ? '' : 's'} bundle${compatible.length === 1 ? 's' : ''} the bridge, all ${line} like ${target.what}${unknownNote}`);
-    } else if (skipped.length > 0) {
-      add('plugins.bridgeVersion', t, 'ok', `nothing to compare${unknownNote.replace(/^; /, ': ')}`);
     } else {
-      add('plugins.bridgeVersion', t, 'ok', 'no other plugin bundles the bridge');
-    }
-  }
-
-  // ---- Other plugins bundling JavaFX ----
-  if (pluginsDir) {
-    const flagged: string[] = [];
-    const unreadable: string[] = [];
-    for (const jar of listPluginJars(pluginsDir)) {
-      if (isRuntimeJar(jar)) continue; // the runtime owns the one copy
+      const file = join(pluginsDir, hosts[0]!);
       try {
-        const hits = javafxEntries(jar);
-        if (hits.length > 0) flagged.push(`${basename(jar)} (${hits[0]}${hits.length > 1 ? `, +${hits.length - 1} more` : ''})`);
+        const h = readHostJar(file);
+        if (!h.hostClasses || h.apiLevel === null) {
+          add('host.present', t, 'fail', `${hosts[0]} isn't a takx-reactive JavaFX host: ${!h.hostClasses ? 'it has no host classes' : 'its manifest has no TAKX-Reactive-JavaFX-Api-Level'}.`, `Move it out of ${pluginsDir}; ${installHint}`);
+        } else {
+          host = h;
+          add('host.present', t, 'ok', `${hosts[0]} (host ${h.version ?? 'unknown'}, API level ${h.apiLevel}${h.openjfx ? `, OpenJFX ${h.openjfx}` : ''})`);
+        }
+      } catch (e) {
+        add('host.present', t, 'fail', `${file} isn't a readable jar: ${(e as Error).message}.`, `Move it out of ${pluginsDir}; ${installHint}`);
+      }
+    }
+
+    // The host under its Maven Central file name. Reported only when there is one.
+    if (mavenHosts.length > 0) {
+      const names = mavenHosts.join(', ');
+      const target = takxHostName(mavenHosts[0]!)!;
+      add(
+        'host.mavenName',
+        'Maven-named JavaFX host',
+        hosts.length ? 'warn' : 'fail',
+        hosts.length
+          ? `${names} in ${pluginsDir} is the JavaFX host under its Maven Central file name, beside ${hosts.join(', ')}. TAKX deploys it as a separate module with its own OpenJFX (~80 MB unpacked on every start).`
+          : `${names} in ${pluginsDir} is the JavaFX host under its Maven Central file name. TAKX can't resolve @PluginDependency("${HOST_DEPENDENCY}") from that name, so every plugin that depends on the host fails to deploy.`,
+        hosts.length
+          ? `Remove ${names} from ${pluginsDir} (\`takx-reactive install-runtime\` moves it out).`
+          : `Rename ${mavenHosts[0]} to ${target} (move it, don't copy it; keep exactly one host), or run \`takx-reactive install-runtime\`, which does that.`,
+      );
+    }
+
+    // A 0.1/0.2 shared runtime. No compatibility with 0.3 (owner decision, #298): its plugins are rebuilt on 0.3.
+    if (legacy.length > 0) {
+      const names = legacy.join(', ');
+      const users = plugins.filter((p) => p.model === 'legacy').map((p) => basename(p.file));
+      const usersNote = users.length ? ` Plugins built for it: ${users.join(', ')}.` : '';
+      if (hosts.length > 0) {
+        add(
+          'runtime.legacy',
+          'takx-reactive 0.1/0.2 runtime',
+          'fail',
+          `${names} (the 0.1/0.2 shared runtime, with its own OpenJFX) is installed beside the JavaFX host ${hosts.join(', ')}: TAKX would load two JavaFX into one process.${usersNote}`,
+          `Run \`takx-reactive install-runtime\`, which moves ${legacy.length > 1 ? 'them' : 'it'} out of ${pluginsDir} (kept, not deleted); rebuild 0.1/0.2 plugins on takx-reactive 0.3.`,
+        );
+      } else {
+        add(
+          'runtime.legacy',
+          'takx-reactive 0.1/0.2 runtime',
+          'warn',
+          `${names} is the 0.1/0.2 shared runtime. takx-reactive 0.3 plugins don't use it: they need the JavaFX host instead, and the two can't be installed together.${usersNote}`,
+          `Run \`takx-reactive install-runtime\`: it installs the host and moves ${legacy.length > 1 ? 'these' : 'this'} out of ${pluginsDir}. Rebuild 0.1/0.2 plugins on takx-reactive 0.3.`,
+        );
+      }
+    }
+
+    // The runtime as a Maven library in plugins/: since 0.3 each plugin bundles it.
+    if (library.length > 0) {
+      add(
+        'runtime.library',
+        'Runtime library in plugins/',
+        'warn',
+        `${library.join(', ')} in ${pluginsDir} is the takx-reactive runtime as a library, not a TAKX plugin: since 0.3 each plugin bundles its own copy, and TAKX would deploy this one as a module nothing uses.`,
+        `Remove ${library.length > 1 ? 'them' : 'it'} from ${pluginsDir} (\`takx-reactive install-runtime\` moves ${library.length > 1 ? 'them' : 'it'} out).`,
+      );
+    }
+
+    // The host's API level against what each 0.3 plugin needs.
+    const bundled = plugins.filter((p) => p.model === 'bundled');
+    if (host && host.apiLevel !== null && bundled.length > 0) {
+      const level = host.apiLevel;
+      const tooNew = bundled.filter((p) => (p.javafxApi ?? 1) > level);
+      if (tooNew.length > 0) {
+        const list = tooNew.map((p) => `${basename(p.file)} (needs ${p.javafxApi})`).join(', ');
+        const needs = tooNew.length === 1 ? 'this plugin needs' : 'these plugins need';
+        const page = tooNew.length === 1 ? 'Its panel shows' : 'Their panels show';
+        add(
+          'host.api',
+          'JavaFX host API',
+          'fail',
+          `The JavaFX host${host.version ? ` ${host.version}` : ''} provides API level ${level}, below what ${needs}: ${list}. ${page} the "host too old" page.`,
+          'Install a newer JavaFX host: `takx-reactive install-runtime` (a newer takx-reactive CLI pins a newer host).',
+        );
+      } else {
+        add('host.api', 'JavaFX host API', 'ok', `API level ${level} covers every takx-reactive 0.3 plugin installed (${bundled.length})`);
+      }
+    }
+
+    // 0.1/0.2 plugins: they need the old shared runtime, which 0.3 replaces. Never compatible: rebuild them.
+    const legacyPlugins = plugins.filter((p) => p.model === 'legacy');
+    if (legacyPlugins.length > 0) {
+      const list = legacyPlugins.map((p) => `${basename(p.file)}${p.takxReactiveVersion ? ` (takx-reactive ${p.takxReactiveVersion})` : ''}`).join(', ');
+      add(
+        'plugins.legacy',
+        'takx-reactive 0.1/0.2 plugins',
+        'warn',
+        `${legacyPlugins.length} installed plugin${legacyPlugins.length === 1 ? ' was' : 's were'} built on takx-reactive 0.1/0.2 and need${legacyPlugins.length === 1 ? 's' : ''} the shared runtime 0.3 no longer has: ${list}. ${legacyPlugins.length === 1 ? 'It' : 'They'} won't load next to the JavaFX host.`,
+        `Rebuild ${legacyPlugins.length === 1 ? 'it' : 'them'} on takx-reactive 0.3 (docs/migrating-to-0.3.md), or remove ${legacyPlugins.length === 1 ? 'it' : 'them'}.`,
+      );
+    }
+
+    // Dev-built plugins carry the runtime's test hook. Under --dev, the project's own dev jar is what `dev` installs.
+    const devBuilt = plugins.filter((p) => p.devBuild && !own.has(basename(p.file)));
+    if (devBuilt.length > 0) {
+      add(
+        'plugins.devBuild',
+        'Dev-built plugins',
+        'warn',
+        `${devBuilt.map((p) => basename(p.file)).join(', ')} ${devBuilt.length === 1 ? 'is a dev build' : 'are dev builds'} (the runtime's test hook is in the jar): fine for development, never for a fielded TAKX.`,
+        `Install the release build (\`takx-reactive build --install\` in the plugin's project) before shipping this TAKX.`,
+      );
+    }
+
+    // Plugins bundling their own JavaFX, which clashes with the host's.
+    const flagged: string[] = [];
+    for (const p of plugins) {
+      try {
+        const hits = javafxEntries(p.file);
+        if (hits.length > 0) flagged.push(`${basename(p.file)} (${hits[0]}${hits.length > 1 ? `, +${hits.length - 1} more` : ''})`);
       } catch {
-        unreadable.push(basename(jar));
+        /* unreadable: listed below */
       }
     }
     if (flagged.length > 0) {
-      add('plugins.javafx', 'Other plugins', 'warn', `Bundle their own JavaFX, which clashes with the runtime's: ${flagged.join('; ')}.`, 'Remove or rebuild those plugins without JavaFX if panels fail to load.');
-    } else if (unreadable.length > 0) {
-      add('plugins.javafx', 'Other plugins', 'warn', `Couldn't read ${unreadable.join(', ')} as jars.`, `Remove files that aren't plugin jars from ${pluginsDir}.`);
+      add('plugins.javafx', 'Other plugins', 'warn', `Bundle their own JavaFX, which clashes with the JavaFX host's: ${flagged.join('; ')}.`, 'Remove or rebuild those plugins without JavaFX if panels fail to load.');
+    } else if (classified.unreadable.length > 0) {
+      add('plugins.javafx', 'Other plugins', 'warn', `Couldn't read ${classified.unreadable.join(', ')} as jars.`, `Remove files that aren't plugin jars from ${pluginsDir}.`);
     } else {
       add('plugins.javafx', 'Other plugins', 'ok', 'none bundles JavaFX');
     }
@@ -394,7 +409,9 @@ export async function runPreflight(opts: PreflightOptions = {}): Promise<Preflig
     dev,
     takx: homeOk ? { home: resolved.home, source: resolved.source, version: takxVersion } : null,
     project: root ? { root, pluginId: config?.pluginId ?? null, bridgeVersion } : null,
-    runtime,
+    host,
+    plugins,
+    legacyRuntimes: legacy,
     checks,
   };
 }

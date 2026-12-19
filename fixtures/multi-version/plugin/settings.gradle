@@ -1,0 +1,23 @@
+// The multi-version fixture's own build (#312): not part of the repo's root build. It builds one of two plugins,
+// -Pvariant=a or -Pvariant=b, with the takx-reactive Gradle plugin of the line it is given, from a local Maven
+// repository, as a third party does: plugin A on this checkout's line, plugin B on the pinned earlier line that
+// ../compat-runtime.sh publishes (../build.sh runs both).
+pluginManagement {
+    // The takx-reactive line to build with: the Gradle plugin's version, and so (takxReactive.version's default) the
+    // bridge's and the runtime's. The Gradle plugin refuses a runtime, bridge and takxReactive.version that differ.
+    def takxReactiveVersion = settings.providers.gradleProperty('takxReactiveVersion').orNull
+    if (!(takxReactiveVersion ==~ /\d+\.\d+\.\d+([-.+][0-9A-Za-z.-]+)?/)) {
+        throw new GradleException("-PtakxReactiveVersion=<the takx-reactive version in the local Maven repository> is required, got \"${takxReactiveVersion}\"")
+    }
+    repositories {
+        // dev.atakreactive only from the local Maven repository (-Dmaven.repo.local), never the Plugin Portal or
+        // Central; Central only for the Gradle plugin's own dependency, ASM (its relocator, #303).
+        mavenLocal { content { includeGroupByRegex 'dev\\.atakreactive(\\..+)?' } }
+        mavenCentral { content { excludeGroupByRegex 'dev\\.atakreactive(\\..+)?' } }
+    }
+    plugins {
+        id 'dev.atakreactive.takx-reactive' version takxReactiveVersion
+    }
+}
+
+rootProject.name = 'multi-version-fixture'

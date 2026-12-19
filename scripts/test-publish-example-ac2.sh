@@ -29,10 +29,11 @@ unset ARSENAL_PLUGIN ARSENAL_NOTES GITHUB_STEP_SUMMARY
 
 J="$T/jars"; mkdir -p "$J"
 printf 'PK example' > "$J/plugin.takx-reactive-example-0.1.0.jar"
+printf 'PK host' > "$J/plugin.takx-reactive-javafx-1.0.0.jar"
+printf 'PK other' > "$J/takx-javafx-1.0.0.jar"
 printf 'PK runtime' > "$J/plugin.takx-reactive-runtime-0.2.0.jar"
-printf 'PK other' > "$J/takx-runtime-0.2.0.jar"
 EX="$J/plugin.takx-reactive-example-0.1.0.jar"
-RT="$J/plugin.takx-reactive-runtime-0.2.0.jar"
+HOST="$J/plugin.takx-reactive-javafx-1.0.0.jar"
 
 # answer <status> <json>: what the fake answers next.
 answer() { echo "$1" > "$F/status"; printf '%s' "$2" > "$F/response"; rm -f "$F/request.json"; }
@@ -59,11 +60,12 @@ no_request() { [ ! -f "$F/request.json" ] && ok "  ...and nothing was sent" || b
 # --- Refused before any request -------------------------------------------------------------------------------
 answer 201 '{}'
 run "unknown option refused" "fail:unknown option --dryrun" "$EX" --version 0.1.0 --channel alpha --timestamp 1700000000 --dryrun; no_request
-run "a second jar refused" "fail:one jar per push" "$EX" "$RT" --version 0.1.0 --channel release; no_request
+run "a second jar refused" "fail:one jar per push" "$EX" "$HOST" --version 0.1.0 --channel release; no_request
 run "channel outside AC2's set refused" "fail:is not alpha, beta, rc or release" "$EX" --version 0.1.0 --channel nightly; no_request
 run "version that is not x.y.z refused" "fail:is not MAJOR.MINOR.PATCH" "$EX" --version '0.1.0$(id)' --channel release; no_request
 run "file name for another version refused" "fail:is neither" "$EX" --version 0.1.1 --channel release; no_request
-run "runtime under Maven's name refused (#148)" "fail:is neither" "$J/takx-runtime-0.2.0.jar" --version 0.2.0 --channel release; no_request
+run "host under Maven's name refused (#148)" "fail:is neither" "$J/takx-javafx-1.0.0.jar" --version 1.0.0 --channel release; no_request
+run "a 0.2 runtime jar refused (a library since 0.3, #311)" "fail:is neither" "$J/plugin.takx-reactive-runtime-0.2.0.jar" --version 0.2.0 --channel release; no_request
 run "pre-release channel without a timestamp refused" "fail:--timestamp is required on alpha" "$EX" --version 0.1.0 --channel alpha --pr 12; no_request
 run "non-numeric PR refused" "fail:is not a pull request number" "$EX" --version 0.1.0 --channel alpha --timestamp 1700000000 --pr '12;x'; no_request
 run "a PR on release refused" "fail:never publishes to release" "$EX" --version 0.1.0 --channel release --pr 12; no_request
@@ -104,10 +106,10 @@ ARSENAL_NOTES='<etc/passwd and @file' run "notes starting with < sent as text" o
 [ "$(field releaseNotes)" = '<etc/passwd and @file' ] && ok "  ...verbatim, not read as a file" || bad "  ...notes $(field releaseNotes)"
 
 published alpha
-run "runtime jar (for when AC2 hosts library jars, #402)" ok "$RT" --version 0.2.0 --channel alpha --timestamp 1700000003 --pr 12 --dry-run
-[ "$(req '.file.filename')" = plugin.takx-reactive-runtime-0.2.0.jar ] && ok "  ...under exactly its TAKX name" || bad "  ...filename $(req '.file.filename')"
-[ "$(field plugin)" = dev.atakreactive.takx.runtime ] && ok "  ...as plugin dev.atakreactive.takx.runtime" || bad "  ...plugin $(field plugin)"
-[ "$(field releaseName)" = 0.2.0-alpha.1700000003.pr.12 ] && ok "  ...release name from the runtime's version" || bad "  ...release name $(field releaseName)"
+run "JavaFX host jar (for when AC2 hosts library jars, #402)" ok "$HOST" --version 1.0.0 --channel alpha --timestamp 1700000003 --pr 12 --dry-run
+[ "$(req '.file.filename')" = plugin.takx-reactive-javafx-1.0.0.jar ] && ok "  ...under exactly its TAKX name" || bad "  ...filename $(req '.file.filename')"
+[ "$(field plugin)" = dev.atakreactive.takx.javafx ] && ok "  ...as plugin dev.atakreactive.takx.javafx" || bad "  ...plugin $(field plugin)"
+[ "$(field releaseName)" = 1.0.0-alpha.1700000003.pr.12 ] && ok "  ...release name from the host's version" || bad "  ...release name $(field releaseName)"
 
 # --- How answers are read ---------------------------------------------------------------------------------------
 answer 409 '{"error":"artifact_already_exists","detail":{},"hint":"x"}'
@@ -127,7 +129,7 @@ grep -q "::error title=Arsenal C2 already has a different 0.1.0::" "$T/out.log" 
 answer 409 '{"error":"release_name_taken","detail":{}}'
 run "other conflicts fail" "fail:release_name_taken" "$EX" --version 0.1.0 --channel release
 answer 422 '{"error":"not_a_takx_plugin","hint":"Push the plugin jar itself, not a library it uses."}'
-run "AC2 refusing a library jar fails, with its reason (#402 today)" "fail:not_a_takx_plugin" "$RT" --version 0.2.0 --channel alpha --timestamp 1700000003 --dry-run
+run "AC2 refusing a library jar fails, with its reason (#402 today)" "fail:not_a_takx_plugin" "$HOST" --version 1.0.0 --channel alpha --timestamp 1700000003 --dry-run
 answer 401 '{"error":"unauthenticated"}'
 run "a bad token fails" "fail:HTTP 401" "$EX" --version 0.1.0 --channel release
 published alpha '[{"level":"warn","code":"takx_developer_key","message":"Signed with the TAKX developer key."}]'

@@ -185,7 +185,7 @@ class RouteFxTest
             // Defense in depth: without the lock's WebKit hook (a navigation that got through anyway), the route
             // document becomes the main frame, and still gets no bridge and runs no script.
             fx(() -> {
-                final WebPage wp = Accessor.getPageFor(p.webView().getEngine());
+                final WebPage wp = Accessor.getPageFor(PanelFx.webView(p).getEngine());
                 final Field f = WebPage.class.getDeclaredField("policyClient");
                 f.setAccessible(true);
                 f.set(wp, null);
@@ -258,7 +258,7 @@ class RouteFxTest
     {
         try
         {
-            return fx(() -> p.webView().getEngine().getLocation());
+            return fx(() -> PanelFx.webView(p).getEngine().getLocation());
         } catch (Exception e)
         {
             return "";
@@ -271,7 +271,7 @@ class RouteFxTest
         try
         {
             return fx(() -> {
-                final javafx.scene.web.WebView v = p.webView();
+                final javafx.scene.web.WebView v = PanelFx.webView(p);
                 return v == null ? "" : String.valueOf(v.getEngine().executeScript(js));
             });
         } catch (Exception e)

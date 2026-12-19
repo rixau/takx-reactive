@@ -108,6 +108,37 @@ async function logHas(line, ms = 10_000) {
   return false;
 }
 
+// #353: ReactiveDocking's startup guard re-docks a pinned panel TAKX's startup layout load dropped, and a re-dock (with
+// TAKX's moves of the panels on that side right after it) brings it to the front of its dock side, over a panel shown
+// just before. So a show right after startup waits until no panel's guard can still re-dock it (`dockGuarded` false in
+// `hook panels`) and every panel's pause and resume counts, and takx.log's re-dock lines, have held for QUIET_MS. The
+// example's release jar (ARSENAL_E2E_EXAMPLE_DEV=0) has no hook: its "panel docked" line in takx.log, and no new
+// re-dock line in the quiet time, stand in for its guard.
+const QUIET_MS = 2_000;
+const EXAMPLE_ID = EXAMPLE.split('/')[0];
+async function docksSettled(timeoutMs = 30_000) {
+  const t0 = Date.now();
+  if (process.env.EXAMPLE_HOOK !== '1') {
+    expect(await logHas(`${EXAMPLE_ID}: panel docked`, timeoutMs), `no "${EXAMPLE_ID}: panel docked" line in takx.log`);
+  }
+  let last = null;
+  let since = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    const list = ok(hook(['panels'], 10_000), 'hook panels');
+    const redocks = (takxLog().match(/: panel re-docked: /g) ?? []).length;
+    const state = JSON.stringify([redocks, list.map((p) => [p.plugin, p.panel, p.dockGuarded, p.pauses, p.resumes])]);
+    if (state !== last) {
+      last = state;
+      since = Date.now();
+    }
+    if (!list.some((p) => p.dockGuarded === true) && Date.now() - since >= QUIET_MS) {
+      return `docks settled after ${Date.now() - t0} ms (${redocks} re-dock(s) in takx.log)`;
+    }
+    await sleep(250);
+  }
+  throw new Error(`the docks did not settle within ${timeoutMs} ms: ${last}`);
+}
+
 async function check(id, fn) {
   const t0 = Date.now();
   try {
@@ -153,14 +184,25 @@ async function drive() {
     return `loaded ${r.location}`;
   });
 
-  await check('panel-shown', () => {
+  await check('panel-shown', async () => {
     // The example plugin is installed alongside (#189's responsiveness check) and docks in the same place, so the
     // fixture's panel may start hidden behind it, paused, with its events and async results queued for its show (#186).
-    // Show it, as a person's click on its dock button does; the checks below run with it showing.
+    // Show it, as a person's click on its dock button does; the checks below run with it showing. First wait for the
+    // example's panel (with its dev jar, EXAMPLE_HOOK=1, through its own hook), so it can't dock over the fixture's after
+    // the show, and for both panels' docks to settle (#353), so a startup re-dock can't cover it either.
+    if (process.env.EXAMPLE_HOOK === '1') ok(hook(['wait', EXAMPLE], 120_000), "wait for the example's panel before the show");
+    const settled = await docksSettled();
+    // The page's own view of its visibility must match the runtime's before the show (#361): a show of a panel that is
+    // already showing changes nothing and sends no event, so a page that missed the last dropDownVisible at startup
+    // would never hear true. window._takxPanel.isVisible() is the value of the last event the runtime sent the page.
+    const agreeJs = `const e = document.querySelector('#diag-visible'); return !!e && !!window._takxPanel && e.textContent === String(window._takxPanel.isVisible())`;
+    const r = hook(['wait', PANEL, '--until', agreeJs], 5_000);
+    const agreed = evalJs(`return document.querySelector('#diag-visible')?.textContent + ' / _takxPanel.isVisible() ' + window._takxPanel?.isVisible()`, 'the page\'s visibility');
+    expect(r.status === 0, `the page's visibility disagrees with the runtime's before the show (page ${agreed}): it missed a dropDownVisible event`);
     const shown = ok(hook(['show', PANEL], 20_000), 'hook show');
     expect(shown.paused === false && shown.showing === true, `hook show: ${JSON.stringify(shown)}`);
     waitUntil(textIs('#diag-visible', 'true'), 'the page to hear dropDownVisible: true', 10_000);
-    return `showing, not paused (settled ${shown.settled})`;
+    return `showing, not paused (settled ${shown.settled}${shown.changed === false ? ', already showing' : ''}); page agreed before the show (${agreed}); ${settled}`;
   });
 
   await check('custom-bridges-present', () => {
@@ -322,24 +364,31 @@ async function drive() {
 
   await check('async-call-keeps-panels-responsive', async () => {
     // #189: a 5 s async call in this plugin leaves its own page, its own synchronous bridge call and another plugin's
-    // panel (the example, installed alongside) answering at once, sampled for the first 3.5 s of the call.
-    ok(hook(['wait', EXAMPLE], 120_000), "wait for the example's panel");
-    ok(hook(['wait', EXAMPLE, '--selector', 'h1'], 30_000), "wait for the example's heading");
+    // panel (the example, installed alongside) answering at once, sampled for the first 3.5 s of the call. The example's
+    // panel is reached through its own runtime copy's test hook (#306), so only when run.sh installed the example's dev
+    // jar (EXAMPLE_HOOK=1, the default); with its release jar only the fixture's page and calls are sampled.
+    const withExample = process.env.EXAMPLE_HOOK === '1';
+    if (withExample) {
+      ok(hook(['wait', EXAMPLE], 120_000), "wait for the example's panel");
+      ok(hook(['wait', EXAMPLE, '--selector', 'h1'], 30_000), "wait for the example's heading");
+    }
     evalJs(`document.getElementById('btn-slow').dataset.ms = '5000'; return true`, 'set the 5 s delay');
     ok(hook(['click', PANEL, '#btn-slow']), 'click Slow request (5 s)');
     const t0 = Date.now();
-    const worst = { own: 0, sync: 0, example: 0 };
+    const worst = withExample ? { own: 0, sync: 0, example: 0 } : { own: 0, sync: 0 };
     let samples = 0;
     while (Date.now() - t0 < 3_500) {
       const own = hook(['eval', PANEL, `return document.getElementById('slow-result').textContent`], 10_000);
       expect(ok(own, 'own page during the call') === 'pending', `the call ended early: ${own.stdout}`);
       const sync = hook(['eval', PANEL, `return JSON.parse(window._apiBridge.get('/ping')).status`], 10_000);
       expect(ok(sync, 'sync call during the call') === 200, `the sync call answered ${sync.stdout}`);
-      const ex = hook(['eval', EXAMPLE, `return document.querySelector('h1')?.textContent ?? null`], 10_000);
-      expect(typeof ok(ex, "the example's page during the call") === 'string', `the example's page answered ${ex.stdout}`);
+      if (withExample) {
+        const ex = hook(['eval', EXAMPLE, `return document.querySelector('h1')?.textContent ?? null`], 10_000);
+        expect(typeof ok(ex, "the example's page during the call") === 'string', `the example's page answered ${ex.stdout}`);
+        worst.example = Math.max(worst.example, ex.ms);
+      }
       worst.own = Math.max(worst.own, own.ms);
       worst.sync = Math.max(worst.sync, sync.ms);
-      worst.example = Math.max(worst.example, ex.ms);
       samples++;
     }
     for (const [what, ms] of Object.entries(worst)) {
@@ -349,7 +398,8 @@ async function drive() {
     const shown = text('#slow-result');
     expect(/^200 \{"slow":5000\} via takx-reactive-arsenal-shaped-bridge-\d+$/.test(shown), `the page shows ${JSON.stringify(shown)}`);
     evalJs(`delete document.getElementById('btn-slow').dataset.ms; return true`);
-    return `${samples} samples in 3.5 s of a 5 s async call: own page <= ${worst.own} ms, sync call <= ${worst.sync} ms, example's panel <= ${worst.example} ms (hook round trips); then "${shown}"`;
+    const example = withExample ? `example's panel <= ${worst.example} ms` : "example's panel not sampled (its release jar has no test hook: ARSENAL_E2E_EXAMPLE_DEV=0)";
+    return `${samples} samples in 3.5 s of a 5 s async call: own page <= ${worst.own} ms, sync call <= ${worst.sync} ms, ${example} (hook round trips); then "${shown}"`;
   });
 
   await check('sign-in-via-emit', () => {
@@ -450,15 +500,18 @@ async function drive() {
   });
 
   await check('own-jar', () => {
-    // #229's ownJar and deployedJars, from an async bridge method (TakxPlugins refuses the JavaFX thread).
+    // #229's ownJar and deployedJars, from an async bridge method (TakxPlugins refuses the JavaFX thread). The fixture
+    // runs on the JavaFX host (#309): the host's jar is deployed, and no shared runtime jar is.
     const jar = basename(process.env.FIXTURE_JAR ?? '');
-    const runtime = `plugin.takx-reactive-runtime-${readFileSync(join(ROOT, 'version.txt'), 'utf-8').trim()}.jar`;
+    const host = `plugin.takx-reactive-javafx-${readFileSync(join(ROOT, 'javafx-host', 'version.txt'), 'utf-8').trim()}.jar`;
     const l = storeList();
     expect(l.own === jar, `ownJar is ${JSON.stringify(l.own)}, not ${jar}`);
     expect(l.deployed.includes(jar), `deployedJars lacks ${jar}: ${l.deployed.join(' ')}`);
-    expect(l.deployed.includes(runtime), `deployedJars lacks ${runtime}: ${l.deployed.join(' ')}`);
+    expect(l.deployed.includes(host), `deployedJars lacks ${host}: ${l.deployed.join(' ')}`);
+    const shared = l.deployed.filter((j) => j.startsWith('plugin.takx-reactive-runtime'));
+    expect(shared.length === 0, `a shared runtime jar is deployed: ${shared.join(' ')}`);
     expect(l.files.length === 0, `store jars already in plugins/: ${l.files.join(' ')}`);
-    return `ownJar ${l.own}; deployedJars has it and ${runtime} (${l.deployed.length} jars); no store jar in plugins/ yet`;
+    return `ownJar ${l.own}; deployedJars has it and ${host}, no shared runtime (${l.deployed.length} jars); no store jar in plugins/ yet`;
   });
 
   await check('install-plugin-yes', async () => {

@@ -2,7 +2,8 @@ domain: hostevents
 interface: HostEventsBridge
 summary: >-
   The host event bus, the TAKX replacement for Android intents: named JSON events between pages, plugins and Java
-  in one TAKX JVM, with runtime-stamped senders. #30 is the full design; this file
+  in one TAKX JVM, with runtime-stamped senders. Since 0.3 each plugin bundles its own runtime copy, and the bus spans
+  every copy through the JavaFX host's routing table (#298, #302, #304, #305). #30 is the full design; this file
   is its wire contract and behavior/hostevents.md its rules.
 ticket: "#51"
 
@@ -14,10 +15,10 @@ methods:
       - { name: topic, wire: string, notes: "<namespace>/<name>; namespace = the runtime's plugin-id grammar, name = ASCII letters, digits and . _ - : / with no empty segment; at most 200 characters" }
       - { name: payloadJson, wire: string, schema: unknown, notes: "exactly one JSON value (RFC 8259, depth <= 64), at most 64 KiB as UTF-8; the SDK sends 'null' for no payload" }
     returns: "'true' when accepted, else 'refused:<reason>', reason one of topic, namespace, reserved, payload, size, rate, bytes (checked in that order: topic, namespace/reserved, size, payload, rate/bytes)."
-    side_effects: [ "delivered asynchronously, never before the call returns, to every subscriber of the exact topic, this page included (self: true)" ]
+    side_effects: [ "delivered asynchronously, never before the call returns, to every subscriber of the exact topic in every runtime copy, this page included (self: true)" ]
     errors: "never throws"
     threading: "checked on the JavaFX thread; fan-out by Platform.runLater per recipient page and SwingUtilities.invokeLater per Java listener; nothing waits"
-    takx_api: "none (runtime HostEventBus, #30 'Phase 3: the Java side')"
+    takx_api: "none (runtime HostEventBus, #30 'Phase 3: the Java side'; across runtime copies through the JavaFX host: PluginClaim.publishHostEvent, #302)"
     sdk: [publishHostEvent]
     behaviors: [BHV-HE-01, BHV-HE-02, BHV-HE-03, BHV-HE-04, BHV-HE-06]
     fixture: methods/publishHostEvent.json
@@ -29,10 +30,10 @@ methods:
     params:
       - { name: topic, wire: string, notes: "exact topic; no wildcards" }
     returns: "void"
-    side_effects: [ "this page receives the topic from now on; idempotent; dropped on the next page load (pageLoading); the 257th topic of a page is ignored and logged" ]
+    side_effects: [ "this page receives the topic from now on, from publishers in every runtime copy; idempotent; dropped on the next page load (pageLoading); the 257th topic of a page is ignored and logged" ]
     errors: "never throws"
     threading: "JavaFX thread"
-    takx_api: "none (runtime HostEventBus)"
+    takx_api: "none (runtime HostEventBus; registered in the JavaFX host's table: TakxJavaFx.subscribeHostEvent, #302)"
     sdk: [subscribeHostEvent, useHostEvent, useHostEventCallback]
     behaviors: [BHV-HE-05, BHV-HE-06, BHV-TX-06]
     fixture: methods/subscribeHostEvent.json
@@ -57,7 +58,7 @@ events:
   - id: EV-__takxHostEvent
     payload: HostEvent
     schema: "HostEvent"
-    trigger: "an event published on a topic this page subscribed to, by any page (this one included) or plugin Java code"
+    trigger: "an event published on a topic this page subscribed to, by any page (this one included) or plugin Java code, in any runtime copy"
     gating: "subscribeHostEvent topics of this page"
     delivery: "the runtime's event channel, takx:__takxHostEvent with the envelope as detail (BHV-HO-04), through the pause-gated internal path only; FIFO per publisher and recipient; queued while paused in order with the panel's other events, under the host events' own count and byte budget (#226), and delivered on resume if still subscribed (BHV-TX-07); no sticky value. ReactivePanel.emit refuses names starting with __takx, so plugin Java can't forge it."
     takx_api: "none (runtime: ReactivePanel.deliverHostEvent -> BridgeInjector.emit)"

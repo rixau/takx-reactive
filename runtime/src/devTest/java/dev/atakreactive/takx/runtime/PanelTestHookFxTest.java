@@ -6,6 +6,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
 import java.io.IOException;
 import java.io.InputStream;
@@ -27,6 +28,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -223,6 +225,48 @@ class PanelTestHookFxTest
         assertEquals(panel.origin(), p.get("origin"));
         assertEquals(panel.uiZoom(), p.get("zoom"));
         assertFalse(String.valueOf(p.get("location")).contains(panel.pageUrl()), "the asset server's token is shortened");
+    }
+
+    /** #353: panels says whether ReactiveDocking's startup guard may still re-dock a panel over another one. */
+    @Test
+    void panelsSaysWhetherTheDockGuardIsStillWatching() throws Exception
+    {
+        loaded();
+        assertEquals(Boolean.FALSE, listed(OWNER).get("dockGuarded"), "never docked: no guard");
+        final AtomicBoolean gone = new AtomicBoolean();
+        try
+        {
+            // Never placed in a window: the guard stays until its first placement.
+            onEdt(() -> DockGuard.watch(panel, gone::get, () -> { }, new DockGuard.Log()
+            {
+                @Override
+                public void redocking(int n)
+                {
+                }
+
+                @Override
+                public void gaveUp()
+                {
+                }
+            }));
+            assertEquals(Boolean.TRUE, listed(OWNER).get("dockGuarded"), "the guard may still re-dock it");
+        } finally
+        {
+            gone.set(true); // the guard stops at its next look at a destroyed panel
+            onEdt(() -> {
+                final JPanel holder = new JPanel();
+                holder.add(panel);
+                holder.remove(panel);
+                return null;
+            });
+        }
+        assertEquals(Boolean.FALSE, listed(OWNER).get("dockGuarded"), "the guard is gone");
+    }
+
+    private static Map<String, Object> listed(String owner) throws IOException
+    {
+        @SuppressWarnings("unchecked") final List<Map<String, Object>> list = (List<Map<String, Object>>) ok(op("panels"));
+        return list.stream().filter(m -> owner.equals(m.get("plugin"))).findFirst().orElseThrow();
     }
 
     @Test

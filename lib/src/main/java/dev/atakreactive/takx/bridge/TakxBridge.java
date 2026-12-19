@@ -13,8 +13,8 @@ import java.util.Set;
 import java.util.function.Supplier;
 
 /**
- * The core bridge, exposed to an app plugin's page as {@code window._takx} by the shared runtime. The JS-facing
- * methods match {@code @atak-reactive/sdk}'s {@code NativeBridge} where one exists ({@code getBridgeVersion},
+ * The core bridge, exposed to an app plugin's page as {@code window._takx} by the runtime the plugin bundles. The
+ * JS-facing methods match {@code @atak-reactive/sdk}'s {@code NativeBridge} where one exists ({@code getBridgeVersion},
  * {@code subscribe}, {@code unsubscribe}).
  *
  * <pre>{@code
@@ -105,7 +105,10 @@ public class TakxBridge implements PanelBridge, CoreBridge, LocationBridge, Coor
         return BridgeInfo.TAKX_VERSION;
     }
 
-    /** The version of the shared runtime plugin this panel runs on. */
+    /**
+     * The version of the runtime this panel runs on: the copy bundled in the plugin's own jar (#298, #304), the same
+     * version as this bridge in a jar the Gradle plugin built. Not the JavaFX host's version.
+     */
     @Override
     public String getRuntimeVersion()
     {

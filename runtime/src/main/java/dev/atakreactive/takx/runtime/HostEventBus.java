@@ -1,5 +1,7 @@
 package dev.atakreactive.takx.runtime;
 
+import dev.atakreactive.takx.javafx.HostRegistration;
+import dev.atakreactive.takx.javafx.TakxJavaFx;
 import javafx.application.Platform;
 
 import javax.swing.SwingUtilities;
@@ -14,8 +16,16 @@ import java.util.function.LongSupplier;
 
 /**
  * The host event bus: named JSON events between pages, app plugins' Java code and the runtime, in this TAKX JVM
- * (#30, "Phase 3: the Java side"; spec/behavior/hostevents.md). One per JVM, like
- * {@link ConsoleRouter}; plain Java, no CDI.
+ * (#30, "Phase 3: the Java side"; spec/behavior/hostevents.md). One per runtime copy, like {@link ConsoleRouter}; plain
+ * Java, no CDI.
+ * <p>
+ * <b>Routing through the JavaFX host</b> (#302, #304). Every plugin bundles its own runtime copy, so the routing table
+ * that reaches every copy is the host's ({@link TakxJavaFx#subscribeHostEvent}): each subscriber of this copy is also
+ * registered there, and a publish is handed to the host through the publisher's plugin claim
+ * ({@code PluginClaim.publishHostEvent}), which stamps {@code from}. Validation, canonical JSON, rate limits and pause
+ * queues stay in this copy. The host holds registrations weakly, so this copy keeps every open one in its own strong
+ * map ({@code hostRegistrations}) until the subscriber is removed: a Java subscription whose handle the plugin forgot
+ * keeps working, as it did in 0.2. Proof across copies: {@code RuntimeCopiesFxTest} (#305).
  * <p>
  * <b>Registry threading.</b> {@code topic -> copy-on-write set of subscribers}. Pages subscribe and unsubscribe on
  * the JavaFX thread, Java handles on any thread, a panel's {@code destroy()} runs on the EDT. Add and remove go
@@ -42,9 +52,13 @@ final class HostEventBus
     }
 
     private static final HostEventBus INSTANCE = new HostEventBus(System::nanoTime, SwingUtilities::invokeLater,
-            HostEventBus::fxInAboutASecond);
+            HostEventBus::fxInAboutASecond, true);
 
     private final Map<String, CopyOnWriteArraySet<Subscriber>> registry = new ConcurrentHashMap<>();
+    /** True for the copy's bus ({@link #instance()}): routes through the JavaFX host. Unit tests' buses route locally. */
+    private final boolean viaHost;
+    /** This copy's strong hold on each open host registration, by topic and subscriber. Guarded by itself. */
+    private final Map<HostKey, HostRegistration> hostRegistrations = new java.util.HashMap<>();
     /** Live panels per owner, for the leak check. */
     private final Map<String, Integer> livePanels = new ConcurrentHashMap<>();
     /** Open Java handles per plugin id. */
@@ -54,8 +68,15 @@ final class HostEventBus
     /** Runs a task on the JavaFX thread about a second from now (the refusal log's summary). */
     final Queue fxLater;
 
+    /** A bus that routes within itself, without the JavaFX host (unit tests of the per-copy rules). */
     HostEventBus(LongSupplier nanoClock, Queue edt, Queue fxLater)
     {
+        this(nanoClock, edt, fxLater, false);
+    }
+
+    HostEventBus(LongSupplier nanoClock, Queue edt, Queue fxLater, boolean viaHost)
+    {
+        this.viaHost = viaHost;
         this.nanoClock = Objects.requireNonNull(nanoClock, "clock");
         this.edt = Objects.requireNonNull(edt, "edt");
         this.fxLater = Objects.requireNonNull(fxLater, "fxLater");
@@ -85,7 +106,36 @@ final class HostEventBus
 
     // --- registry (any thread)
 
+    /** A subscriber's registration in the host's table: one per topic and subscriber. */
+    private record HostKey(String topic, Subscriber subscriber)
+    {
+    }
+
     void add(String topic, Subscriber s)
+    {
+        if (!viaHost)
+        {
+            addLocal(topic, s);
+            return;
+        }
+        // Under the lock, so a concurrent remove of the same subscriber can't leave an open host registration behind.
+        // The host's table takes only its own lock and never calls back into this bus while holding it.
+        synchronized (hostRegistrations)
+        {
+            addLocal(topic, s);
+            final HostKey key = new HostKey(topic, s);
+            if (!hostRegistrations.containsKey(key))
+            {
+                // What the host's table calls: rebuilds the envelope in this copy and queues it to the subscriber. A
+                // lambda, not a class implementing the host's interface: this class must link (and show "JavaFX host
+                // too old") on a host without that interface.
+                hostRegistrations.put(key, TakxJavaFx.subscribeHostEvent(topic, (t, payload, from, panel, source) ->
+                        s.deliver(new HostEventEnvelope(t, payload, from, panel, source))));
+            }
+        }
+    }
+
+    private void addLocal(String topic, Subscriber s)
     {
         registry.compute(topic, (k, set) -> {
             final CopyOnWriteArraySet<Subscriber> out = set != null ? set : new CopyOnWriteArraySet<>();
@@ -96,15 +146,49 @@ final class HostEventBus
 
     void remove(String topic, Subscriber s)
     {
+        if (!viaHost)
+        {
+            removeLocal(topic, s);
+            return;
+        }
+        final HostRegistration r;
+        synchronized (hostRegistrations)
+        {
+            removeLocal(topic, s);
+            r = hostRegistrations.remove(new HostKey(topic, s));
+        }
+        if (r != null) r.close();
+    }
+
+    private void removeLocal(String topic, Subscriber s)
+    {
         registry.computeIfPresent(topic, (k, set) -> {
             set.remove(s);
             return set.isEmpty() ? null : set;
         });
     }
 
-    /** Queues delivery to every subscriber of the envelope's exact topic. Returns at once. */
+    /** Tests: the host registrations this copy holds open. */
+    int hostRegistrations()
+    {
+        synchronized (hostRegistrations)
+        {
+            return hostRegistrations.size();
+        }
+    }
+
+    /**
+     * Queues delivery to every subscriber of the envelope's exact topic, in every runtime copy (through the JavaFX
+     * host's table, as the publisher's plugin claim). Returns at once.
+     */
     void fanOut(HostEventEnvelope envelope)
     {
+        if (viaHost)
+        {
+            JavaFxHost.claim(envelope.from).publishHostEvent(envelope.topic, envelope.payload, envelope.panel,
+                    envelope.source);
+            return;
+        }
         final Set<Subscriber> subs = registry.get(envelope.topic);
         if (subs == null) return;
         for (Subscriber s : subs) // the copy-on-write snapshot
@@ -158,6 +242,7 @@ final class HostEventBus
             throw new IllegalArgumentException("host events plugin id must match [a-z0-9._-]{1,64} and not be "
                     + HostEventRules.RESERVED_IDS + ": " + pluginId);
         }
+        if (viaHost) JavaFxHost.claim(pluginId); // before the handle's first publish or subscription
         final HostEvents h = new HostEvents(this, pluginId);
         openHandles.computeIfAbsent(pluginId, k -> ConcurrentHashMap.newKeySet()).add(h);
         return h;

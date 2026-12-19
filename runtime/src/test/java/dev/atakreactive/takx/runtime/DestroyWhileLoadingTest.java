@@ -82,7 +82,7 @@ class DestroyWhileLoadingTest
             Thread.sleep(20);
         }
         Thread.sleep(200);
-        final WeakReference<WebEngine> engine = new WeakReference<>(fx(() -> p.webView().getEngine()));
+        final WeakReference<WebEngine> engine = new WeakReference<>(fx(() -> PanelFx.webView(p).getEngine()));
         // Nothing of an earlier collection may still be queued for the Disposer (its FX task must start after ours).
         System.gc();
         Thread.sleep(200);
@@ -158,7 +158,8 @@ class DestroyWhileLoadingTest
     {
         final Path java = Path.of(System.getProperty("java.home"), "bin", "java");
         final List<String> cmd = List.of(java.toString(), "-cp", System.getProperty("java.class.path"),
-                "-Dprojectdata.dir=" + System.getProperty("projectdata.dir"), DestroyWhileLoadingTest.class.getName());
+                "-Dprojectdata.dir=" + System.getProperty("projectdata.dir"),
+                "-Duser.home=" + System.getProperty("user.home"), DestroyWhileLoadingTest.class.getName());
         final Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
         final boolean finished = p.waitFor(90, TimeUnit.SECONDS);
         if (!finished) p.destroyForcibly();
