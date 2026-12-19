@@ -277,9 +277,9 @@ takxReactive {
 ```
 
 0.1 projects built with `takx-reactive.gradle` instead: see the 0.1 → 0.2 migration guide's
-[Build](migrating-0.1-to-0.2.md#build-the-takx-reactive-gradle-plugin-replaces-takx-reactivegradle-152) section, then
-the 0.2 → 0.3 guide's [Build](migrating-0.2-to-0.3.md#build-the-gradle-plugin-bundles-the-runtime-and-the-bridge-303)
-section for what bundling changes.
+[Build](migrating-0.1-to-0.2.md#build-the-takx-reactive-gradle-plugin-replaces-takx-reactivegradle-152) section, then the
+[Build](migrating-to-0.3.md#build-the-runtime-and-the-bridge-are-bundled-and-relocated-303) section of "Moving to
+0.3" for what bundling changes.
 
 ## CI
 

@@ -20,7 +20,7 @@ JavaFX host, which `install-runtime` installs (the command kept its 0.2 name; a 
 Re-running `init` in a 0.1 project upgrades it from `takx-reactive.gradle` to the plugin, and prints what to change by
 hand; the migration guides
 [0.1 → 0.2](https://github.com/rixau/takx-reactive/blob/main/docs/migrating-0.1-to-0.2.md) and
-[0.2 → 0.3](https://github.com/rixau/takx-reactive/blob/main/docs/migrating-0.2-to-0.3.md) have the rest (0.2.0 was
+[Moving to 0.3](https://github.com/rixau/takx-reactive/blob/main/docs/migrating-to-0.3.md) have the rest (0.2.0 was
 never published).
 
 Needs Node.js 22+, JDK 17+ and a TAKX 5.8.x install. `dev`, `build --install`, `install-runtime` and `hook` are Linux

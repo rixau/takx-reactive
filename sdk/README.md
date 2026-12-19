@@ -25,7 +25,7 @@ the runtime the plugin bundles), with the takx-reactive JavaFX host installed in
 built on different takx-reactive versions (0.3 or later) can share one TAKX. Outside TAKX, in a plain browser, a mock
 bridge answers. Moving from 0.1: the migration guides
 [0.1 → 0.2](https://github.com/rixau/takx-reactive/blob/main/docs/migrating-0.1-to-0.2.md) and
-[0.2 → 0.3](https://github.com/rixau/takx-reactive/blob/main/docs/migrating-0.2-to-0.3.md) (0.2.0 was never
+[Moving to 0.3](https://github.com/rixau/takx-reactive/blob/main/docs/migrating-to-0.3.md) (0.2.0 was never
 published).
 
 Documentation, the full API tables and the differences from atak-reactive:

@@ -21,7 +21,7 @@ wherever TAKX supports the feature, so React code moves between ATAK and TAKX pl
 >   its own version line from 1.0.0. Until 0.3.0 is out, build from a checkout
 >   ([From a checkout](#from-a-checkout-contributors)).
 > - **Moving a 0.1 plugin to 0.3:** [docs/migrating-0.1-to-0.2.md](docs/migrating-0.1-to-0.2.md), then
->   [docs/migrating-0.2-to-0.3.md](docs/migrating-0.2-to-0.3.md).
+>   [docs/migrating-to-0.3.md](docs/migrating-to-0.3.md).
 > - Licensed like atak-reactive: the Java side **GPLv3**, the SDK, CLI and Gradle plugin **MIT** (see [License](#license)).
 > - **Linux** is tested in TAKX 5.8.0. **Windows** is untested in a real TAKX until the owner's smoke test ([#113](https://github.com/rixau/takx-reactive/issues/113)).
 > - TAKX **5.8.x** only.
@@ -122,7 +122,7 @@ project moves from its `takx-reactive.gradle` to the plugin the same way
 ([migration guide](docs/migrating-0.1-to-0.2.md#build-the-takx-reactive-gradle-plugin-replaces-takx-reactivegradle-152)),
 and `init` prints the lines to change by hand for 0.3: `takxReactive.version`, the SDK's version, and
 `@PluginDependency("plugin.takx-reactive-javafx")` in place of the runtime
-([migration guide](docs/migrating-0.2-to-0.3.md#scaffold-init-upgrades-a-02-project-308)).
+([Moving to 0.3](docs/migrating-to-0.3.md#rebuild-on-03)).
 
 Every command prints the CLI's version first. `npx` can reuse an older cached copy; `npx @takx-reactive/cli@latest
 <command>` runs the newest.
@@ -1226,7 +1226,7 @@ Repository layout:
 | `fixtures/multi-version/` | Two plugins on different runtime versions in one TAKX, for CI ([its README](fixtures/multi-version/README.md)) | its own Gradle builds |
 | `spec/` | The behaviour contract the bridge and SDK are tested against | |
 | `scripts/` | TAKX sessions, release and license checks ([`scripts/README.md`](scripts/README.md)) | |
-| `docs/` | Building, releasing, performance, the 0.1 → 0.2 and 0.2 → 0.3 migration guides, the Windows smoke test | |
+| `docs/` | Building, releasing, performance, the migration guides (0.1 → 0.2, and Moving to 0.3), the Windows smoke test | |
 
 `version.txt` sets the version of `lib`, `runtime`, `gradle-plugin`, `sdk` and `cli` in lockstep. `javafx-host/version.txt`
 is the JavaFX host's own, bumped only when its jar's bytes change ([docs/releasing.md](docs/releasing.md#when-the-javafx-host-needs-a-version-bump-356)).
@@ -1470,8 +1470,8 @@ Windows (`scripts/windows-smoke.ps1`).
   different runtime code in one TAKX ([fixtures/multi-version](fixtures/multi-version/README.md), #312); the second
   is a pinned earlier 0.3 commit until a second 0.3.x release exists.
 - **0.1 and 0.2 plugins:** not compatible with 0.3 (#298). They need the old shared runtime, which can't share a TAKX
-  with the host; rebuild them on 0.3 ([0.1 → 0.2](docs/migrating-0.1-to-0.2.md), then
-  [0.2 → 0.3](docs/migrating-0.2-to-0.3.md)). `install-runtime` and `preflight` list the installed plugins still built
+  with the host; rebuild them on 0.3 ([0.1 → 0.2](docs/migrating-0.1-to-0.2.md) for a 0.1 plugin, then
+  [Moving to 0.3](docs/migrating-to-0.3.md)). `install-runtime` and `preflight` list the installed plugins still built
   for 0.1/0.2. The SDK and the bridge ship in the same plugin, and the SDK warns once if their versions differ.
 - **Linux:** tested in TAKX 5.8.0 on Linux x64, through the example's Test page.
 - **Windows:** the JavaFX host carries JavaFX for Linux and Windows x64
