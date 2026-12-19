@@ -890,9 +890,12 @@ panel.destroy();
   `destroy()` is EDT-only and idempotent.
 - **Docking during TAKX's startup** (#333): TAKX starts app plugins before it loads its docking layout, and that load
   can take a panel docked just before it out of the dock. For a pinned panel, `ReactiveDocking.dock` puts it back
-  (TAKX's log: `panel re-docked: TAKX took it out of its dock before it settled …`) until the panel first shows in
-  TAKX's main window; after that, a collapse or removal is left alone. Remove and `destroy()` a panel in the same EDT
-  task, as the scaffold's `stop()` does. An unpinned panel isn't covered: its dock button brings it back.
+  (TAKX's log: `panel re-docked: TAKX took it out of its dock before it settled …`). It watches only until the panel
+  settles: one EDT turn after it is placed (a load that drops it is queued by then). After a re-dock, it settles in
+  TAKX's main window, in another window than the re-dock's, or once it has stayed in the re-dock's window for one
+  more EDT turn (#351). From then on a collapse, close or removal is left alone. Remove and `destroy()` a panel in
+  the same EDT task, as the scaffold's `stop()` does. An unpinned panel isn't covered: its dock button brings it
+  back.
 - **Gradle:** the takx-reactive Gradle plugin (`dev.atakreactive.takx-reactive`) adds `takx-bridge` with
   `implementation` and `takx-runtime` with `compileOnly`, in a scaffold or any other build (`takxReactive { pluginId,
   webDir, webDist, ... }` for another layout). See [docs/building.md](docs/building.md#the-takx-reactive-gradle-plugin),

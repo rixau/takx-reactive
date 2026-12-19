@@ -15,8 +15,10 @@ import java.net.URL;
  * re-docks it.
  *
  * <p>A pinned panel docked while TAKX is still starting can be dropped from the dock by TAKX's layout load, which
- * runs after app plugins have started (#333). Until the panel first settles in TAKX's main window, {@code dock}
- * shows it again if that happens; after that, a collapse, close or removal is left alone.
+ * runs after app plugins have started (#333). {@code dock} shows it again if that happens, until the panel settles:
+ * one EDT turn after it is placed (a load that drops it is queued by then), or, after a re-dock, once it is in TAKX's
+ * main window, in another window than the re-dock's, or has stayed in the re-dock's window for one more EDT turn
+ * (#351). After that, a collapse, close or removal is left alone.
  */
 public final class ReactiveDocking
 {

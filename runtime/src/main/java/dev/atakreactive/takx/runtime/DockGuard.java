@@ -25,10 +25,11 @@ import javax.swing.SwingUtilities;
  *
  * <p>The panel has <i>settled</i> once it is still in a window one EDT turn after it was placed: TAKX's layout load
  * is queued by then, so a panel it left alone stays alone (shown, a back tab that never shows, or in a window of its
- * own). After a re-dock it settles only in a {@link Frame} (TAKX's main window, shown or not) or in a window other
- * than the one the re-dock put it in. From then on the guard is gone, so it never undoes a collapse, close or
- * removal by the person or the plugin. It also stops when the panel is destroyed, after {@link #MAX_REDOCKS}
- * re-docks, or when the panel is docked again (that call gets a guard of its own).
+ * own). After a re-dock it settles in a {@link Frame} (TAKX's main window, shown or not), in a window other than the
+ * one the re-dock put it in, or once it has stayed in the re-dock's window across one more placed check (#351). From
+ * then on the guard is gone, so it never undoes a collapse, close or removal by the person or the plugin. It also
+ * stops when the panel is destroyed, after {@link #MAX_REDOCKS} re-docks, or when the panel is docked again (that
+ * call gets a guard of its own).
  *
  * <p>Pinned panels only (#333's case): an unpinned (flap) panel's first window is its flap, which it shares with
  * other panels, so a drop there can't be told from a collapse. Kept free of the TAKX API so the runtime's tests can
@@ -51,6 +52,8 @@ final class DockGuard implements HierarchyListener
     private boolean placed;
     /** The window the latest re-dock put the panel in (TAKX's flap window). */
     private Window redockWindow;
+    /** A placed check after the latest re-dock found the panel in {@link #redockWindow}, and it hasn't left since. */
+    private boolean stayedInRedockWindow;
     private boolean armed = true;
     private boolean checkQueued;
     private boolean placedCheckQueued;
@@ -123,6 +126,7 @@ final class DockGuard implements HierarchyListener
         final Window w = SwingUtilities.getWindowAncestor(panel);
         if (w == null)
         {
+            stayedInRedockWindow = false;
             // Never placed yet (the dock didn't take it): nothing to put back.
             if (placed && !checkQueued)
             {
@@ -148,7 +152,9 @@ final class DockGuard implements HierarchyListener
      * panel closed or collapsed later, also one that never shows (a back tab) or opens in a window of its own (popped
      * out). After a re-dock, being placed is not enough: the panel is back in the flap window, where the next panel's
      * re-dock can push it out again, so the guard waits until it is in TAKX's main window (shown or not) or a window
-     * other than the one the re-dock put it in.
+     * other than the one the re-dock put it in, or until it has stayed in the re-dock's window across one more placed
+     * check (#351): a re-dock into a window TAKX never moves it out of (its own window, or a side window TAKX keeps)
+     * must not leave the guard armed for good, or a later close would be re-docked.
      */
     private void placedCheck()
     {
@@ -156,7 +162,15 @@ final class DockGuard implements HierarchyListener
         if (!armed) return;
         final Window w = SwingUtilities.getWindowAncestor(panel);
         if (w == null) return; // dropped or pushed out: check() decides
-        if (redocks == 0 || w instanceof Frame || w != redockWindow) disarm();
+        if (redocks == 0 || w instanceof Frame || w != redockWindow || stayedInRedockWindow)
+        {
+            disarm();
+            return;
+        }
+        // Still in the re-dock's window: one more EDT turn for a pending push-out or move, then it has stayed.
+        stayedInRedockWindow = true;
+        placedCheckQueued = true;
+        SwingUtilities.invokeLater(this::placedCheck);
     }
 
     private void check()
