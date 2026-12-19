@@ -390,8 +390,9 @@ put_central_host; HOST_CONTENT=changed signed_bundle
 expect fail "the same host version on Central with other bytes fails, asking for a version bump" \
   "takx-javafx:$HV is already on Maven Central with other bytes .*bump .*javafx-host/version.txt" \
   env CENTRAL_REPO_URL="file://$HC" "$MVN" own-versions --dir "$STAGE"
-expect pass "... and only warns with --dry-run" "other bytes.*A real run would stop here" \
+expect fail "... with --dry-run too, so a PR changing the host without a bump goes red" "takx-javafx:$HV is already on Maven Central with other bytes" \
   env CENTRAL_REPO_URL="file://$HC" "$MVN" own-versions --dir "$STAGE" --dry-run
+grep -q 'A real run would stop here' "$WORK/last.log" && bad "... but it was only a warning" "$WORK/last.log" || ok "... as an error, not a warning"
 expect fail "a Central that doesn't answer fails" "couldn't ask https://127.0.0.1:9/maven2 whether dev.atakreactive:takx-javafx:$HV is there" \
   env CENTRAL_REPO_URL=https://127.0.0.1:9/maven2 "$MVN" own-versions --dir "$STAGE"
 expect pass "... and only warns with --dry-run" "couldn't ask .*A real run would stop here" \
@@ -456,10 +457,18 @@ start_fake '{"portal":{"user":"u","password":"p","states":["PUBLISHED"]}}'
 expect fail "upload --publish refuses a host version Central holds with other bytes" 'other bytes' \
   env CENTRAL_REPO_URL="file://$HC" SONATYPE_USERNAME=u SONATYPE_PASSWORD=p CENTRAL_PORTAL_URL="$FAKE_URL" "$MVN" upload --dir "$STAGE" --commit "$COMMIT" --publish
 if grep -q '^POST' "$WORK/fake.log" 2>/dev/null; then bad "... but it posted to the portal" "$WORK/fake.log"; else ok "... before any request to the portal"; fi
-expect pass "upload --dry-run of that bundle warns, and carries the host" 'A real run would stop here' \
+expect fail "upload --dry-run of that bundle fails too" 'other bytes' \
   env CENTRAL_REPO_URL="file://$HC" "$MVN" upload --dir "$STAGE" --commit "$COMMIT" --dry-run
-grep -qx "  dev/atakreactive/takx-javafx/$HV/takx-javafx-$HV.jar" "$WORK/last.log" && ok "... (listed in the dry run's bundle)" \
-  || bad "... the dry run's bundle has no host" "$WORK/last.log"
+grep -q 'DRY RUN: would POST' "$WORK/last.log" && bad "... after zipping it anyway" "$WORK/last.log" || ok "... before zipping a bundle"
+# A Central answering 5xx is neither "absent" nor "present": a real run stops, a dry run warns and carries the host.
+start_fake '{"central":{"status":503}}'
+expect fail "own-versions: a Central answering 503 fails, never reads as absent" "couldn't ask .*takx-javafx:$HV is there \(error HTTP 503" \
+  env CENTRAL_REPO_URL="$FAKE_URL/maven2" "$MVN" own-versions --dir "$STAGE"
+grep -q 'is not on Central yet' "$WORK/last.log" && bad "... but it said the host isn't on Central" "$WORK/last.log" || ok "... and doesn't call the host absent"
+expect pass "... and only warns with --dry-run" "couldn't ask .*HTTP 503.*A real run would stop here" \
+  env CENTRAL_REPO_URL="$FAKE_URL/maven2" "$MVN" own-versions --dir "$STAGE" --dry-run
+grep -q "^GET /maven2/dev/atakreactive/takx-javafx/$HV/takx-javafx-$HV.pom" "$WORK/fake.log" && ok "... after asking the fake Central for the host's POM" \
+  || bad "... it never asked the fake Central" "$WORK/fake.log"
 signed_bundle
 start_fake '{"portal":{"user":"u","password":"p","states":["VALIDATED"]}}'
 expect pass "upload --publish --manual stops at VALIDATED and says what to do" 'press Publish' \

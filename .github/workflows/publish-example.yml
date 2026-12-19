@@ -59,6 +59,9 @@ on:
       - 'license.txt'
       - 'scripts/build-example.sh'
       - 'scripts/check-example-preview.sh'
+      - 'scripts/check-host-on-central.sh'
+      - 'scripts/publish-maven.sh'
+      - 'scripts/publish-coords.sh'
       - 'scripts/publish-example-release.sh'
       - 'scripts/publish-example-ac2.sh'
       - 'scripts/download-takx-jar.sh'
@@ -436,6 +439,9 @@ jobs:
           # first, so the example never lands on a channel without it (#311).
           : > ac2.log
           if [ "$PUBLISH_HOST" = true ]; then
+            # Never a host Central holds under this version with other bytes (#311); strict before a real upload.
+            if [ "$AC2" = publish ]; then ./scripts/check-host-on-central.sh "preview/plugin.takx-reactive-javafx-$HOST_VERSION.jar"
+            else ./scripts/check-host-on-central.sh "preview/plugin.takx-reactive-javafx-$HOST_VERSION.jar" --dry-run; fi
             ARSENAL_NOTES="takx-reactive JavaFX host $HOST_VERSION$NOTE" \
               ./scripts/publish-example-ac2.sh "preview/plugin.takx-reactive-javafx-$HOST_VERSION.jar" \
                 --version "$HOST_VERSION" "${ARGS[@]}" | tee ac2.log

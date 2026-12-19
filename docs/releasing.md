@@ -114,9 +114,11 @@ Since 0.3 the one jar a TAKX user installs is the JavaFX host, `dev.atakreactive
 |---|---|
 | Not there yet | The bundle carries it with the other jars (POM, jar, sources, javadoc, signed). |
 | There, and Central's `.sha1` (and `.sha256`) equal this build's jar | Skipped: the upload leaves it out of the bundle. The host build is reproducible (#301), so an unchanged host gives the same bytes; this is the normal case for a takx-reactive release that doesn't touch the host. |
-| There with other bytes | A real run stops (`publish-maven.sh own-versions` in `build`, and again in `upload`): Central never replaces a version, so bump `javafx-host/version.txt`. A dry run warns and carries on. |
+| There with other bytes | The run stops, dry runs included (`publish-maven.sh own-versions` in `build`, and again in `upload`): Central never replaces a version, so bump `javafx-host/version.txt`. A PR that changes the host without a bump goes red in its publish dry run. Only a Central that doesn't answer clearly (a 5xx, a timeout) is a warning in a dry run. |
 
-The host's bytes include its manifest's source hash, which covers `javafx-host/` and the root `build.gradle` (`takxHostSources` in `javafx-host/build.gradle`), so a change to either after a host version is published needs a host version bump before the next release.
+The host's bytes include its manifest's source hash (`takxHostSources` in `javafx-host/build.gradle`), so a change to what it covers after a host version is published needs a host version bump; the publish dry run fails until it has one. #356 narrows what the hash covers, so unrelated root changes stop affecting the host.
+
+The example kit (`build-example.sh`) and the Arsenal C2 host upload apply the same rule with `scripts/check-host-on-central.sh`: a host labelled with a version Central holds with other bytes never goes out.
 
 The CLI's `install-runtime` pins the host's sha256 (#307). `build` takes it from `scripts/publish-release-assets.sh host-sha256`: on a fresh run the staged jar (the bytes the upload carries, or that Central already holds), on `resume-npm` Central's own jar, downloaded and checked; never a jar a build left in `javafx-host/build/libs`. `check-release.sh cli-pin` compares the built CLI with that same value (`CLI_PIN_EXPECTED`). `published-maven` (before npm) requires the host at its version on Central too, so npm never ships a CLI pinning a host Central doesn't serve. `published-commit` (resume-npm) ignores the host, which an earlier release may have published from an earlier commit.
 

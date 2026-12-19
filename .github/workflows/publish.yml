@@ -250,9 +250,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
       # assemble builds every jar (example included, for check-release's example-jar); checkBuildStamps checks the
-      # release/dev runtime stamps and the bundled OpenJFX. test.yml ran the tests on this commit's branch.
+      # release/dev runtime stamps; checkHostJar the JavaFX host users install: its lib/ (OpenJFX for linux and the
+      # Windows overlay), natives, notices and manifest versions (#102, #301, #311). test.yml ran the tests on this commit's branch.
       - name: Build the jars
-        run: ./gradlew assemble :runtime:checkBuildStamps
+        run: ./gradlew assemble :runtime:checkBuildStamps :javafx-host:checkHostJar
       # Staged before the CLI is built (#182). The bundle holds the JavaFX host at javafx-host/version.txt (#311).
       - name: Stage the Maven bundle (unsigned) and check it
         run: |
@@ -260,7 +261,9 @@ jobs:
           scripts/publish-maven.sh verify --unsigned --commit "$COMMIT"
       # The host on its own version line (#311): not on Central yet, the bundle carries it; on Central with these
       # bytes (the host build is reproducible, #301), the upload skips it; with other bytes, a real run stops here
-      # (bump javafx-host/version.txt). A dry run warns. The upload decides again, right before it zips the bundle.
+      # (bump javafx-host/version.txt), and so does a dry run, so a PR that changes the host (or anything in its source
+      # hash) without a bump goes red here. A dry run only warns when Central doesn't answer clearly. The upload
+      # decides again, right before it zips the bundle.
       # resume-npm uploads nothing to Central, so there is nothing to decide.
       - name: The JavaFX host against Maven Central (carry, skip, or stop)
         if: env.MODE == 'fresh'

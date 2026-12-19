@@ -33,8 +33,9 @@
 #       asks Central whether that version is already there. Not there: the bundle carries it. There, and Central's
 #       .sha1 (and .sha256, when served) of the jar equal the staged jar's: it is skipped, never uploaded twice (the
 #       host build is reproducible, #301). There with other bytes: fails, since Central never replaces a version (bump
-#       that project's version.txt). With --dry-run a difference, or a Central that doesn't answer, is a warning and
-#       the bundle carries it. Says which, per artifact ("... the bundle carries it" or "... skipped").
+#       that project's version.txt), with --dry-run too, so a PR that changes the host without a bump goes red. With
+#       --dry-run a Central that doesn't answer clearly (5xx, timeout, unreadable checksum) is only a warning and the
+#       bundle carries it. Says which, per artifact ("... the bundle carries it" or "... skipped").
 #   scripts/publish-maven.sh upload  [--dir DIR] --commit SHA (--dry-run | --publish) [--manual]
 #       Verifies (--strict when publishing), decides own-versions (as above; --dry-run passes its --dry-run on), zips
 #       the bundle without the skipped artifacts and, with --publish, uploads it to the Central Portal
@@ -402,18 +403,19 @@ central_get() {
 
 # decide_own_versions <dry-run 0|1>: sets SKIP_DIRS to the own-jar coordinates (<group path>/<artifactId>) whose
 # version Central already serves with the staged jar's bytes, saying for each own-jar whether the bundle carries it or
-# skips it. A version on Central with other bytes, or a Central that doesn't answer, fails (a warning with
-# dry-run 1, and the bundle carries it).
+# skips it. A version on Central with other bytes always fails, dry runs included: a change to the host (or to
+# anything in its source hash) without a version bump goes red in the PR, not at the first real run (#311). A Central
+# that doesn't answer clearly fails too, but with dry-run 1 it is a warning and the bundle carries the jar.
 SKIP_DIRS=()
 decide_own_versions() {
-  local dry=$1 kind g a cv dir jar base tmp st sum got want problem
+  local dry=$1 kind g a cv dir jar base tmp st sum got want problem differs
   SKIP_DIRS=()
   tmp=$(mktemp -d)
   while read -r kind g a cv _; do
     [ "$kind" = own-jar ] || continue
     dir="${g//.//}/$a"; jar="$DIR/$dir/$cv/$a-$cv.jar"; base="$CENTRAL_REPO_URL/$dir/$cv/$a-$cv"
     [ -s "$jar" ] || { rm -rf "$tmp"; die "$g:$a:$cv: nothing staged at ${jar#"$ROOT"/} (run stage first)"; }
-    problem=''
+    problem='' differs=0
     st=$(central_get "$base.pom" "$tmp/pom")
     case "$st" in
       absent) say "$g:$a:$cv is not on Central yet: the bundle carries it"; continue ;;
@@ -432,6 +434,7 @@ decide_own_versions() {
           problem="$g:$a:$cv is already on Maven Central with other bytes ($sum $want; this build's jar is $got)."
           problem+=" Central never replaces a version: bump the version.txt of the project that publishes $a"
           problem+=" (javafx-host/version.txt for the JavaFX host)"
+          differs=1
           break
         fi
       done
@@ -439,7 +442,7 @@ decide_own_versions() {
     if [ -z "$problem" ]; then
       say "$g:$a:$cv is on Central with this build's bytes (byte-identical jar): skipped, not uploaded again"
       SKIP_DIRS+=("$dir")
-    elif [ "$dry" = 1 ]; then
+    elif [ "$dry" = 1 ] && [ $differs = 0 ]; then
       warn "$problem. A real run would stop here; this dry run carries it."
     else
       rm -rf "$tmp"; die "$problem"

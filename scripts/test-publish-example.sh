@@ -121,6 +121,35 @@ printf 'takx-version 5.8.0\njar fake-takx-core-1.0.jar\n fake/takx/core/impl/\n'
 build_set "$T/set" h_ex_class
 TAKX_JAR_LIST="$T/elsewhere.txt" "$GUARD" "$T/set" > "$T/guard.log" 2>&1 && bad "TAKX_JAR_LIST ignored" || ok "TAKX_JAR_LIST points at the list"
 
+# --- check-host-on-central.sh (#311): the kit's host vs Maven Central (a file:// fixture) ---------------------------
+mkdir -p "$R/javafx-host" "$R/lib" "$R/runtime" "$R/gradle-plugin"
+cp "$SRC/scripts/check-host-on-central.sh" "$SRC/scripts/publish-maven.sh" "$SRC/scripts/publish-coords.sh" "$R/scripts/"
+cp "$SRC/version.txt" "$R/"; echo 1.0.0 > "$R/javafx-host/version.txt"
+for d in javafx-host lib runtime gradle-plugin; do cp "$SRC/$d/build.gradle" "$R/$d/"; done
+HC="$R/central"; HJ="$T/host-check/plugin.takx-reactive-javafx-1.0.0.jar"
+mkdir -p "$(dirname "$HJ")"; printf 'PK host bytes' > "$HJ"
+hcheck() { # name expect(ok|fail:<msg>) [--dry-run] [jar]
+    local log=$T/hc.log
+    if CENTRAL_REPO_URL="file://$HC" "$R/scripts/check-host-on-central.sh" "${4:-$HJ}" ${3:+"$3"} > "$log" 2>&1; then
+        [ "$2" = ok ] && ok "$1" || bad "$1: passed"
+    else
+        [ "$2" != ok ] && grep -qF -- "${2#fail:}" "$log" && ok "$1" || bad "$1: $(tail -2 "$log" | tr '\n' ' ')"
+    fi
+}
+central_host() { # <content>: Central holds takx-javafx 1.0.0 with these bytes
+    local d="$HC/dev/atakreactive/takx-javafx/1.0.0"; rm -rf "$HC"; mkdir -p "$d"
+    printf '%s' "$1" > "$d/takx-javafx-1.0.0.jar"; echo '<project/>' > "$d/takx-javafx-1.0.0.pom"
+    sha1sum "$d/takx-javafx-1.0.0.jar" | cut -d' ' -f1 > "$d/takx-javafx-1.0.0.jar.sha1"
+    sha256sum "$d/takx-javafx-1.0.0.jar" | cut -d' ' -f1 > "$d/takx-javafx-1.0.0.jar.sha256"
+}
+rm -rf "$HC"; mkdir -p "$HC"
+hcheck "host version not on Central: ok" ok --dry-run
+central_host 'PK host bytes'; hcheck "host on Central byte-identical: ok" ok
+central_host 'PK other bytes'; hcheck "host on Central with other bytes: refused" "fail:with other bytes" ""
+hcheck "... in a preview (--dry-run) too" "fail:with other bytes" --dry-run
+cp "$HJ" "$T/plugin.takx-reactive-javafx-1.0.1.jar"
+hcheck "a host named for another version than javafx-host/version.txt: refused" "fail:is not plugin.takx-reactive-javafx-1.0.0.jar" "" "$T/plugin.takx-reactive-javafx-1.0.1.jar"
+
 # --- publish-example-release.sh against a stub gh -------------------------------------------------------------------
 # State: $S/tags/<tag> holds its commit; $S/rel/<tag>/ holds the assets. Every call is logged to $S/calls.
 S="$T/gh"; mkdir -p "$T/bin"
