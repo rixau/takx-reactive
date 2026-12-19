@@ -5,21 +5,22 @@ TAKX's map through a typed bridge, with Vite hot reload during development and t
 release. It is the TAKX counterpart of [atak-reactive](https://github.com/rixau/atak-reactive), with the same SDK API
 wherever TAKX supports the feature, so React code moves between ATAK and TAKX plugins by changing the import.
 
-> **Status: 0.3.0 in development; 0.1.1 is the latest release.**
-> - **This README describes 0.3.0**, on the `release/0.3.0` branch: JavaFX moves into one shared JavaFX host plugin and
->   each plugin bundles its own runtime, so plugins built on different takx-reactive versions share one TAKX
+> **Status: 0.3.0, released.**
+> - **What 0.3.0 changes:** JavaFX moves into one shared JavaFX host plugin and each plugin bundles its own runtime, so
+>   plugins built on different takx-reactive versions (0.3 or later) share one TAKX
 >   ([#298](https://github.com/rixau/takx-reactive/issues/298), [How it works](#how-it-works)). 0.1 plugins don't run
 >   on it: rebuild them on 0.3.
-> - **The latest release, 0.1.1**, is on npm (`@takx-reactive/sdk`, `@takx-reactive/cli`), on Maven Central
->   (`dev.atakreactive:takx-bridge`, `takx-runtime`, `takx-runtime-dev`) and on the
->   [GitHub releases page](https://github.com/rixau/takx-reactive/releases) with its `SHA256SUMS`. 0.2.0 was skipped:
->   it never went to any registry, and 0.3.0 is the next release after 0.1.1
+> - **On npm:** `@takx-reactive/sdk` and `@takx-reactive/cli` 0.3.0. `npx @takx-reactive/cli` runs the latest release
+>   ([Quick start](#quick-start)).
+> - **On Maven Central:** the libraries each plugin bundles, `dev.atakreactive:takx-bridge`, `takx-runtime` and
+>   `takx-runtime-dev` 0.3.0; the Gradle plugin `dev.atakreactive:takx-gradle-plugin` 0.3.0 with its plugin marker for
+>   id `dev.atakreactive.takx-reactive` (new in 0.3.0; add `mavenCentral()` under `pluginManagement`, which the
+>   scaffold does, [#267](https://github.com/rixau/takx-reactive/issues/267)); and the JavaFX host
+>   `dev.atakreactive:takx-javafx` 1.0.0, on its own version line.
+> - **On GitHub:** the [GitHub release `v0.3.0`](https://github.com/rixau/takx-reactive/releases/tag/v0.3.0) with the
+>   JavaFX host under the name TAKX needs, `plugin.takx-reactive-javafx-1.0.0.jar`, the npm tarballs and their
+>   `SHA256SUMS`. 0.1.0 and 0.1.1 stay where they were; 0.2.0 was skipped and never published
 >   ([#273](https://github.com/rixau/takx-reactive/issues/273)).
-> - **New with 0.3.0 on Maven Central:** the Gradle plugin `dev.atakreactive:takx-gradle-plugin` with its plugin marker
->   for id `dev.atakreactive.takx-reactive` (add `mavenCentral()` under `pluginManagement`, which the scaffold does,
->   [#267](https://github.com/rixau/takx-reactive/issues/267)), and the JavaFX host `dev.atakreactive:takx-javafx`, on
->   its own version line from 1.0.0. Until 0.3.0 is out, build from a checkout
->   ([From a checkout](#from-a-checkout-contributors)).
 > - **Moving a 0.1 plugin to 0.3:** [docs/migrating-0.1-to-0.2.md](docs/migrating-0.1-to-0.2.md), then
 >   [docs/migrating-to-0.3.md](docs/migrating-to-0.3.md).
 > - Licensed like atak-reactive: the Java side **GPLv3**, the SDK, CLI and Gradle plugin **MIT** (see [License](#license)).

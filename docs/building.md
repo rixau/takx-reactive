@@ -115,7 +115,7 @@ on an install at any path (`TAKX_HOME`), with no TAKX of your own installed or r
 
 ## Using the artifacts from a plugin outside this repo
 
-0.1.0 and 0.1.1 are on Maven Central and npm; 0.2.0 was skipped and never published (#273). From 0.3.0 the Gradle
+0.1.0, 0.1.1 and 0.3.0 are on Maven Central and npm; 0.2.0 was skipped and never published (#273). From 0.3.0 the Gradle
 plugin is on Maven Central too, with its plugin marker under `dev.atakreactive` (not the Gradle Plugin Portal,
 [#267](https://github.com/rixau/takx-reactive/issues/267)), so a build adds `mavenCentral()` under
 `pluginManagement`, and so is the JavaFX host, `dev.atakreactive:takx-javafx`, at its own version. To build against an
