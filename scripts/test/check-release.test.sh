@@ -268,6 +268,7 @@ echo "cli-pin"
 HV=$(tr -d '[:space:]' < "$REPO/javafx-host/version.txt")
 STAGED_HOST=build/staging-deploy/dev/atakreactive/takx-javafx/$HV/takx-javafx-$HV.jar
 BUILT_HOST=javafx-host/build/libs/plugin.takx-reactive-javafx-$HV.jar
+HOST_JAR=$BUILT_HOST  # the built host, as host-jar (#310) checks it
 pin_cli() { sed -i -E "s/^var JAVAFX_HOST_SHA256_PIN = .*;/var JAVAFX_HOST_SHA256_PIN = $1;/" "$FX/cli/dist/index.cjs"; }
 put_host() { # <path in the fixture> <content>
   mkdir -p "$(dirname "$FX/$1")"
