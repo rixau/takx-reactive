@@ -61,8 +61,8 @@ public final class ReactiveRuntime
     /**
      * Initialises this runtime copy, once: first the JavaFX host's process-wide setup
      * ({@link TakxJavaFx#ensureInitialized()}, once per JVM whichever plugin comes first: implicit exit off, the
-     * HTTP/2 loader off, the GTK scale), then this copy's own services (the panel test hook in a dev build; the asset
-     * server, bridge executors and watchdog start with their first panel). Must run before the first JFXPanel;
+     * HTTP/2 loader off, the GTK scale), then this copy's own services (the asset server, bridge executors and
+     * watchdog start with their first panel; the panel test hook with {@link #startTestHook}). Must run before the first JFXPanel;
      * {@link ReactivePanel} calls it first thing. Any thread; never waits on the JavaFX thread.
      *
      * @throws IllegalStateException the JavaFX host is missing or too old ({@link JavaFxHost#problem()}), or it
@@ -83,9 +83,17 @@ public final class ReactiveRuntime
                     ReactiveRuntime.class.getPackageName(), TakxJavaFx.hostVersion(), TakxJavaFx.apiLevel(),
                     JavaFxHost.REQUIRED_API, TakxJavaFx.diagnostics().initCount(), Thread.currentThread().getName());
         }
-        // The panel test hook (#150): only if asked for, and only in a dev build; a release build logs and refuses.
-        // Starts on its own thread, so the EDT creating the first panel never waits for it.
-        TestHookGate.startIfAsked();
+    }
+
+    /**
+     * Starts this copy's panel test hook (#150), if asked for in a dev build (a release build logs and refuses), named
+     * for {@code owner}: {@code <dir>/plugins/<owner>/} (#306). Only the first call per copy does anything. Called by
+     * {@link ReactivePanel} after {@link #ensureInitialized()} and after the owner's id is claimed. The hook starts on
+     * its own thread, so the EDT creating the panel never waits for it. Any thread.
+     */
+    static void startTestHook(String owner)
+    {
+        TestHookGate.startIfAsked(owner);
     }
 
     /**

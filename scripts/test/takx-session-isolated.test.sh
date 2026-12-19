@@ -202,6 +202,22 @@ done
 hook_dir_create "$WORK/h172/hook"; printf '{"pid":1,"error":"hook.sock is 177 bytes (#172)"}' >"$HOOK_DIR/hook.json"; : >"$WORK/log"
 hook_dir_remove; [ "$HOOK_ERROR" = "hook.sock is 177 bytes (#172)" ] && grep -q 'WARNING: the panel test hook did not open: hook.sock is 177' "$WORK/log" &&
   ok "a hook that did not open is warned about and kept for summary.json (hookError)" || bad "hook error: '$HOOK_ERROR'"
+# #306: one hook per plugin in <dir>/plugins/<id>/: each one's short socket dir is removed, each failure is warned
+# about and joined in hookError as "<plugin>: <why>"; a symlinked plugin dir is not followed.
+hook_dir_create "$WORK/h306/hook"; mkdir -m 700 -p "$HOOK_DIR/plugins/alpha" "$HOOK_DIR/plugins/beta" "$WORK/h306/takx-hook-77" "$WORK/h306/other/takx-hook-88"
+touch "$WORK/h306/takx-hook-77/hook.sock" "$WORK/h306/other/takx-hook-88/hook.sock"; ln -s "$WORK/h306/other" "$HOOK_DIR/plugins/gamma"
+printf '{"pid":1,"plugin":"alpha","socket":"%s","token":"t"}' "$WORK/h306/takx-hook-77/hook.sock" >"$HOOK_DIR/plugins/alpha/hook.json"
+printf '{"pid":1,"plugin":"beta","error":"no short dir (#172)"}' >"$HOOK_DIR/plugins/beta/hook.json"
+printf '{"pid":1,"plugin":"gamma","socket":"%s","token":"t"}' "$WORK/h306/other/takx-hook-88/hook.sock" >"$WORK/h306/other/hook.json"
+: >"$WORK/log"; HOOK_ERROR=""
+hook_dir_remove; [ ! -e "$WORK/h306/hook" ] && [ ! -e "$WORK/h306/takx-hook-77" ] && [ -d "$WORK/h306/other/takx-hook-88" ] &&
+  [ "$HOOK_ERROR" = "beta: no short dir (#172)" ] && grep -q 'WARNING: the panel test hook of beta did not open: no short dir' "$WORK/log" &&
+  ok "hook_dir_remove reads every plugin's hook.json (#306): short socket dirs removed, errors kept per plugin" ||
+  bad "per-plugin hook dirs: error '$HOOK_ERROR', left: $(ls "$WORK/h306")"
+OUT=$WORK/$(printf 'y%.0s' $(seq 50)); mkdir -p "$OUT"; HOOK_DIR=""
+TMPDIR=$WORK hook_dir_classic && [[ $HOOK_DIR == "$WORK"/takx-hook.* ]] &&
+  ok "a classic hook dir keeps room for plugins/<id>/hook.sock (#306)" || bad "classic hook dir with no room for plugins/<id>: $HOOK_DIR"
+hook_dir_remove
 grep -q 'hookError: (if $hookError' "$SESSION" && grep -B3 'if \[ -d "\$WORK" \]; then' "$SESSION" | grep -q '^  hook_dir_remove' &&
   ok "summary.json has hookError; an isolated session's cleanup runs hook_dir_remove before removing its work dir" || bad "hookError/iso_cleanup wiring"
 grep -q 'TAKX_REACTIVE_TEST_HOOK="$HOOK_DIR"' "$SESSION" && [ "$(grep -c 'TAKX_REACTIVE_TEST_HOOK="$HOOK_DIR"' "$SESSION")" = 5 ] &&

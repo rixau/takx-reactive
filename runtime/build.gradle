@@ -135,6 +135,9 @@ test {
     def testHome = layout.buildDirectory.dir('test-home')
     doFirst { delete testHome }
     systemProperty 'user.home', testHome.get().asFile.absolutePath
+    // A session's panel test hook variable (a --hand-over command's) is not the tests': with it, a test's first panel
+    // would open a real hook in the session's directory and the hook tests could not open theirs (#306).
+    environment 'TAKX_REACTIVE_TEST_HOOK', ''
     def oldHost = sourceSets.oldHostTest.output.classesDirs
     inputs.files(oldHost).withPropertyName('oldHostClasses')
     dependsOn tasks.named('oldHostTestClasses')
@@ -168,6 +171,7 @@ def hiddenXmlDomTest = tasks.register('hiddenXmlDomTest', Test) {
     def testHome = layout.buildDirectory.dir('test-home-hidden-xml-dom')
     doFirst { delete testHome }
     systemProperty 'user.home', testHome.get().asFile.absolutePath
+    environment 'TAKX_REACTIVE_TEST_HOOK', ''
     def cp = sourceSets.test.runtimeClasspath
     inputs.files(cp).withPropertyName('hiddenXmlDomClasspath')
     doFirst { systemProperty 'takxReactive.hiddenXmlDomClasspath', cp.asPath }

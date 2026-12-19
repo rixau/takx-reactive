@@ -2,7 +2,7 @@ import { writeFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { defineCommand } from '../lib/command';
 import { CliError, UsageError } from '../lib/errors';
-import { findHook, HOOK_ENV, HookUnreachable, parseTarget, request, type HookAnswer } from '../hook/client';
+import { findHook, findHookFor, findHooks, HOOK_ENV, HookRouting, HookUnreachable, parseTarget, request, type HookAnswer } from '../hook/client';
 
 /**
  * `takx-reactive hook`: drives a takx-reactive panel from outside TAKX through the dev runtime's panel test hook
@@ -10,9 +10,9 @@ import { findHook, HOOK_ENV, HookUnreachable, parseTarget, request, type HookAns
  */
 const OPS = ['ping', 'panels', 'wait', 'eval', 'click', 'text', 'fill', 'screenshot', 'hide', 'show', 'dialogs', 'answer'] as const;
 type Op = (typeof OPS)[number];
-/** Positionals after the op: the target (if any), then the op's own. */
-const ARITY: Record<Op, { target: boolean; args: string[] }> = {
-  ping: { target: false, args: [] },
+/** Positionals after the op: the target (if any; `optional` may be left out), then the op's own. */
+const ARITY: Record<Op, { target: boolean | 'optional'; args: string[] }> = {
+  ping: { target: 'optional', args: [] },
   panels: { target: false, args: [] },
   wait: { target: true, args: [] },
   eval: { target: true, args: ['script'] },
@@ -35,7 +35,8 @@ export const hook = defineCommand({
   name: 'hook',
   summary: 'Drive a panel from a test through the dev runtime panel test hook',
   usage: [
-    'hook ping | panels',
+    'hook ping [<plugin>]',
+    'hook panels',
     'hook wait <plugin>[/<panel>] [--selector <css> | --until <js>]',
     'hook eval <plugin>[/<panel>] <js function body>',
     'hook click | text <plugin>[/<panel>] <css selector>',
@@ -46,7 +47,7 @@ export const hook = defineCommand({
     'hook answer <button label> [--dialog <id>] [--title <text>] [--text <text>]',
   ],
   flags: {
-    hook: { type: 'path', value: '<dir>', description: `The hook's directory (default: $${HOOK_ENV})` },
+    hook: { type: 'path', value: '<dir>', description: `The session's hook directory, or one plugin's hook directory in it (default: $${HOOK_ENV})` },
     timeout: { type: 'string', value: '<ms>', description: `Give up after this long (default ${DEFAULT_TIMEOUT_MS}), waiting for the hook included` },
     selector: { type: 'string', value: '<css>', description: 'wait: until an element matches' },
     until: { type: 'string', value: '<js>', description: 'wait: until this function body returns a truthy value' },
@@ -64,6 +65,12 @@ export const hook = defineCommand({
     'Needs a TAKX running the dev runtime (takx-runtime-dev) started with',
     `${HOOK_ENV}=<dir> (or -Dtakx.reactive.testHook=<dir>); scripts/takx-session.sh sets it for its TAKX`,
     'and passes it to --cmd and --hand-over commands. A release runtime refuses it.',
+    'Each plugin bundles its own runtime, and each dev runtime opens its own hook, in',
+    '<dir>/plugins/<plugin id>/ (#306). A request for a panel goes to the hook of its plugin, waiting',
+    'for it (the hook opens with the plugin\'s first panel); a plugin no hook has is no-panel at the',
+    'deadline, one that two hooks have is ambiguous-hook (pass --hook <dir>/plugins/<id>). panels lists',
+    'the panels of every hook; ping prints every hook\'s answer, or with a plugin that plugin\'s hook\'s.',
+    'dialogs and answer go through any one hook: the dialogs are TAKX\'s, not a plugin\'s.',
     'Panels are named by plugin id and panel name, as `hook panels` lists them; the panel may be left',
     'out when the plugin has one. eval runs a function body in the page (`return document.title`), awaits',
     'a promise, and prints the value as JSON. click, text and fill wait for the element first.',
@@ -81,7 +88,9 @@ export const hook = defineCommand({
     'the dialog to close, and prints the dialog with button and closed. closed false (still open at the',
     'end) is printed but exits 1 unless --allow-open. A password field reads as masked.',
     'Both run on the EDT; JavaFX dialogs are not seen. The hook never answers a dialog by itself.',
-    `Exit 0 on success, 1 when the operation fails (its error code on stderr), ${EXIT_NO_HOOK} when no hook answers.`,
+    `Exit 0 on success; 1 when the operation fails (its error code on stderr, no-panel and ambiguous-hook`,
+    `included); ${EXIT_NO_HOOK} when no hook answers, or the plugin's own hook (or a shared one) could not open, even`,
+    'while other plugins\' hooks answer.',
   ],
   async run({ flags, positionals, cwd, env, log }) {
     const [opName, ...rest] = positionals;
@@ -89,10 +98,12 @@ export const hook = defineCommand({
     if (!(OPS as readonly string[]).includes(opName)) throw new UsageError(`Unknown operation "${opName}" (${OPS.join(', ')}).`);
     const op = opName as Op;
     const spec = ARITY[op];
-    const want = (spec.target ? 1 : 0) + spec.args.length;
-    if (rest.length !== want) {
-      throw new UsageError(`hook ${op} takes ${spec.target ? '<plugin>[/<panel>]' : ''}${spec.args.map((a) => ` <${a}>`).join('')}`.trimEnd() + '.');
+    const want = (spec.target === true ? 1 : 0) + spec.args.length;
+    if (rest.length !== want && !(spec.target === 'optional' && rest.length === want + 1)) {
+      const t = spec.target === true ? '<plugin>[/<panel>]' : spec.target === 'optional' ? '[<plugin>]' : '';
+      throw new UsageError(`hook ${op} takes ${t}${spec.args.map((a) => ` <${a}>`).join('')}`.trimEnd() + '.');
     }
+    const hasTarget = spec.target === true || (spec.target === 'optional' && rest.length > want);
     if ((flags.selector !== undefined || flags.until !== undefined) && op !== 'wait') {
       throw new UsageError('--selector and --until are for wait.');
     }
@@ -115,9 +126,11 @@ export const hook = defineCommand({
 
     const req: Record<string, unknown> = { op };
     let i = 0;
-    if (spec.target) {
+    if (hasTarget) {
       try {
-        Object.assign(req, parseTarget(rest[i++]!));
+        const t = parseTarget(rest[i++]!);
+        if (op === 'ping' && t.panel !== undefined) throw new Error('hook ping takes a plugin, not a panel');
+        Object.assign(req, t);
       } catch (e) {
         throw new UsageError((e as Error).message);
       }
@@ -135,10 +148,16 @@ export const hook = defineCommand({
     const deadline = Date.now() + timeout;
     let answer: HookAnswer;
     try {
-      const ep = await findHook(dir, deadline);
-      answer = await request(ep, req, Math.max(1, deadline - Date.now()));
+      answer = await send(dir, op, req, deadline);
     } catch (e) {
       if (e instanceof HookUnreachable) throw new CliError(e.message, EXIT_NO_HOOK);
+      if (e instanceof HookRouting) {
+        if (flags.json) {
+          log.out(JSON.stringify({ ok: false, error: e.code, message: e.message }));
+          return 1;
+        }
+        throw new CliError(`hook ${op}: ${e.code}: ${e.message}`);
+      }
       throw e;
     }
     if (answer.ok && file !== undefined) {
@@ -169,3 +188,27 @@ export const hook = defineCommand({
     return 0;
   },
 });
+
+/**
+ * Sends `req` to the right hook under `dir` (#306): a panel's request to its plugin's hook; `panels` to every hook
+ * (the lists joined); `ping` to every hook (their answers as a list) or to one plugin's; `dialogs` and `answer` to any
+ * one hook, since the dialogs are TAKX's.
+ */
+async function send(dir: string, op: Op, req: Record<string, unknown>, deadline: number): Promise<HookAnswer> {
+  const left = () => Math.max(1, deadline - Date.now());
+  if (typeof req.plugin === 'string') {
+    const ep = await findHookFor(dir, req.plugin, deadline);
+    const r = op === 'ping' ? { op } : req;
+    return request(ep, r, left());
+  }
+  if (op === 'dialogs' || op === 'answer') return request(await findHook(dir, deadline), req, left());
+  const hooks = await findHooks(dir, deadline);
+  if (op === 'ping') return { ok: true, value: hooks.map((h) => h.ping) };
+  const all: unknown[] = [];
+  for (const h of hooks) {
+    const a = await request(h.ep, req, left());
+    if (!a.ok) return a;
+    if (Array.isArray(a.value)) all.push(...a.value);
+  }
+  return { ok: true, value: all };
+}
