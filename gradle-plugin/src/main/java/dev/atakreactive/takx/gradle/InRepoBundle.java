@@ -9,26 +9,27 @@ import org.gradle.api.file.RegularFileProperty;
 import org.gradle.api.provider.ProviderFactory;
 
 /**
- * Not part of the plugin's API: the entry points this repo's own example build calls (#309), so the example plugin is
+ * Package-private, not part of the plugin's API: the entry points this repo's own example build calls (#309, through
+ * Groovy's dynamic dispatch, which reaches package-private members), so the example plugin is
  * bundled, relocated and checked by exactly the code that does it for every plugin built with
  * {@code dev.atakreactive.takx-reactive}, with the runtime and bridge jars of the same build in place of Maven
  * coordinates. {@code example/build.gradle} loads this jar in its own class loader when its jar task runs, so nothing
  * is resolved while the build is configured. Each method does what {@link TakxReactivePlugin} attaches to {@code jar}.
  */
-public final class InRepoBundle
+final class InRepoBundle
 {
     private InRepoBundle()
     {
     }
 
     /** {@code takxr.<plugin id, [.-] to _>}: the package the runtime and the bridge move to. */
-    public static String targetPackage(String pluginId)
+    static String targetPackage(String pluginId)
     {
         return Relocator.targetPackage(pluginId);
     }
 
     /** The runtime jar's {@code TAKX-Reactive-JavaFX-Api} (the lowest JavaFX host API level it needs), else 1. */
-    public static String javaFxApi(File runtimeJar)
+    static String javaFxApi(File runtimeJar)
     {
         return Bundle.javaFxApi(runtimeJar);
     }
@@ -37,7 +38,7 @@ public final class InRepoBundle
      * Before packing ({@link JarChecks.BundleCheck}): one runtime (the dev build for a dev jar) and one bridge, both
      * {@code version}, and the runtime's own build stamp matching. Removes an earlier jar when it fails.
      */
-    public static void checkBundle(Task task, File runtimeJar, File bridgeJar, boolean devJar, String version)
+    static void checkBundle(Task task, File runtimeJar, File bridgeJar, boolean devJar, String version)
     {
         Bundle.checkVersion(version);
         ProviderFactory providers = task.getProject().getProviders();
@@ -54,7 +55,7 @@ public final class InRepoBundle
      *
      * @param takxJarList the TAKX jar list for the guard, or null
      */
-    public static void relocateAndCheck(Task task, String pluginId, boolean devJar, FileCollection takxJars,
+    static void relocateAndCheck(Task task, String pluginId, boolean devJar, FileCollection takxJars,
         File takxJarList, FileCollection ownOutput)
     {
         if (!pluginId.matches(TakxReactivePlugin.PLUGIN_ID_PATTERN)) {

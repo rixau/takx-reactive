@@ -60,6 +60,7 @@ done
 # passes the version check: version.txt is the same for the whole release). By content, not file times (#209).
 "$FIXTURE/check-fresh.sh" "rebuild: ./gradlew :javafx-host:jar" "$HOST" host
 "$FIXTURE/check-fresh.sh" "rebuild: fixtures/arsenal-shaped/build.sh" "$JAR" fixture
+"$FIXTURE/check-fresh.sh" "rebuild: ./gradlew :example:jar :example:devJar" "$EX" example
 # The dev jar, not the release one: the hook is in the fixture's own runtime now.
 build=$(unzip -p "$JAR" META-INF/MANIFEST.MF 2>/dev/null | tr -d '\r' | sed -n 's/^TAKX-Reactive-Runtime-Build: //p')
 [ "$build" = dev ] || { echo "arsenal-shaped e2e: $JAR is not a dev jar (TAKX-Reactive-Runtime-Build: ${build:-none}): rebuild: fixtures/arsenal-shaped/build.sh" >&2; exit 1; }

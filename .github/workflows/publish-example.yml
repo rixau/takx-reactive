@@ -27,8 +27,8 @@ name: Publish example
 # - a push to main that bumps example/version.txt, or the owner's release run: `release`, `<version>`;
 # - a dispatch dry run: an AC2 dry run (`dryRun=1`) on `release`.
 # A run that may not create a GitHub release (licence PENDING here or on the PR's base, a dry run) is an AC2 dry run
-# too, and a real AC2 push first passes the license-gate job. ARSENAL_TOKEN is an environment secret of
-# `arsenal-c2`, which only the ac2 job enters: the build never sees it. Until it exists the job skips with a notice.
+# too, and so is a PR whose base isn't main (until #311 stages the JavaFX host for the split-model example, #309),
+# and a real AC2 push first passes the license-gate job. ARSENAL_TOKEN is an environment secret of `arsenal-c2`, which only the ac2 job enters: the build never sees it. Until it exists the job skips with a notice.
 # The org is vars.ARSENAL_ORG, default user_rixau. The runtime jar is uploaded too only when vars.AC2_PUBLISH_RUNTIME
 # is 'true': AC2 refuses library jars until JAMMS-US/arsenal-c2#402 lands.
 #
@@ -129,6 +129,7 @@ jobs:
           # The base a PR merges into, or the push's base; a bump is a version that differs from it. Never HEAD~1:
           # a push carrying the bump plus a follow-up commit would read as unchanged.
           BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           REF: ${{ github.ref }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
           ACTOR: ${{ github.triggering_actor }}
@@ -179,7 +180,13 @@ jobs:
                 RELEASE=true
               fi
               # The same gate as the pre-release: a PR whose licence (or base's) is PENDING is an AC2 dry run.
-              AC2=$([ "$RELEASE" = true ] && echo publish || echo dry-run) ;;
+              AC2=$([ "$RELEASE" = true ] && echo publish || echo dry-run)
+              # A PR into a release branch (release/0.3.0: the example on the JavaFX host, #309) is an AC2 dry run
+              # until #311: AC2 has no JavaFX host item and the kit still ships the runtime, so the example can't load.
+              if [ "$AC2" = publish ] && [ "$BASE_REF" != main ]; then
+                echo "::notice title=Arsenal C2 dry run::This PR's base is $BASE_REF, not main: its example needs the JavaFX host, which Arsenal C2 can't install yet (#311), so the upload is a dry run."
+                AC2=dry-run
+              fi ;;
             workflow_dispatch)
               out tag "example-v$VERSION"; out mode release
               CHANNEL=release; AC2=dry-run
@@ -330,7 +337,14 @@ jobs:
               echo "Not a release. Replaced on every push to the PR and deleted when it closes."
             fi
             echo
-            echo "Install both jars into TAKX's \`plugins/\` folder (replacing any \`plugin.takx-reactive-example-*\` and \`plugin.takx-reactive-runtime-*\` jar already there), then restart TAKX. The runtime jar holds OpenJFX for Linux and Windows."
+            EX_JAR=$(ls preview/plugin.takx-reactive-example-*.jar)
+            if unzip -p "$EX_JAR" META-INF/MANIFEST.MF | tr -d '\r' | grep -qx 'TAKX-Reactive-Model: bundled'; then
+              # The 0.3 split (#309): the example carries its own runtime and needs the JavaFX host, which this kit
+              # doesn't stage yet (#311).
+              echo "**This example needs the JavaFX host, not the runtime jar below.** It carries its own takx-reactive runtime and runs on \`plugin.takx-reactive-javafx-<version>.jar\` (built from this repo's \`javafx-host/\`, \`./gradlew :javafx-host:jar\`), which this kit doesn't include yet (#311). Install the example jar and the host jar into TAKX's \`plugins/\` folder, remove any \`plugin.takx-reactive-runtime-*\` jar, then restart TAKX."
+            else
+              echo "Install both jars into TAKX's \`plugins/\` folder (replacing any \`plugin.takx-reactive-example-*\` and \`plugin.takx-reactive-runtime-*\` jar already there), then restart TAKX. The runtime jar holds OpenJFX for Linux and Windows."
+            fi
             echo
             echo '```'
             cat preview/SHA256SUMS

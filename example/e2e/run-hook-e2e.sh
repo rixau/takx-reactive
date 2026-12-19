@@ -34,6 +34,10 @@ else EX=$ROOT/example/build/libs/plugin.takx-reactive-example-$EV.jar; fi
 for f in "$HOST" "$EX" "$ROOT/cli/dist/index.cjs"; do
   [ -f "$f" ] || { echo "run-hook-e2e: $f is missing$([ "$BUILD" = 0 ] && echo ' (--no-build: build it first)')" >&2; exit 5; }
 done
+# Built from this checkout's sources as they are now, by content (#209): the example's own, and the runtime and bridge
+# it bundles (#309); and the host.
+"$ROOT/fixtures/arsenal-shaped/check-fresh.sh" "rebuild: ./gradlew :example:jar :example:devJar" "$EX" example
+"$ROOT/fixtures/arsenal-shaped/check-fresh.sh" "rebuild: ./gradlew :javafx-host:jar" "$HOST" host
 
 args=()
 [ "$MODE" = release ] && args=(--expect-refused)

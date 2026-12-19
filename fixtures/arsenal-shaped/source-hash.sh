@@ -7,9 +7,10 @@
 #
 #   fixtures/arsenal-shaped/source-hash.sh [--root DIR] --paths SET   the repo-root-relative paths of SET, one line
 #   fixtures/arsenal-shaped/source-hash.sh [--root DIR] SET|PATH...   the hash of SET (bridge, runtime, gradle-plugin,
-#                                                                      host, fixture) or PATHs
-# ROOT defaults to this checkout (two levels up). Keep the bridge, runtime, gradle-plugin and host lists in step with
-# lib/build.gradle, runtime/build.gradle, gradle-plugin/build.gradle and javafx-host/build.gradle: check-fresh.sh
+#                                                                      host, example, fixture) or PATHs
+# ROOT defaults to this checkout (two levels up). Keep the bridge, runtime, gradle-plugin, host and example lists in
+# step with lib/build.gradle, runtime/build.gradle, gradle-plugin/build.gradle, javafx-host/build.gradle and
+# example/build.gradle: check-fresh.sh
 # refuses a jar whose TAKX-Reactive-Sources differs from the list here.
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -23,6 +24,11 @@ RUNTIME=(runtime/src/main runtime/src/devOnly runtime/build.gradle build.gradle 
 GRADLE_PLUGIN=(gradle-plugin/src/main gradle-plugin/build.gradle build.gradle version.txt)
 # The JavaFX host jar (#301), which the e2e installs in TAKX next to the fixture (#309).
 HOST=(javafx-host/src/main javafx-host/src/legal javafx-host/api javafx-host/build.gradle javafx-host/version.txt build.gradle)
+# The example jars (#309): example/build.gradle's exampleSources.
+EXAMPLE=(example/src/main example/build.gradle example/version.txt example/web/src example/web/public example/web/index.html
+  example/web/package.json example/web/package-lock.json example/web/vite.config.ts example/web/tsconfig.json sdk/src
+  lib/src/main lib/build.gradle runtime/src/main runtime/src/devOnly runtime/build.gradle gradle-plugin/src/main
+  gradle-plugin/build.gradle build.gradle version.txt)
 F=fixtures/arsenal-shaped
 # The fixture jars bundle the bridge and the runtime (release or dev, #303) and are built by the Gradle plugin (#266),
 # so their sources count too. The JavaFX host's don't: it is never in the jar, only installed beside it.
@@ -34,6 +40,7 @@ case $1 in
   runtime) set -- "${RUNTIME[@]}" ;;
   gradle-plugin) set -- "${GRADLE_PLUGIN[@]}" ;;
   host) set -- "${HOST[@]}" ;;
+  example) set -- "${EXAMPLE[@]}" ;;
   fixture) set -- "${FIXTURE[@]}" ;;
 esac
 if [ "$LIST" = 1 ]; then printf '%s\n' "$@"; exit 0; fi

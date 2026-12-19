@@ -190,6 +190,17 @@ stamp "$O" host "$HJ"; STAMP_BUILD=dev stamp "$A" fixture "$FJ"
 expect_rc "run.sh --no-build: JavaFX host jar from another checkout" $? 1
 check "  says to rebuild the host, starts no session" 'grep -q "javafx-host:jar" "$W/log" && ! grep -q "must not start" "$W/log"'
 stamp "$A" host "$HJ"
+# The example's dev jar (#309): one built before an edit of its own sources, or of the runtime it bundles, is refused.
+EJ=$A/example/build/libs/plugin.takx-reactive-example-$V-dev.jar
+mkdir -p "$A/example/src/main/java"; echo 'class E {}' >"$A/example/src/main/java/E.java"
+stamp "$A" example "$EJ"
+echo 'class E { /* edited after the example was built */ }' >"$A/example/src/main/java/E.java"
+(cd "$A" && timeout 60 fixtures/arsenal-shaped/e2e/run.sh --no-build) >"$W/log" 2>&1
+expect_rc "run.sh --no-build: example jar older than an example edit" $? 1
+check "  says to rebuild the example, starts no session" 'grep -q ":example:jar :example:devJar" "$W/log" && ! grep -q "must not start" "$W/log"'
+stamp "$A" example "$EJ"
+check "  the example set covers the runtime it bundles" \
+  '[ "$("$A/fixtures/arsenal-shaped/source-hash.sh" --paths example | grep -cx "runtime/src/main")" = 1 ]'
 STAMP_BUILD=release stamp "$A" fixture "$FJ"
 (cd "$A" && timeout 60 fixtures/arsenal-shaped/e2e/run.sh --no-build) >"$W/log" 2>&1
 expect_rc "run.sh --no-build: the fixture's release jar where the dev jar belongs" $? 1

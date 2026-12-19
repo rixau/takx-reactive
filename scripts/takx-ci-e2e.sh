@@ -102,6 +102,8 @@ for s in "${SUITES[@]}"; do
     hook-release) run_suite hook-release timeout --kill-after=30 1200 "$ROOT/example/e2e/run-hook-e2e.sh" --release --no-build ;;
     example-all)
       for f in "$HOST" "$EX"; do [ -f "$f" ] || { echo "takx-ci-e2e: $f is missing (build it first)" >&2; exit 5; }; done
+      "$ROOT/fixtures/arsenal-shaped/check-fresh.sh" "rebuild: ./gradlew :javafx-host:jar :example:jar" "$HOST" host || exit 5
+      "$ROOT/fixtures/arsenal-shaped/check-fresh.sh" "rebuild: ./gradlew :example:jar" "$EX" example || exit 5
       run_suite example-all timeout --kill-after=30 1500 "$ROOT/scripts/takx-session.sh" --isolated --jar "$HOST" --jar "$EX" \
         --app 'dev.atakreactive.takx.example/takx-reactive Example' --expect takx-reactive-example --checks all --cap 1200 ;;
     arsenal-fixture) run_suite arsenal-fixture timeout --kill-after=30 1200 "$ROOT/fixtures/arsenal-shaped/e2e/run.sh" --no-build ;;

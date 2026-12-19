@@ -136,8 +136,20 @@ if (exampleVersionSuffix && !(exampleVersionSuffix ==~ /-[0-9A-Za-z.-]+(\+[0-9A-
 def examplePluginId = 'takx-reactive-example'
 def takxJarList = System.getenv('TAKX_JAR_LIST') ?: rootProject.file("takx/takx-jars-${rootProject.takxVersion}.txt").path
 
+// What the example jars are built from, by content (#209): the example, its web app and the SDK it builds from
+// source, and the bridge, the runtime and the Gradle plugin code they bundle (#309). Stamped into both jars
+// (TAKX-Reactive-Source-Hash), so fixtures/arsenal-shaped/check-fresh.sh (set "example") refuses a stale one before
+// an e2e installs it. Keep in step with fixtures/arsenal-shaped/source-hash.sh.
+def exampleSources = ['example/src/main', 'example/build.gradle', 'example/version.txt', 'example/web/src',
+                      'example/web/public', 'example/web/index.html', 'example/web/package.json',
+                      'example/web/package-lock.json', 'example/web/vite.config.ts', 'example/web/tsconfig.json',
+                      'sdk/src', 'lib/src/main', 'lib/build.gradle', 'runtime/src/main', 'runtime/src/devOnly',
+                      'runtime/build.gradle', 'gradle-plugin/src/main', 'gradle-plugin/build.gradle', 'build.gradle',
+                      'version.txt']
+
 // The release jar and the dev jar: the same classes and page, each with its own runtime build.
 def exampleJar = { Jar t, boolean dev ->
+    rootProject.takxStampSources(t, exampleSources)
     t.inputs.property('exampleVersionSuffix', exampleVersionSuffix)
     t.dependsOn webBuild
     t.into('web') { from new File(webDir, 'dist') }
