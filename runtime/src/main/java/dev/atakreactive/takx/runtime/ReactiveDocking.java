@@ -13,6 +13,10 @@ import java.net.URL;
  * pinned mode was stable for every interaction. Moving between dock states only pauses and resumes the panel
  * (see {@link ReactivePanel}); #8 explains why a pinned panel's pop-out button
  * re-docks it.
+ *
+ * <p>A pinned panel docked while TAKX is still starting can be dropped from the dock by TAKX's layout load, which
+ * runs after app plugins have started (#333). Until the panel first settles in TAKX's main window, {@code dock}
+ * shows it again if that happens; after that, a collapse, close or removal is left alone.
  */
 public final class ReactiveDocking
 {
@@ -65,8 +69,31 @@ public final class ReactiveDocking
         // addComponent only registers the dockable (and its toolbar button); without this an app plugin started
         // at TAKX startup stays undocked until the user clicks the button.
         ui.showComponent(panel);
+        final boolean pinned = !Boolean.FALSE.equals(descriptor.isPinned());
         ReactiveRuntime.log.info("[takx-reactive] {}: panel docked ({}, {}) as '{}'", panel.owner(),
-                Boolean.FALSE.equals(descriptor.isPinned()) ? "unpinned" : "pinned", descriptor.getComponentPosition(),
-                descriptor.getName());
+                pinned ? "pinned" : "unpinned", descriptor.getComponentPosition(), descriptor.getName());
+        // TAKX starts app plugins before it loads its docking layout; a panel docked in between is dropped by that
+        // load and left off screen (#333). Until the panel settles in TAKX's main window, put it back if that
+        // happens.
+        if (pinned)
+        {
+            DockGuard.watch(panel, panel::isDestroyed, () -> ui.showComponent(panel), new DockGuard.Log()
+            {
+                @Override
+                public void redocking(int n)
+                {
+                    ReactiveRuntime.log.info("[takx-reactive] {}: panel re-docked: TAKX took it out of its dock before "
+                            + "it settled (TAKX's startup layout load, #333; re-dock {} of at most {})", panel.owner(),
+                            n, DockGuard.MAX_REDOCKS);
+                }
+
+                @Override
+                public void gaveUp()
+                {
+                    ReactiveRuntime.log.warn("[takx-reactive] {}: panel taken out of TAKX's dock again after {} "
+                            + "re-docks; leaving it to its dock button (#333)", panel.owner(), DockGuard.MAX_REDOCKS);
+                }
+            });
+        }
     }
 }
