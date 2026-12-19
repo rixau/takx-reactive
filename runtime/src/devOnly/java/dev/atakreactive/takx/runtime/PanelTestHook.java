@@ -34,6 +34,7 @@ import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -370,6 +371,13 @@ final class PanelTestHook implements AutoCloseable
     }
 
     /**
+     * Channels to {@link #LOCK} files that another runtime copy in this JVM had locked when this copy asked (#346):
+     * never closed, since closing one would release that copy's lock. One per refused copy at most, as
+     * {@link TestHookGate} starts a copy's hook once; they live as long as this copy's classes.
+     */
+    private static final List<FileChannel> REFUSED = Collections.synchronizedList(new ArrayList<>());
+
+    /**
      * The exclusive lock on {@code <d>/hook.lock}, or {@link SocketInUse} if another hook (in this JVM or another)
      * holds it.
      */
@@ -379,15 +387,22 @@ final class PanelTestHook implements AutoCloseable
         final FileChannel ch = FileChannel.open(lf, Set.of(StandardOpenOption.CREATE, StandardOpenOption.WRITE,
                 LinkOption.NOFOLLOW_LINKS), PosixFilePermissions.asFileAttribute(FILE_MODE));
         FileLock l = null;
+        boolean inThisJvm = false;
         try
         {
             l = ch.tryLock();
         } catch (OverlappingFileLockException held)
         {
-            // another runtime copy in this JVM holds it
+            // Another runtime copy in this JVM holds it. Its lock is a POSIX record lock, which belongs to the
+            // process: closing any of the process's descriptors for the file releases it (#346), and a second
+            // process could then take the lock and the live hook's socket. So this channel stays open.
+            inThisJvm = true;
+            REFUSED.add(ch);
         } finally
         {
-            if (l == null) ch.close();
+            // Not locked and not held in this JVM (another process holds it, or tryLock failed): this process holds
+            // no lock on the file, so closing releases nothing.
+            if (l == null && !inThisJvm) ch.close();
         }
         if (l == null)
         {
