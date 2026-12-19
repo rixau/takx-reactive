@@ -1092,7 +1092,9 @@ final class PanelTestHook implements AutoCloseable
                 .number("resumes", p.resumeCount(), 0).number("injections", p.injections(), 0)
                 .value("bridges", new ArrayList<Object>(p.bridgeNames()))
                 .bool("compatible", p.compatibility().compatible())
-                .number("zoom", p.uiZoom(), 1).fields(); // #155: screenshot px = CSS px x zoom
+                .number("zoom", p.uiZoom(), 1) // #155: screenshot px = CSS px x zoom
+                // #353: ReactiveDocking's startup guard may still re-dock it, which brings it to the front of its side.
+                .bool("dockGuarded", DockGuard.guarding(p)).fields();
     }
 
     /** The panel a request names, or null if it doesn't exist (yet). Throws for an ambiguous or invalid name. */
