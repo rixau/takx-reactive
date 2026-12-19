@@ -3,7 +3,9 @@
 # through the takx-reactive Gradle plugin (#262, #265), which settings.gradle resolves like the bridge and the runtime
 # from the local Maven repository (~/.m2, or $MAVEN_REPO_LOCAL), then checks the jar and the build's switches (#72):
 #   0. The scaffold applies the plugin by id (no takx-reactive.gradle, no `apply from`), at takxReactive.version, and
-#      Gradle resolves dev.atakreactive:takx-gradle-plugin:<version.txt>.
+#      Gradle resolves dev.atakreactive:takx-gradle-plugin:<version.txt>. The plugin class depends on the JavaFX host
+#      (#308). With $MAVEN_REPO_LOCAL, init checked that repository (no "is not in" warning) and recorded it in
+#      gradle.properties (systemProp.maven.repo.local), so every build of the scaffold reads it.
 #   1. ./gradlew jar: jar contents (plugin class, the runtime and bridge bundled and relocated into takxr.<id>, #303,
 #      web/ bundle; nothing unrelocated, no JavaFX or TAKX jars), and the manifest's TAKX-Reactive-Model: bundled.
 #   2. A second run with nothing changed: webBuild is up to date.
@@ -46,8 +48,9 @@
 # scripts/download-takx-jar.sh).
 #
 # Env: MAVEN_REPO_LOCAL  a local Maven repository to use instead of ~/.m2 (./gradlew -Dmaven.repo.local=<dir>
-#      publishToMavenLocal first). Every Gradle run of the scaffold, the CLI's included, then reads it
-#      (systemProp.maven.repo.local in its gradle.properties) and runs without a daemon.
+#      publishToMavenLocal first). init --local records it in the scaffold's gradle.properties
+#      (systemProp.maven.repo.local, #308), so every Gradle run of the scaffold, the CLI's included, reads it; the
+#      script adds org.gradle.daemon=false there.
 set -euo pipefail
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -103,7 +106,8 @@ show() { # log [lines]: its tail, without a line that names anything on the TAKX
 gradle() { (cd "$P" && ./gradlew --console=plain --no-daemon "$@"); }
 
 TAKX_REACTIVE_NO_UPDATE_CHECK=1 node "$CLI" init "$P" --yes --local "$REPO" --package dev.scaffoldcheck.app \
-  --name 'Scaffold Check' "${SELF_CHECK[@]}"
+  --name 'Scaffold Check' "${SELF_CHECK[@]}" 2> "$OUT/init.log" || { cat "$OUT/init.log" >&2; fail "init --local"; }
+cat "$OUT/init.log" >&2
 
 # 0. The Gradle plugin, by id, resolved at takxReactive.version.
 [ ! -e "$P/takx-reactive.gradle" ] || fail "init wrote takx-reactive.gradle"
@@ -112,8 +116,19 @@ grep -qx "    id 'dev.atakreactive.takx-reactive'" "$P/build.gradle" || fail "bu
 grep -qx "        id 'dev.atakreactive.takx-reactive' version takxReactiveVersion" "$P/settings.gradle" \
   || fail "settings.gradle doesn't resolve the plugin at takxReactiveVersion"
 grep -qx "takxReactive.version=$V" "$P/gradle.properties" || fail "gradle.properties: takxReactive.version isn't $V"
+grep -qF '@PluginDependency("plugin.takx-reactive-javafx")' "$P/src/main/java/dev/scaffoldcheck/app/ScaffoldCheckPlugin.java" \
+  || fail "the plugin class doesn't depend on the JavaFX host"
 if [ -n "${MAVEN_REPO_LOCAL:-}" ]; then
-  printf '\n# scaffold-build.sh: MAVEN_REPO_LOCAL\nsystemProp.maven.repo.local=%s\norg.gradle.daemon=false\n' "$MAVEN_REPO_LOCAL" >> "$P/gradle.properties"
+  # #308: init --local checks the repository the build will read, and records one named only in the environment.
+  if grep -q ' is not in ' "$OUT/init.log"; then
+    show "$OUT/init.log" 20; fail "init --local warned about artifacts \$MAVEN_REPO_LOCAL holds"
+  fi
+  grep -qxF "systemProp.maven.repo.local=$(cd "$MAVEN_REPO_LOCAL" && pwd)" "$P/gradle.properties" \
+    || fail "init --local didn't record \$MAVEN_REPO_LOCAL in gradle.properties"
+  printf '\n# scaffold-build.sh: no daemon\norg.gradle.daemon=false\n' >> "$P/gradle.properties"
+  ok "init --local found every artifact in \$MAVEN_REPO_LOCAL and recorded it in gradle.properties"
+elif grep -q '^systemProp\.maven\.repo\.local' "$P/gradle.properties"; then
+  fail "init --local recorded a Maven repository though none was named"
 fi
 gradle buildEnvironment > "$OUT/build0.log" 2>&1 || { show "$OUT/build0.log" 40; fail "./gradlew buildEnvironment"; }
 grep -qF "dev.atakreactive.takx-reactive:dev.atakreactive.takx-reactive.gradle.plugin:$V" "$OUT/build0.log" \

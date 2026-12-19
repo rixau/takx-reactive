@@ -28,7 +28,8 @@ import java.util.function.Supplier;
  * <p>Inert unless {@code TAKX_REACTIVE_RESULTS_DIR} is set (a session of scripts/takx-session.sh). Then it writes
  * {@code <results dir>/<plugin id>.json} (the "Headless results channel" in takx-reactive's scripts/README.md) with:
  * the panel docked, the page loaded from the plugin's asset origin (or the dev server, with a dev runtime),
- * {@code takxready} received by the page, and the SDK, bridge and runtime versions compatible.
+ * {@code takxready} received by the page, the SDK, bridge and runtime versions compatible, and the runtime this
+ * plugin's own copy, bundled and relocated by the Gradle plugin, running on the JavaFX host.
  */
 public final class TakxReactiveSelfCheck
 {
@@ -120,6 +121,18 @@ public final class TakxReactiveSelfCheck
             final RuntimeCompatibility.Result c = panel.compatibility();
             expect(c.status() == RuntimeCompatibility.Status.COMPATIBLE, "runtime check: " + c);
             return seen + ": " + c.status();
+        });
+        check("runtime-bundled", () -> {
+            // The Gradle plugin relocates the runtime into takxr.<plugin id, [.-] to _> and rewrites this class's
+            // references to it, so the class name is the copy this plugin bundles (#298, #303). The expected name is
+            // built from pieces that never spell the runtime's own package, which the relocation would rewrite too.
+            final String own = "takxr." + TakxReactiveBuildInfo.PLUGIN_ID.replaceAll("[.-]", "_")
+                    + ".runtime.ReactiveRuntime";
+            final String runtime = ReactiveRuntime.class.getName();
+            expect(runtime.equals(own), "the runtime class is " + runtime + ", not this plugin's bundled copy " + own);
+            final String host = panel.hostProblem();
+            expect(host == null, "the panel shows a JavaFX host problem: " + host);
+            return "runtime " + ReactiveRuntime.version() + " bundled as " + runtime + ", on the JavaFX host";
         });
         final String set = System.getenv(CHECKS_ENV);
         if (set != null && java.util.Arrays.asList(set.split(",")).contains("dev-hmr")) devChecks(ready);

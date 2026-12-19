@@ -93,3 +93,27 @@ npx @takx-reactive/cli@0.3 install-runtime    # the JavaFX host this CLI pins
   `no-panel` (exit 1) at the deadline.
 - **A bridge/runtime version mismatch** (a jar not built by the Gradle plugin) now says to rebuild the plugin, since
   there is no shared runtime to install.
+
+## Scaffold: `init` upgrades a 0.2 project (#308)
+
+Run the 0.3 CLI's `init` in a project 0.2's `init` made (`npx @takx-reactive/cli@0.3 init`, `--dry-run` first to see
+the plan). As in 0.2 (#73, #265), it replaces only the CLI-owned files (the Gradle wrapper) that you haven't edited,
+and never rewrites your own files. For those it prints the exact lines to change:
+
+- in `gradle.properties`, `takxReactive.version=0.2.0` to `takxReactive.version=0.3.0`;
+- in `web/package.json`, `"@takx-reactive/sdk": "0.2.0"` to `"0.3.0"` (an `init --local` project: the new tarball's
+  `file:vendor/...` name, and how to pack it);
+- in your Java sources under `src/`, each line naming `"plugin.takx-reactive-runtime"`, with the file, the line number
+  and the line with `"plugin.takx-reactive-javafx"` instead.
+
+Once you've made them, a re-run says it's up to date, and `takx-reactive install-runtime` then
+`takx-reactive build --install` put the host and the rebuilt plugin in TAKX. The self-check overlay's classes
+(`init --self-check`, takx-reactive's own tests) are yours too, and 0.2's still compile on 0.3; a new 0.3 scaffold's
+self-check also checks that the plugin runs its own relocated runtime on the JavaFX host.
+
+`init --local` now checks the local Maven repository the build will read, in Gradle's order: `-Dmaven.repo.local` in
+`$GRADLE_OPTS`/`$JAVA_OPTS`, then `systemProp.maven.repo.local` in the Gradle user home's `gradle.properties`, then
+`$MAVEN_REPO_LOCAL`, else `~/.m2`. A repository named only in the environment is written into the scaffold's
+`gradle.properties` as `systemProp.maven.repo.local`, so `./gradlew` and the CLI's own builds read the same one. When
+`$MAVEN_REPO_LOCAL` names another repository than one Gradle ranks higher, init says so; when `--force` keeps an existing
+`gradle.properties`, it prints the line to add instead of recording it.

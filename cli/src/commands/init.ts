@@ -7,7 +7,16 @@ import { CliError, UsageError } from '../lib/errors';
 import { type Logger } from '../lib/log';
 import { parseProjectConfig, PROJECT_MARKER } from '../lib/project';
 import { CLI_VERSION } from '../lib/version';
-import { LOCAL_CHECKOUT_ENV, mavenLocalProblems, packSdk, readLocalCheckout, sdkTarballName, VENDOR_DIR } from '../init/local';
+import {
+  LOCAL_CHECKOUT_ENV,
+  localMavenRepo,
+  mavenLocalProblems,
+  mavenRepoProperties,
+  packSdk,
+  readLocalCheckout,
+  sdkTarballName,
+  VENDOR_DIR,
+} from '../init/local';
 import {
   classNameFor,
   defaultId,
@@ -41,7 +50,7 @@ export const init = defineCommand({
     local: {
       type: 'path',
       value: '<checkout>',
-      description: `Build against a takx-reactive checkout (~/.m2 jars, packed SDK); or $${LOCAL_CHECKOUT_ENV}`,
+      description: `Build against a takx-reactive checkout (jars from ~/.m2 or $MAVEN_REPO_LOCAL, packed SDK); or $${LOCAL_CHECKOUT_ENV}`,
     },
     'self-check': {
       type: 'boolean',
@@ -68,7 +77,9 @@ export const init = defineCommand({
     `template written next to it as <file>${NEW_SUFFIX}. Your own files are never rewritten, with one`,
     "exception: a 0.1 project's settings.gradle, while it is still the one init wrote, gets the lines that",
     "resolve the Gradle plugin. 0.1's takx-reactive.gradle is removed if unedited; init prints the change",
-    'to make in build.gradle.',
+    'to make in build.gradle. For a project on an older takx-reactive line (0.2, say), init prints the',
+    "exact lines to change in your files: takxReactive.version, web/package.json's SDK and, for 0.3's",
+    'JavaFX host, each @PluginDependency("plugin.takx-reactive-runtime").',
     `What init wrote is recorded in ${MANIFEST_PATH}; commit it.`,
   ],
   maxPositionals: 1,
@@ -121,6 +132,16 @@ export const init = defineCommand({
     };
     files.push(manifestFile(files, options));
 
+    // --local: the Maven repository the build reads. One named only in this environment ($MAVEN_REPO_LOCAL, say) goes
+    // into gradle.properties, so ./gradlew and the CLI's own builds read the repository checked here (#308). The
+    // manifest keeps the template's hash: the line is this machine's, not the template's.
+    const repo = checkout ? localMavenRepo(env, cwd) : undefined;
+    const repoLines = repo ? mavenRepoProperties(repo) : '';
+    if (repoLines) {
+      const i = files.findIndex((f) => f.path === 'gradle.properties');
+      if (i >= 0) files[i] = { ...files[i]!, content: Buffer.concat([files[i]!.content, Buffer.from(repoLines)]) };
+    }
+
     const shown = relative(cwd, dir) || '.';
     if (flags['dry-run']) {
       log.step(`Would scaffold ${names.name} in ${shown} (nothing written):`);
@@ -144,10 +165,23 @@ export const init = defineCommand({
       for (const k of kept) log.detail(k);
     }
     printNames(log, names, devPort);
-    if (checkout) {
-      log.info(`Local mode: dev.atakreactive:*:${takxReactiveVersion} from ~/.m2, the SDK from web/${VENDOR_DIR}/${tarball}.`);
-      for (const p of mavenLocalProblems(takxReactiveVersion, env)) {
-        log.warn(`${p}: run ./gradlew publishToMavenLocal in ${checkout.root} before building.`);
+    if (checkout && repo) {
+      // --force keeps an existing gradle.properties: then the line is recorded only if the file already has it.
+      const propLine = repoLines.split('\n').find((l) => l.startsWith('systemProp.maven.repo.local=')) ?? '';
+      const recorded =
+        Boolean(propLine) &&
+        (!kept.includes('gradle.properties') ||
+          readFileSync(resolve(dir, 'gradle.properties'), 'utf-8').split(/\r?\n/).some((l) => l.trim() === propLine));
+      const note = !propLine ? '' : recorded ? ', recorded in gradle.properties' : ', not recorded: gradle.properties was kept';
+      const where = repo.source === '~/.m2' ? '~/.m2' : `${repo.path} (${repo.source}${note})`;
+      log.info(`Local mode: dev.atakreactive:*:${takxReactiveVersion} from ${where}, the SDK from web/${VENDOR_DIR}/${tarball}.`);
+      if (propLine && !recorded) {
+        log.warn(`gradle.properties existed and was kept, so builds read ~/.m2 unless you add this line to it:\n    ${propLine}`);
+      }
+      if (repo.overridden) log.warn(`${repo.overridden}; init checked ${repo.path}.`);
+      const publish = repo.source === '~/.m2' ? './gradlew publishToMavenLocal' : `./gradlew -Dmaven.repo.local=${repo.path} publishToMavenLocal`;
+      for (const p of mavenLocalProblems(takxReactiveVersion, repo)) {
+        log.warn(`${p}: run ${publish} in ${checkout.root} before building.`);
       }
     }
     if (flags['self-check']) {
@@ -156,7 +190,9 @@ export const init = defineCommand({
     log.info('');
     log.info('Next:');
     log.info(`  cd ${shown} && ./gradlew jar`);
-    log.info(`  -> build/libs/plugin.${names.id}-0.1.0.jar; install it in TAKX's plugins/ next to the takx-reactive runtime.`);
+    log.info(`  -> build/libs/plugin.${names.id}-0.1.0.jar, with the takx-reactive runtime bundled in.`);
+    log.info("  In TAKX it runs on the JavaFX host (plugin.takx-reactive-javafx): install that once per TAKX with");
+    log.info('  takx-reactive install-runtime, then the plugin with takx-reactive build --install.');
   },
 });
 

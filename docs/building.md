@@ -114,16 +114,17 @@ plugin marker under `dev.atakreactive` (not the Gradle Plugin Portal,
 
 | Artifact | Coordinates | Use in an app plugin |
 |---|---|---|
-| Bridge (`lib/`) | `dev.atakreactive:takx-bridge:<v>` | `implementation`, merged into the plugin jar |
-| Runtime, release build | `dev.atakreactive:takx-runtime:<v>` | `compileOnly`; installed in TAKX |
-| Runtime, dev build | `dev.atakreactive:takx-runtime-dev:<v>` | installed in TAKX instead of the release one, for `dev` only |
+| Bridge (`lib/`) | `dev.atakreactive:takx-bridge:<v>` | bundled into the plugin jar and relocated by the Gradle plugin |
+| Runtime, release build | `dev.atakreactive:takx-runtime:<v>` | bundled into the plugin jar and relocated by the Gradle plugin |
+| Runtime, dev build | `dev.atakreactive:takx-runtime-dev:<v>` | bundled instead of the release one in a dev jar (`-PtakxReactiveDevJar=true`, what `dev` builds) |
+| JavaFX host (`javafx-host/`) | `dev.atakreactive:takx-javafx:<host version>` | installed in TAKX once, as `plugin.takx-reactive-javafx-<host version>.jar` (`install-runtime`) |
 | Gradle plugin (`gradle-plugin/`) | `dev.atakreactive:takx-gradle-plugin:<v>`, id `dev.atakreactive.takx-reactive` | `plugins { }`: the build logic below (#262) |
 | SDK | `@takx-reactive/sdk` | `npm pack` tarball as a `file:` dependency |
 
 ```sh
 ./gradlew publishToMavenLocal          # the three jars and the Gradle plugin (and its marker) into ~/.m2
 (cd sdk && npm ci && npm pack)         # sdk/takx-reactive-sdk-<v>.tgz (prepack builds dist/)
-./scripts/check-local-consumer.sh      # optional: builds a scratch plugin against ~/.m2 and the packed SDK, and checks its jar
+./scripts/check-local-consumer.sh      # optional: builds a scratch plugin with the Gradle plugin against ~/.m2 and the packed SDK, and checks its jar
 ```
 
 With the Gradle plugin, the plugin's `settings.gradle` and `build.gradle`:
