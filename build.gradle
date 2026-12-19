@@ -4,7 +4,15 @@
 // them at runtime, and they must never end up inside a built jar.
 
 def takxVersion = '5.8.0'
-def openjfxVersion = '21.0.5'
+// The OpenJFX version and modules are the JavaFX host's (javafx-host/openjfx.properties, #356): they go into its jar,
+// so they live with it and its source hash covers them, not this file's.
+def openjfxProps = new Properties()
+file('javafx-host/openjfx.properties').withInputStream { openjfxProps.load(it) }
+def openjfxVersion = openjfxProps.getProperty('version', '').trim()
+def openjfxModulesList = openjfxProps.getProperty('modules', '').trim().split(/\s+/).findAll { it } as List
+if (!(openjfxVersion ==~ /[0-9]+(\.[0-9]+)*/) || !openjfxModulesList) {
+    throw new GradleException('javafx-host/openjfx.properties needs version=<OpenJFX version> and modules=<names>')
+}
 
 // Versions TAKX 5.8.0 ships under /opt/TAKX/modules. Compile against the same
 // ones so nothing compiles here that fails to link inside TAKX.
@@ -97,7 +105,7 @@ ext.takxJars = files({
     }
     resolvedTakxJars
 })
-ext.openjfxModules = ['base', 'graphics', 'controls', 'media', 'web', 'swing']
+ext.openjfxModules = openjfxModulesList
 ext.openjfxVersion = openjfxVersion
 ext.repoVersion = repoVersion
 ext.takxVersion = takxVersion

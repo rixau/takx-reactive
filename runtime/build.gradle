@@ -217,8 +217,9 @@ def devJar = tasks.register('devJar', Jar) {
 tasks.named('assemble') { dependsOn devJar }
 // Both runtime jars carry the content hash of what they're built from (#209; root build.gradle's takxSourceHash), which
 // fixtures/arsenal-shaped/check-fresh.sh recomputes and checkBuildStamps checks. Keep in step with source-hash.sh.
+// javafx-host/openjfx.properties: the OpenJFX version the runtime compiles against, the host's (#356).
 def takxRuntimeSources = ['runtime/src/main', 'runtime/src/devOnly', 'runtime/build.gradle', 'build.gradle',
-                          'version.txt']
+                          'version.txt', 'javafx-host/openjfx.properties']
 tasks.named('jar') { rootProject.takxStampSources(it, takxRuntimeSources) }
 devJar.configure { rootProject.takxStampSources(it, takxRuntimeSources) }
 

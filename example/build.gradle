@@ -145,7 +145,7 @@ def exampleSources = ['example/src/main', 'example/build.gradle', 'example/versi
                       'example/web/package-lock.json', 'example/web/vite.config.ts', 'example/web/tsconfig.json',
                       'sdk/src', 'lib/src/main', 'lib/build.gradle', 'runtime/src/main', 'runtime/src/devOnly',
                       'runtime/build.gradle', 'gradle-plugin/src/main', 'gradle-plugin/build.gradle', 'build.gradle',
-                      'version.txt']
+                      'version.txt', 'javafx-host/openjfx.properties']
 
 // The release jar and the dev jar: the same classes and page, each with its own runtime build.
 def exampleJar = { Jar t, boolean dev ->
