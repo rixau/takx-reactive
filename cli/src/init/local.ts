@@ -50,61 +50,81 @@ export interface MavenRepo {
    * may not see it, so a `--local` scaffold records it in its gradle.properties (`systemProp.maven.repo.local`).
    */
   transient: boolean;
-  /** Why `$MAVEN_REPO_LOCAL` is set but not this repository (a source Gradle ranks higher names another), if so. */
-  overridden?: string;
+  /**
+   * The lower-ranked sources that name another repository, each with the one Gradle reads instead (#348): Gradle
+   * ignores them, so init says so rather than checking one silently.
+   */
+  overridden?: string[];
 }
 
 /** The variable scripts in this repo (and the loop) use for a scratch Maven repository; Gradle itself ignores it. */
 export const MAVEN_REPO_LOCAL_ENV = 'MAVEN_REPO_LOCAL';
 
 // -Dmaven.repo.local=<path> as a shell would split it: the whole argument quoted, the value quoted, or neither.
-const REPO_PROPERTY = /(?:^|\s)(?:"-Dmaven\.repo\.local=([^"]*)"|'-Dmaven\.repo\.local=([^']*)'|-Dmaven\.repo\.local=(?:"([^"]*)"|'([^']*)'|(\S+)))/;
+const REPO_PROPERTY = /(?:^|\s)(?:"-Dmaven\.repo\.local=([^"]*)"|'-Dmaven\.repo\.local=([^']*)'|-Dmaven\.repo\.local=(?:"([^"]*)"|'([^']*)'|(\S+)))/g;
+
+/** The value of the last `-Dmaven.repo.local=` in JVM options: of repeated -D the JVM keeps the last. */
+function lastRepoOption(opts: string | undefined): string | undefined {
+  const m = [...(opts ?? '').matchAll(REPO_PROPERTY)].at(-1);
+  return (m && (m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5])) || undefined;
+}
+
+/** The value of the last `systemProp.maven.repo.local` in a properties file: of repeated keys Java keeps the last. */
+function lastRepoSystemProp(file: string): string | undefined {
+  let text = '';
+  try {
+    text = existsSync(file) ? readFileSync(file, 'utf-8') : '';
+  } catch {
+    // unreadable: Gradle would fail on it too
+  }
+  const last = [...text.matchAll(/^\s*systemProp\.maven\.repo\.local\s*[=:\s]\s*(.*?)\s*$/gm)].at(-1)?.[1];
+  return last ? last.replaceAll('\\\\', '\\') : undefined;
+}
 
 /**
  * The local Maven repository a `--local` build reads (#308), in Gradle's own precedence for the system property
- * `maven.repo.local`: `-Dmaven.repo.local=` in `$GRADLE_OPTS` or `$JAVA_OPTS` (the command line); then
- * `systemProp.maven.repo.local` in `$GRADLE_USER_HOME/gradle.properties` (default `~/.gradle`); then the project's own
- * gradle.properties, which is where `$MAVEN_REPO_LOCAL` goes (Gradle ignores the variable itself, so init records it,
- * {@link mavenRepoProperties}); else `~/.m2/repository`. A `$MAVEN_REPO_LOCAL` that a higher source overrides is
- * reported in `overridden`, since Gradle won't read it. (Maven's `settings.xml` `<localRepository>` is not read.)
- * A relative path is taken from `cwd`; of repeated keys in a properties file the last counts, as in Java.
+ * `maven.repo.local`, as measured on Gradle 8.14.3 with and without the daemon (#348):
+ * 1. `systemProp.maven.repo.local` in `$GRADLE_USER_HOME/gradle.properties` (default `~/.gradle`);
+ * 2. `systemProp.maven.repo.local` in the project's own gradle.properties: one already in `projectDir` (a `--force`
+ *    scaffold keeps an existing file), else what init records there from the sources below
+ *    ({@link mavenRepoProperties});
+ * 3. `-Dmaven.repo.local=` in `$GRADLE_OPTS`, then in `$JAVA_OPTS` (gradlew starts `java $JAVA_OPTS $GRADLE_OPTS`, and
+ *    of repeated -D the last counts): these set the launcher JVM's property, which every `systemProp` overrides;
+ * 4. `$MAVEN_REPO_LOCAL`, which Gradle ignores: only init reads it, and records it;
+ * 5. else `~/.m2/repository`.
+ * Only `./gradlew -Dmaven.repo.local=` itself ranks above all of these; init never sees that. A lower source naming
+ * another repository is reported in `overridden`, since Gradle won't read it. (Maven's `settings.xml`
+ * `<localRepository>` is not read.) Of repeated keys in a properties file the last counts, as in Java. A relative path
+ * in a gradle.properties is taken from `projectDir`, where the build runs; one in the environment from `cwd`.
  */
-export function localMavenRepo(env: NodeJS.ProcessEnv, cwd: string): MavenRepo {
+export function localMavenRepo(env: NodeJS.ProcessEnv, cwd: string, projectDir: string = cwd): MavenRepo {
   const home = env.HOME || homedir();
   const m2 = resolve(home, '.m2', 'repository');
+  // Named in a properties file Gradle reads on every build: nothing to record.
+  const file = (path: string): MavenRepo | null => {
+    const p = lastRepoSystemProp(path);
+    return p ? { path: resolve(projectDir, p), source: `systemProp.maven.repo.local in ${path}`, transient: false } : null;
+  };
   // Named in the environment: written into the scaffold, unless it is the default Gradle finds anyway.
-  const named = (p: string, source: string): MavenRepo => {
+  const named = (p: string | undefined, source: string): MavenRepo | null => {
+    if (!p) return null;
     const path = resolve(cwd, p);
     return { path, source, transient: path !== m2 };
   };
-  const found = ((): MavenRepo | null => {
-    for (const v of ['GRADLE_OPTS', 'JAVA_OPTS']) {
-      const m = REPO_PROPERTY.exec(env[v] ?? '');
-      const p = m && (m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5]);
-      if (p) return named(p, `-Dmaven.repo.local in $${v}`);
-    }
-    const gradleHome = env.GRADLE_USER_HOME?.trim() ? resolve(cwd, env.GRADLE_USER_HOME.trim()) : join(home, '.gradle');
-    const props = join(gradleHome, 'gradle.properties');
-    let text = '';
-    try {
-      text = existsSync(props) ? readFileSync(props, 'utf-8') : '';
-    } catch {
-      // unreadable: Gradle would fail on it too
-    }
-    const all = [...text.matchAll(/^\s*systemProp\.maven\.repo\.local\s*[=:\s]\s*(.*?)\s*$/gm)];
-    const last = all.at(-1)?.[1];
-    if (last) return { path: resolve(gradleHome, last.replaceAll('\\\\', '\\')), source: `systemProp.maven.repo.local in ${props}`, transient: false };
-    return null;
-  })();
-  const fromEnv = env[MAVEN_REPO_LOCAL_ENV]?.trim();
-  if (found) {
-    if (fromEnv && resolve(cwd, fromEnv) !== found.path) {
-      found.overridden = `$${MAVEN_REPO_LOCAL_ENV} (${resolve(cwd, fromEnv)}) is not what Gradle reads: ${found.source} takes precedence`;
-    }
-    return found;
-  }
-  if (fromEnv) return named(fromEnv, `$${MAVEN_REPO_LOCAL_ENV}`);
-  return { path: m2, source: '~/.m2', transient: false };
+  const gradleHome = env.GRADLE_USER_HOME?.trim() ? resolve(cwd, env.GRADLE_USER_HOME.trim()) : join(home, '.gradle');
+  const ranked = [
+    file(join(gradleHome, 'gradle.properties')),
+    file(join(projectDir, 'gradle.properties')),
+    named(lastRepoOption(env.GRADLE_OPTS), '-Dmaven.repo.local in $GRADLE_OPTS'),
+    named(lastRepoOption(env.JAVA_OPTS), '-Dmaven.repo.local in $JAVA_OPTS'),
+    named(env[MAVEN_REPO_LOCAL_ENV]?.trim(), `$${MAVEN_REPO_LOCAL_ENV}`),
+  ].filter((r): r is MavenRepo => r !== null);
+  const [found, ...lower] = ranked;
+  if (!found) return { path: m2, source: '~/.m2', transient: false };
+  const overridden = lower
+    .filter((r) => r.path !== found.path)
+    .map((r) => `${r.source} (${r.path}) is not what Gradle reads: ${found.source} takes precedence`);
+  return overridden.length ? { ...found, overridden } : found;
 }
 
 /** The gradle.properties lines that point a `--local` scaffold's builds at `repo` (none for one Gradle finds itself). */

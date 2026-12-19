@@ -111,9 +111,12 @@ Once you've made them, a re-run says it's up to date, and `takx-reactive install
 (`init --self-check`, takx-reactive's own tests) are yours too, and 0.2's still compile on 0.3; a new 0.3 scaffold's
 self-check also checks that the plugin runs its own relocated runtime on the JavaFX host.
 
-`init --local` now checks the local Maven repository the build will read, in Gradle's order: `-Dmaven.repo.local` in
-`$GRADLE_OPTS`/`$JAVA_OPTS`, then `systemProp.maven.repo.local` in the Gradle user home's `gradle.properties`, then
-`$MAVEN_REPO_LOCAL`, else `~/.m2`. A repository named only in the environment is written into the scaffold's
-`gradle.properties` as `systemProp.maven.repo.local`, so `./gradlew` and the CLI's own builds read the same one. When
-`$MAVEN_REPO_LOCAL` names another repository than one Gradle ranks higher, init says so; when `--force` keeps an existing
-`gradle.properties`, it prints the line to add instead of recording it.
+`init --local` now checks the local Maven repository the build will read, in Gradle's order: `systemProp.maven.repo.local`
+in the Gradle user home's `gradle.properties`, then the same line in the project's own `gradle.properties` (one already
+there when `--force` keeps the file), then `-Dmaven.repo.local` in `$GRADLE_OPTS`, then in `$JAVA_OPTS` (the last one
+in each counts), then `$MAVEN_REPO_LOCAL`, else `~/.m2`. Every `systemProp` line beats a `-D` in `$GRADLE_OPTS` or
+`$JAVA_OPTS`; only `./gradlew -Dmaven.repo.local=...` on the command line beats them all. A repository named only in the
+environment is written into the scaffold's `gradle.properties` as `systemProp.maven.repo.local`, so `./gradlew` and the
+CLI's own builds read the same one. When a lower source names another repository than the one Gradle reads, init says
+which source wins; when `--force` keeps an existing `gradle.properties` without the line, it prints the line to add
+instead of recording it.
