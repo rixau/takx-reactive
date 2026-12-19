@@ -81,5 +81,12 @@ npx @takx-reactive/cli@0.3 install-runtime    # the JavaFX host this CLI pins
 - **Counts and diagnostics are TAKX-wide.** `ReactiveRuntime.openPanels()` and `liveWebViews()` count every plugin's
   panels, as before, now through the host; `ReactiveRuntime.diagnostics()` reports the host's figures (one JavaFX
   setup per TAKX, `initCount` 1) and your runtime's `version`.
+- **The panel test hook is per plugin** ([#306](https://github.com/rixau/takx-reactive/issues/306)). Each dev-built
+  plugin's runtime opens its own hook in `$TAKX_REACTIVE_TEST_HOOK/plugins/<plugin id>/` instead of the directory
+  itself. `takx-reactive hook` finds them all and routes by plugin, so `hook wait|eval|click|... <plugin>` scripts
+  work unchanged. What changes: a test that reads `hook.json` or the socket itself reads
+  `<dir>/plugins/<plugin id>/hook.json`; `hook ping` prints a list (one answer per hook; `hook ping <plugin>` prints
+  one); `hook panels` lists every plugin's panels as before, gathered from each hook; a plugin no hook has fails
+  `no-panel` (exit 1) at the deadline.
 - **A bridge/runtime version mismatch** (a jar not built by the Gradle plugin) now says to rebuild the plugin, since
   there is no shared runtime to install.

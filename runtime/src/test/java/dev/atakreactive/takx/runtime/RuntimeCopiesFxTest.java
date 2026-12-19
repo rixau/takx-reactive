@@ -30,14 +30,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class RuntimeCopiesFxTest
 {
     private static final Duration WAIT = Duration.ofSeconds(30);
-    private static final String RUNTIME_PACKAGE = "dev.atakreactive.takx.runtime.";
+    static final String RUNTIME_PACKAGE = "dev.atakreactive.takx.runtime.";
     private static final String HOST_PACKAGE = "dev.atakreactive.takx.javafx.";
 
     /**
      * A runtime copy: defines the runtime package itself from the test's class path, and (for an old or a missing host)
      * the host package from {@code hostDir} only, hiding the real host.
      */
-    private static final class CopyLoader extends ClassLoader
+    static final class CopyLoader extends ClassLoader
     {
         /** Null: the real host, from the parent. Else the only host classes this copy sees. */
         private final Path hostDir;
@@ -102,7 +102,7 @@ class RuntimeCopiesFxTest
         }
     }
 
-    private static CopyControl newCopy(String name, Path hostDir) throws Exception
+    static CopyControl newCopy(String name, Path hostDir) throws Exception
     {
         return newCopy(name, hostDir, false);
     }

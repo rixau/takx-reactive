@@ -204,7 +204,7 @@ public final class ReactivePanel extends JPanel
         this.hostProblem = null;
         // The JavaFX host's process-wide setup (implicit exit off, the HTTP/2 flag), then this copy's own, before the
         // first JFXPanel.
-        ReactiveRuntime.ensureInitialized();
+        ReactiveRuntime.ensureInitialized(owner);
         // The plugin id, claimed before its first panel: the host's panel counts are the sum over claims (#302).
         this.claim = JavaFxHost.claim(owner);
 

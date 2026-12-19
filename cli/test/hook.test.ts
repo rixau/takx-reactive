@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { parseTarget } from '../src/hook/client';
 import { cleanupAll, runCliAsync, tempDir } from './testkit';
@@ -33,9 +33,29 @@ afterEach(() => {
  * A hook directory (mode 700) with a fake hook in it; `writeState: false` leaves hook.json out until later. `socketDir`
  * puts the socket in another directory, as the runtime does when the hook's directory is too long (#172).
  */
-function fakeHook(opts: { writeState?: boolean; socketDir?: string; answer?: (r: Record<string, unknown>) => unknown } = {}): Fake {
-  const dir = join(tempDir('takx-hook-'), 'h');
-  mkdirSync(dir, { mode: 0o700 });
+function fakeHook(
+  opts: {
+    writeState?: boolean;
+    socketDir?: string;
+    answer?: (r: Record<string, unknown>) => unknown;
+    /** #306: a plugin's hook, in `<base>/plugins/<plugin>/`, whose ping names it and lists `plugins` (default: it). */
+    base?: string;
+    plugin?: string;
+    plugins?: string[];
+  } = {},
+): Fake {
+  let dir: string;
+  if (opts.plugin !== undefined) {
+    const base = opts.base ?? join(tempDir('takx-hook-'), 'h');
+    mkdirSync(join(base, 'plugins'), { recursive: true, mode: 0o700 });
+    chmodSync(base, 0o700);
+    dir = join(base, 'plugins', opts.plugin);
+    mkdirSync(dir, { mode: 0o700 });
+  } else {
+    dir = join(tempDir('takx-hook-'), 'h');
+    mkdirSync(dir, { mode: 0o700 });
+  }
+  const plugin = opts.plugin;
   const socket = join(opts.socketDir ?? dir, 'hook.sock');
   const requests: Record<string, unknown>[] = [];
   const answer =
@@ -43,8 +63,9 @@ function fakeHook(opts: { writeState?: boolean; socketDir?: string; answer?: (r:
     ((r: Record<string, unknown>) => {
       switch (r.op) {
         case 'ping':
-          return { ok: true, value: { runtime: '0.2.0' } };
+          return { ok: true, value: plugin === undefined ? { runtime: '0.2.0' } : { runtime: '0.3.0', plugin, plugins: opts.plugins ?? [plugin] } };
         case 'panels':
+          if (plugin !== undefined) return { ok: true, value: (opts.plugins ?? [plugin]).map((p) => ({ plugin: p, panel: 'web' })) };
           return { ok: true, value: [{ plugin: 'my-plugin', panel: 'web', loaded: true, paused: true, pauses: 1, resumes: 1 }] };
         case 'hide':
         case 'show':
@@ -60,6 +81,7 @@ function fakeHook(opts: { writeState?: boolean; socketDir?: string; answer?: (r:
           return { ok: true, value: { width: 2, height: 1, png: PNG.toString('base64') } };
         case 'eval':
           if (r.script === 'huge') return { ok: false, error: 'too-large', message: 'a request line is at most 4194304 bytes' };
+          if (plugin !== undefined) return { ok: true, value: { hook: plugin } };
           return r.script === 'throw' ? { ok: false, error: 'js-error', message: 'Error: boom' } : { ok: true, value: { a: [1] } };
         default:
           return { ok: true };
@@ -85,13 +107,17 @@ function fakeHook(opts: { writeState?: boolean; socketDir?: string; answer?: (r:
   });
   server.listen(socket);
   servers.push(server);
-  if (opts.writeState !== false) writeState(dir, TOKEN, socket);
+  if (opts.writeState !== false) writeState(dir, TOKEN, socket, plugin);
   return { dir, requests, server };
 }
 
-function writeState(dir: string, token = TOKEN, socket = join(dir, 'hook.sock')): void {
-  writeFileSync(join(dir, 'hook.json'), JSON.stringify({ version: 1, pid: process.pid, runtime: '0.2.0', socket, token }), { mode: 0o600 });
+function writeState(dir: string, token = TOKEN, socket = join(dir, 'hook.sock'), plugin?: string): void {
+  const state = { version: 1, pid: process.pid, runtime: plugin === undefined ? '0.2.0' : '0.3.0', ...(plugin === undefined ? {} : { plugin }), socket, token };
+  writeFileSync(join(dir, 'hook.json'), JSON.stringify(state), { mode: 0o600 });
 }
+
+/** The session directory of a plugin's fake hook (`<base>/plugins/<id>` → `<base>`). */
+const baseOf = (f: Fake) => dirname(dirname(f.dir));
 
 /** A short directory for the socket, as the runtime makes one (mode 700). */
 function shortDir(): string {
@@ -343,6 +369,132 @@ describe('takx-reactive hook', () => {
     expect(none.stderr).toContain('TAKX_REACTIVE_TEST_HOOK');
     expect(f.requests).toEqual([]);
     expect(existsSync(f.dir)).toBe(true);
+  });
+
+  describe('#306: one hook per runtime copy, in <dir>/plugins/<id>/', () => {
+    it('routes a panel request to its plugin\'s hook; panels and ping cover every hook', async () => {
+      const a = fakeHook({ plugin: 'alpha' });
+      const base = baseOf(a);
+      const b = fakeHook({ base, plugin: 'beta' });
+      const ea = await hook(base, 'eval', 'alpha/web', 'return 1', '--timeout', '5000');
+      expect(ea.status, ea.stderr).toBe(0);
+      expect(JSON.parse(ea.stdout)).toEqual({ hook: 'alpha' });
+      const eb = await hook(base, 'eval', 'beta', 'return 1', '--timeout', '5000');
+      expect(JSON.parse(eb.stdout)).toEqual({ hook: 'beta' });
+      expect(a.requests.map((q) => [q.op, q.plugin, q.panel])).toEqual([['eval', 'alpha', 'web']]);
+      expect(b.requests.map((q) => [q.op, q.plugin, q.panel])).toEqual([['eval', 'beta', undefined]]);
+
+      const p = await hook(base, 'panels', '--timeout', '5000');
+      expect(p.status, p.stderr).toBe(0);
+      expect(JSON.parse(p.stdout)).toEqual([{ plugin: 'alpha', panel: 'web' }, { plugin: 'beta', panel: 'web' }]);
+      const pj = await hook(base, 'panels', '--json');
+      expect(JSON.parse(pj.stdout)).toEqual({ ok: true, value: [{ plugin: 'alpha', panel: 'web' }, { plugin: 'beta', panel: 'web' }] });
+      const ping = await hook(base, 'ping');
+      expect(JSON.parse(ping.stdout).map((x: { plugin: string }) => x.plugin)).toEqual(['alpha', 'beta']);
+      const pingB = await hook(base, 'ping', 'beta');
+      expect(pingB.status, pingB.stderr).toBe(0);
+      expect(JSON.parse(pingB.stdout)).toMatchObject({ plugin: 'beta' });
+      expect((await hook(base, 'ping', 'beta/web')).status).toBe(1);
+    });
+
+    it('waits for a plugin whose hook opens later (with its first panel)', async () => {
+      const a = fakeHook({ plugin: 'alpha' });
+      const base = baseOf(a);
+      const b = fakeHook({ base, plugin: 'beta', writeState: false });
+      setTimeout(() => writeState(b.dir, TOKEN, join(b.dir, 'hook.sock'), 'beta'), 700);
+      const r = await hook(base, 'wait', 'beta', '--timeout', '10000');
+      expect(r.status, r.stderr).toBe(0);
+      expect(b.requests.map((q) => q.op)).toEqual(['wait']);
+      expect(a.requests).toEqual([]);
+    });
+
+    it('a plugin no hook has is no-panel (exit 1) at the deadline, and nothing is sent', async () => {
+      const a = fakeHook({ plugin: 'alpha' });
+      const t0 = Date.now();
+      const r = await hook(baseOf(a), 'eval', 'nobody', 'return 1', '--timeout', '800');
+      expect(r.status).toBe(1);
+      expect(Date.now() - t0).toBeLessThan(10_000);
+      expect(r.stderr).toContain('hook eval: no-panel');
+      expect(r.stderr).toContain('nobody');
+      expect(a.requests).toEqual([]);
+      const j = await hook(baseOf(a), 'eval', 'nobody', 'return 1', '--timeout', '300', '--json');
+      expect(j.status).toBe(1);
+      expect(JSON.parse(j.stdout)).toMatchObject({ ok: false, error: 'no-panel' });
+    });
+
+    it('a plugin whose panels belong to another copy goes to that copy\'s hook; two such hooks are ambiguous', async () => {
+      const a = fakeHook({ plugin: 'alpha', plugins: ['alpha', 'delta'] });
+      const base = baseOf(a);
+      const b = fakeHook({ base, plugin: 'beta' });
+      const r = await hook(base, 'eval', 'delta', 'return 1', '--timeout', '5000');
+      expect(r.status, r.stderr).toBe(0);
+      expect(a.requests.map((q) => [q.op, q.plugin])).toEqual([['eval', 'delta']]);
+
+      const c = fakeHook({ base, plugin: 'gamma', plugins: ['gamma', 'delta'] });
+      const amb = await hook(base, 'eval', 'delta', 'return 1', '--timeout', '5000');
+      expect(amb.status).toBe(1);
+      expect(amb.stderr).toContain('hook eval: ambiguous-hook');
+      expect(amb.stderr).toContain('--hook');
+      expect(a.requests.length + b.requests.length + c.requests.length).toBe(1);
+      // --hook naming one plugin's directory picks it.
+      const one = await hook(c.dir, 'eval', 'delta', 'return 1', '--timeout', '5000');
+      expect(one.status, one.stderr).toBe(0);
+      expect(JSON.parse(one.stdout)).toEqual({ hook: 'gamma' });
+    });
+
+    it('dialogs and answer go through exactly one hook', async () => {
+      const a = fakeHook({ plugin: 'alpha' });
+      const base = baseOf(a);
+      const b = fakeHook({ base, plugin: 'beta' });
+      const l = await hook(base, 'dialogs', '--timeout', '5000');
+      expect(l.status, l.stderr).toBe(0);
+      expect(JSON.parse(l.stdout)).toEqual([DIALOG]);
+      const x = await hook(base, 'answer', 'Yes', '--timeout', '5000');
+      expect(x.status, x.stderr).toBe(0);
+      expect([...a.requests, ...b.requests].map((q) => q.op)).toEqual(['dialogs', 'answer']);
+      // Any hook will do: with only beta's left, it answers.
+      a.server.close();
+      writeFileSync(join(a.dir, 'hook.json'), JSON.stringify({ pid: 2 ** 22 + 12345, socket: join(a.dir, 'hook.sock'), token: TOKEN, plugin: 'alpha' }), { mode: 0o600 });
+      expect((await hook(base, 'dialogs', '--timeout', '5000')).status).toBe(0);
+      expect(b.requests.at(-1)!.op).toBe('dialogs');
+    });
+
+    it('a plugin\'s hook that could not open is reported at once; the other plugins\' still work', async () => {
+      const a = fakeHook({ plugin: 'alpha' });
+      const base = baseOf(a);
+      const b = fakeHook({ base, plugin: 'beta', writeState: false });
+      writeFileSync(join(b.dir, 'hook.json'), JSON.stringify({ version: 1, pid: process.pid, plugin: 'beta', error: 'boom (#172)' }), { mode: 0o600 });
+      const t0 = Date.now();
+      const r = await hook(base, 'wait', 'beta', '--timeout', '20000');
+      expect(r.status).toBe(2);
+      expect(Date.now() - t0).toBeLessThan(10_000);
+      expect(r.stderr).toContain('did not open: boom (#172)');
+      expect((await hook(base, 'wait', 'alpha', '--timeout', '5000')).status).toBe(0);
+      expect((await hook(base, 'panels', '--timeout', '5000')).status).toBe(0);
+      expect(b.requests).toEqual([]);
+    });
+
+    it('refuses a plugins/ directory others can reach, and sends nothing', async () => {
+      const a = fakeHook({ plugin: 'alpha' });
+      const base = baseOf(a);
+      chmodSync(join(base, 'plugins'), 0o755);
+      const r = await hook(base, 'panels', '--timeout', '600');
+      expect(r.status).toBe(2);
+      expect(r.stderr).toContain('open to others');
+      chmodSync(join(base, 'plugins'), 0o700);
+      chmodSync(a.dir, 0o750);
+      const e = await hook(base, 'eval', 'alpha', 'return 1', '--timeout', '600');
+      expect(e.status).toBe(2);
+      expect(e.stderr).toContain('open to others');
+      expect(a.requests).toEqual([]);
+    });
+
+    it('a shared hook of a runtime before #306 still serves every plugin', async () => {
+      const f = fakeHook();
+      const r = await hook(f.dir, 'eval', 'any-plugin', 'return 1', '--timeout', '5000');
+      expect(r.status, r.stderr).toBe(0);
+      expect(f.requests.map((q) => q.plugin)).toEqual(['any-plugin']);
+    });
   });
 
   it('parseTarget', () => {

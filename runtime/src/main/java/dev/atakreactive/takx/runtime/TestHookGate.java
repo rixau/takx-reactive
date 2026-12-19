@@ -8,9 +8,10 @@ import java.util.function.UnaryOperator;
  * in, read and click them; it exists only in the dev runtime ({@code takx-runtime-dev}).
  * <p>
  * It is asked for with the system property {@code takx.reactive.testHook=<dir>} or the environment variable
- * {@code TAKX_REACTIVE_TEST_HOOK=<dir>} (the property wins): the directory where the hook puts its Unix socket and
- * its {@code hook.json} (socket path and token). {@code scripts/takx-session.sh} sets the variable for the TAKX it
- * starts.
+ * {@code TAKX_REACTIVE_TEST_HOOK=<dir>} (the property wins): the session's hook directory. Each dev runtime copy (one
+ * per plugin since #304) puts its own hook, a Unix socket and its {@code hook.json} (socket path and token), in
+ * {@code <dir>/plugins/<pluginId>/}, named for the plugin of the copy's first panel (#306), so two dev-built plugins in
+ * one TAKX never share a socket. {@code scripts/takx-session.sh} sets the variable for the TAKX it starts.
  * <p>
  * <b>A release build refuses it</b>: it logs one line naming the setting and opens nothing. The hook's classes
  * ({@code PanelTestHook}, from {@code src/devOnly/java}) aren't even in the release jar ({@code checkBuildStamps}
@@ -48,18 +49,22 @@ final class TestHookGate
     {
     }
 
-    /** Called by {@link ReactiveRuntime#ensureInitialized}, once per runtime copy. Any thread; never waits. */
-    static Outcome startIfAsked()
+    /**
+     * Called by {@link ReactiveRuntime#ensureInitialized(String)} with the owner of this copy's first panel, once per
+     * runtime copy. Any thread; never waits.
+     */
+    static Outcome startIfAsked(String plugin)
     {
-        return start(RuntimeBuildInfo.RELEASE, System::getProperty, System::getenv);
+        return start(RuntimeBuildInfo.RELEASE, System::getProperty, System::getenv, plugin);
     }
 
     /**
      * @param release true in a release build: never starts the hook
      * @param props   system properties ({@code System::getProperty})
      * @param env     environment ({@code System::getenv})
+     * @param plugin  the plugin the hook is named for: its directory is {@code <dir>/plugins/<plugin>/} (#306)
      */
-    static Outcome start(boolean release, UnaryOperator<String> props, UnaryOperator<String> env)
+    static Outcome start(boolean release, UnaryOperator<String> props, UnaryOperator<String> env, String plugin)
     {
         String dir = props.apply(PROPERTY);
         String from = "-D" + PROPERTY;
@@ -79,8 +84,8 @@ final class TestHookGate
         try
         {
             Class.forName(IMPL, true, TestHookGate.class.getClassLoader())
-                    .getDeclaredMethod("startInBackground", String.class, String.class)
-                    .invoke(null, dir, from);
+                    .getDeclaredMethod("startInBackground", String.class, String.class, String.class)
+                    .invoke(null, dir, from, plugin);
             return Outcome.STARTING;
         } catch (ReflectiveOperationException | LinkageError e)
         {

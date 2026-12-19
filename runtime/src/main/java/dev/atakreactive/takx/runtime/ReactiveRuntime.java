@@ -70,6 +70,17 @@ public final class ReactiveRuntime
      */
     static void ensureInitialized()
     {
+        ensureInitialized(null);
+    }
+
+    /**
+     * {@link #ensureInitialized()} for a panel of {@code owner}: also starts this copy's panel test hook, if asked for
+     * in a dev build, named for the owner of the copy's first panel ({@code <dir>/plugins/<owner>/}, #306).
+     *
+     * @param owner the plugin id of the panel being created; null starts no hook
+     */
+    static void ensureInitialized(String owner)
+    {
         JavaFxHost.requireUsable();
         TakxJavaFx.ensureInitialized();
         if (initialized) return;
@@ -84,8 +95,9 @@ public final class ReactiveRuntime
                     JavaFxHost.REQUIRED_API, TakxJavaFx.diagnostics().initCount(), Thread.currentThread().getName());
         }
         // The panel test hook (#150): only if asked for, and only in a dev build; a release build logs and refuses.
-        // Starts on its own thread, so the EDT creating the first panel never waits for it.
-        TestHookGate.startIfAsked();
+        // Starts on its own thread, so the EDT creating the first panel never waits for it. One hook per runtime copy,
+        // in a directory of its plugin's (#306).
+        if (owner != null) TestHookGate.startIfAsked(owner);
     }
 
     /**

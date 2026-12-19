@@ -17,6 +17,7 @@ import java.nio.channels.Channels;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -50,11 +51,19 @@ import java.util.concurrent.atomic.AtomicLong;
  * {@code src/devOnly/java} into {@code takx-runtime-dev} and never into the release jar, and {@link TestHookGate}
  * refuses to start it in a release build.
  * <p>
+ * <b>One hook per runtime copy (#306).</b> Each plugin bundles its own copy of the runtime (#298, #304), and each dev
+ * copy opens its own hook, in {@code <base>/plugins/<pluginId>/}, where {@code <base>} is the directory the session
+ * names ({@code TAKX_REACTIVE_TEST_HOOK}) and {@code pluginId} the owner of the copy's first panel. A copy's hook sees
+ * only its own copy's panels ({@link PanelRegistry} is per copy); {@code takx-reactive hook} finds every hook under
+ * {@code <base>} and routes a request by plugin. {@code <base>} and {@code <base>/plugins} must be private as the
+ * hook's own directory must (created so if missing). A copy never removes a socket another hook still listens on: a
+ * socket left in its directory is removed only once nothing answers on it.
+ * <p>
  * <b>Transport and authentication.</b> A Unix domain socket, {@code <dir>/hook.sock}, in a directory that must be the
  * current user's and closed to everyone else (mode {@code 0700}; the hook creates it so if it doesn't exist and refuses
  * one with any group or other permission, a symlink, or another owner). The socket is {@code 0600}. Next to it,
  * {@code hook.json} ({@code 0600}, written to a temporary file and renamed) holds {@code {version, pid, runtime,
- * socket, token, startedAt}}: a random 32-byte token generated at each start, which every request must carry. No TCP
+ * build, plugin, socket, token, startedAt}}: a random 32-byte token generated at each start, which every request must carry. No TCP
  * port, so nothing a web page can reach and nothing another user can connect to; the token also keeps out a process
  * that is handed the socket path without {@code hook.json}. Linux and other POSIX systems only: on a file system
  * without POSIX permissions the hook is not opened.
@@ -72,7 +81,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * "value"?}} or {@code {"id"?, "ok": false, "error": <code>, "message"}}. A wrong or missing token is answered
  * {@code unauthorized}, logged, and the connection closed. Operations:
  * <ul>
- * <li>{@code ping}: the runtime version, the pid and the number of panels.</li>
+ * <li>{@code ping}: the runtime version, the pid, the hook's plugin, the number of panels and the plugins they belong
+ * to ({@code plugins}).</li>
  * <li>{@code panels}: every live panel: {@code {plugin, panel, loaded, location, origin, paused, pauses, resumes,
  * injections, bridges, compatible, zoom}} ({@code location} with the asset server's session token shortened).</li>
  * <li>{@code wait} ({@code selector}? or {@code until}?): waits until the panel exists and its page has loaded with its
@@ -123,6 +133,8 @@ final class PanelTestHook implements AutoCloseable
     static final int VERSION = 1;
     static final String SOCKET = "hook.sock";
     static final String STATE = "hook.json";
+    /** The subdirectory of the session's hook directory that holds one directory per plugin's hook (#306). */
+    static final String PLUGINS = "plugins";
     /** The longest Unix socket path: Linux's {@code sun_path} is 108 bytes with its terminating NUL. */
     static final int MAX_SOCKET_PATH = 107;
     /** The name prefix of a short directory made for the socket when {@code <dir>/hook.sock} is too long (#172). */
@@ -169,6 +181,8 @@ final class PanelTestHook implements AutoCloseable
     /** The short directory made for the socket (#172), removed on close; null when the socket is in {@link #dir}. */
     private final Path socketDir;
     private final Path state;
+    /** The plugin this copy's hook is named for (#306); null for a hook opened directly in a directory (tests). */
+    private final String plugin;
     private final SessionToken token;
     private final byte[] tokenBytes;
     private final ServerSocketChannel server;
@@ -182,10 +196,11 @@ final class PanelTestHook implements AutoCloseable
     /** Where a pending promise's outcome is kept in the page: a random, non-enumerable property of window. */
     private final String pendingKey;
 
-    private PanelTestHook(Path dir, Path socket, Path socketDir, Path state, SessionToken token,
+    private PanelTestHook(Path dir, Path socket, Path socketDir, Path state, String plugin, SessionToken token,
             ServerSocketChannel server)
     {
         this.dir = dir;
+        this.plugin = plugin;
         this.socket = socket;
         this.socketDir = socketDir;
         this.state = state;
@@ -195,52 +210,134 @@ final class PanelTestHook implements AutoCloseable
         this.pendingKey = "__takxTestHook_" + SessionToken.random().value().substring(0, 12).replace('-', '_');
     }
 
-    /** {@link TestHookGate}: opens the hook on a thread of its own; logs why if it can't. Returns at once. */
-    static void startInBackground(String dir, String from)
+    /**
+     * {@link TestHookGate}: opens this copy's hook for {@code plugin} under {@code base} ({@link #openForPlugin}) on a
+     * thread of its own; logs why if it can't. Returns at once.
+     */
+    static void startInBackground(String base, String from, String plugin)
     {
         final Thread t = new Thread(() -> {
             try
             {
-                open(Path.of(dir), from);
+                openForPlugin(Path.of(base), from, plugin);
             } catch (IOException | RuntimeException e)
             {
-                ReactiveRuntime.log.warn("[takx-reactive] panel test hook not opened ({}={}): {}", from, dir,
-                        e.getMessage());
+                ReactiveRuntime.log.warn("[takx-reactive] panel test hook of {} not opened ({}={}): {}", plugin, from,
+                        base, e.getMessage());
             }
         }, "takx-reactive-test-hook-start");
         t.setDaemon(true);
         t.start();
     }
 
-    /** The hook of this JVM, or null. */
+    /** The hook of this runtime copy, or null. */
     static PanelTestHook running()
     {
         return running;
     }
 
     /**
-     * Opens the hook in {@code dir}: checks or creates the directory, binds the socket, writes {@code hook.json} and
-     * starts accepting. One per JVM.
+     * Opens this copy's hook for {@code plugin} in {@code <base>/plugins/<plugin>/} (#306): checks or creates
+     * {@code base}, {@code base/plugins} and the plugin's directory (each private, as {@link #checkPrivateDir} says),
+     * then opens the hook there as {@link #open(Path, String)} does. One per runtime copy.
+     */
+    static synchronized PanelTestHook openForPlugin(Path base, String from, String plugin) throws IOException
+    {
+        return openForPlugin(base, from, plugin, shortBases());
+    }
+
+    /** @param bases where a short directory for the socket may go if {@code hook.sock} is too long (tests) */
+    static synchronized PanelTestHook openForPlugin(Path base, String from, String plugin, List<Path> bases)
+            throws IOException
+    {
+        if (running != null) throw new IOException("the panel test hook is already open in " + running.dir);
+        if (plugin == null || !RuntimeData.validId(plugin))
+        {
+            throw new IOException("not a plugin id for the panel test hook's directory: " + plugin);
+        }
+        requirePosix();
+        final Path b = base.toAbsolutePath().normalize();
+        privateDir(b, -1);
+        final int me = processUid(b);
+        checkPrivateDir(b, me);
+        final Path plugins = b.resolve(PLUGINS);
+        privateDir(plugins, me);
+        return open(plugins.resolve(plugin), from, plugin, bases);
+    }
+
+    /**
+     * Opens the hook in {@code dir} itself: checks or creates the directory, binds the socket, writes {@code hook.json}
+     * and starts accepting. One per runtime copy. ({@link #openForPlugin} is how the runtime opens it; tests use this.)
      */
     static synchronized PanelTestHook open(Path dir, String from) throws IOException
     {
-        return open(dir, from, shortBases());
+        return open(dir, from, null, shortBases());
     }
 
     /** @param bases where a short directory for the socket may go if {@code <dir>/hook.sock} is too long (tests) */
     static synchronized PanelTestHook open(Path dir, String from, List<Path> bases) throws IOException
     {
-        if (running != null) throw new IOException("the panel test hook is already open in " + running.dir);
+        return open(dir, from, null, bases);
+    }
+
+    private static void requirePosix() throws IOException
+    {
         if (!FileSystems.getDefault().supportedFileAttributeViews().contains("posix"))
         {
             throw new IOException("the panel test hook needs a file system with POSIX permissions (Linux)");
         }
-        final Path d = dir.toAbsolutePath().normalize();
+    }
+
+    /**
+     * Creates {@code d} (mode 700) if it doesn't exist, then checks it is private ({@link #checkPrivateDir}). Another
+     * runtime copy may create it at the same moment (#306): that is fine, it is checked all the same.
+     *
+     * @param me the uid it must have, or -1 for this process's
+     */
+    private static void privateDir(Path d, int me) throws IOException
+    {
         if (Files.notExists(d, LinkOption.NOFOLLOW_LINKS))
         {
-            Files.createDirectory(d, PosixFilePermissions.asFileAttribute(DIR_MODE));
-            Files.setPosixFilePermissions(d, DIR_MODE); // the umask may have taken bits away; never adds any
+            try
+            {
+                Files.createDirectory(d, PosixFilePermissions.asFileAttribute(DIR_MODE));
+                Files.setPosixFilePermissions(d, DIR_MODE); // the umask may have taken bits away; never adds any
+            } catch (FileAlreadyExistsException raced)
+            {
+                // another copy made it first; checked below like any existing directory
+            }
         }
+        if (me >= 0) checkPrivateDir(d, me);
+    }
+
+    /** A live hook already listens on the socket in the directory (#306): refused, and its files are left alone. */
+    static final class SocketInUse extends IOException
+    {
+        SocketInUse(String message)
+        {
+            super(message);
+        }
+    }
+
+    /** True if something accepts a connection on the Unix socket {@code sock} now. */
+    static boolean answers(Path sock)
+    {
+        try (SocketChannel ch = SocketChannel.open(StandardProtocolFamily.UNIX))
+        {
+            ch.connect(UnixDomainSocketAddress.of(sock));
+            return true;
+        } catch (IOException | RuntimeException e)
+        {
+            return false;
+        }
+    }
+
+    private static PanelTestHook open(Path dir, String from, String plugin, List<Path> bases) throws IOException
+    {
+        if (running != null) throw new IOException("the panel test hook is already open in " + running.dir);
+        requirePosix();
+        final Path d = dir.toAbsolutePath().normalize();
+        privateDir(d, -1);
         final int me = processUid(d);
         checkPrivateDir(d, me);
         // From here on the directory is known to be private: a failure is recorded in hook.json for the client (#172).
@@ -251,9 +348,15 @@ final class PanelTestHook implements AutoCloseable
         {
             if (Files.exists(inDir, LinkOption.NOFOLLOW_LINKS))
             {
-                // A TAKX that ran earlier in the same session (--runs 2) left it. Only ever a socket is removed.
+                // A TAKX that ran earlier in the same session (--runs 2) left it. Only ever a socket is removed, and
+                // only one nothing listens on any more: never another live hook's (#306, #300).
                 final PosixFileAttributes a = Files.readAttributes(inDir, PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
                 if (!a.isOther()) throw new IOException(inDir + " exists and is not a socket");
+                if (answers(inDir))
+                {
+                    throw new SocketInUse("a panel test hook already listens on " + inDir + " (another runtime copy "
+                            + "for the same plugin id?); it is left alone");
+                }
                 Files.delete(inDir);
             }
             if (fits(inDir)) sock = inDir;
@@ -262,6 +365,9 @@ final class PanelTestHook implements AutoCloseable
                 sockDir = shortSocketDir(bases, me, inDir);
                 sock = sockDir.resolve(SOCKET);
             }
+        } catch (SocketInUse e)
+        {
+            throw e; // hook.json is the live hook's: not overwritten
         } catch (IOException | RuntimeException e)
         {
             writeFailure(d, e.getMessage());
@@ -273,7 +379,7 @@ final class PanelTestHook implements AutoCloseable
         {
             server.bind(UnixDomainSocketAddress.of(sock));
             Files.setPosixFilePermissions(sock, FILE_MODE);
-            hook = new PanelTestHook(d, sock, sockDir, d.resolve(STATE), SessionToken.random(), server);
+            hook = new PanelTestHook(d, sock, sockDir, d.resolve(STATE), plugin, SessionToken.random(), server);
             hook.writeState();
         } catch (IOException | RuntimeException e)
         {
@@ -291,8 +397,8 @@ final class PanelTestHook implements AutoCloseable
         reaper.setDaemon(true);
         reaper.start();
         Runtime.getRuntime().addShutdownHook(new Thread(hook::close, "takx-reactive-test-hook-close"));
-        ReactiveRuntime.log.warn("[takx-reactive] DEV BUILD: panel test hook listening on {} ({}; #150); token in {}",
-                sock, from, hook.state);
+        ReactiveRuntime.log.warn("[takx-reactive] DEV BUILD: panel test hook{} listening on {} ({}; #150); token in {}",
+                plugin == null ? "" : " of " + plugin, sock, from, hook.state);
         return hook;
     }
 
@@ -443,6 +549,7 @@ final class PanelTestHook implements AutoCloseable
                 .number("pid", ProcessHandle.current().pid(), 0)
                 .string("runtime", ReactiveRuntime.version())
                 .string("build", ReactiveRuntime.isReleaseBuild() ? "release" : "dev")
+                .optionalString("plugin", plugin)
                 .string("socket", socket.toString())
                 .string("token", token.value())
                 .string("startedAt", Instant.now().toString())
@@ -848,7 +955,8 @@ final class PanelTestHook implements AutoCloseable
         {
             case "ping" -> Json.obj().number("version", VERSION, 0).string("runtime", ReactiveRuntime.version())
                     .string("build", "dev").number("pid", ProcessHandle.current().pid(), 0)
-                    .number("panels", PanelRegistry.snapshot().size(), 0).fields();
+                    .optionalString("plugin", plugin)
+                    .number("panels", PanelRegistry.snapshot().size(), 0).value("plugins", plugins()).fields();
             case "panels" -> panels();
             case "wait" -> waitFor(req, timeout, deadline);
             case "eval" -> eval(ready(req), string(req, "script"), timeout, deadline);
@@ -891,6 +999,12 @@ final class PanelTestHook implements AutoCloseable
     }
 
     /** The panel a request names, or null if it doesn't exist (yet). Throws for an ambiguous or invalid name. */
+    /** The plugins this copy's live panels belong to, sorted (#306: the CLI routes by them). */
+    static List<Object> plugins()
+    {
+        return new ArrayList<>(new java.util.TreeSet<>(PanelRegistry.snapshot().stream().map(ReactivePanel::owner).toList()));
+    }
+
     static ReactivePanel find(Map<String, Object> req) throws HookError
     {
         final String plugin = string(req, "plugin");

@@ -1296,17 +1296,25 @@ in the plugin under test, through the **panel test hook** of the dev runtime (`t
 
 - **Asking for it.** Start TAKX with `TAKX_REACTIVE_TEST_HOOK=<dir>` in its environment (or
   `-Dtakx.reactive.testHook=<dir>`). `scripts/takx-session.sh` does that for the TAKX it starts and passes the same
-  variable to `--cmd` and `--hand-over` commands. The runtime creates `<dir>` (mode 700) if needed, or refuses one that
-  isn't yours or is open to others, and puts a Unix socket (`hook.sock`, 0600) and `hook.json` (0600: socket path, a
-  random token for this TAKX start, pid) in it. No TCP port; every request carries the token. Linux only. A Unix
-  socket's path is limited to 107 bytes: when `<dir>/hook.sock` is longer, the socket goes in a new private directory
+  variable to `--cmd` and `--hand-over` commands. Each plugin bundles its own copy of the runtime, and each dev copy
+  opens its own hook in `<dir>/plugins/<plugin id>/`, named for the plugin of its first panel
+  ([#306](https://github.com/rixau/takx-reactive/issues/306)), so two dev-built plugins in one TAKX never share a
+  socket and a hook sees only its own plugin's panels. The runtime creates `<dir>`, `<dir>/plugins` and its plugin's
+  directory (mode 700) if needed, or refuses one that isn't yours or is open to others, and puts a Unix socket
+  (`hook.sock`, 0600) and `hook.json` (0600: plugin, socket path, a random token for this TAKX start, pid) in it. It
+  never removes a socket another hook still listens on. No TCP port; every request carries the token. Linux only. A
+  Unix socket's path is limited to 107 bytes: when the `hook.sock` path is longer, the socket goes in a new private directory
   (`takx-hook-<n>`, 700) under `$XDG_RUNTIME_DIR` or `/tmp`, which `hook.json` names and which is removed on exit. If
   none can be made, `hook.json` holds the `error` instead and the CLI reports it at once
   ([#172](https://github.com/rixau/takx-reactive/issues/172)).
 - **A release runtime refuses it**: it logs `TAKX_REACTIVE_TEST_HOOK is set but this runtime is a release build` and
   opens nothing. The hook's code isn't in the release jar at all (the build checks that).
-- **Using it.** `takx-reactive hook <op>` (the CLI) finds the hook through the variable (or `--hook <dir>`), waits for
-  it while TAKX starts, and prints the answer's value as JSON:
+- **Using it.** `takx-reactive hook <op>` (the CLI) finds every hook under the variable's directory (or
+  `--hook <dir>`), waits for the one it needs while TAKX starts, and prints the answer's value as JSON. A panel's
+  request goes to its plugin's hook (a plugin no hook has is `no-panel` at the deadline; one two hooks have is
+  `ambiguous-hook`: pass `--hook <dir>/plugins/<id>`); `panels` lists every hook's panels; `ping` prints every hook's
+  answer (`ping <plugin>`: that plugin's); `dialogs` and `answer` go through any one hook, since the dialogs are
+  TAKX's:
 
   ```sh
   takx-reactive hook panels                                         # [{plugin, panel, loaded, location, ...}]
