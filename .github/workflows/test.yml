@@ -876,7 +876,7 @@ jobs:
       - name: Install the X server and TAKX's system libraries
         if: steps.install.outputs.ready == 'true'
         run: |
-          pkgs="xvfb xauth x11-utils jq libgtk-3-0t64 libasound2t64 libgl1 libglx-mesa0 libgl1-mesa-dri fontconfig fonts-dejavu-core libxtst6 libxi6 libxrender1 libxxf86vm1"
+          pkgs="xvfb xauth x11-utils x11-apps jq libgtk-3-0t64 libasound2t64 libgl1 libglx-mesa0 libgl1-mesa-dri fontconfig fonts-dejavu-core libxtst6 libxi6 libxrender1 libxxf86vm1"
           missing=$(for p in $pkgs; do dpkg-query -W -f='${Status}\n' "$p" 2>/dev/null | grep -q 'install ok installed' || echo "$p"; done)
           if [ -n "$missing" ]; then
             echo "installing: $missing"

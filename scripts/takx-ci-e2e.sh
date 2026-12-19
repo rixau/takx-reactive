@@ -14,7 +14,7 @@
 #   arsenal-fixture the Arsenal-shaped fixture driven through its own runtime's test hook (fixtures/arsenal-shaped/e2e/
 #                   run.sh, #184), with the example's dev jar alongside
 #   multi-version   two plugins on different takx-reactive runtime versions in one TAKX (fixtures/multi-version/e2e/
-#                   run.sh, #312): A first, B first, both at once, and HiDPI, four sessions
+#                   run.sh, #312): A first, B first, both at once, and HiDPI, four sessions; needs xwd (x11-apps)
 # Every session installs the JavaFX host and the plugins, each with its own runtime (#309). Build first:
 # ./gradlew :javafx-host:jar :example:jar :example:devJar, fixtures/arsenal-shaped/build.sh,
 # fixtures/multi-version/build.sh, and the CLI.

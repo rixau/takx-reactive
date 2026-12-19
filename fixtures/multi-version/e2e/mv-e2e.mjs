@@ -143,7 +143,8 @@ async function docksSettled(timeoutMs = 30_000) {
  */
 function swatchesOnScreen() {
   const r = spawnSync('xwd', ['-root', '-silent'], { maxBuffer: 256 * 1024 * 1024, timeout: 30_000 });
-  expect(r.status === 0 && r.stdout?.length > 100, `xwd -root failed (exit ${r.status}): ${String(r.stderr ?? '').trim()}`);
+  if (r.error?.code === 'ENOENT') throw new Error('xwd is not installed (Debian/Ubuntu: x11-apps)');
+  expect(r.status === 0 && r.stdout?.length > 100, `xwd -root failed (exit ${r.status}): ${String(r.stderr ?? r.error ?? '').trim()}`);
   const img = parseXwd(r.stdout);
   const boxes = {};
   for (const [plugin, [R, G, Bl]] of Object.entries(SWATCH)) {
@@ -350,9 +351,11 @@ async function drive() {
       // pulse, then the JFXPanel copies the frame into Swing, which repaints on the EDT): look again for up to 10 s.
       let s;
       await until(() => {
-        s = swatchesOnScreen();
+        s = swatchesOnScreen(); // throws (fails the check) when the display can't be read at all
         return s.boxes[p]?.w === want && s.boxes[p]?.h === want;
-      }, 10_000, `${p}'s swatch at full size on the display`, 500).catch(() => null);
+      }, 10_000, `${p}'s swatch at full size on the display`, 500).catch((e) => {
+        if (!s) throw e;
+      });
       // The dump stays with the session's results (never printed or uploaded: it is TAKX's screen) when the check fails.
       const keep = (why) => {
         writeFileSync(join(RESULTS, `${scenario}-${p}-screen.xwd`), s.dump);

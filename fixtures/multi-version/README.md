@@ -54,7 +54,7 @@ is queued for its show, #186, which is another check's subject).
 
 ## Running it
 
-Java 17+, Node 22, the TAKX compile jars as for the Arsenal-shaped fixture, and a TAKX install (`$TAKX_HOME`, default
+Java 17+, Node 22, `xwd` (Debian/Ubuntu: `x11-apps`), the TAKX compile jars as for the Arsenal-shaped fixture, and a TAKX install (`$TAKX_HOME`, default
 `/opt/TAKX`, only read: every session runs its own copy).
 
 ```sh

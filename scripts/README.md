@@ -401,7 +401,7 @@ violation, and the container's peak memory was 2.5 GB.
   platform's natives must stay, and leaving out the install's map resources still passes every check but makes TAKX
   log dozens of missing-file errors (a different TAKX than users run). `pack --drop FILE` exists for leaving out what
   has no runtime role (the measured list for 5.8.0 is in #150's decision record, kept private like the jar list).
-- **An X server and libraries** on top of Ubuntu 24.04: `xvfb xauth x11-utils jq` for the session, GTK 3
+- **An X server and libraries** on top of Ubuntu 24.04: `xvfb xauth x11-utils jq` for the session, `x11-apps` for the `multi-version` suite's `xwd`, GTK 3
   (`libgtk-3-0t64`) for JavaFX's glass, `libasound2t64`, Mesa's software GL (`libgl1 libglx-mesa0 libgl1-mesa-dri`) for
   TAKX's globe, `fontconfig fonts-dejavu-core`, and `libxtst6 libxi6 libxrender1 libxxf86vm1`. The job installs
   whichever the runner lacks. Under Mesa TAKX logs one shader error from its offscreen render service; TAKX logs the
