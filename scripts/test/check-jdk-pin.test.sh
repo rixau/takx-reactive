@@ -2,7 +2,8 @@
 # Tests for the JDK pin (#360): scripts/check-jdk-pin.sh against stand-in JDKs (no real JDK needed), and the
 # workflows: every actions/setup-java step installs the pinned patch from javafx-host/jdk-version.txt, the jobs that
 # build the JavaFX host for checking or publishing run check-jdk-pin.sh, publish.yml's dry run starts on a change under
-# javafx-host/ (the pin and openjfx.properties included), and the Arsenal C2 host upload requires the host on Central.
+# javafx-host/ (the pin and openjfx.properties included), and the Arsenal C2 host upload requires the host on Central
+# (publish-example.yml's ac2 job, through scripts/ac2-host-gate.sh since #364).
 #
 #   scripts/test/check-jdk-pin.test.sh
 
@@ -77,7 +78,7 @@ SCRIPT="$WORK/root/scripts/check-jdk-pin.sh" check "no pin file is refused" 2 "n
 
 # The workflows. Plain text parsing (no YAML library on every runner): a step is the lines after its `- ` up to the
 # next line indented as little; a job is the lines after `  <job>:` up to the next job.
-python3 - "$REPO/.github/workflows" > "$WORK/log" 2>&1 <<'EOF'
+python3 - "$REPO/.github/workflows" "$REPO/scripts/ac2-host-gate.sh" > "$WORK/log" 2>&1 <<'EOF'
 import os, re, sys
 d = sys.argv[1]
 fails = []
@@ -123,10 +124,24 @@ for ev in ('pull_request', 'push'):
     m = re.search(r'^  %s:\n((?:    .*\n)*)' % ev, on, re.M)
     ok(m is not None and re.search(r'^\s*- javafx-host/\*\*\s*$', m.group(1), re.M) is not None,
        f"publish.yml {ev} paths include javafx-host/** (the JDK pin and openjfx.properties start the dry run)")
-ac2 = job(wf['publish-example.yml'], 'ac2') or ''
-calls = re.findall(r'check-host-on-central\.sh[^\n]*', ac2)
-ok(len(calls) == 2 and all('--require-on-central' in c for c in calls),
-   "publish-example.yml ac2: both host checks (real and dry run) pass --require-on-central")
+# The Arsenal C2 host upload requires the host on Central (#360). Since #364 the check is in scripts/ac2-host-gate.sh:
+# the ac2 job runs the gate before any upload and uploads in the mode it decides, and the gate calls the check with
+# --require-on-central on both the real and the dry-run path.
+ac2 = '\n'.join(l for l in (job(wf['publish-example.yml'], 'ac2') or '').split('\n') if not l.lstrip().startswith('#'))
+gate_at = ac2.find('./scripts/ac2-host-gate.sh')
+uploads = [m.start() for m in re.finditer(r'\./scripts/publish-example-ac2\.sh', ac2)]
+ok(gate_at >= 0 and re.search(r'^\s*id:\s*gate\s*$', ac2, re.M) is not None
+   and len(uploads) >= 2 and all(gate_at < u for u in uploads)
+   and re.search(r'^\s*AC2:\s*\$\{\{\s*steps\.gate\.outputs\.mode\s*\}\}\s*$', ac2, re.M) is not None,
+   "publish-example.yml ac2: runs scripts/ac2-host-gate.sh before any upload, and uploads in the gate's mode")
+gate = open(sys.argv[2]).read()
+code = '\n'.join(l for l in gate.split('\n') if not l.lstrip().startswith('#'))
+var = re.search(r'^\s*([A-Z_]+)=.*/check-host-on-central\.sh"?\s*$', code, re.M)
+calls = re.findall(r'^\s*"\$%s"[^\n]*' % var.group(1), code, re.M) if var else []
+real = [c for c in calls if '--dry-run' not in c]
+dry = [c for c in calls if '--dry-run' in c]
+ok(len(real) == 1 and len(dry) == 1 and all('--require-on-central' in c for c in calls),
+   "ac2-host-gate.sh: both host checks (real and dry run) pass --require-on-central")
 sys.exit(1 if fails else 0)
 EOF
 rc=$?
