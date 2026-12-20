@@ -38,6 +38,9 @@ done
 case "$MODE" in publish|dry-run) ;; *) die "--mode '$MODE' is not publish or dry-run" ;; esac
 case "$CHANNEL" in alpha|rc|release) ;; *) die "--channel '$CHANNEL' is not alpha, rc or release" ;; esac
 HV=$(basename "$JAR"); HV=${HV#plugin.takx-reactive-javafx-}; HV=${HV%.jar}
+# The version ends up in the reason, an output line: x.y.z only, so a file name can't add lines of its own (#364).
+SEMVER='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+[[ "$HV" =~ $SEMVER ]] || die "$(basename "$JAR" | tr -cd 'A-Za-z0-9._-') is not plugin.takx-reactive-javafx-<MAJOR.MINOR.PATCH>.jar"
 
 UPLOAD_HOST=false; REASON=""
 if [ "$PUBLISH_HOST" != true ]; then
@@ -72,5 +75,9 @@ else
   esac
 fi
 
+# Each value is one output line: one with a line break could set another output (a second mode=), so none is written.
+for v in "$MODE" "$UPLOAD_HOST" "$REASON"; do
+  case "$v" in *$'\n'*|*$'\r'*) die "an output value has a line break; nothing written" ;; esac
+done
 out() { echo "$1=$2"; [ -z "${GITHUB_OUTPUT:-}" ] || echo "$1=$2" >> "$GITHUB_OUTPUT"; }
 out mode "$MODE"; out upload-host "$UPLOAD_HOST"; out reason "$REASON"

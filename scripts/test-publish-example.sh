@@ -179,10 +179,12 @@ exit "$GATE_STUB_RC"
 STUB
 chmod +x "$G/scripts/check-host-on-central.sh"
 GJ=preview/plugin.takx-reactive-javafx-1.0.0.jar
-gate() { # stub-rc mode channel publish-host: runs the gate; sets G_RC, G_OUT (its $GITHUB_OUTPUT), G_LOG, G_CALLS
+gate() { # stub-rc mode channel [publish-host]: runs the gate (on $GATE_JAR, default $GJ; with $GATE, default the
+          # copy); sets G_RC, G_OUT (its $GITHUB_OUTPUT), G_LOG, G_CALLS. No 4th argument: no --publish-host at all.
     : > "$G/calls"; : > "$G/out"; G_RC=0
+    local ph=(); [ $# -lt 4 ] || ph=(--publish-host "$4")
     GATE_STUB_CALLS="$G/calls" GATE_STUB_RC=$1 GITHUB_OUTPUT="$G/out" \
-        "$G/scripts/ac2-host-gate.sh" "$GJ" --mode "$2" --channel "$3" --publish-host "$4" > "$G/log" 2>&1 || G_RC=$?
+        "${GATE:-$G/scripts/ac2-host-gate.sh}" "${GATE_JAR:-$GJ}" --mode "$2" --channel "$3" "${ph[@]}" > "$G/log" 2>&1 || G_RC=$?
     G_OUT=$(cat "$G/out"); G_LOG=$(cat "$G/log"); G_CALLS=$(cat "$G/calls")
 }
 gout() { sed -n "s/^$1=//p" "$G/out"; }
@@ -234,6 +236,39 @@ gate 0 Publish alpha true
 [ "$G_RC" = 2 ] && [ -z "$G_CALLS" ] && [ -z "$G_OUT" ] && ok "gate: an unknown mode is refused before the check" || bad "gate: mode: exit $G_RC, '$G_OUT'"
 gate 0 none alpha false
 [ "$G_RC" = 2 ] && [ -z "$G_OUT" ] && ok "gate: mode none is refused too" || bad "gate: none: exit $G_RC, '$G_OUT'"
+gate 0 '' alpha true
+[ "$G_RC" = 2 ] && [ -z "$G_CALLS" ] && [ -z "$G_OUT" ] && ok "gate: an empty --mode is refused before the check" || bad "gate: empty mode: exit $G_RC, '$G_OUT'"
+gate 0 publish rc
+[ "$G_RC" = 0 ] && [ -z "$G_CALLS" ] && [ "$(gout mode)" = dry-run ] && [ "$(gout upload-host)" = false ] \
+    && ok "gate: no --publish-host at all is off: a dry run, no host, no check" || bad "gate: no --publish-host: exit $G_RC, calls '$G_CALLS', '$G_OUT'"
+for mode in publish dry-run; do
+  gate 137 "$mode" alpha true
+  [ "$G_RC" = 137 ] && [ -z "$G_OUT" ] && [[ "$G_LOG" == *"exited 137"* ]] \
+      && ok "gate: $mode plan, a check killed (exit 137) fails with 137, no mode" || bad "gate: 137 ($mode): exit $G_RC, '$G_OUT', '$G_LOG'"
+done
+# The host version ends up in the reason, an output line (#364 review): a file name must not add outputs.
+NL_JAR=$'preview/plugin.takx-reactive-javafx-1.0.0 (x)\nmode=publish\nupload-host=true\n.jar'
+for ph in true false; do
+  GATE_JAR=$NL_JAR gate 3 publish rc "$ph"
+  [ "$G_RC" = 2 ] && [ -z "$G_CALLS" ] && [ -z "$G_OUT" ] && [[ "$G_LOG" == *"MAJOR.MINOR.PATCH"* ]] \
+      && ok "gate: publish-host=$ph, a jar name carrying a newline and mode=publish is refused, nothing written" \
+      || bad "gate: newline jar ($ph): exit $G_RC, calls '$G_CALLS', out '$G_OUT'"
+done
+for v in 1.0 1.0.0-rc 01.0.0 1.0.0.1 x.y.z ''; do
+  GATE_JAR="preview/plugin.takx-reactive-javafx-$v.jar" gate 0 publish alpha true
+  [ "$G_RC" = 2 ] && [ -z "$G_CALLS" ] && [ -z "$G_OUT" ] && ok "gate: host version '$v' (not x.y.z) is refused" \
+      || bad "gate: host version '$v': exit $G_RC, '$G_OUT'"
+done
+# The output guard on its own: a copy without the version check, so a newline reaches the reason.
+sed '/^\[\[ "\$HV" =~ \$SEMVER \]\]/d' "$G/scripts/ac2-host-gate.sh" > "$G/scripts/ac2-host-gate-nover.sh"
+chmod +x "$G/scripts/ac2-host-gate-nover.sh"
+if cmp -s "$G/scripts/ac2-host-gate.sh" "$G/scripts/ac2-host-gate-nover.sh"; then bad "gate: the version check line wasn't found to remove"
+else
+  GATE="$G/scripts/ac2-host-gate-nover.sh" GATE_JAR=$NL_JAR gate 3 publish rc true
+  [ "$G_RC" = 2 ] && [ -z "$G_OUT" ] && [[ "$G_LOG" == *"line break"* ]] \
+      && ok "gate: without the version check, an output value with a line break still writes nothing" \
+      || bad "gate: output guard: exit $G_RC, out '$G_OUT'"
+fi
 
 # --- publish-example-release.sh against a stub gh -------------------------------------------------------------------
 # State: $S/tags/<tag> holds its commit; $S/rel/<tag>/ holds the assets. Every call is logged to $S/calls.
