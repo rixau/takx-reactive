@@ -8,8 +8,8 @@ set -euo pipefail
 #     host (or is another host version) are refused;
 #   - publish-example-release.sh against a stub `gh`: refuses while license.txt's java= is PENDING, never attaches to a tag
 #     on another commit, replaces a preview, re-uploads a release only at its own commit.
-#   - ac2-host-gate.sh (#364) against a stub check-host-on-central.sh: every exit, channel, plan mode and
-#     vars.AC2_PUBLISH_HOST setting.
+#   - ac2-host-gate.sh (#364, #380) against scripts/test/fake-arsenal.py's read of the host package: every answer
+#     (offered, another version, yanked, not CIV, 403, 404, 5xx, not JSON, unreachable), channel and plan mode.
 # Runs in a copy of the scripts it needs, so takx/ can hold a made-up "TAKX jar" for the hash rule.
 
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
@@ -151,7 +151,7 @@ central_host 'PK other bytes'; hcheck "host on Central with other bytes: refused
 hcheck "... in a preview (--dry-run) too" "fail:with other bytes" --dry-run
 cp "$HJ" "$T/plugin.takx-reactive-javafx-1.0.1.jar"
 hcheck "a host named for another version than javafx-host/version.txt: refused" "fail:is not plugin.takx-reactive-javafx-1.0.0.jar" "" "$T/plugin.takx-reactive-javafx-1.0.1.jar"
-# --require-on-central (#360, the Arsenal C2 host upload): only a host version Central already holds, byte-identical.
+# --require-on-central (#360): only a host version Central already holds, byte-identical.
 hcheck_rc() { # name expected-exit message|'' args...
     local name=$1 want=$2 msg=$3 log=$T/hc.log rc=0; shift 3
     CENTRAL_REPO_URL="file://$HC" "$R/scripts/check-host-on-central.sh" "$HJ" "$@" > "$log" 2>&1 || rc=$?
@@ -168,106 +168,122 @@ central_host 'PK other bytes'
 hcheck_rc "--require-on-central: other bytes on Central fail with exit 1, not 3" 1 "with other bytes" --require-on-central
 hcheck_rc "an unknown option is refused" 2 "unknown argument --bogus" --bogus
 
-# --- ac2-host-gate.sh (#364): the ac2 job's mode, against a stub check-host-on-central.sh ------------------------------
-# Every check exit (0, 1 other bytes, 2 an error, 3 not on Central) x channel x plan mode x vars.AC2_PUBLISH_HOST.
-G="$T/gate"; mkdir -p "$G/scripts"
+# --- ac2-host-gate.sh (#364, #380): the ac2 job's mode, against a stand-in for AC2's version list -----------------
+# Every answer x channel x plan mode. The read is anonymous, of the platform's host package.
+G="$T/gate"; mkdir -p "$G/scripts" "$G/fake"
 cp "$SRC/scripts/ac2-host-gate.sh" "$G/scripts/"
-cat > "$G/scripts/check-host-on-central.sh" <<'STUB'
-#!/usr/bin/env bash
-echo "$*" >> "$GATE_STUB_CALLS"
-exit "$GATE_STUB_RC"
-STUB
-chmod +x "$G/scripts/check-host-on-central.sh"
-GJ=preview/plugin.takx-reactive-javafx-1.0.0.jar
-gate() { # stub-rc mode channel [publish-host]: runs the gate (on $GATE_JAR, default $GJ; with $GATE, default the
-          # copy); sets G_RC, G_OUT (its $GITHUB_OUTPUT), G_LOG, G_CALLS. No 4th argument: no --publish-host at all.
-    : > "$G/calls"; : > "$G/out"; G_RC=0
-    local ph=(); [ $# -lt 4 ] || ph=(--publish-host "$4")
-    GATE_STUB_CALLS="$G/calls" GATE_STUB_RC=$1 GITHUB_OUTPUT="$G/out" \
-        "${GATE:-$G/scripts/ac2-host-gate.sh}" "${GATE_JAR:-$GJ}" --mode "$2" --channel "$3" "${ph[@]}" > "$G/log" 2>&1 || G_RC=$?
-    G_OUT=$(cat "$G/out"); G_LOG=$(cat "$G/log"); G_CALLS=$(cat "$G/calls")
+python3 "$SRC/scripts/test/fake-arsenal.py" "$G/fake" & FAKE_PID=$!
+trap 'kill "$FAKE_PID" 2>/dev/null || true; rm -rf "$T"' EXIT
+for _ in $(seq 1 50); do [ -f "$G/fake/port" ] && break; sleep 0.1; done
+[ -f "$G/fake/port" ] || { echo "fake Arsenal C2 did not start"; exit 1; }
+GURL="http://127.0.0.1:$(cat "$G/fake/port")/api"
+# A version list as AC2 answers it (the shape of the platform's runtime package): host <version>, flavor, yanked flags.
+host_list() { # <jar version> [flavor] [artifact yanked] [release yanked]
+    printf '{"versions":[{"release":"1","versionCode":null,"head":true,"versionName":"%s","channel":"release","channels":["release"],"currentOn":["release"],"publishedAt":"2026-12-20T00:00:00.000Z","releaseNotes":"","artifacts":[{"id":"takx-jar-civ-3.0.0","versionCode":null,"versionName":"%s","platform":"takx","format":"jar","minTakx":"3.0.0","flavor":"%s","sizeBytes":1,"sha256":"00","loadability":"ok","signing":"unsigned","yanked":%s,"deploymentName":"plugin.takx-reactive-javafx-%s.jar","dependencies":[]}],"yanked":%s}],"total":1}' \
+        "$1" "$1" "${2:-CIV}" "${3:-false}" "$1" "${4:-false}"
+}
+answer_get() { echo "$1" > "$G/fake/get-status"; printf '%s' "$2" > "$G/fake/get-response"; rm -f "$G/fake/get-request.json"; }
+gate() { # mode channel [host version]: runs the gate (with $GATE, default the copy); sets G_RC, G_OUT, G_LOG.
+    : > "$G/out"; G_RC=0
+    ARSENAL_URL="${GATE_URL:-$GURL}" ARSENAL_TOKEN=must-not-be-sent AC2_GATE_RETRIES=0 GITHUB_OUTPUT="$G/out" \
+        "${GATE:-$G/scripts/ac2-host-gate.sh}" --mode "$1" --channel "$2" --host-version "${3-1.0.0}" > "$G/log" 2>&1 || G_RC=$?
+    G_OUT=$(cat "$G/out"); G_LOG=$(cat "$G/log")
 }
 gout() { sed -n "s/^$1=//p" "$G/out"; }
-for ph in true false ''; do
+# scenario: <name> <offered|absent|unknown> <get status> <get body>
+scenarios=(
+  "the host at this version|offered|200|$(host_list 1.0.0)"
+  "only another host version|absent|200|$(host_list 1.0.1)"
+  "the host, its artifact yanked|absent|200|$(host_list 1.0.0 CIV true)"
+  "the host, its release yanked|absent|200|$(host_list 1.0.0 CIV false true)"
+  "the host, a GOV build only|absent|200|$(host_list 1.0.0 GOV)"
+  "an empty version list|absent|200|{\"versions\":[],\"total\":0}"
+  "403 not_a_member (no package yet, or no public channel)|absent|403|{\"error\":\"not_a_member\"}"
+  "404|absent|404|{\"error\":\"not_found\"}"
+  "a 503|unknown|503|{\"error\":\"unavailable\"}"
+  "200 that isn't a version list|unknown|200|<html>portal</html>"
+)
+for sc in "${scenarios[@]}"; do
+  IFS='|' read -r what found status body <<< "$sc"
   for mode in publish dry-run; do
     for ch in alpha rc release; do
-      for rc in 0 1 2 3; do
-        gate "$rc" "$mode" "$ch" "$ph"
-        name="gate: publish-host='$ph' $mode plan, $ch, check exit $rc"
-        if [ "$ph" != true ]; then
-          # Off (today): no check, no host upload, and everything is a dry run.
-          want_reason=$([ "$mode" = publish ] && echo "can't install the JavaFX host" || true)
-          if [ "$G_RC" = 0 ] && [ -z "$G_CALLS" ] && [ "$(gout mode)" = dry-run ] && [ "$(gout upload-host)" = false ] \
-             && { [ -n "$want_reason" ] && [[ "$(gout reason)" == *"$want_reason"* ]] || { [ -z "$want_reason" ] && [ -z "$(gout reason)" ]; }; }; then
-            ok "$name: dry run, no host, no check"
-          else bad "$name: exit $G_RC, calls '$G_CALLS', out '$G_OUT', log '$G_LOG'"; fi
-          continue
-        fi
-        want_call=$([ "$mode" = publish ] && echo "$GJ --require-on-central" || echo "$GJ --dry-run --require-on-central")
-        [ "$G_CALLS" = "$want_call" ] || bad "$name: called the check with '$G_CALLS', not '$want_call'"
-        case "$mode:$rc:$ch" in
-          publish:0:*) want=publish ;;
-          publish:3:release) want=fail3 ;;
-          publish:3:*) want=downgrade ;;
-          dry-run:0:*|dry-run:3:*) want=dry-run ;;
-          *) want=fail$rc ;;
-        esac
-        case "$want" in
-          fail*)
-            if [ "$G_RC" = "${want#fail}" ] && [ -z "$G_OUT" ] && [[ "$G_LOG" == *"::error "* ]]; then ok "$name: fails with exit $G_RC, no mode"
-            else bad "$name: want exit ${want#fail} and no output: exit $G_RC, out '$G_OUT', log '$G_LOG'"; fi ;;
-          downgrade)
-            if [ "$G_RC" = 0 ] && [ "$(gout mode)" = dry-run ] && [ "$(gout upload-host)" = true ] \
-               && [[ "$(gout reason)" == *"isn't on Maven Central yet"*"$ch channel"* ]] && [[ "$G_LOG" == *"::warning title=Arsenal C2 dry run::"* ]]; then
-              ok "$name: a dry run of both, with the reason"
-            else bad "$name: want a dry run with a reason: exit $G_RC, out '$G_OUT', log '$G_LOG'"; fi ;;
-          *)
-            if [ "$G_RC" = 0 ] && [ "$(gout mode)" = "$want" ] && [ "$(gout upload-host)" = true ] && [ -z "$(gout reason)" ]; then
-              ok "$name: $want, host first"
-            else bad "$name: want $want: exit $G_RC, out '$G_OUT', log '$G_LOG'"; fi ;;
-        esac
-      done
+      answer_get "$status" "$body"
+      gate "$mode" "$ch"
+      name="gate: $mode plan, $ch, AC2 answers $what"
+      [ "$(jq -r '.path' "$G/fake/get-request.json" 2>/dev/null)" = /api/plugins/com.arsenalc2.takx.javafx/versions ] \
+        && [ "$(jq -r '.authorization' "$G/fake/get-request.json")" = null ] \
+        || bad "$name: read $(cat "$G/fake/get-request.json" 2>/dev/null), not an anonymous GET of the host's versions"
+      if [ "$found" = offered ]; then want=$mode
+      elif [ "$mode" = dry-run ]; then want=dry-run-warned
+      elif [ "$ch" = release ]; then want=fail3
+      else want=downgrade; fi
+      case "$want" in
+        fail3)
+          if [ "$G_RC" = 3 ] && [ -z "$G_OUT" ] && [[ "$G_LOG" == *"::error title=JavaFX host not on Arsenal C2::"* ]]; then
+            ok "$name: fails with exit 3, no mode"
+          else bad "$name: want exit 3 and no output: exit $G_RC, out '$G_OUT', log '$G_LOG'"; fi ;;
+        downgrade)
+          w=$([ "$found" = absent ] && echo "doesn't offer the JavaFX host 1.0.0" || echo "couldn't tell whether Arsenal C2 offers the JavaFX host 1.0.0")
+          if [ "$G_RC" = 0 ] && [ "$(gout mode)" = dry-run ] && [[ "$(gout reason)" == *"$w"*"upload to $ch is a dry run"* ]] \
+             && [[ "$G_LOG" == *"::notice title=Arsenal C2 dry run::"* ]]; then
+            ok "$name: a dry run, with the reason"
+          else bad "$name: want a dry run with a reason: exit $G_RC, out '$G_OUT', log '$G_LOG'"; fi ;;
+        dry-run-warned)
+          if [ "$G_RC" = 0 ] && [ "$(gout mode)" = dry-run ] && [ -z "$(gout reason)" ] \
+             && [[ "$G_LOG" == *"::warning title=Arsenal C2 host::"* ]]; then
+            ok "$name: stays a dry run, with a warning"
+          else bad "$name: want a dry run and a warning: exit $G_RC, out '$G_OUT', log '$G_LOG'"; fi ;;
+        *)
+          if [ "$G_RC" = 0 ] && [ "$(gout mode)" = "$want" ] && [ -z "$(gout reason)" ] && [[ "$G_LOG" != *"::warning"* ]]; then
+            ok "$name: $want"
+          else bad "$name: want $want: exit $G_RC, out '$G_OUT', log '$G_LOG'"; fi ;;
+      esac
     done
   done
 done
-gate 0 publish beta true
-[ "$G_RC" = 2 ] && [ -z "$G_CALLS" ] && [ -z "$G_OUT" ] && ok "gate: a channel the plan never sets is refused before the check" || bad "gate: beta: exit $G_RC, '$G_OUT'"
-gate 0 Publish alpha true
-[ "$G_RC" = 2 ] && [ -z "$G_CALLS" ] && [ -z "$G_OUT" ] && ok "gate: an unknown mode is refused before the check" || bad "gate: mode: exit $G_RC, '$G_OUT'"
-gate 0 none alpha false
-[ "$G_RC" = 2 ] && [ -z "$G_OUT" ] && ok "gate: mode none is refused too" || bad "gate: none: exit $G_RC, '$G_OUT'"
-gate 0 '' alpha true
-[ "$G_RC" = 2 ] && [ -z "$G_CALLS" ] && [ -z "$G_OUT" ] && ok "gate: an empty --mode is refused before the check" || bad "gate: empty mode: exit $G_RC, '$G_OUT'"
-gate 0 publish rc
-[ "$G_RC" = 0 ] && [ -z "$G_CALLS" ] && [ "$(gout mode)" = dry-run ] && [ "$(gout upload-host)" = false ] \
-    && ok "gate: no --publish-host at all is off: a dry run, no host, no check" || bad "gate: no --publish-host: exit $G_RC, calls '$G_CALLS', '$G_OUT'"
 for mode in publish dry-run; do
-  gate 137 "$mode" alpha true
-  [ "$G_RC" = 137 ] && [ -z "$G_OUT" ] && [[ "$G_LOG" == *"exited 137"* ]] \
-      && ok "gate: $mode plan, a check killed (exit 137) fails with 137, no mode" || bad "gate: 137 ($mode): exit $G_RC, '$G_OUT', '$G_LOG'"
+  for ch in rc release; do
+    GATE_URL="http://127.0.0.1:9/api" gate "$mode" "$ch"
+    case "$mode:$ch" in
+      publish:release) [ "$G_RC" = 3 ] && [ -z "$G_OUT" ] && [[ "$G_LOG" == *"couldn't tell"* ]] \
+        && ok "gate: AC2 unreachable, publish on release: fails with exit 3" || bad "gate: unreachable release: exit $G_RC, '$G_OUT', '$G_LOG'" ;;
+      publish:rc) [ "$G_RC" = 0 ] && [ "$(gout mode)" = dry-run ] && [[ "$(gout reason)" == *"couldn't tell"*"request failed"* ]] \
+        && ok "gate: AC2 unreachable, publish on rc: a dry run, saying it couldn't tell" || bad "gate: unreachable rc: exit $G_RC, '$G_OUT', '$G_LOG'" ;;
+      *) [ "$G_RC" = 0 ] && [ "$(gout mode)" = dry-run ] && [ -z "$(gout reason)" ] \
+        && ok "gate: AC2 unreachable, dry-run plan on $ch: stays a dry run" || bad "gate: unreachable dry run: exit $G_RC, '$G_OUT'" ;;
+    esac
+  done
 done
-# The host version ends up in the reason, an output line (#364 review): a file name must not add outputs.
-NL_JAR=$'preview/plugin.takx-reactive-javafx-1.0.0 (x)\nmode=publish\nupload-host=true\n.jar'
-for ph in true false; do
-  GATE_JAR=$NL_JAR gate 3 publish rc "$ph"
-  [ "$G_RC" = 2 ] && [ -z "$G_CALLS" ] && [ -z "$G_OUT" ] && [[ "$G_LOG" == *"MAJOR.MINOR.PATCH"* ]] \
-      && ok "gate: publish-host=$ph, a jar name carrying a newline and mode=publish is refused, nothing written" \
-      || bad "gate: newline jar ($ph): exit $G_RC, calls '$G_CALLS', out '$G_OUT'"
-done
-for v in 1.0 1.0.0-rc 01.0.0 1.0.0.1 x.y.z ''; do
-  GATE_JAR="preview/plugin.takx-reactive-javafx-$v.jar" gate 0 publish alpha true
-  [ "$G_RC" = 2 ] && [ -z "$G_CALLS" ] && [ -z "$G_OUT" ] && ok "gate: host version '$v' (not x.y.z) is refused" \
-      || bad "gate: host version '$v': exit $G_RC, '$G_OUT'"
+answer_get 200 "$(host_list 1.0.0)"
+ARSENAL_HOST_PACKAGE=com.example.host gate publish alpha
+[ "$(jq -r '.path' "$G/fake/get-request.json")" = /api/plugins/com.example.host/versions ] && [ "$(gout mode)" = publish ] \
+    && ok "gate: ARSENAL_HOST_PACKAGE names the package read" || bad "gate: package override: $(cat "$G/fake/get-request.json")"
+refused() { # name: the last gate run was refused before any read, writing nothing
+  [ "$G_RC" = 2 ] && [ -z "$G_OUT" ] && [ ! -f "$G/fake/get-request.json" ] && ok "gate: $1 is refused before the read" \
+    || bad "gate: $1: exit $G_RC, out '$G_OUT', read $(cat "$G/fake/get-request.json" 2>/dev/null)"
+}
+answer_get 200 "$(host_list 1.0.0)"; gate publish beta; refused "a channel the plan never sets"
+answer_get 200 "$(host_list 1.0.0)"; gate Publish alpha; refused "an unknown mode"
+answer_get 200 "$(host_list 1.0.0)"; gate none alpha; refused "mode none"
+answer_get 200 "$(host_list 1.0.0)"; gate '' alpha; refused "an empty --mode"
+answer_get 200 "$(host_list 1.0.0)"; ARSENAL_HOST_PACKAGE='com.x/../y' gate publish alpha; refused "a host package that isn't a package name"
+answer_get 200 "$(host_list 1.0.0)"; GATE_URL='http://127.0.0.1:1/api?x=1' gate publish alpha; refused "an ARSENAL_URL with a query"
+answer_get 200 "$(host_list 1.0.0)"; : > "$G/out"; G_RC=0
+"$G/scripts/ac2-host-gate.sh" --mode publish --channel alpha --host-version 1.0.0 --publish-host true > "$G/log" 2>&1 || G_RC=$?
+G_OUT=$(cat "$G/out"); refused "the removed --publish-host"
+for v in 1.0 1.0.0-rc 01.0.0 1.0.0.1 x.y.z '' $'1.0.0\nmode=publish'; do
+  answer_get 200 "$(host_list 1.0.0)"; gate publish alpha "$v"; refused "host version '$(printf '%s' "$v" | tr '\n' ' ')' (not x.y.z)"
 done
 # The output guard on its own: a copy without the version check, so a newline reaches the reason.
 sed '/^\[\[ "\$HV" =~ \$SEMVER \]\]/d' "$G/scripts/ac2-host-gate.sh" > "$G/scripts/ac2-host-gate-nover.sh"
 chmod +x "$G/scripts/ac2-host-gate-nover.sh"
 if cmp -s "$G/scripts/ac2-host-gate.sh" "$G/scripts/ac2-host-gate-nover.sh"; then bad "gate: the version check line wasn't found to remove"
 else
-  GATE="$G/scripts/ac2-host-gate-nover.sh" GATE_JAR=$NL_JAR gate 3 publish rc true
+  answer_get 403 '{"error":"not_a_member"}'
+  GATE="$G/scripts/ac2-host-gate-nover.sh" gate publish rc $'1.0.0\nmode=publish'
   [ "$G_RC" = 2 ] && [ -z "$G_OUT" ] && [[ "$G_LOG" == *"line break"* ]] \
       && ok "gate: without the version check, an output value with a line break still writes nothing" \
-      || bad "gate: output guard: exit $G_RC, out '$G_OUT'"
+      || bad "gate: output guard: exit $G_RC, out '$G_OUT', log '$G_LOG'"
 fi
 
 # --- publish-example-release.sh against a stub gh -------------------------------------------------------------------

@@ -30,12 +30,12 @@ name: Publish example
 # A run that may not create a GitHub release (licence PENDING here or on the PR's base, a dry run) is an AC2 dry run
 # too, and a real AC2 push first passes the license-gate job. ARSENAL_TOKEN is an environment secret of `arsenal-c2`,
 # which only the ac2 job enters: the build never sees it. Until it exists the job skips with a notice.
-# The org is vars.ARSENAL_ORG, default user_rixau. The example needs the JavaFX host in TAKX (#298, #309), and AC2 has
-# no item for it: it refuses library jars until JAMMS-US/arsenal-c2#402 lands. So while vars.AC2_PUBLISH_HOST isn't
-# 'true', a checkout with javafx-host/ (the split model) is an AC2 dry run on every base: an example AC2 installs
-# without its host can't load (#311). With it 'true', the host jar is uploaded first and the example after it, and
-# only a host version Maven Central already holds with the same bytes goes (#360): a preview of a host Central doesn't
-# have yet is an AC2 dry run, a release-channel run stops.
+# The org is vars.ARSENAL_ORG, default user_rixau. The example needs the JavaFX host in TAKX (#298, #309). AC2 reserves
+# the host's name to its platform namespace, which publishes the host itself (JAMMS-US/arsenal-c2#402, #451), and its
+# client installs it with the example; this repo never uploads the host (#380). Before a real push the job checks that
+# AC2 offers the host at javafx-host/version.txt's version (scripts/ac2-host-gate.sh, an anonymous read), and again
+# through the example's push lint on a dry run first: if not, alpha and rc are a dry run with a notice and a
+# release-channel run stops.
 #
 # Fork PRs never build or publish: they get no secrets, and the build compiles against the private TAKX jars
 # (#1). `pull_request`, never `pull_request_target`, so a fork's code never runs
@@ -63,6 +63,7 @@ on:
       - 'scripts/check-example-preview.sh'
       - 'scripts/check-host-on-central.sh'
       - 'scripts/ac2-host-gate.sh'
+      - 'scripts/ac2-publish-example.sh'
       - 'scripts/check-jdk-pin.sh'
       - 'scripts/publish-maven.sh'
       - 'scripts/publish-coords.sh'
@@ -145,7 +146,6 @@ jobs:
           ACTOR: ${{ github.triggering_actor }}
           OWNER: ${{ github.repository_owner }}
           HAS_TOKEN: ${{ secrets.CI_SDK_TOKEN != '' }}
-          PUBLISH_HOST: ${{ vars.AC2_PUBLISH_HOST }}
         run: |
           set -euo pipefail
           SHA=$(git rev-parse HEAD)
@@ -218,13 +218,6 @@ jobs:
               fi ;;
             *) echo "::error::unexpected event $EVENT"; exit 1 ;;
           esac
-          # The split model (#298, #309): the example needs the JavaFX host, and AC2 can't deliver it until it hosts
-          # library jars (JAMMS-US/arsenal-c2#402; then vars.AC2_PUBLISH_HOST=true). An example AC2 installs without its
-          # host doesn't load, so until then every upload is a dry run, whatever the base branch (#311).
-          if [ "$AC2" = publish ] && [ -n "$HOST_VERSION" ] && [ "$PUBLISH_HOST" != true ]; then
-            echo "::notice title=Arsenal C2 dry run::The example needs the JavaFX host (plugin.takx-reactive-javafx-$HOST_VERSION.jar), which Arsenal C2 can't install yet (it hosts no library jars), so the upload is a dry run (#311)."
-            AC2=dry-run
-          fi
           # Both versions end up in file names, release names and form fields: x.y.z only.
           SEMVER='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
           if [ "$AC2" != none ] && { ! [[ "$VERSION" =~ $SEMVER ]] || ! [[ "$HOST_VERSION" =~ $SEMVER ]]; }; then
@@ -390,9 +383,9 @@ jobs:
       contents: read
     outputs:
       summary: ${{ steps.publish.outputs.summary }}
-      # What actually ran (#364): the plan's ac2 after the host gate, which can turn a publish into a dry run.
-      mode: ${{ steps.gate.outputs.mode }}
-      reason: ${{ steps.gate.outputs.reason }}
+      # What actually ran (#364): the plan's ac2 after the host checks, which can turn a publish into a dry run.
+      mode: ${{ steps.publish.outputs.mode }}
+      reason: ${{ steps.publish.outputs.reason }}
     env:
       # Every value the scripts read comes in through the environment, never interpolated into a script; the plan's
       # versions were checked to be x.y.z, and publish-example-ac2.sh checks every value again.
@@ -405,7 +398,6 @@ jobs:
       SHA: ${{ needs.plan.outputs.sha }}
       PR: ${{ github.event.pull_request.number }}
       ARSENAL_ORG: ${{ vars.ARSENAL_ORG || 'user_rixau' }}
-      PUBLISH_HOST: ${{ vars.AC2_PUBLISH_HOST }}
       HAS_TOKEN: ${{ secrets.ARSENAL_TOKEN != '' }}
     steps:
       - name: Skip while ARSENAL_TOKEN is unset
@@ -433,46 +425,25 @@ jobs:
       - name: Check the jars again before uploading
         if: steps.token.outputs.present == 'true'
         run: EXPECT_EXAMPLE_VERSION="$FULL_VERSION" ./scripts/check-example-preview.sh preview
-      # The JavaFX host gate (#311, #360, #364; scripts/ac2-host-gate.sh, tested in test-publish-example.sh): the mode
-      # both uploads use. Until AC2 hosts library jars (JAMMS-US/arsenal-c2#402; then vars.AC2_PUBLISH_HOST=true) no
-      # host goes and everything is a dry run. With it, the host goes first, so the example never lands on a channel
-      # without it (#311), and only a host Central already holds at this version with these bytes: a preview (alpha,
-      # rc) of a host Central doesn't have yet, e.g. a PR that bumps javafx-host/version.txt, is a dry run of both
-      # jars, and the release channel stops (publish the host to Central first: docs/releasing.md).
+      # The JavaFX host gate (#364, #380; scripts/ac2-host-gate.sh, tested in test-publish-example.sh): the example needs
+      # the host in TAKX, and only AC2's platform publishes it (JAMMS-US/arsenal-c2#402, #451). An anonymous read of
+      # AC2 says whether it offers the host at javafx-host/version.txt's version: if not, a publish on alpha or rc
+      # becomes a dry run with the reason, and the release channel stops. A dry run stays one.
       - name: Arsenal C2 host gate
         id: gate
         if: steps.token.outputs.present == 'true'
-        run: >-
-          ./scripts/ac2-host-gate.sh "preview/plugin.takx-reactive-javafx-$HOST_VERSION.jar"
-          --mode "$AC2" --channel "$CHANNEL" --publish-host "$PUBLISH_HOST"
+        run: ./scripts/ac2-host-gate.sh --mode "$AC2" --channel "$CHANNEL" --host-version "$HOST_VERSION"
       - name: Publish to Arsenal C2
         id: publish
         if: steps.token.outputs.present == 'true'
         env:
           ARSENAL_TOKEN: ${{ secrets.ARSENAL_TOKEN }}
           AC2: ${{ steps.gate.outputs.mode }}
-          UPLOAD_HOST: ${{ steps.gate.outputs.upload-host }}
-        run: |
-          set -euo pipefail
-          case "$AC2" in publish|dry-run) ;; *) echo "::error::The host gate decided no mode ('$AC2')."; exit 1 ;; esac
-          ARGS=(--channel "$CHANNEL" --timestamp "$COMMIT_TIME")
-          [ -z "$PR" ] || ARGS+=(--pr "$PR")
-          [ "$AC2" = publish ] || ARGS+=(--dry-run)
-          if [ -n "$PR" ]; then NOTE=" (preview of #$PR, $SHA)"; else NOTE=" ($SHA)"; fi
-          : > ac2.log
-          if [ "$UPLOAD_HOST" = true ]; then
-            HOST_JAR="preview/plugin.takx-reactive-javafx-$HOST_VERSION.jar"
-            ARSENAL_NOTES="takx-reactive JavaFX host $HOST_VERSION$NOTE" \
-              ./scripts/publish-example-ac2.sh "$HOST_JAR" --version "$HOST_VERSION" "${ARGS[@]}" | tee ac2.log
-          fi
-          ARSENAL_NOTES="takx-reactive example $FULL_VERSION$NOTE. Runs on the takx-reactive JavaFX host $HOST_VERSION (plugin.takx-reactive-javafx-$HOST_VERSION.jar): see the README's example section." \
-            ./scripts/publish-example-ac2.sh "preview/plugin.takx-reactive-example-$EXAMPLE_VERSION.jar" \
-              --version "$EXAMPLE_VERSION" "${ARGS[@]}" | tee -a ac2.log
-          # One line for the sticky PR comment, reduced to plain characters.
-          LINE=$(grep -E '^(would publish|published) ' ac2.log | tail -1 || true)
-          [ -n "$LINE" ] || LINE=$(grep -oE 'already on Arsenal C2::.*' ac2.log | tail -1 | sed 's/^already on Arsenal C2:://' || true)
-          echo "summary=$(printf '%s' "$LINE" | tr -cd 'A-Za-z0-9 ._()#,:+-' | head -c 300)" >> "$GITHUB_OUTPUT"
-          { echo "### Arsenal C2 ($AC2)"; echo; echo '```'; cat ac2.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          REASON: ${{ steps.gate.outputs.reason }}
+        # scripts/ac2-publish-example.sh (#380, tested in test-publish-example-ac2.sh): a publish first runs a dry run
+        # that fails on AC2's takx_dependency_not_supplied lint for the host; then alpha/rc stay a dry run and release
+        # stops. Writes mode, reason and summary for the PR comment.
+        run: ./scripts/ac2-publish-example.sh
 
   # The sticky PR comment: the artifact always, the pre-release when there is one.
   comment:
