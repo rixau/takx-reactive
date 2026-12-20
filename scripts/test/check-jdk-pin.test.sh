@@ -78,7 +78,7 @@ SCRIPT="$WORK/root/scripts/check-jdk-pin.sh" check "no pin file is refused" 2 "n
 
 # The workflows. Plain text parsing (no YAML library on every runner): a step is the lines after its `- ` up to the
 # next line indented as little; a job is the lines after `  <job>:` up to the next job.
-python3 - "$REPO/.github/workflows" > "$WORK/log" 2>&1 <<'EOF'
+python3 - "$REPO/.github/workflows" "$REPO/scripts/ac2-publish-example.sh" > "$WORK/log" 2>&1 <<'EOF'
 import os, re, sys
 d = sys.argv[1]
 fails = []
@@ -124,20 +124,27 @@ for ev in ('pull_request', 'push'):
     m = re.search(r'^  %s:\n((?:    .*\n)*)' % ev, on, re.M)
     ok(m is not None and re.search(r'^\s*- javafx-host/\*\*\s*$', m.group(1), re.M) is not None,
        f"publish.yml {ev} paths include javafx-host/** (the JDK pin and openjfx.properties start the dry run)")
-# Arsenal C2 (#380): the platform publishes the JavaFX host, so the ac2 job never uploads it, and it runs the host gate
-# before any upload and uploads in the gate's mode (#364).
+# Arsenal C2 (#380): the platform publishes the JavaFX host, so the ac2 job never uploads it. It runs the host gate
+# (#364), then scripts/ac2-publish-example.sh in the gate's mode, and reports the mode that script wrote.
 ac2 = '\n'.join(l for l in (job(wf['publish-example.yml'], 'ac2') or '').split('\n') if not l.lstrip().startswith('#'))
 gate_at = ac2.find('./scripts/ac2-host-gate.sh')
-uploads = [m.start() for m in re.finditer(r'\./scripts/publish-example-ac2\.sh', ac2)]
+step_at = ac2.find('./scripts/ac2-publish-example.sh')
 ok(gate_at >= 0 and re.search(r'^\s*id:\s*gate\s*$', ac2, re.M) is not None
-   and len(uploads) >= 1 and all(gate_at < u for u in uploads)
-   and re.search(r'^\s*AC2:\s*\$\{\{\s*steps\.gate\.outputs\.mode\s*\}\}\s*$', ac2, re.M) is not None,
-   "publish-example.yml ac2: runs scripts/ac2-host-gate.sh before any upload, and uploads in the gate's mode")
-firsts = [ac2[u:].split('\n', 1)[0].split()[1:2] for u in uploads]
-ok(len(uploads) >= 1 and all(f == ['"$EX"'] for f in firsts)
-   and re.search(r'^\s*EX="preview/plugin\.takx-reactive-example-\$EXAMPLE_VERSION\.jar"\s*$', ac2, re.M) is not None
+   and step_at > gate_at and re.search(r'^\s*id:\s*publish\s*$', ac2, re.M) is not None
+   and 'publish-example-ac2.sh' not in ac2
+   and re.search(r'^\s*AC2:\s*\$\{\{\s*steps\.gate\.outputs\.mode\s*\}\}\s*$', ac2, re.M) is not None
+   and re.search(r'^\s*REASON:\s*\$\{\{\s*steps\.gate\.outputs\.reason\s*\}\}\s*$', ac2, re.M) is not None,
+   "publish-example.yml ac2: runs scripts/ac2-host-gate.sh, then scripts/ac2-publish-example.sh in the gate's mode")
+ok(re.search(r'^\s*mode:\s*\$\{\{\s*steps\.publish\.outputs\.mode\s*\}\}\s*$', ac2, re.M) is not None
+   and re.search(r'^\s*reason:\s*\$\{\{\s*steps\.publish\.outputs\.reason\s*\}\}\s*$', ac2, re.M) is not None
+   and re.search(r'^\s*summary:\s*\$\{\{\s*steps\.publish\.outputs\.summary\s*\}\}\s*$', ac2, re.M) is not None,
+   "publish-example.yml ac2: reports the mode, reason and summary the upload step wrote (#364)")
+step = '\n'.join(l for l in open(sys.argv[2]).read().split('\n') if not l.lstrip().startswith('#'))
+calls = re.findall(r'^\s*"\$PUB"([^\n]*)', step, re.M)
+ok(len(calls) >= 2 and all(c.split()[:1] == ['"$EX"'] for c in calls)
+   and re.search(r'^EX="\$\{PREVIEW_DIR:-preview\}/plugin\.takx-reactive-example-\$EXAMPLE_VERSION\.jar"$', step, re.M) is not None
    and 'AC2_PUBLISH_HOST' not in wf['publish-example.yml'] and 'upload-host' not in ac2,
-   "publish-example.yml ac2: never uploads the JavaFX host, and has no AC2_PUBLISH_HOST switch (#380)")
+   "ac2-publish-example.sh: uploads only the example jar, never the JavaFX host; no AC2_PUBLISH_HOST switch (#380)")
 sys.exit(1 if fails else 0)
 EOF
 rc=$?

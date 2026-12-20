@@ -63,6 +63,7 @@ on:
       - 'scripts/check-example-preview.sh'
       - 'scripts/check-host-on-central.sh'
       - 'scripts/ac2-host-gate.sh'
+      - 'scripts/ac2-publish-example.sh'
       - 'scripts/check-jdk-pin.sh'
       - 'scripts/publish-maven.sh'
       - 'scripts/publish-coords.sh'
@@ -439,46 +440,10 @@ jobs:
           ARSENAL_TOKEN: ${{ secrets.ARSENAL_TOKEN }}
           AC2: ${{ steps.gate.outputs.mode }}
           REASON: ${{ steps.gate.outputs.reason }}
-        run: |
-          set -euo pipefail
-          case "$AC2" in publish|dry-run) ;; *) echo "::error::The host gate decided no mode ('$AC2')."; exit 1 ;; esac
-          EX="preview/plugin.takx-reactive-example-$EXAMPLE_VERSION.jar"
-          ARGS=(--version "$EXAMPLE_VERSION" --channel "$CHANNEL" --timestamp "$COMMIT_TIME")
-          [ -z "$PR" ] || ARGS+=(--pr "$PR")
-          if [ -n "$PR" ]; then NOTE=" (preview of #$PR, $SHA)"; else NOTE=" ($SHA)"; fi
-          export ARSENAL_NOTES="takx-reactive example $FULL_VERSION$NOTE. Runs on the takx-reactive JavaFX host $HOST_VERSION (plugin.takx-reactive-javafx-$HOST_VERSION.jar), which Arsenal C2 installs with it: see the README's example section."
-          : > ac2.log
-          if [ "$AC2" = publish ]; then
-            # The second signal (#380): a dry run first, failing on AC2's takx_dependency_not_supplied lint for the
-            # host, so a host the read saw but AC2 wouldn't install with the example never gets a real push.
-            rc=0
-            ./scripts/publish-example-ac2.sh "$EX" "${ARGS[@]}" --dry-run --require-supplied plugin.takx-reactive-javafx \
-              | tee ac2.log || rc=$?
-            case "$rc" in
-              0) ;;
-              4) if [ "$CHANNEL" = release ]; then
-                   echo "::error title=JavaFX host not on Arsenal C2::Arsenal C2's push lint says it doesn't supply the JavaFX host the example needs, and an example on the release channel without it won't start in TAKX. Nothing was published (JAMMS-US/arsenal-c2#451)."
-                   exit 1
-                 fi
-                 REASON="Arsenal C2's push lint says it doesn't supply the JavaFX host $HOST_VERSION the example needs, so the upload to $CHANNEL is a dry run"
-                 echo "::notice title=Arsenal C2 dry run::$REASON."
-                 AC2=dry-run ;;
-              *) exit "$rc" ;;
-            esac
-          fi
-          if [ "$AC2" = publish ]; then
-            ./scripts/publish-example-ac2.sh "$EX" "${ARGS[@]}" | tee -a ac2.log
-          elif [ ! -s ac2.log ]; then
-            ./scripts/publish-example-ac2.sh "$EX" "${ARGS[@]}" --dry-run | tee ac2.log
-          fi
-          # What ran, for the PR comment (#364); one line each.
-          echo "mode=$AC2" >> "$GITHUB_OUTPUT"
-          echo "reason=$(printf '%s' "$REASON" | tr -d '\r\n')" >> "$GITHUB_OUTPUT"
-          # One line for the sticky PR comment, reduced to plain characters.
-          LINE=$(grep -E '^(would publish|published) ' ac2.log | tail -1 || true)
-          [ -n "$LINE" ] || LINE=$(grep -oE 'already on Arsenal C2::.*' ac2.log | tail -1 | sed 's/^already on Arsenal C2:://' || true)
-          echo "summary=$(printf '%s' "$LINE" | tr -cd 'A-Za-z0-9 ._()#,:+-' | head -c 300)" >> "$GITHUB_OUTPUT"
-          { echo "### Arsenal C2 ($AC2)"; echo; echo '```'; cat ac2.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+        # scripts/ac2-publish-example.sh (#380, tested in test-publish-example-ac2.sh): a publish first runs a dry run
+        # that fails on AC2's takx_dependency_not_supplied lint for the host; then alpha/rc stay a dry run and release
+        # stops. Writes mode, reason and summary for the PR comment.
+        run: ./scripts/ac2-publish-example.sh
 
   # The sticky PR comment: the artifact always, the pre-release when there is one.
   comment:

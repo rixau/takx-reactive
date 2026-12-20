@@ -5,8 +5,8 @@ set -euo pipefail
 # (scripts/test/fake-arsenal.py): no network, no token, no TAKX. Checks what the script sends (query, auth header,
 # fields before the file, the file name) and how it reads each answer: a publish, a dry run, a re-push AC2 already
 # holds, a refusal, error and warning lints, --require-supplied's lint (#380). And that it refuses unknown options,
-# malformed values and any jar but the example (the JavaFX host's included, #380) before any request. CI: test.yml's
-# publish-example-scripts job.
+# malformed values and any jar but the example (the JavaFX host's included, #380) before any request. And
+# ac2-publish-example.sh, the ac2 job's upload step (#380). CI: test.yml's publish-example-scripts job.
 
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
 PUB="$SRC/scripts/publish-example-ac2.sh"
@@ -151,6 +151,59 @@ req_supplied "--require-supplied: a prefix of the name doesn't match" 0 "[$NOT_S
 req_supplied "without --require-supplied the lint is only a warning" 0 "[$NOT_SUPPLIED]"
 req_supplied "--require-supplied: an error lint still exits 1" 1 "[$NOT_SUPPLIED,{\"level\":\"error\",\"code\":\"wont_load_takx\",\"message\":\"x\"}]" --require-supplied plugin.takx-reactive-javafx
 ARSENAL_URL="http://127.0.0.1:9/api" run "unreachable AC2 fails" "fail:the request to" "$EX" --version 0.1.0 --channel release
+
+# --- ac2-publish-example.sh (#380): the ac2 job's upload step, after the host gate ---------------------------------
+# Against the same fake: which requests it makes (a dry run first, then the real push), and what it writes for the
+# PR comment. requests.jsonl holds every POST, in order.
+WRAP="$SRC/scripts/ac2-publish-example.sh"
+step() { # <gate mode> <channel> <lints json> [gate reason]: sets S_RC, S_LOG, S_REQS ("dry real" ...), S_OUT
+    published "$2" "$3"; rm -f "$F/requests.jsonl"; : > "$T/gh-out"; : > "$T/gh-sum"; S_RC=0
+    local pr=12; [ "$2" != release ] || pr=""
+    AC2="$1" REASON="${4:-}" CHANNEL="$2" COMMIT_TIME=1700000000 EXAMPLE_VERSION=0.1.0 FULL_VERSION=0.1.0-pr12+abc1234 \
+        HOST_VERSION=1.0.0 SHA=abc1234 PR="$pr" PREVIEW_DIR="$J" GITHUB_OUTPUT="$T/gh-out" GITHUB_STEP_SUMMARY="$T/gh-sum" \
+        "$WRAP" > "$T/step.log" 2>&1 || S_RC=$?
+    S_LOG=$(cat "$T/step.log"); S_OUT=$(cat "$T/gh-out")
+    S_REQS=$([ -f "$F/requests.jsonl" ] && jq -r 'if any(.query[]; .[0] == "dryRun") then "dry" else "real" end' "$F/requests.jsonl" | tr '\n' ' ' | sed 's/ $//' || true)
+}
+sout() { sed -n "s/^$1=//p" "$T/gh-out"; }
+for ch in alpha rc release; do
+  step publish "$ch" '[]'
+  [ "$S_RC" = 0 ] && [ "$S_REQS" = "dry real" ] && [ "$(sout mode)" = publish ] && [ -z "$(sout reason)" ] \
+     && [[ "$(sout summary)" == "published "* ]] \
+     && ok "step: publish on $ch, no lint: a dry run, then the real push; mode=publish" \
+     || bad "step: publish on $ch: exit $S_RC, requests '$S_REQS', out '$S_OUT', log '$S_LOG'"
+done
+jq -e 'select(.query | any(.[0] == "dryRun")) | [.fields[] | select(.[0] == "releaseNotes")] | length == 1' "$F/requests.jsonl" > /dev/null \
+    && grep -q '"plugin.takx-reactive-example-0.1.0.jar"' "$F/requests.jsonl" && ok "  ...both of the example jar, with notes" || bad "  ...requests: $(cat "$F/requests.jsonl")"
+for ch in alpha rc; do
+  step publish "$ch" "[$NOT_SUPPLIED]"
+  [ "$S_RC" = 0 ] && [ "$S_REQS" = dry ] && [ "$(sout mode)" = dry-run ] \
+     && [[ "$(sout reason)" == *"push lint says it doesn't supply the JavaFX host 1.0.0"*"upload to $ch is a dry run" ]] \
+     && [[ "$(sout summary)" == "would publish "* ]] && [[ "$S_LOG" == *"::notice title=Arsenal C2 dry run::"* ]] \
+     && ok "step: publish on $ch, host not supplied: only the dry run; mode=dry-run with the reason" \
+     || bad "step: lint on $ch: exit $S_RC, requests '$S_REQS', out '$S_OUT', log '$S_LOG'"
+done
+step publish release "[$NOT_SUPPLIED]"
+[ "$S_RC" != 0 ] && [ "$S_REQS" = dry ] && [ -z "$S_OUT" ] && [[ "$S_LOG" == *"::error title=JavaFX host not on Arsenal C2::"* ]] \
+   && ok "step: publish on release, host not supplied: fails, nothing pushed, no mode written" \
+   || bad "step: lint on release: exit $S_RC, requests '$S_REQS', out '$S_OUT', log '$S_LOG'"
+step publish alpha "[$OTHER_NOT_SUPPLIED]"
+[ "$S_RC" = 0 ] && [ "$S_REQS" = "dry real" ] && [ "$(sout mode)" = publish ] \
+   && ok "step: another dependency's lint doesn't stop the real push" || bad "step: other lint: exit $S_RC, '$S_REQS', '$S_OUT'"
+for ch in alpha release; do
+  step dry-run "$ch" "[$NOT_SUPPLIED]" "the gate's reason"
+  [ "$S_RC" = 0 ] && [ "$S_REQS" = dry ] && [ "$(sout mode)" = dry-run ] && [ "$(sout reason)" = "the gate's reason" ] \
+     && ok "step: a dry run from the gate on $ch: one dry run, the gate's reason passed on" \
+     || bad "step: dry run on $ch: exit $S_RC, requests '$S_REQS', out '$S_OUT', log '$S_LOG'"
+done
+step none alpha '[]'
+[ "$S_RC" != 0 ] && [ -z "$S_REQS" ] && [ -z "$S_OUT" ] && ok "step: a mode the gate never writes fails before any request" \
+   || bad "step: mode none: exit $S_RC, '$S_REQS', '$S_OUT'"
+answer 401 '{"error":"unauthenticated"}'; rm -f "$F/requests.jsonl"; : > "$T/gh-out"; S_RC=0
+AC2=publish CHANNEL=alpha COMMIT_TIME=1700000000 EXAMPLE_VERSION=0.1.0 FULL_VERSION=0.1.0 HOST_VERSION=1.0.0 SHA=abc PR=12 \
+    PREVIEW_DIR="$J" GITHUB_OUTPUT="$T/gh-out" "$WRAP" > "$T/step.log" 2>&1 || S_RC=$?
+[ "$S_RC" != 0 ] && [ "$(wc -l < "$F/requests.jsonl")" = 1 ] && [ ! -s "$T/gh-out" ] \
+   && ok "step: a dry run AC2 refuses fails before the real push" || bad "step: 401: exit $S_RC, $(wc -l < "$F/requests.jsonl") requests"
 
 echo "test-publish-example-ac2: $PASS passed, $FAILS failed"
 [ "$FAILS" = 0 ]
