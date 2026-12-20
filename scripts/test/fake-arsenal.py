@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""A stand-in for Arsenal C2's POST /api/upload, for scripts/test-publish-example-ac2.sh (#156).
+"""A stand-in for Arsenal C2's POST /api/upload, for scripts/test-publish-example-ac2.sh (#156), and its
+GET /api/plugins/<pkg>/versions, for scripts/ac2-host-gate.sh in scripts/test-publish-example.sh (#380).
 
     fake-arsenal.py <dir>
 
-Listens on 127.0.0.1 on a free port and writes the port to <dir>/port. Each request is answered with
+Listens on 127.0.0.1 on a free port and writes the port to <dir>/port. Each POST is answered with
 <dir>/status (an HTTP status) and <dir>/response (a JSON body), and recorded in <dir>/request.json:
 method, path, query, the Authorization header, the multipart fields in order, and the file part's name,
 filename, content type, size and sha256. Fields after the file part are recorded too, flagged, because AC2
-ignores them. Standard library only.
+ignores them. Each GET is answered with <dir>/get-status and <dir>/get-response, and recorded (method, path,
+query, Authorization header) in <dir>/get-request.json. Standard library only.
 """
 import hashlib
 import json
@@ -59,6 +61,25 @@ class Handler(BaseHTTPRequestHandler):
         with open(os.path.join(DIR, "status")) as f:
             status = int(f.read().strip())
         with open(os.path.join(DIR, "response"), "rb") as f:
+            out = f.read()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        with open(os.path.join(DIR, "get-request.json"), "w") as f:
+            json.dump({
+                "method": "GET",
+                "path": url.path,
+                "query": parse_qsl(url.query, keep_blank_values=True),
+                "authorization": self.headers.get("Authorization"),
+            }, f)
+        with open(os.path.join(DIR, "get-status")) as f:
+            status = int(f.read().strip())
+        with open(os.path.join(DIR, "get-response"), "rb") as f:
             out = f.read()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")

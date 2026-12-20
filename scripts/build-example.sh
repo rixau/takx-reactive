@@ -32,6 +32,5 @@ cp "$ROOT/javafx-host/build/libs/$HOST" "$OUT/"
 
 EXPECT_EXAMPLE_VERSION="$EV$SUFFIX" EXPECT_HOST_VERSION="$HV" "$ROOT/scripts/check-example-preview.sh" "$OUT"
 # The host goes out labelled javafx-host/version.txt: refuse it when Central already holds that version with other
-# bytes (a host change without a version bump, #311). A Central that doesn't answer only warns here; the ac2 job checks
-# again, strictly, before it uploads the host.
+# bytes (a host change without a version bump, #311). A Central that doesn't answer only warns here.
 "$ROOT/scripts/check-host-on-central.sh" "$OUT/$HOST" --dry-run

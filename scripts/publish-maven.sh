@@ -36,7 +36,7 @@
 #       that project's version.txt), with --dry-run too, so a PR that changes the host without a bump goes red. With
 #       --dry-run a Central that doesn't answer clearly (5xx, timeout, unreadable checksum) is only a warning and the
 #       bundle carries it. Says which, per artifact ("... the bundle carries it" or "... skipped").
-#       --require-on-central (scripts/check-host-on-central.sh, before an Arsenal C2 host upload, #360): a version not
+#       --require-on-central (scripts/check-host-on-central.sh; #360, unused in CI since #380): a version not
 #       on Central yet fails too, with exit 3, so nothing ships a host Central doesn't hold yet; with --dry-run it is
 #       a warning.
 #   scripts/publish-maven.sh upload  [--dir DIR] --commit SHA (--dry-run | --publish) [--manual]

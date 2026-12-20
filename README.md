@@ -1331,11 +1331,12 @@ owner has shared it with you or made a channel public; members of the namespace 
 portal and drop it on TAKX's map. Remove a hand-installed `plugin.takx-reactive-example-*.jar` first: the client
 won't replace a jar it didn't install.
 
-**For now every 0.3 upload to AC2 is a dry run** (#311, #360). The example needs the JavaFX host in TAKX, and AC2 can't
-deliver it yet: AC2 hosts only jars that declare an app plugin, and installs a jar under a name of its own, while TAKX
-finds the host by its file name (`plugin.takx-reactive-javafx-<hv>.jar`). Once AC2 can, the workflow uploads the host
-first (`vars.AC2_PUBLISH_HOST`), and only a host version Maven Central already holds with the same bytes. Until then,
-install the host as [Installing the JavaFX host](#installing-the-javafx-host) says.
+**The JavaFX host comes from AC2 itself** (#380). The example needs the host in TAKX, which finds it by its file name
+(`plugin.takx-reactive-javafx-<hv>.jar`). AC2 reserves that name to its platform namespace and publishes the host
+itself (JAMMS-US/arsenal-c2#402, #451); its TAKX client installs it with the example. The workflow never uploads the
+host: before a real push it checks that AC2 offers the host at `javafx-host/version.txt`'s version, and if it doesn't,
+an `alpha` or `rc` upload is a dry run with a notice and a `release` upload stops. A TAKX that didn't get the host from
+AC2 needs it installed as [Installing the JavaFX host](#installing-the-javafx-host) says.
 - **A TAKX that runs plugins built on takx-reactive 0.1 or 0.2** (an AC2 TAKX client built before 0.3, for example)
   has the old shared runtime installed. The 0.3 example can't run beside it: the runtime has to go, and those plugins
   need rebuilding on 0.3 first (`takx-reactive preflight` shows what is installed).
@@ -1508,8 +1509,8 @@ Windows (`scripts/windows-smoke.ps1`).
   touch them, as a workflow artifact and a pre-release `example-preview-pr<N>`, replaced on each push and deleted when
   the PR closes (#105).
   The same workflow publishes the example jar to Arsenal C2 (`alpha`, `rc`, `release`, as atak-reactive does) once the
-  `ARSENAL_TOKEN` secret exists (#156); in 0.3 those uploads stay dry runs until Arsenal C2 can install the host
-  ([The example plugin](#the-example-plugin)).
+  `ARSENAL_TOKEN` secret exists (#156), once Arsenal C2 offers the JavaFX host the example needs; until then they are
+  dry runs, and a release stops ([The example plugin](#the-example-plugin)).
 - **Decisions:** each significant choice is explained in the issue or pull request that made it (the `#N` references throughout).
 - Work for 0.3.0 targets the `release/0.3.0` branch; the roadmap is [#318](https://github.com/rixau/takx-reactive/issues/318).
 

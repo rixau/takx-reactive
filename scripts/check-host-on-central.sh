@@ -3,13 +3,13 @@ set -euo pipefail
 
 # Refuses a JavaFX host jar whose version is already on Maven Central with other bytes (#311): Central never replaces
 # a version, so a host built from a checkout that changed it without bumping javafx-host/version.txt must not go out
-# under that version anywhere (the example kit, its pre-release, Arsenal C2). Not on Central, or byte-identical: ok.
+# under that version anywhere (the example kit, its pre-release). Not on Central, or byte-identical: ok.
 # The decision is publish-maven.sh own-versions', on a throw-away Maven layout holding only this jar.
 #
 # Usage: scripts/check-host-on-central.sh <plugin.takx-reactive-javafx-<hv>.jar> [--dry-run] [--require-on-central]
 #   The jar's name must carry javafx-host/version.txt's version. --dry-run: a Central that doesn't answer clearly is
 #   a warning (a preview); without it, a failure (before an upload). Other bytes fail either way.
-#   --require-on-central (#360; the Arsenal C2 host upload): the version must already be on Central, byte-identical.
+#   --require-on-central (#360; unused in CI since #380): the version must already be on Central, byte-identical.
 #   Not on Central yet exits 3 (so a caller can tell it from other bytes), or only warns with --dry-run. Without it, a
 #   version not on Central yet could carry any bytes into Arsenal C2 under a version Central later publishes others for.
 # Env: CENTRAL_REPO_URL (default https://repo1.maven.org/maven2; file:// works), as for publish-maven.sh.

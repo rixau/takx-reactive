@@ -1,42 +1,42 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Publishes the example plugin jar (or, once Arsenal C2 hosts library jars, the JavaFX host jar the example runs on,
-# #311) to Arsenal C2 (#156). Modelled on rixau/atak-reactive's scripts/publish-example.sh: the HTTP call
-# `arsenal push` makes, without the CLI.
+# Publishes the example plugin jar to Arsenal C2 (#156). Modelled on rixau/atak-reactive's scripts/publish-example.sh:
+# the HTTP call `arsenal push` makes, without the CLI. Never the JavaFX host the example runs on: Arsenal C2 reserves
+# its name to the platform, which publishes it itself (JAMMS-US/arsenal-c2#402, #451; #380).
 #
 # Usage: scripts/publish-example-ac2.sh <jar> --version <x.y.z> --channel <alpha|beta|rc|release>
-#                                       [--timestamp <unix seconds>] [--pr <n>] [--dry-run]
+#                                       [--timestamp <unix seconds>] [--pr <n>] [--dry-run] [--require-supplied <name>]
 #
-#   <jar>        plugin.takx-reactive-example-<version>.jar, or plugin.takx-reactive-javafx-<version>.jar (the JavaFX
-#                host, #298). Any other name is refused, a 0.2 runtime jar's included: the file name is what AC2 is to
-#                install the host under (TAKX resolves @PluginDependency("plugin.takx-reactive-javafx") by file name
-#                prefix, #148, AC2 #402).
-#   --version    the version in the jar's file name (example/version.txt, or javafx-host/version.txt for the host).
+#   <jar>        plugin.takx-reactive-example-<version>.jar. Any other name is refused, the JavaFX host's and a 0.2
+#                runtime jar's included.
+#   --version    the version in the jar's file name (example/version.txt).
 #   --channel    the AC2 channel. The release name is the bare version on `release`, and on every other channel
 #                <version>-<channel>.<timestamp>[.pr.<n>] (atak-reactive's scheme: later pushes sort higher, across
 #                PRs too, and every push of one commit gets the same name).
 #   --timestamp  the built commit's timestamp (git log -1 --format=%ct); required on every channel but `release`.
 #   --pr         the pull request number, for a preview's release name.
 #   --dry-run    AC2 extracts and lints the jar and publishes nothing (dryRun=1). Needs a token all the same.
+#   --require-supplied <name>  a takx_dependency_not_supplied lint for @PluginDependency("<name>") (AC2 carries no
+#                library the example's users would get under that name) exits 4 instead of being a warning (#380).
 #
 # Env:
 #   ARSENAL_TOKEN   API token with the publish scope. Required (dry runs too). Sent in a header file, never argv.
 #   ARSENAL_ORG     the namespace (user_rixau, org_...). Required.
-#   ARSENAL_PLUGIN  the AC2 plugin a TAKX jar's first push creates (AC2 #385): default dev.atakreactive.takx.example
-#                   for the example and dev.atakreactive.takx.javafx for the JavaFX host. Sent on every push; AC2 accepts
-#                   the name of the plugin a family is already linked to.
+#   ARSENAL_PLUGIN  the AC2 plugin a TAKX jar's first push creates (AC2 #385): default dev.atakreactive.takx.example.
+#                   Sent on every push; AC2 accepts the name of the plugin a family is already linked to.
 #   ARSENAL_NOTES   release notes (optional).
 #   ARSENAL_URL     API base (default https://arsenalc2.com/api). Keep /api: the bare origin serves the portal.
 #
 # AC2 reads everything else off the jar: the @AppPlugin family (its identity), @PluginSpecification version,
 # minimumSupportedVersion, @PluginDescriptor name, TAKX-Flavor (none: CIV) and the signer (none: loads on CIV/GOV).
-# Exit 0 on a publish, a passing dry run, or a build AC2 already holds; 1 on anything else, or an error-level lint.
+# Exit 0 on a publish, a passing dry run, or a build AC2 already holds; 4 on --require-supplied's lint; 1 on anything
+# else, or an error-level lint.
 
-usage() { sed -n '7,17p' "$0" | sed 's/^# \{0,1\}//' >&2; }
+usage() { sed -n '8,22p' "$0" | sed 's/^# \{0,1\}//' >&2; }
 die() { echo "error: $*" >&2; exit 1; }
 
-JAR=""; VERSION=""; CHANNEL=""; TS=""; PR=""; DRY_RUN=""
+JAR=""; VERSION=""; CHANNEL=""; TS=""; PR=""; DRY_RUN=""; REQUIRE=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --version) [ $# -ge 2 ] || die "--version needs a value"; VERSION="$2"; shift 2 ;;
@@ -44,6 +44,7 @@ while [ $# -gt 0 ]; do
         --timestamp) [ $# -ge 2 ] || die "--timestamp needs a value"; TS="$2"; shift 2 ;;
         --pr) [ $# -ge 2 ] || die "--pr needs a value"; PR="$2"; shift 2 ;;
         --dry-run) DRY_RUN=1; shift ;;
+        --require-supplied) [ $# -ge 2 ] || die "--require-supplied needs a value"; REQUIRE="$2"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         # Refuse rather than ignore: a typo'd --dryrun would otherwise publish.
         -*) die "unknown option $1" ;;
@@ -57,6 +58,8 @@ done
 case "$CHANNEL" in alpha|beta|rc|release) ;; *) die "--channel '$CHANNEL' is not alpha, beta, rc or release" ;; esac
 [ -z "$TS" ] || [[ "$TS" =~ ^[1-9][0-9]{0,11}$ ]] || die "--timestamp '$TS' is not a unix time"
 [ -z "$PR" ] || [[ "$PR" =~ ^[1-9][0-9]{0,9}$ ]] || die "--pr '$PR' is not a pull request number"
+[ -z "$REQUIRE" ] || [[ "$REQUIRE" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$ ]] \
+    || die "--require-supplied '$REQUIRE' is not a @PluginDependency name"
 : "${ARSENAL_TOKEN:?ARSENAL_TOKEN is not set}"
 : "${ARSENAL_ORG:?ARSENAL_ORG is not set}"
 [[ "$ARSENAL_ORG" =~ ^[A-Za-z0-9_-]{1,100}$ ]] || die "ARSENAL_ORG '$ARSENAL_ORG' is not a namespace id"
@@ -66,12 +69,9 @@ URL="${ARSENAL_URL:-https://arsenalc2.com/api}"
 
 [ -f "$JAR" ] || die "$JAR is not a file"
 NAME=$(basename "$JAR")
-case "$NAME" in
-    "plugin.takx-reactive-example-$VERSION.jar") KIND=example; DEFAULT_PLUGIN=dev.atakreactive.takx.example ;;
-    "plugin.takx-reactive-javafx-$VERSION.jar") KIND=host; DEFAULT_PLUGIN=dev.atakreactive.takx.javafx ;;
-    *) die "$NAME is neither plugin.takx-reactive-example-$VERSION.jar nor plugin.takx-reactive-javafx-$VERSION.jar" ;;
-esac
-PLUGIN="${ARSENAL_PLUGIN:-$DEFAULT_PLUGIN}"
+[ "$NAME" = "plugin.takx-reactive-example-$VERSION.jar" ] || die "$NAME is not plugin.takx-reactive-example-$VERSION.jar"
+KIND=example
+PLUGIN="${ARSENAL_PLUGIN:-dev.atakreactive.takx.example}"
 # AC2's rule for a new TAKX plugin's name (packageNameProblem in @arsenalc2/shared).
 [[ ${#PLUGIN} -le 200 && "$PLUGIN" =~ ^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$ ]] \
     || die "ARSENAL_PLUGIN '$PLUGIN' is not a lowercase package name (com.vendor.plugin)"
@@ -124,10 +124,10 @@ if [ "$STATUS" = 409 ]; then
         # to main, then the owner's run from a later main): AC2 <v> and GitHub example-v<v> would differ. Fail.
         release_variant_taken)
             if [ "$CHANNEL" = release ]; then
-                echo "::error title=Arsenal C2 already has a different $VERSION::release $RELEASE_NAME on $ARSENAL_ORG already holds a $KIND jar with different bytes (AC2 found no build with this sha256), possibly built from another commit. Nothing was replaced. Bump the version (example/version.txt, or javafx-host/version.txt for the host) to publish this build."
+                echo "::error title=Arsenal C2 already has a different $VERSION::release $RELEASE_NAME on $ARSENAL_ORG already holds an example jar with different bytes (AC2 found no build with this sha256), possibly built from another commit. Nothing was replaced. Bump the version (example/version.txt) to publish this build."
                 exit 1
             fi
-            echo "::notice title=already on Arsenal C2::release $RELEASE_NAME already holds a $KIND jar of this commit for this flavor and minimum TAKX; not replacing it."
+            echo "::notice title=already on Arsenal C2::release $RELEASE_NAME already holds an example jar of this commit for this flavor and minimum TAKX; not replacing it."
             exit 0 ;;
     esac
 fi
@@ -153,4 +153,11 @@ jq -r '.version.lints[]? | "\(.level)\t\(.code)\t\(.message)"' "$BODY" | tr -d '
     done
 if jq -e '[.version.lints[]? | select(.level == "error")] | length > 0' "$BODY" > /dev/null; then
     exit 1
+fi
+# The second signal for the JavaFX host (#380): AC2's own lint says no library it carries supplies the dependency.
+if [ -n "$REQUIRE" ] && jq -e --arg dep "@PluginDependency(\"$REQUIRE\")" \
+        '[.version.lints[]? | select(.code == "takx_dependency_not_supplied" and ((.message // "") | contains($dep)))] | length > 0' \
+        "$BODY" > /dev/null; then
+    echo "::warning title=Arsenal C2 doesn't supply $REQUIRE::AC2 says no library it carries for this jar's users supplies @PluginDependency(\"$REQUIRE\")."
+    exit 4
 fi
