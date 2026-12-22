@@ -48,10 +48,10 @@ To build them from any branch (for example `release/0.3.0`), use a dry run, whic
 ```sh
 gh workflow run publish-example.yml -R rixau/takx-reactive --ref release/0.3.0 -f dry-run=true
 gh run list -R rixau/takx-reactive -w publish-example.yml -b release/0.3.0 -L 1     # note the run id; wait for it to finish
-gh run download <run id> -R rixau/takx-reactive -n example-v0.2.0 -D takx-jars
+gh run download <run id> -R rixau/takx-reactive -n example-v0.3.0 -D takx-jars
 ```
 
-The artifact is named for the example's own version (`example/version.txt`, still 0.2.0 on `release/0.3.0`), not
+The artifact is named for the example's own version (`example/version.txt`, 0.3.0 since 0.3), not
 takx-reactive's; `gh run view <run id>` lists it. Use a branch with `javafx-host/` (0.3 on): an older branch's kit has a
 runtime jar and no host, which the script refuses.
 
@@ -85,10 +85,10 @@ From the folder that holds `scripts\` (or wherever you saved the script):
 
 ```powershell
 # 1. See what it found and would do. Changes nothing in TAKX.
-powershell -ExecutionPolicy Bypass -File scripts\windows-smoke.ps1 -JarDir C:\Users\me\Downloads\example-v0.2.0.zip -DryRun
+powershell -ExecutionPolicy Bypass -File scripts\windows-smoke.ps1 -JarDir C:\Users\me\Downloads\example-v0.3.0.zip -DryRun
 
 # 2. The run (about 5 minutes; the cap is 15).
-powershell -ExecutionPolicy Bypass -File scripts\windows-smoke.ps1 -JarDir C:\Users\me\Downloads\example-v0.2.0.zip
+powershell -ExecutionPolicy Bypass -File scripts\windows-smoke.ps1 -JarDir C:\Users\me\Downloads\example-v0.3.0.zip
 ```
 
 Check the dry run's lines for `TAKX:`, `your ProjectData:` and the two jars. If the TAKX folder or ProjectData is wrong

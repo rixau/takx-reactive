@@ -16,9 +16,12 @@ name: Publish example
 #   example jar's manifest says `<example version>-pr<N>+<short sha>`, built from the PR head. Once a licence is
 #   set, also pre-release `example-preview-pr<N>` (replaced on each push, deleted with its tag when the PR closes).
 # - **A PR that bumps example/version.txt** is a release candidate: `<version>-rc+<short sha>`.
-# - **Release `example-v<version>`:** only `workflow_dispatch` on main, by the repository owner, with dry-run off.
-#   A push to main that bumps example/version.txt (compared with the push's base) builds and checks the jars and
-#   says to run this by hand; it creates nothing.
+# - **Release `example-v<version>`:** a push to main that bumps example/version.txt (compared with the push's base),
+#   pushed by the repository owner, creates it by itself, as publish.yml releases the libraries on the owner's bump
+#   (#320, #322). A push by anyone else, a re-run by anyone else, a base that can't be read or a PENDING licence
+#   builds and checks the jars only, with a notice. `workflow_dispatch` on main by the owner with dry-run off is the
+#   fallback for such a push; with dry-run on (the default) it only builds. A version is released once:
+#   scripts/publish-example-release.sh fails if `example-v<version>` already exists.
 # - Every GitHub release first passes `scripts/check-license.sh` (strict) in the read-only license-gate job, and
 #   scripts/publish-example-release.sh refuses PENDING again and never attaches to a tag on another commit.
 #
@@ -68,6 +71,7 @@ on:
       - 'scripts/publish-maven.sh'
       - 'scripts/publish-coords.sh'
       - 'scripts/publish-example-release.sh'
+      - 'scripts/publish-example-plan.sh'
       - 'scripts/publish-example-ac2.sh'
       - 'scripts/download-takx-jar.sh'
       - '.github/workflows/publish-example.yml'
@@ -106,7 +110,7 @@ jobs:
     steps:
       - run: echo "::notice title=publish-example skipped::Fork PRs get no preview (no secrets, and the build needs the private TAKX jars). Push the branch to this repo for one."
 
-  # Decides what this run does before anything is built. Outputs:
+  # Decides what this run does before anything is built (scripts/publish-example-plan.sh). Outputs:
   #   mode     preview | rc | release (build these jars) | cleanup (the PR closed) | none
   #   release  true when this run is to create a GitHub release (license-gate, then the release job)
   #   ac2      publish | dry-run | none: what the ac2 job does (a publish also needs license-gate)
@@ -143,88 +147,13 @@ jobs:
           BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
           REF: ${{ github.ref }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
+          # A push releases only when the owner is both (a re-run by someone else keeps the original github.actor).
           ACTOR: ${{ github.triggering_actor }}
+          PUSHER: ${{ github.actor }}
           OWNER: ${{ github.repository_owner }}
           HAS_TOKEN: ${{ secrets.CI_SDK_TOKEN != '' }}
-        run: |
-          set -euo pipefail
-          SHA=$(git rev-parse HEAD)
-          VERSION=$(tr -d '[:space:]' < example/version.txt)
-          # The example and host jars' licence: license.txt's java= line (#109).
-          java_license() { sed -n 's/^java=//p' | head -1 | tr -d '[:space:]'; }
-          LICENSE=$(java_license < license.txt 2>/dev/null || true)
-          out() { echo "$1=$2" >> "$GITHUB_OUTPUT"; echo "$1=$2"; }
-          out sha "$SHA"; out version "$VERSION"
-          LICENSE_OUT=${LICENSE:-PENDING}
-          RELEASE=false
-          # Arsenal C2 (#156): AC2 is what AC2 does, CHANNEL where. The commit time
-          # orders pre-release names (atak-reactive's scheme); javafx-host/version.txt is the host's version (#311).
-          AC2=none; CHANNEL=""
-          HOST_VERSION=$(tr -d '[:space:]' < javafx-host/version.txt 2>/dev/null || true)
-          out timestamp "$(git log -1 --format=%ct)"
-          out host-version "${HOST_VERSION:-none}"
-          if [ "$EVENT" = pull_request ] && [ "$ACTION" = closed ]; then
-            out mode cleanup; out tag "example-preview-pr$PR"; out release false; out ac2 none; exit 0
-          fi
-          if [ "$HAS_TOKEN" != true ]; then
-            echo "::notice title=publish-example skipped::CI_SDK_TOKEN is not available to this run (Dependabot?), so the example can't be built."
-            out mode none; out release false; out ac2 none; exit 0
-          fi
-          case "$EVENT" in
-            pull_request)
-              git fetch --no-tags --depth=1 origin "$BEFORE" 2>/dev/null || true
-              BASE=$(git show "$BEFORE:example/version.txt" 2>/dev/null | tr -d '[:space:]' || true)
-              out tag "example-preview-pr$PR"
-              if [ -n "$BASE" ] && [ "$BASE" != "$VERSION" ]; then
-                echo "example/version.txt $BASE -> $VERSION: release candidate"
-                out mode rc; out suffix "-rc+${SHA:0:7}"; CHANNEL=rc
-              else
-                out mode preview; out suffix "-pr$PR+${SHA:0:7}"; CHANNEL=alpha
-              fi
-              # The base's licence too: a PR can't turn releases on for itself (the one that sets the licence, #141).
-              BASE_LICENSE=$(git show "$BEFORE:license.txt" 2>/dev/null | java_license || true)
-              if [ "${LICENSE:-PENDING}" = PENDING ]; then
-                echo "::notice title=Preview is a workflow artifact only::license.txt's java= is PENDING, so no pre-release is created (#109)."
-              elif [ "${BASE_LICENSE:-PENDING}" = PENDING ]; then
-                echo "::notice title=Preview is a workflow artifact only::the base branch's license.txt has no real java= licence yet, so this PR gets no pre-release; PRs opened after it lands will (#141)."
-                LICENSE_OUT=base:PENDING
-              else
-                RELEASE=true
-              fi
-              # The same gate as the pre-release: a PR whose licence (or base's) is PENDING is an AC2 dry run.
-              AC2=$([ "$RELEASE" = true ] && echo publish || echo dry-run) ;;
-            workflow_dispatch)
-              out tag "example-v$VERSION"; out mode release
-              CHANNEL=release; AC2=dry-run
-              if [ "$DRY_RUN" != true ]; then
-                [ "$REF" = refs/heads/main ] || { echo "::error::A release is published from main only; run with dry-run on $REF."; exit 1; }
-                [ "$ACTOR" = "$OWNER" ] || { echo "::error::Only $OWNER may publish an example release; $ACTOR can run a dry run."; exit 1; }
-                RELEASE=true; AC2=publish
-              fi ;;
-            push)
-              # Never a release by itself: the owner runs this workflow by hand (orchestrator, PR #128 round 1).
-              # Base unresolvable (force push) or version changed: build and check it now, so the hand-run is safe.
-              git fetch --no-tags --depth=1 origin "$BEFORE" 2>/dev/null || true
-              if git cat-file -e "$BEFORE^{commit}" 2>/dev/null \
-                 && [ "$(git show "$BEFORE:example/version.txt" 2>/dev/null | tr -d '[:space:]')" = "$VERSION" ]; then
-                echo "::notice title=publish-example skipped::example/version.txt is still $VERSION."
-                out mode none
-              else
-                echo "::notice title=Example $VERSION built, not released::Run Publish example by hand on main with dry-run off to release example-v$VERSION."
-                out mode release; out tag "example-v$VERSION"
-                # Arsenal C2's release channel follows the bump, as in atak-reactive (#156); licence permitting.
-                CHANNEL=release
-                AC2=$([ "${LICENSE:-PENDING}" = PENDING ] && echo dry-run || echo publish)
-              fi ;;
-            *) echo "::error::unexpected event $EVENT"; exit 1 ;;
-          esac
-          # Both versions end up in file names, release names and form fields: x.y.z only.
-          SEMVER='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
-          if [ "$AC2" != none ] && { ! [[ "$VERSION" =~ $SEMVER ]] || ! [[ "$HOST_VERSION" =~ $SEMVER ]]; }; then
-            echo "::warning title=Arsenal C2 skipped::example/version.txt or javafx-host/version.txt is not MAJOR.MINOR.PATCH."
-            AC2=none
-          fi
-          out license "$LICENSE_OUT"; out release "$RELEASE"; out ac2 "$AC2"; out ac2-channel "$CHANNEL"
+        # scripts/publish-example-plan.sh: the decision, tested in scripts/test-publish-example.sh.
+        run: scripts/publish-example-plan.sh
 
   # Runs the PR's build with the TAKX download token and a read-only GITHUB_TOKEN; never the release token.
   build:
