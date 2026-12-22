@@ -1239,8 +1239,9 @@ is the JavaFX host's own, bumped only when its jar's bytes change ([docs/releasi
 ## Performance
 
 Measured on a release build of `release/0.1.0` in TAKX 5.8.0 on a Linux desktop, against a native Swing `JTable`
-panel doing the same job; 0.2.0 and 0.3.0 haven't been measured again (what changed and why the figures should still
-hold: [docs/perf.md](docs/perf.md#what-changed-in-020), [0.3.0](docs/perf.md#what-changed-in-030)). The full method, tables and caveats are in [docs/perf.md](docs/perf.md). Its summary:
+panel doing the same job, and again on 0.3.0 on a private Xvfb display with atak-reactive's bridge stress cases added
+([0.3.0, measured](docs/perf.md#030-measured-382); [against atak-reactive](docs/perf.md#takx-against-atak-reactive)).
+The full method, tables and caveats are in [docs/perf.md](docs/perf.md). Its summary:
 
 - **Latency.** A React panel shows a map change **about 75–100 ms later than a native Swing `JTable` does**: 178 ms
   against 105 ms on a quiet map, and 205 ms against 106 ms with 500 items moving at 1 Hz (mean, send to painted on
@@ -1255,12 +1256,17 @@ hold: [docs/perf.md](docs/perf.md#what-changed-in-020), [0.3.0](docs/perf.md#wha
   too noisy to measure at these sizes.
 - **Leaks.** Over 5 runs in one TAKX process, the Java heap grew a steady **~0.7 MB per run** and didn't level off.
   RSS outside the heap grew unevenly (+91, +11, +37, +5 MB per run). No growth above the harness's thresholds was
-  found, but 5 runs can't rule out a slow one, and no longer soak test was run.
+  found. 0.3.0 shows the same ~0.7 MB per run, and a 6-minute soak at 500 moving items kept the heap after a GC flat.
+- **Under stress (0.3.0).** The 300 ms batch deadline paces delivery as in atak-reactive (latency 216, 290 and 367 ms
+  at a 150, 300 and 500 ms deadline, 100 items @ 1 Hz); TAKX ingested 2000 moving items a second with no backlog and
+  no probe coalesced away; a bulk removal of 500 items reaches the page as one batch; a hidden panel gets its whole
+  backlog on show; a page reload never moves the stream's subscriber count.
 - **Startup.** The JavaFX host jar is **86 MB** (in 0.1, the runtime jar was; it holds the same OpenJFX). JavaFX copies **108 MiB** of native libraries into `~/.openjfx/cache`.
   Loading them takes **about 0.5 s the first time TAKX opens a React panel, and about 0.9 s on every later start**:
   the cache makes later starts slower, because OpenJFX hashes the cached copy to check it.
 
-Not covered: Windows and macOS, the one-off cost of loading JavaFX and WebKit into TAKX, and a private-display run.
+Not covered: Windows and macOS, and the one-off cost of loading JavaFX and WebKit into TAKX. On the private display
+TAKX renders its map in software, so 0.3.0's CPU figures can't resolve a panel's cost below about 30 points.
 The harness is in `example/` ([example/PERF.md](example/PERF.md)).
 
 ## Known risks

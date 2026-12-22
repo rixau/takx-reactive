@@ -563,17 +563,22 @@ function stressTables(docs: PerfDoc[], p: Pooled): string[] {
     out.push('', `### Soak: ${fmt(((soak.endMs ?? 0) - (soak.startMs ?? 0)) / 1000, 0)} s with the React panel open (checkpoints after a full GC)`, '');
     out.push(table(['at s', 'heap after GC MB', 'RSS outside the heap MB', 'RSS MB', 'pings painted since the last', 'page answered'],
       cps.map((c) => [fmt(num(c.atS), 0), fmt(num(c.heapAfterGcMb)), fmt(num(c.nonHeapRssMb)), fmt(num(c.rssMb)), String(c.painted ?? ''), String(c.pageAnswered ?? '')])));
-    const xs = cps.map((c) => (num(c.atS) ?? 0) / 60);
-    const later = cps.slice(1);
-    const lx = later.map((c) => (num(c.atS) ?? 0) / 60);
-    const sl = (k: string, all: boolean) => fmt(slope(all ? xs : lx, (all ? cps : later).map((c) => num(c[k]) ?? 0)), 2);
+    // Least squares over the checkpoints that have the reading (a missing /proc read is left out, never read as 0).
+    const sl = (k: string, all: boolean) => {
+      const pts = (all ? cps : cps.slice(1)).filter((c) => num(c[k]) !== null);
+      return fmt(slope(pts.map((c) => (num(c.atS) ?? 0) / 60), pts.map((c) => num(c[k])!)), 2);
+    };
     const soakCpu = summarize(p.full.filter((s) => s.phase === 'soak').map((s) => num(s.cpuPct)));
     const lag = summarize(p.full.filter((s) => s.phase === 'soak').map((s) => num(s.edtLagMs)));
     const a = pingAccount(docs, 'soak');
     const paint = summarize(a.painted.map((l) => num(l.paintMs)));
     const b = batchStats(docs, 'soak');
+    const ends = (k: string) => {
+      const v = cps.map((c) => num(c[k])).filter((x): x is number => x !== null);
+      return v.length < 2 ? '' : `${fmt(v[0])} → ${fmt(v[v.length - 1])} MB, median ${fmt(summarize(v).p50)}`;
+    };
     out.push('', `Trend (least squares, MB per minute): heap after GC ${sl('heapAfterGcMb', true)} (${sl('heapAfterGcMb', false)} without the first checkpoint), ` +
-      `RSS outside the heap ${sl('nonHeapRssMb', true)} (${sl('nonHeapRssMb', false)}). TAKX CPU in the soak ${fmt(soakCpu.mean)} % (sd ${fmt(soakCpu.sd)}, n=${soakCpu.n}); ` +
+      `RSS outside the heap ${sl('nonHeapRssMb', true)} (${sl('nonHeapRssMb', false)}). First → last checkpoint: heap ${ends('heapAfterGcMb')}; RSS outside the heap ${ends('nonHeapRssMb')}. TAKX CPU in the soak ${fmt(soakCpu.mean)} % (sd ${fmt(soakCpu.sd)}, n=${soakCpu.n}); ` +
       `EDT lag mean ${fmt(lag.mean)} ms, p95 ${fmt(lag.p95, 0)}, max ${fmt(lag.max, 0)}. Pings ${a.painted.length}/${a.sent} painted, send → painted mean ${fmt(paint.mean)} ms (p95 ${fmt(paint.p95)}, max ${fmt(paint.max)}). ` +
       `${b.perPhase.reduce((x, y) => x + y, 0)} batches, cadence ${fmt(summarize(b.gaps).mean, 0)} ms.`);
   }

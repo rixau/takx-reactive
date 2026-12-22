@@ -53,7 +53,7 @@ after `--` goes to `takx-session.sh` (for example `-- --cap 900` for a longer se
 | `RELOADS` | 3 | `perf-reload`'s page reloads |
 | `BULK_REPS` | 5 | `perf-bulk`'s create-then-remove-all repetitions |
 
-The published 0.1.0 numbers are in `docs/perf.md`, with their raw JSON and `regen.sh` in `perf-results/`. A session needs `TAKX_REACTIVE_STEP_LIMIT_MS` above the comparison's length when `COMPARE_REPS` is over 4 (each repetition takes about 65 s; the default step limit is 300 s). One headline table across loads: `npm run perf-table -- --by-load 'quiet=<file>' '100 @ 1 Hz=<file>,<file>'`.
+The published 0.1.0 and 0.3.0 numbers are in `docs/perf.md`, with their raw JSON and `regen.sh` in `perf-results/` (`perf-results/regen.sh` for 0.1.0, `perf-results/0.3.0/regen.sh` for 0.3.0). A session needs `TAKX_REACTIVE_STEP_LIMIT_MS` above the comparison's length when `COMPARE_REPS` is over 4 (each repetition takes about 65 s; the default step limit is 300 s). One headline table across loads: `npm run perf-table -- --by-load 'quiet=<file>' '100 @ 1 Hz=<file>,<file>'`.
 
 ### The bridge stress sets (#382)
 
