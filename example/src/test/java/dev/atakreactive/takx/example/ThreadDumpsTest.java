@@ -1,5 +1,6 @@
 package dev.atakreactive.takx.example;
 
+import dev.atakreactive.takx.example.perf.FrameRedaction;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Files;
@@ -97,5 +98,18 @@ class ThreadDumpsTest
             holder.join(10_000);
             waiter.join(10_000);
         }
+    }
+
+    /** #389: the summary goes into the results file, so frames outside JDK, JavaFX and takx-reactive are redacted. */
+    @Test
+    void theSummaryRedactsFramesOutsideTheAllowList()
+    {
+        final StackTraceElement[] stack = {new StackTraceElement("jdk.internal.misc.Unsafe", "park", null, -2),
+                new StackTraceElement("app", null, null, "org.example.madeup.Dialog", "showModal", "Dialog.java", 7),
+                new StackTraceElement("javafx.embed.swing.JFXPanel", "paintComponent", null, -1),
+                new StackTraceElement("dev.atakreactive.takx.runtime.ReactivePanel", "paint", null, -1)};
+        final String s = ThreadDumps.frames(stack);
+        assertEquals(" at jdk.internal.misc.Unsafe.park < " + FrameRedaction.FRAME
+                + " < javafx.embed.swing.JFXPanel.paintComponent < dev.atakreactive.takx.runtime.ReactivePanel.paint", s);
     }
 }

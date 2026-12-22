@@ -1,5 +1,7 @@
 package dev.atakreactive.takx.example;
 
+import dev.atakreactive.takx.example.perf.FrameRedaction;
+
 import java.io.IOException;
 import java.lang.management.LockInfo;
 import java.lang.management.ManagementFactory;
@@ -40,7 +42,8 @@ final class ThreadDumps
 
     /**
      * Writes every thread's state, full stack and held locks, plus the JVM's own deadlock detection, to
-     * {@code <dir>/threads-<tag>.txt}. Returns the file's path, or why it couldn't be written.
+     * {@code <dir>/threads-<tag>.txt}. Returns the file's path, or why it couldn't be written. Not redacted: a local
+     * diagnostic in the session directory, never a results file ({@link #summary} is the part that is, #389).
      */
     static String write(Path dir, String tag, String reason)
     {
@@ -134,15 +137,24 @@ final class ThreadDumps
     {
         if (t == null) return "not running";
         final StringBuilder b = new StringBuilder(t.getThreadName()).append(' ').append(t.getThreadState());
-        if (t.getLockName() != null) b.append(" on ").append(t.getLockName());
+        if (t.getLockName() != null) b.append(" on ").append(FrameRedaction.lock(t.getLockName()));
         if (t.getLockOwnerName() != null) b.append(" held by ").append(t.getLockOwnerName());
-        // The top frame, then the first frames outside the JDK: where it waits, and whose code made it wait.
-        final StackTraceElement[] s = t.getStackTrace();
+        return b.append(frames(t.getStackTrace())).toString();
+    }
+
+    /**
+     * The top frame, then the first frames outside the JDK: where it waits, and whose code made it wait. The summary
+     * goes into the results file, so frames outside the JDK, JavaFX and takx-reactive are redacted (#389).
+     */
+    static String frames(StackTraceElement[] s)
+    {
+        final StringBuilder b = new StringBuilder();
         int shown = 0;
         for (int i = 0; i < s.length && shown < SUMMARY_FRAMES; i++)
         {
             if (i > 0 && isJdk(s[i].getClassName())) continue;
-            b.append(shown == 0 ? " at " : " < ").append(s[i].getClassName()).append('.').append(s[i].getMethodName());
+            b.append(shown == 0 ? " at " : " < ").append(FrameRedaction.allowed(s[i])
+                    ? s[i].getClassName() + "." + s[i].getMethodName() : FrameRedaction.FRAME);
             shown++;
         }
         return b.toString();

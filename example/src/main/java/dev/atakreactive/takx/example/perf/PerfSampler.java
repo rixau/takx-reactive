@@ -456,10 +456,9 @@ public final class PerfSampler
         return false;
     }
 
+    /** The top {@code n} frames, redacted for the results file (#389): only JDK, JavaFX and takx-reactive frames show. */
     static String top(StackTraceElement[] stack, int n)
     {
-        final StringBuilder b = new StringBuilder();
-        for (int i = 0; i < Math.min(n, stack.length); i++) b.append(i == 0 ? "" : " < ").append(stack[i]);
-        return b.toString();
+        return FrameRedaction.top(stack, n);
     }
 }
