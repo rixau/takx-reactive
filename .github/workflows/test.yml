@@ -145,8 +145,9 @@ jobs:
             echo "Cite the issue (#N) instead of a decision file (#161)." >&2; exit 1
           fi
 
-  # publish-example.yml's guard (no TAKX jar at any depth, no token) and its release script (no release while
-  # license.txt's java= is PENDING, never on another commit's tag), on made-up jars and a stub gh (#105). No secrets.
+  # publish-example.yml's guard (no TAKX jar at any depth, no token), its release script (no release while
+  # license.txt's java= is PENDING, never on another commit's tag, never twice) and its plan (an example release only
+  # on the owner's bump), on made-up jars, a stub gh and a made-up git history (#105). No secrets.
   publish-example-scripts:
     runs-on: ubuntu-latest
     steps:

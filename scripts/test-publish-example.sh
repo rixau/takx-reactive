@@ -7,7 +7,9 @@ set -euo pipefail
 #     jar nested two levels down; a runtime jar, the example's dev jar, a dev-runtime example and a jar that isn't the
 #     host (or is another host version) are refused;
 #   - publish-example-release.sh against a stub `gh`: refuses while license.txt's java= is PENDING, never attaches to a tag
-#     on another commit, replaces a preview, re-uploads a release only at its own commit.
+#     on another commit, replaces a preview, never replaces or re-uploads an existing example-v<version> release.
+#   - publish-example-plan.sh in a made-up git history: an owner's push that bumps example/version.txt releases by
+#     itself; anyone else's push or re-run, a PENDING licence, an unreadable base or no bump doesn't; dispatch, PRs.
 #   - ac2-host-gate.sh (#364, #380) against scripts/test/fake-arsenal.py's read of the host package: every answer
 #     (offered, another version, yanked, not CIV, 403, 404, 5xx, not JSON, unreachable), channel and plan mode.
 # Runs in a copy of the scripts it needs, so takx/ can hold a made-up "TAKX jar" for the hash rule.
@@ -345,10 +347,88 @@ reset_gh; echo "$A" > "$S/tags/example-v0.1.0"
 publish "release: tag on another commit, no release" "fail:bump example/version.txt" license-ok release example-v0.1.0 "$B"
 [ ! -d "$S/rel/example-v0.1.0" ] && ok "  ...and nothing was created" || bad "created a release on another commit's tag"
 reset_gh; publish "release created" ok license-ok release example-v0.1.0 "$A"
-publish "release re-published at its own commit" ok license-ok release example-v0.1.0 "$A"
-grep -q "release upload example-v0.1.0" "$S/calls" && ok "  ...by re-uploading" || bad "re-publish did not upload"
-publish "release re-published from another commit" "fail:bump example/version.txt" license-ok release example-v0.1.0 "$B"
+[ "$(cat "$S/tags/example-v0.1.0")" = "$A" ] && [ "$(ls "$S/rel/example-v0.1.0" | wc -l)" = 3 ] && ok "  ...tag at the commit, 3 assets" || bad "release state"
+: > "$S/calls"
+publish "release run again at its own commit: refused" "fail:release example-v0.1.0 already exists" license-ok release example-v0.1.0 "$A"
+grep -qE "release (upload|edit|create|delete)" "$S/calls" && bad "  ...but it changed the release: $(cat "$S/calls")" || ok "  ...and the release was left alone"
+publish "release run again from another commit: refused" "fail:bump example/version.txt" license-ok release example-v0.1.0 "$B"
+grep -qE "release (upload|edit|create|delete)" "$S/calls" && bad "  ...but it changed the release: $(cat "$S/calls")" || ok "  ...and the release was left alone"
+reset_gh; echo "$A" > "$S/tags/example-v0.1.0"
+publish "release: tag at its own commit, no release yet (a half-done create): created" ok license-ok release example-v0.1.0 "$A"
 reset_gh; publish "mode/tag mismatch" "fail:can't publish tag" license-ok release example-preview-pr7 "$A"
+
+# --- publish-example-plan.sh in a made-up history ---------------------------------------------------------------------
+# P: main at 0.2.0 (C0), the bump to 0.3.0 (C1), a follow-up commit (C2). L: the same with java=PENDING.
+PLAN="$SRC/scripts/publish-example-plan.sh"
+gitc() { git -C "$1" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "${@:2}"; }
+history() { # <dir> <java licence>
+    rm -rf "$1"; mkdir -p "$1/example" "$1/javafx-host"; git init -q -b main "$1"
+    printf 'java=%s\nsdk=MIT\ncli=MIT\n' "$2" > "$1/license.txt"; echo 1.0.0 > "$1/javafx-host/version.txt"
+    echo 0.2.0 > "$1/example/version.txt"; gitc "$1" add -A; gitc "$1" commit -qm c0
+    echo 0.3.0 > "$1/example/version.txt"; gitc "$1" commit -qam c1
+    echo x > "$1/other"; gitc "$1" add -A; gitc "$1" commit -qm c2
+}
+P="$T/plan-ok"; L="$T/plan-pending"; history "$P" GPL-3.0-only; history "$L" PENDING
+C0=$(git -C "$P" rev-parse HEAD~2); C1=$(git -C "$P" rev-parse HEAD~1); L0=$(git -C "$L" rev-parse HEAD~2)
+ZERO=$(printf '0%.0s' {1..40})
+# plan <dir> <commit to check out> VAR=value...: runs the plan there; PO holds its outputs, PLOG its log, PRC the exit.
+plan() {
+    local dir=$1 at=$2; shift 2
+    git -C "$dir" checkout -q "$at"; PO="$T/plan.out"; PLOG="$T/plan.log"; : > "$PO"
+    (cd "$dir" && env -i PATH="$PATH" HOME="$T" GITHUB_OUTPUT="$PO" HAS_TOKEN=true OWNER=rixau ACTOR=rixau \
+        PUSHER=rixau REF=refs/heads/main "$@" "$PLAN") > "$PLOG" 2>&1 && PRC=0 || PRC=$?
+}
+o() { sed -n "s/^$1=//p" "$PO" | tail -1; }
+expect() { # <name> <want: k=v,k=v...> [log substring]
+    local name=$1 kv k v miss=""
+    IFS=, read -ra kv <<< "$2"
+    [ "$PRC" = 0 ] || miss="exit $PRC"
+    for k in "${kv[@]}"; do v=${k#*=}; k=${k%%=*}; [ "$(o "$k")" = "$v" ] || miss="$miss $k=$(o "$k") (want $v)"; done
+    [ -z "${3:-}" ] || grep -qF -- "$3" "$PLOG" || miss="$miss no '$3' in the log"
+    [ -z "$miss" ] && ok "plan: $name" || bad "plan: $name:$miss; $(tr '\n' ' ' < "$PLOG" | head -c 600)"
+}
+PUSH=(EVENT=push)
+plan "$P" main "${PUSH[@]}" BEFORE="$C0"
+expect "owner's push that bumps the version: release" mode=release,release=true,tag=example-v0.3.0,ac2=publish,ac2-channel=release,license=GPL-3.0-only "release example-v0.3.0"
+plan "$P" "$C1" "${PUSH[@]}" BEFORE="$C0"
+expect "owner's push of the bump alone: release" mode=release,release=true,tag=example-v0.3.0
+plan "$P" main "${PUSH[@]}" BEFORE="$C0" ACTOR=someone PUSHER=someone
+expect "someone else's push that bumps the version: build only" mode=release,release=false,tag=example-v0.3.0 "Only a push by rixau releases by itself"
+grep -qF "rixau can run Publish example on main with dry-run off to release example-v0.3.0" "$PLOG" && ok "  ...and the notice says how to release it" || bad "  ...no by-hand notice: $(cat "$PLOG")"
+plan "$P" main "${PUSH[@]}" BEFORE="$C0" ACTOR=someone
+expect "the owner's push re-run by someone else: build only" mode=release,release=false "Only a push by rixau"
+plan "$P" main "${PUSH[@]}" BEFORE="$C0" PUSHER=someone
+expect "someone else's push re-run by the owner: build only" mode=release,release=false "Only a push by rixau"
+plan "$L" main "${PUSH[@]}" BEFORE="$L0"
+expect "owner's push with java=PENDING: no release, AC2 dry run" mode=release,release=false,ac2=dry-run,license=PENDING "java= is PENDING"
+plan "$P" main "${PUSH[@]}" BEFORE="$C1"
+expect "owner's push that doesn't change the version: nothing" mode=none,release=false,ac2=none "still 0.3.0"
+plan "$P" main "${PUSH[@]}" BEFORE="$ZERO"
+expect "owner's push whose base can't be read: build only" mode=release,release=false "base can't be read"
+plan "$P" main "${PUSH[@]}" BEFORE="$C0" REF=refs/heads/other
+expect "owner's push to another branch: build only" mode=release,release=false "from main only"
+plan "$P" main "${PUSH[@]}" BEFORE="$C0" HAS_TOKEN=false
+expect "no CI_SDK_TOKEN: nothing" mode=none,release=false,ac2=none
+DISPATCH=(EVENT=workflow_dispatch BEFORE=)
+plan "$P" main "${DISPATCH[@]}" DRY_RUN=true
+expect "owner's dispatch dry run: build only" mode=release,release=false,ac2=dry-run,tag=example-v0.3.0
+plan "$P" main "${DISPATCH[@]}" DRY_RUN=true ACTOR=someone PUSHER=someone
+expect "someone else's dispatch dry run: build only" mode=release,release=false,ac2=dry-run
+plan "$P" main "${DISPATCH[@]}" DRY_RUN=false
+expect "owner's dispatch with dry-run off on main: release" mode=release,release=true,ac2=publish,tag=example-v0.3.0
+plan "$P" main "${DISPATCH[@]}" DRY_RUN=false ACTOR=someone PUSHER=someone
+[ "$PRC" != 0 ] && grep -qF "Only rixau may publish" "$PLOG" && ! grep -q '^release=true' "$PO" && ok "plan: someone else's dispatch with dry-run off: refused" || bad "plan: someone else's real dispatch: exit $PRC, $(cat "$PO")"
+plan "$P" main "${DISPATCH[@]}" DRY_RUN=false REF=refs/heads/release/x
+[ "$PRC" != 0 ] && grep -qF "from main only" "$PLOG" && ! grep -q '^release=true' "$PO" && ok "plan: owner's dispatch with dry-run off off main: refused" || bad "plan: real dispatch off main: exit $PRC, $(cat "$PO")"
+PRS=(EVENT=pull_request ACTION=synchronize PR=7)
+plan "$P" main "${PRS[@]}" BEFORE="$C0"
+expect "PR that bumps the version: rc pre-release" mode=rc,release=true,ac2=publish,ac2-channel=rc,tag=example-preview-pr7
+plan "$P" main "${PRS[@]}" BEFORE="$C1"
+expect "PR that doesn't: preview pre-release" mode=preview,release=true,ac2-channel=alpha
+plan "$L" main "${PRS[@]}" BEFORE="$L0"
+expect "PR with java=PENDING: artifact only" mode=rc,release=false,ac2=dry-run
+plan "$P" main EVENT=pull_request ACTION=closed PR=7 BEFORE="$C0"
+expect "PR closed: cleanup" mode=cleanup,release=false,tag=example-preview-pr7
 
 echo "test-publish-example: $PASS passed, $FAILS failed"
 [ "$FAILS" = 0 ]
