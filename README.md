@@ -1317,7 +1317,7 @@ The harness is in `example/` ([example/PERF.md](example/PERF.md)).
 `example/` is a TAKX plugin built on takx-reactive, to try the SDK by hand and to copy from: its pages are short, use
 only `@takx-reactive/sdk` exports and colour everything with the `--takx-*` theme tokens
 (`example/web/src/pages/`). Build it with `./gradlew :example:jar` and install
-`example/build/libs/plugin.takx-reactive-example-0.2.0.jar` (the example's own version, `example/version.txt`) beside
+`example/build/libs/plugin.takx-reactive-example-0.3.0.jar` (the example's own version, `example/version.txt`) beside
 the JavaFX host ([Installing the JavaFX host](#installing-the-javafx-host); `./gradlew :javafx-host:jar` builds it, and
 each pull request's example preview has both jars). The example bundles its own runtime, relocated into
 `takxr.takx_reactive_example` (#309). Then start "TAKX Reactive Example" (app type `takx-reactive Example`) in TAKX's

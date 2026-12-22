@@ -90,7 +90,7 @@ The example's Test page, headless, with the jars built above:
 
 ```sh
 scripts/takx-session.sh --isolated --jar javafx-host/build/libs/plugin.takx-reactive-javafx-1.0.0.jar \
-  --jar example/build/libs/plugin.takx-reactive-example-0.2.0.jar \
+  --jar example/build/libs/plugin.takx-reactive-example-0.3.0.jar \
   --app 'dev.atakreactive.takx.example/takx-reactive Example' --expect takx-reactive-example --checks test-page
 ```
 
