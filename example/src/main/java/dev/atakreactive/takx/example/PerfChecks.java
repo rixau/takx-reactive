@@ -41,14 +41,16 @@ import static dev.atakreactive.takx.example.HeadlessChecks.waitFor;
  * into TAKX's receive path ({@link PerfLoad}). Everything measured goes, raw, into
  * {@code <session dir>/perf/perf-run<k>.json} (schema {@code takx-reactive-perf/1}), which
  * {@code example/web/scripts/perf-table.ts} turns into tables. The checks only prove the harness ran and its data is
- * whole; the numbers are #106's.
+ * whole; the numbers are #106's. The bridge stress sets ({@code perf-deadline}, {@code perf-saturation},
+ * {@code perf-soak}, {@code perf-hidden}, {@code perf-bulk}, {@code perf-reload}; #382) are {@link PerfStress}'s.
  */
 final class PerfChecks
 {
     static final String SET_ALL = "perf";
     static final String SET_SCENARIO = "perf-scenario";
     static final String SET_COMPARE = "perf-compare";
-    static final String SCHEMA = "takx-reactive-perf/2";
+    /** 3 (#382): pings carry their due time; page batch rows, load periods, the batch timing and {@code stress}. */
+    static final String SCHEMA = "takx-reactive-perf/3";
     /** Phases the page must report for each scenario run, in order (scenario.ts SCENARIO_PHASES). */
     static final List<String> PAGE_PHASES = List.of("idle", "subscribed", "load", "loaded", "churn", "unsubscribed",
             "cleanup", "cleaned");
@@ -56,7 +58,7 @@ final class PerfChecks
 
     static boolean isPerfSet(String set)
     {
-        return SET_ALL.equals(set) || SET_SCENARIO.equals(set) || SET_COMPARE.equals(set);
+        return SET_ALL.equals(set) || SET_SCENARIO.equals(set) || SET_COMPARE.equals(set) || PerfStress.SETS.contains(set);
     }
 
     private final HeadlessChecks hc;
@@ -68,6 +70,7 @@ final class PerfChecks
     private final List<Map<String, Object>> scenario = new ArrayList<>();
     private final Map<String, Object> compare = new LinkedHashMap<>();
     private final Map<String, Object> leak = new LinkedHashMap<>();
+    private PerfStress stress;
 
     PerfChecks(HeadlessChecks hc, ExamplePlugin plugin, CotInjection cot, String set)
     {
@@ -91,11 +94,14 @@ final class PerfChecks
         final PerfSession s = ExamplePlugin.currentPerf;
         expect(s != null, "the panel has no Perf session");
         final PerfConfig cfg = s.config();
-        s.load(new PerfLoad(cot::receive, PerfChecks::removeByPrefix, s::pingSent));
+        s.load(new PerfLoad(cot::receive, PerfChecks::removeByPrefix, (PerfLoad.PingListener) s::pingSent));
         s.phase(0, "~startup");
         paintClock = onEdt(() -> PaintClock.install(p));
-        final boolean scenarioToo = !SET_COMPARE.equals(set);
-        final boolean compareToo = !SET_SCENARIO.equals(set);
+        final boolean stressSet = PerfStress.SETS.contains(set);
+        final boolean scenarioToo = !SET_COMPARE.equals(set) && !stressSet;
+        final boolean compareToo = !SET_SCENARIO.equals(set) && !stressSet;
+        stress = new PerfStress(this, b);
+        long restoreDeadline = -1;
         try
         {
             hc.check("perf-page-shown", () -> {
@@ -115,6 +121,26 @@ final class PerfChecks
                 hc.check("perf-leak", () -> leakCheck(cfg));
             }
             if (compareToo) hc.check("perf-compare", () -> compareRun(p, s, cfg));
+            if (stressSet)
+            {
+                // The deadline override (DEADLINE_MS) applies to every stress set, so each records the timing it ran with.
+                final long[] restore = {-1};
+                hc.check("perf-batch-timing", () -> {
+                    restore[0] = stress.applyDeadline(cfg);
+                    return "map item batching for this session: " + stress.out.get("batchTiming");
+                });
+                restoreDeadline = restore[0];
+                switch (set)
+                {
+                    case PerfStress.SET_DEADLINE -> hc.check(set, () -> stress.reactVsNone(p, s, cfg, "deadline"));
+                    case PerfStress.SET_SATURATION -> hc.check(set, () -> stress.reactVsNone(p, s, cfg, "saturation"));
+                    case PerfStress.SET_SOAK -> hc.check(set, () -> stress.soak(p, s, cfg));
+                    case PerfStress.SET_HIDDEN -> hc.check(set, () -> stress.hidden(p, s, cfg));
+                    case PerfStress.SET_BULK -> hc.check(set, () -> stress.bulk(p, s, cfg));
+                    case PerfStress.SET_RELOAD -> hc.check(set, () -> stress.reload(p, s, cfg));
+                    default -> throw new IllegalStateException(set);
+                }
+            }
             hc.check("perf-threading", () -> {
                 final PerfSampler sm = s.sampler();
                 expect(sm.fxWaits() == 0, "the EDT waited on JavaFX " + sm.fxWaits() + "x, first: " + sm.firstFxWait());
@@ -124,6 +150,16 @@ final class PerfChecks
             });
         } finally
         {
+            if (restoreDeadline > 0)
+            {
+                try
+                {
+                    dev.atakreactive.takx.example.perf.DeadlineOverride.set(restoreDeadline);
+                } catch (ReflectiveOperationException | RuntimeException e)
+                {
+                    ExamplePlugin.log.warn("[example] could not restore the map item batch deadline", e);
+                }
+            }
             s.phase(0, PerfSession.DONE);
             final Path out = write(s, cfg);
             hc.check("perf-results-written", () -> {
@@ -177,7 +213,7 @@ final class PerfChecks
     // --- the scenario
 
     /** GC, settle, then heap after the GC and RSS: in a {@code ~} phase, so no measured phase carries them. */
-    private Map<String, Object> settledMemory(PerfSession s, int run, String phase, long settleMs) throws Exception
+    Map<String, Object> settledMemory(PerfSession s, int run, String phase, long settleMs) throws Exception
     {
         s.phase(run, phase);
         final double heap = s.sampler().heapAfterGcMb();
@@ -363,7 +399,7 @@ final class PerfChecks
     }
 
     /** Shows only {@code panel} ("none", "react" or "native") and waits until its list shows every item. */
-    private void showOnly(ReactivePanel p, PerfSession s, PerfConfig cfg, String panel) throws Exception
+    void showOnly(ReactivePanel p, PerfSession s, PerfConfig cfg, String panel) throws Exception
     {
         if (panel.equals("react"))
         {
@@ -384,7 +420,7 @@ final class PerfChecks
         }
     }
 
-    private void teardown(PerfSession s, String panel) throws Exception
+    void teardown(PerfSession s, String panel) throws Exception
     {
         if (panel.equals("react"))
         {
@@ -401,7 +437,7 @@ final class PerfChecks
     }
 
     /** Collapses the docked panel to its button (paused) or shows it again, and waits until it is so. */
-    private void setShown(ReactivePanel p, boolean shown) throws Exception
+    void setShown(ReactivePanel p, boolean shown) throws Exception
     {
         onEdt(() -> {
             if (shown) plugin.ui().showComponent(p);
@@ -496,6 +532,7 @@ final class PerfChecks
         d.put("scenario", scenario);
         d.put("compare", compare);
         d.put("leak", leak);
+        d.put("stress", stress == null ? Map.of() : stress.out);
         final Map<String, Object> t = new LinkedHashMap<>();
         t.put("edtFxWaits", s.sampler().fxWaits());
         t.put("firstEdtFxWait", s.sampler().firstFxWait());
@@ -532,10 +569,20 @@ final class PerfChecks
             lat.add(row(l.run(), l.phase(), l.panel(), l.sentMs(), l.stage1Ms(), l.stage2Ms(), l.stage3Ms(), l.paintMs(), l.batches()));
         }
         d.put("latencies", lat);
-        d.put("pingColumns", List.of("run", "phase", "sentMs"));
+        d.put("pingColumns", List.of("run", "phase", "sentMs", "dueMs"));
         final List<Object> pings = new ArrayList<>();
-        for (PerfSession.Ping x : s.pings()) pings.add(row(x.run(), x.phase(), x.sentMs()));
+        for (PerfSession.Ping x : s.pings()) pings.add(row(x.run(), x.phase(), x.sentMs(), x.dueMs()));
         d.put("pings", pings);
+        // #382: the mapItemsChanged batches the page counted (arrival on TAKX's clock, items in each), and the load's
+        // move periods (due, first move, last move: a period that starts late shows a backlog upstream of the bridge).
+        d.put("batchColumns", List.of("run", "phase", "atMs", "items"));
+        final List<Object> batches = new ArrayList<>();
+        for (PerfSession.Batch x : s.batches()) batches.add(row(x.run(), x.phase(), x.atMs(), x.items()));
+        d.put("batches", batches);
+        d.put("tickColumns", List.of("dueMs", "startMs", "endMs", "items"));
+        final List<Object> ticks = new ArrayList<>();
+        if (s.load() != null) for (PerfLoad.Tick x : s.load().ticks()) ticks.add(row(x.dueMs(), x.startMs(), x.endMs(), x.items()));
+        d.put("ticks", ticks);
         return d;
     }
 

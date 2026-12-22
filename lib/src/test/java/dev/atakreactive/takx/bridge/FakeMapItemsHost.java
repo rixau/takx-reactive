@@ -120,10 +120,17 @@ final class FakeMapItemsHost implements MapItemsHost
         for (ItemListener l : itemListeners) l.added(s.proxy);
     }
 
+    /**
+     * Items taken off the map: TAKX's object outlives its removal, so a listener still holding it can read it
+     * ({@link #read}); every other call treats it as unknown.
+     */
+    final List<State> retired = new CopyOnWriteArrayList<>();
+
     /** Removes {@code s} as TAKX would (listeners told). */
     void disappear(State s)
     {
         s.onMap = false;
+        if (!retired.contains(s)) retired.add(s);
         items.remove(s);
         for (ItemListener l : itemListeners) l.removed(s.proxy);
     }
@@ -209,7 +216,9 @@ final class FakeMapItemsHost implements MapItemsHost
     @Override
     public MapItemSerializer.Item read(MapItem item)
     {
-        final State s = state(item);
+        State s = null;
+        for (State r : retired) if (r.proxy == item && !items.contains(r)) s = r;
+        if (s == null) s = state(item);
         final Runnable dr = duringRead;
         if (dr != null) dr.run();
         if (s.fixed != null) return s.fixed;

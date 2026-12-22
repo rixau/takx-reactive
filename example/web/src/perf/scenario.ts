@@ -18,7 +18,7 @@
 //
 // Java's events: perf-show (switch to this page), perf-roundtrips {runId, n}, perf-run {runId, run, config},
 // perf-compare {runId, subscribe}. Each is answered with examplePerf.result(runId, json).
-import { addMarker, off, on, removeMarker, updateMarker } from '@takx-reactive/sdk';
+import { addMarker, getMapItemsSnapshot, off, on, removeMarker, updateMarker, type MapItemData } from '@takx-reactive/sdk';
 import { perfBridge } from '../exampleBridge';
 import { measureRoundTrips, type ReactLatency, type RoundTrips } from '../latencyProbe';
 import { meanGap } from './stats';
@@ -36,12 +36,20 @@ export interface PerfConfig {
   compareReps: number;
   settleMs: number;
   leakRssMb: number;
+  deadlineMs: number;
+  spread: number;
+  soakMs: number;
+  soakCheckMs: number;
+  hiddenEvents: number;
+  reloads: number;
+  bulkReps: number;
 }
 
 /** PerfConfig.defaults() in Java; replaced by examplePerf.config() when the bridge is there. */
 export const DEFAULT_CONFIG: PerfConfig = {
   items: 100, hz: 1, phaseMs: 5000, churnMs: 10000, compareMs: 15000, pingMs: 1000, sampleMs: 1000, runs: 3, roundTrips: 50,
-  compareReps: 2, settleMs: 2000, leakRssMb: 128,
+  compareReps: 2, settleMs: 2000, leakRssMb: 128, deadlineMs: 0, spread: 0, soakMs: 300000, soakCheckMs: 60000,
+  hiddenEvents: 200, reloads: 3, bulkReps: 5,
 };
 
 /** The page's phases, in order (PerfChecks.PAGE_PHASES). */
@@ -95,6 +103,12 @@ function note(line: string): void {
 /** The list reports how many load items it shows (PerfPage's MapItemList). */
 export function setSeen(n: number): void {
   if (n !== state.seen) set({ seen: n });
+}
+
+/** What the list renders now (the useMapItems store), for the stress checks' store comparisons (#382). */
+let listed: readonly MapItemData[] = [];
+export function setListed(items: readonly MapItemData[]): void {
+  listed = items;
 }
 
 /** The list's latency probe reports a sample: to Java, and to the page's own display. */
@@ -339,4 +353,121 @@ on<{ runId: string; subscribe: boolean }>('perf-compare', async ({ runId, subscr
   const want = config().items + 1;
   const ok = await waitUntil(() => state.seen >= want, 60_000);
   reply(`${runId}-ready`, { seen: state.seen, complete: ok });
+});
+
+// --- the bridge stress cases (#382): batch counting, the hidden panel's backlog, bulk removal, reloads.
+
+/** Batches counted since `perf-batches start`: [arrival ms (Date.now, TAKX's clock too), items in the batch]. */
+let batchLog: [number, number][] | null = null;
+on<{ added?: unknown[]; updated?: unknown[]; removed?: unknown[] }>('mapItemsChanged', (ev) => {
+  batchLog?.push([Date.now(), (ev?.added?.length ?? 0) + (ev?.updated?.length ?? 0) + (ev?.removed?.length ?? 0)]);
+});
+
+on<{ runId: string; op: 'start' | 'stop' }>('perf-batches', ({ runId, op }) => {
+  if (op === 'start') {
+    batchLog = [];
+    reply(runId, { counting: true });
+  } else {
+    const rows = batchLog ?? [];
+    batchLog = null;
+    reply(runId, { batches: rows });
+  }
+});
+
+/** Plugin events Java emitted while the panel was hidden: [seq, arrival ms]. */
+let hiddenTicks: [number, number][] = [];
+on<{ seq: number }>('perf-hidden-tick', (d) => {
+  hiddenTicks.push([Number(d?.seq), Date.now()]);
+});
+
+type Fields = Pick<MapItemData, 'uid' | 'lat' | 'lng' | 'title' | 'type'>;
+const key = (i: Fields) => `${i.uid}|${i.lat}|${i.lng}|${i.title}|${i.type}`;
+
+/**
+ * Compares the list's store with a fresh snapshot from TAKX: the same uids, and each item's position, title and type.
+ * `prefix` limits it to the load's items. Returns the differences (none: whole).
+ */
+function storeDiff(prefix = ''): { listed: number; snapshot: number; missing: string[]; extra: string[]; stale: string[] } {
+  const want = new Map<string, string>();
+  for (const i of getMapItemsSnapshot()) if (i.uid.startsWith(prefix)) want.set(i.uid, key(i));
+  const have = new Map<string, string>();
+  for (const i of listed) if (i.uid.startsWith(prefix)) have.set(i.uid, key(i));
+  const missing = [...want.keys()].filter((u) => !have.has(u));
+  const extra = [...have.keys()].filter((u) => !want.has(u));
+  const stale = [...want.keys()].filter((u) => have.has(u) && have.get(u) !== want.get(u));
+  return { listed: have.size, snapshot: want.size, missing: missing.slice(0, 5), extra: extra.slice(0, 5), stale: stale.slice(0, 5) };
+}
+
+const whole = (d: ReturnType<typeof storeDiff>) => d.missing.length === 0 && d.extra.length === 0 && d.stale.length === 0;
+
+on<{ runId: string }>('perf-hidden-reset', ({ runId }) => {
+  hiddenTicks = [];
+  reply(runId, { reset: true });
+});
+
+/**
+ * After the hidden panel is shown again (the load stopped first, so the map holds still): waits until every plugin
+ * event Java emitted while hidden has arrived and the list's store equals TAKX's map, then reports both.
+ */
+on<{ runId: string; expect: number; shownAt: number }>('perf-hidden-check', async ({ runId, expect, shownAt }) => {
+  const t0 = performance.now();
+  await waitUntil(() => hiddenTicks.length >= expect, 30_000);
+  const ticksAt = Date.now();
+  let d = storeDiff(PERF_UID_PREFIX);
+  const ok = await waitUntil(() => whole((d = storeDiff(PERF_UID_PREFIX))), 30_000);
+  const seqs = hiddenTicks.map(([q]) => q);
+  reply(runId, {
+    ticksReceived: hiddenTicks.length,
+    inOrder: seqs.every((q, i) => q === i),
+    firstTickAfterShownMs: hiddenTicks.length > 0 ? hiddenTicks[0]![1] - shownAt : null,
+    lastTickAfterShownMs: hiddenTicks.length > 0 ? hiddenTicks[hiddenTicks.length - 1]![1] - shownAt : null,
+    ticksDoneMs: ticksAt - shownAt,
+    storeWhole: ok,
+    storeWholeAfterShownMs: Date.now() - shownAt,
+    waitedMs: Math.round(performance.now() - t0),
+    diff: d,
+  });
+});
+
+/** Compares the list's whole store with TAKX's map (every item, not only the load's). */
+on<{ runId: string; prefix?: string }>('perf-store-check', async ({ runId, prefix }) => {
+  let d = storeDiff(prefix ?? '');
+  const ok = await waitUntil(() => whole((d = storeDiff(prefix ?? ''))), 15_000);
+  reply(runId, { whole: ok, diff: d });
+});
+
+/**
+ * Bulk removal (#382 item 8): answers at once, then (Java removes every load item in one burst) waits until the list
+ * shows none and reports when, with the batches that carried the removal.
+ */
+on<{ runId: string }>('perf-bulk', async ({ runId }) => {
+  const log: [number, number][] = [];
+  const handler = (ev: { removed?: unknown[] }) => log.push([Date.now(), ev?.removed?.length ?? 0]);
+  on('mapItemsChanged', handler);
+  reply(runId, { watching: true, seen: state.seen });
+  const ok = await waitUntil(() => state.seen === 0, 60_000);
+  const emptyAt = Date.now();
+  await sleep(300); // a straggling batch would land here
+  off('mapItemsChanged', handler);
+  const removedBatches = log.filter(([, n]) => n > 0);
+  reply(`${runId}-empty`, {
+    empty: ok,
+    emptyAt,
+    seenAfter: state.seen,
+    batches: log.length,
+    removalBatches: removedBatches.length,
+    removedItems: removedBatches.reduce((a, [, n]) => a + n, 0),
+    firstBatchAt: log.length > 0 ? log[0]![0] : null,
+  });
+});
+
+/** Reloads the page (#382 item 10): answers first, then reloads on the next task. */
+on<{ runId: string }>('perf-reload', ({ runId }) => {
+  reply(runId, { reloading: true });
+  setTimeout(() => window.location.reload(), 50);
+});
+
+/** The soak's liveness probe: the page answers with what its list shows. */
+on<{ runId: string }>('perf-alive', ({ runId }) => {
+  reply(runId, { seen: state.seen, reactSamples: state.reactSamples });
 });

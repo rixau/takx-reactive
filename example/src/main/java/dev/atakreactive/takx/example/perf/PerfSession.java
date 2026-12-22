@@ -32,8 +32,13 @@ public final class PerfSession
     {
     }
 
-    /** A probe ping the load generator sent. */
-    public record Ping(int run, String phase, long sentMs)
+    /** A probe ping the load generator sent, and when it was due (later than due: the load thread was behind). */
+    public record Ping(int run, String phase, long sentMs, long dueMs)
+    {
+    }
+
+    /** A {@code mapItemsChanged} batch the page received while it was counting (#382): when, and how many items. */
+    public record Batch(int run, String phase, long atMs, int items)
     {
     }
 
@@ -121,7 +126,12 @@ public final class PerfSession
 
     public void pingSent(long sentMs)
     {
-        final Ping p = new Ping(sampler.currentRun(), sampler.currentPhase(), sentMs);
+        pingSent(sentMs, sentMs);
+    }
+
+    public void pingSent(long sentMs, long dueMs)
+    {
+        final Ping p = new Ping(sampler.currentRun(), sampler.currentPhase(), sentMs, dueMs);
         pings.add(p);
         pingBySent.put(sentMs, p);
     }
@@ -154,6 +164,19 @@ public final class PerfSession
     public List<Ping> pings()
     {
         return List.copyOf(pings);
+    }
+
+    private final List<Batch> batches = new CopyOnWriteArrayList<>();
+
+    /** Records batches the page counted in {@code run}/{@code phase}. */
+    public void batches(int run, String phase, List<long[]> atAndItems)
+    {
+        for (long[] b : atAndItems) batches.add(new Batch(run, phase, b[0], (int) b[1]));
+    }
+
+    public List<Batch> batches()
+    {
+        return List.copyOf(batches);
     }
 
     /** Stores the page's result for {@code runId}; false (nothing stored) if it isn't valid JSON. */

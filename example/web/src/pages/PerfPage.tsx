@@ -6,7 +6,7 @@ import { useEffect, useSyncExternalStore } from 'react';
 import { useMapItems, type MapItemData } from '@takx-reactive/sdk';
 import { perfBridge } from '../exampleBridge';
 import { useLatencyProbe } from '../latencyProbe';
-import { PERF_UID_PREFIX, abortPageRun, config, perfState, reportLatency, runFromPage, setSeen, subscribePerf } from '../perf/scenario';
+import { PERF_UID_PREFIX, abortPageRun, config, perfState, reportLatency, runFromPage, setListed, setSeen, subscribePerf } from '../perf/scenario';
 import { fmt, probeSent } from '../perf/stats';
 
 export function PerfPage() {
@@ -74,6 +74,8 @@ function MapItemList() {
   useLatencyProbe(items, reportLatency);
   const perf = items.filter((i) => i.uid.startsWith(PERF_UID_PREFIX)).length;
   useEffect(() => setSeen(perf), [perf]);
+  useEffect(() => setListed(items), [items]);
+  useEffect(() => () => setListed([]), []);
   return (
     <div style={{ border: '1px solid #1a2744', borderRadius: 6 }}>
       <div style={{ padding: '6px 10px', fontSize: 12, color: '#8d99ae' }}>{items.length} map items</div>
