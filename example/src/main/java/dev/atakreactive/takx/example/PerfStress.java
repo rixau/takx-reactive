@@ -414,7 +414,7 @@ final class PerfStress
                     + " of " + r.get("ticksEmitted") + " events emitted while hidden arrived");
             expect(Boolean.TRUE.equals(r.get("inOrder")), "rep " + r.get("rep") + ": the hidden backlog arrived out of order");
             expect(num(r.get("droppedWhilePaused")) == 0, "rep " + r.get("rep") + ": the runtime dropped " + r.get("droppedWhilePaused") + " events while paused");
-            parts.add("rep " + r.get("rep") + ": " + r.get("ticksReceived") + "/" + r.get("ticksEmitted") + " events in order, store whole "
+            parts.add("rep " + r.get("rep") + ": " + Math.round(num(r.get("ticksReceived"))) + "/" + r.get("ticksEmitted") + " events in order, store whole "
                     + PerfStats.fmt(num(r.get("storeWholeAfterShownMs"))) + " ms after showing");
         }
         expect(!reopens.isEmpty(), "no hidden-subscribed phase");
@@ -500,7 +500,7 @@ final class PerfStress
             expect(num(r.get("takxLeft")) == 0, "rep " + r.get("rep") + ": " + r.get("takxLeft") + " load items left on TAKX's map");
             expect(num(r.get("removed")) == cfg.items() + 1, "rep " + r.get("rep") + ": TAKX removed " + r.get("removed"));
             expect(Boolean.TRUE.equals(r.get("storeWhole")), "rep " + r.get("rep") + ": the store differs from the map: " + r.get("diff"));
-            parts.add(PerfStats.fmt(num(r.get("timeToEmptyMs"))) + " ms in " + r.get("removalBatches") + " batch(es)");
+            parts.add(PerfStats.fmt(num(r.get("timeToEmptyMs"))) + " ms in " + Math.round(num(r.get("removalBatches"))) + " batch(es)");
         }
         return cfg.bulkReps() + " x " + (cfg.items() + 1) + " items removed in one burst; list empty after " + String.join(", ", parts);
     }
