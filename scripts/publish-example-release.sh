@@ -5,7 +5,9 @@ set -euo pipefail
 # #105). It runs no build.
 #
 #   MODE=preview|rc   pre-release TAG for a PR, replaced: the old one (and its tag) is deleted first.
-#   MODE=release      release TAG (example-v<version>). A release that exists at SHA gets its jars re-uploaded.
+#   MODE=release      release TAG (example-v<version>), created once: if that release already exists (the owner's push
+#                     released it, or an earlier run did), this fails and changes nothing. A tag at SHA without a
+#                     release (a create that failed half-way) gets its release.
 #
 # Never publishes while license.txt's java= (the example and runtime jars' licence, #109) is
 # PENDING or missing (the workflow's license-gate job runs scripts/check-license.sh in strict mode before this). Never attaches to a tag on another commit: gh ignores --target for an existing tag, so
@@ -46,12 +48,9 @@ mapfile -t FILES < <(find "$DIR" -maxdepth 1 -type f | LC_ALL=C sort)
 if [ "$MODE" = release ]; then
     AT=$(tag_commit)
     [ -z "$AT" ] || [ "$AT" = "$SHA" ] || fail "tag $TAG is on $AT, not $SHA; bump example/version.txt instead of moving a release"
-    if release_exists; then
-        gh release upload "$TAG" "${FILES[@]}" --clobber
-        gh release edit "$TAG" --title "$TITLE" --notes-file "$NOTES"
-    else
-        gh release create "$TAG" "${FILES[@]}" --target "$SHA" --title "$TITLE" --notes-file "$NOTES" --latest=false
-    fi
+    # One release per version: never re-upload over a published one (the push and a dispatch both reach here).
+    release_exists && fail "release $TAG already exists; it is never replaced. To release again, bump example/version.txt"
+    gh release create "$TAG" "${FILES[@]}" --target "$SHA" --title "$TITLE" --notes-file "$NOTES" --latest=false
 else
     # One pre-release per PR: delete the last push's (and its tag), then create it at the new head.
     if release_exists; then gh release delete "$TAG" --cleanup-tag --yes; fi

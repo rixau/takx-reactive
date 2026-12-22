@@ -1317,7 +1317,7 @@ The harness is in `example/` ([example/PERF.md](example/PERF.md)).
 `example/` is a TAKX plugin built on takx-reactive, to try the SDK by hand and to copy from: its pages are short, use
 only `@takx-reactive/sdk` exports and colour everything with the `--takx-*` theme tokens
 (`example/web/src/pages/`). Build it with `./gradlew :example:jar` and install
-`example/build/libs/plugin.takx-reactive-example-0.2.0.jar` (the example's own version, `example/version.txt`) beside
+`example/build/libs/plugin.takx-reactive-example-0.3.0.jar` (the example's own version, `example/version.txt`) beside
 the JavaFX host ([Installing the JavaFX host](#installing-the-javafx-host); `./gradlew :javafx-host:jar` builds it, and
 each pull request's example preview has both jars). The example bundles its own runtime, relocated into
 `takxr.takx_reactive_example` (#309). Then start "TAKX Reactive Example" (app type `takx-reactive Example`) in TAKX's
@@ -1507,7 +1507,9 @@ Windows (`scripts/windows-smoke.ps1`).
   0.1.0 and 0.1.1 releases keep what they had.
 - **Example previews:** `publish-example.yml` builds the example jar and the JavaFX host for pull requests that
   touch them, as a workflow artifact and a pre-release `example-preview-pr<N>`, replaced on each push and deleted when
-  the PR closes (#105).
+  the PR closes (#105). A push to `main` by the owner that bumps `example/version.txt` creates the release
+  `example-v<version>` by itself, as `publish.yml` does for the libraries; anyone else's bump only builds, and the
+  owner can then run `publish-example.yml` on `main` with dry-run off. A version is released once.
   The same workflow publishes the example jar to Arsenal C2 (`alpha`, `rc`, `release`, as atak-reactive does) once the
   `ARSENAL_TOKEN` secret exists (#156), once Arsenal C2 offers the JavaFX host the example needs; until then they are
   dry runs, and a release stops ([The example plugin](#the-example-plugin)).
