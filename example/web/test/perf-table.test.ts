@@ -7,7 +7,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cpuCosts, footprints, loadSummary, tables, type PerfDoc } from '../scripts/perf-table.ts';
+import { batchStats, cpuCosts, deadlineSummary, footprints, loadSummary, pairedCosts, pingAccount, slope, tables, type PerfDoc } from '../scripts/perf-table.ts';
 
 const doc: PerfDoc = {
   schema: 'takx-reactive-perf/2',
@@ -162,4 +162,88 @@ test('runs as a script on files', () => {
   const out = execFileSync(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', script, f, f], { encoding: 'utf-8' });
   assert.match(out, /## 2 file\(s\): .*perf-run1\.json/);
   assert.match(out, /\| syncRead \| 8 \|/);
+});
+
+// --- #382: the bridge stress sets (schema /3)
+
+const stressDoc: PerfDoc = {
+  schema: 'takx-reactive-perf/3',
+  set: 'perf-deadline',
+  config: { items: 100, hz: 1, pingMs: 1300, sampleMs: 1000 },
+  sampleIntervalMs: 1000,
+  sampleColumns: ['tMs', 'durMs', 'run', 'phase', 'cpuPct', 'heapMb', 'rssMb', 'edtLagMs'],
+  samples: [
+    [1, 1000, 1, 'deadline-none', 90, 1, 1, 1], // repetition 1: warm-up, left out of CPU
+    [2, 1000, 1, 'deadline-react', 10, 1, 1, 1],
+    [3, 1000, 2, 'deadline-none', 20, 1, 1, 1],
+    [4, 1000, 2, 'deadline-react', 30, 1, 1, 4],
+    [5, 1000, 3, 'deadline-none', 20, 1, 1, 1],
+    [6, 1000, 3, 'deadline-react', 26, 1, 1, 2],
+  ],
+  latencyColumns: ['run', 'phase', 'panel', 'sentMs', 'stage1Ms', 'stage2Ms', 'stage3Ms', 'paintMs', 'batches'],
+  latencies: [
+    [2, 'deadline-react', 'react', 1000, 100, 110, 120, 200, 1],
+    [2, 'deadline-react', 'react', 3000, 100, 110, 120, 100, 2],
+  ],
+  pingColumns: ['run', 'phase', 'sentMs', 'dueMs'],
+  pings: [[2, 'deadline-react', 1000, 990], [2, 'deadline-react', 2000, 2000], [2, 'deadline-react', 3000, 2990]],
+  batchColumns: ['run', 'phase', 'atMs', 'items'],
+  batches: [[2, 'deadline-react', 0, 10], [2, 'deadline-react', 300, 20], [2, 'deadline-react', 900, 30], [3, 'deadline-react', 50, 40]],
+  tickColumns: ['dueMs', 'startMs', 'endMs', 'items'],
+  ticks: [[0, 5, 800, 100], [1000, 1015, 1800, 100]],
+  stress: {
+    batchTiming: { debounceMs: 100, libraryDeadlineMs: 300, deadlineMs: 150, overridden: true },
+    deadline: { phases: [{ rep: 2, phase: 'deadline-react', startMs: 0, endMs: 9000, batches: 3 }, { rep: 3, phase: 'deadline-react', startMs: 0, endMs: 9000, batches: 1 }] },
+  },
+};
+
+test('stress: paired CPU cost, batch cadence and the ping account come from the raw rows', () => {
+  assert.deepEqual(pairedCosts([stressDoc], 'deadline-none', 'deadline-react'), [10, 6]);
+  const b = batchStats([stressDoc], 'deadline-react');
+  assert.deepEqual(b.gaps, [300, 600]);
+  assert.deepEqual(b.perPhase, [3, 1]);
+  assert.deepEqual(b.perSecond.map((x) => Math.round(x * 900) / 900), [1 / 3, 1 / 9].map((x) => Math.round(x * 900) / 900));
+  const a = pingAccount([stressDoc], 'deadline-react');
+  assert.equal(a.sent, 3);
+  assert.equal(a.delivered, 2);
+  assert.equal(a.coalesced, 1, 'the ping that never reached the page was coalesced away');
+  assert.equal(a.late.mean, 20 / 3);
+  assert.equal(slope([0, 1, 2], [10, 8, 6]), -2);
+  assert.equal(slope([1], [1]), null);
+});
+
+test('stress: per-file tables and the deadline summary', () => {
+  const md = tables(stressDoc, ['s']);
+  assert.match(md, /deadline 150 ms \(library 300 ms, set for the session\)/);
+  assert.match(md, /\| 2 \| 10 \| 5 \| 15 \| 15 \| 800 \| 800 \| 800 \|/); // load periods
+  assert.match(md, /\| 3 \| 2 \| 1 \| 2 \| 150 \| 100 \| 200 \| 200 \| 70\.7 \| 6\.7 \| 10 \|/); // pings
+  assert.match(md, /CPU cost of the React panel, paired by repetition: 8 ± 2\.8 \(n=2\)/);
+  const sum = deadlineSummary([{ label: '150 @ 100', docs: [stressDoc] }]);
+  assert.match(sum, /\| 150 @ 100 \| 150 \| 450 \| 150 \| 100 \| 200 \| 2 \| 8 ± 2\.8 \(n=2\) \| 20 \| 25 \| 2\/3 \|/);
+});
+
+test('stress: soak, hidden, bulk and reload sections', () => {
+  const d: PerfDoc = {
+    schema: 'takx-reactive-perf/3',
+    samples: [],
+    stress: {
+      soak: { startMs: 0, endMs: 300000, checkpoints: [{ atS: 0, heapAfterGcMb: 100, nonHeapRssMb: 1000, rssMb: 2000, painted: 0, pageAnswered: true },
+        { atS: 60, heapAfterGcMb: 101, nonHeapRssMb: 1010, rssMb: 2010, painted: 46, pageAnswered: true },
+        { atS: 120, heapAfterGcMb: 102, nonHeapRssMb: 1010, rssMb: 2010, painted: 46, pageAnswered: true }] },
+      hidden: { reopen: [{ rep: 1, ticksEmitted: 200, ticksReceived: 200, inOrder: true, droppedWhilePaused: 0, firstTickAfterShownMs: 40, lastTickAfterShownMs: 60, storeWholeAfterShownMs: 300, storeWhole: true }] },
+      bulk: [{ rep: 1, items: 501, removed: 501, removeCallMs: 80, firstBatchMs: 190, timeToEmptyMs: 260, batches: 1, removalBatches: 1, removedItems: 501, takxLeft: 0, storeWhole: true }],
+      reload: { countUnsubscribed: 0, countSubscribed: 1, countAfterUnsubscribe: 0, reloads: [{ reload: 1, injections: 1, countAfterReload: 0, countSubscribed: 1, active: true, batches: 9 }] },
+    },
+  };
+  const md = tables(d, ['x']);
+  assert.match(md, /heap after GC 1 \(1 without the first checkpoint\)/);
+  assert.match(md, /RSS outside the heap 5 \(0\)/);
+  assert.match(md, /\| 1 \| 200 \| 200 \| true \| 0 \| 40 \| 60 \| 300 \| true \|/);
+  assert.match(md, /\| 1 \| 501 \| 501 \| 80 \| 190 \| 260 \| 1 \| 1 \| 501 \| 0 \| true \|/);
+  assert.match(md, /stream start count 0 unsubscribed, 1 subscribed, 0 after the last unmount/);
+});
+
+test('reads 0.1.0 files (schema /2) unchanged', () => {
+  assert.doesNotThrow(() => tables(doc, ['t']));
+  assert.doesNotMatch(tables(doc, ['t']), /Load periods|Soak|Bulk/);
 });

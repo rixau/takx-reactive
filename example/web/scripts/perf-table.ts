@@ -1,10 +1,11 @@
-// Turns the Perf harness's raw JSON (<session dir>/perf/perf-run<k>.json, schema takx-reactive-perf/2, written by
+// Turns the Perf harness's raw JSON (<session dir>/perf/perf-run<k>.json, schema takx-reactive-perf/3 or /2, written by
 // PerfChecks.java) into Markdown tables (#103). Every number is derived here from the raw rows (samples, latency
 // samples, pings, round-trip samples, settled memory readings), never copied from a summary, so #106's tables can be
 // regenerated and checked. Several files (repeated sessions of one cell) are pooled into one set of tables.
 //
 //   node --experimental-strip-types example/web/scripts/perf-table.ts <perf-run1.json> [...more]
 //   node --experimental-strip-types example/web/scripts/perf-table.ts --by-load '<label>=<file>[,<file>]' ...   # one table across loads (#106)
+//   node --experimental-strip-types example/web/scripts/perf-table.ts --deadline '<label>=<file>[,<file>]' ... # the deadline sweep (#382)
 //
 // Rules (review round 1 on PR #127):
 // - Phases named "~..." are transitions (open/close, GC and settle, a panel's setup) and are left out.
@@ -19,7 +20,12 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { fmt, summarize, type Summary } from '../src/perf/stats.ts';
 
-export const SCHEMA = 'takx-reactive-perf/2';
+export const SCHEMA = 'takx-reactive-perf/3';
+/** Schemas this script reads: /3 (#382: batches, load periods, ping due times, stress) and /2 (0.1.0's files). */
+export const SCHEMAS = ['takx-reactive-perf/3', 'takx-reactive-perf/2'];
+const checkSchema = (d: PerfDoc, name: string) => {
+  if (!SCHEMAS.includes(d.schema)) throw new Error(`${name}: schema ${String(d.schema)}, expected one of ${SCHEMAS.join(', ')}`);
+};
 
 type Cell = string | number | null;
 type Row = Cell[];
@@ -51,6 +57,33 @@ export interface PerfDoc {
   latencies?: Row[];
   pingColumns?: string[];
   pings?: Row[];
+  batchColumns?: string[];
+  batches?: Row[];
+  tickColumns?: string[];
+  ticks?: Row[];
+  stress?: Stress;
+}
+
+interface StressPhase {
+  rep: number;
+  phase: string;
+  before?: Settled;
+  after?: Settled;
+  startMs?: number;
+  endMs?: number;
+  batches?: number;
+  eventsEmitted?: number;
+}
+
+/** What the bridge stress sets recorded (#382, PerfStress.java). */
+export interface Stress {
+  batchTiming?: { debounceMs?: number; libraryDeadlineMs?: number; deadlineMs?: number; overridden?: boolean };
+  deadline?: { phases?: StressPhase[] } & Record<string, unknown>;
+  saturation?: { phases?: StressPhase[] } & Record<string, unknown>;
+  soak?: { startMs?: number; endMs?: number; checkpoints?: Record<string, number | boolean | null>[] } & Record<string, unknown>;
+  hidden?: { phases?: StressPhase[]; reopen?: Record<string, unknown>[] };
+  bulk?: Record<string, unknown>[];
+  reload?: { reloads?: Record<string, unknown>[] } & Record<string, unknown>;
 }
 
 type Rec = Record<string, Cell>;
@@ -196,7 +229,7 @@ function paintedStats(docs: PerfDoc[], panel: 'react' | 'native'): { painted: nu
  * for both panels, and TAKX CPU in each compare phase.
  */
 export function loadSummary(cells: { label: string; docs: PerfDoc[] }[]): string {
-  for (const c of cells) for (const d of c.docs) if (d.schema !== SCHEMA) throw new Error(`${c.label}: schema ${String(d.schema)}, expected ${SCHEMA}`);
+  for (const c of cells) for (const d of c.docs) checkSchema(d, c.label);
   const out: string[] = ['### Send → painted by load (ms; pooled over repetitions and sessions)', ''];
   const rows: string[][] = [];
   for (const c of cells) {
@@ -229,9 +262,7 @@ export function loadSummary(cells: { label: string; docs: PerfDoc[] }[]): string
 
 export function tables(input: PerfDoc | PerfDoc[], names: string[] = ['perf']): string {
   const docs = Array.isArray(input) ? input : [input];
-  docs.forEach((d, i) => {
-    if (d.schema !== SCHEMA) throw new Error(`${names[i] ?? 'perf'}: schema ${String(d.schema)}, expected ${SCHEMA}`);
-  });
+  docs.forEach((d, i) => checkSchema(d, names[i] ?? 'perf'));
   const p = pool(docs, names);
   const out: string[] = [];
   const d0 = docs[0]!;
@@ -344,6 +375,8 @@ export function tables(input: PerfDoc | PerfDoc[], names: string[] = ['perf']): 
     );
   }
 
+  out.push(...stressTables(docs, p));
+
   for (const [i, d] of docs.entries()) {
     const t = d.threading;
     if (t) out.push('', `Threading (${names[i] ?? 'file'}): the EDT waited on JavaFX ${String(t.edtFxWaits ?? '?')} time(s).`);
@@ -353,7 +386,18 @@ export function tables(input: PerfDoc | PerfDoc[], names: string[] = ['perf']): 
 
 const read = (f: string) => JSON.parse(readFileSync(f, 'utf-8')) as PerfDoc;
 
+/** '<label>=<file>[,<file>...]' */
+function cell(a: string): { label: string; docs: PerfDoc[] } {
+  const i = a.indexOf('=');
+  if (i <= 0) throw new Error(`wants <label>=<file>[,<file>...], got ${a}`);
+  return { label: a.slice(0, i), docs: a.slice(i + 1).split(',').filter(Boolean).map(read) };
+}
+
 function main(files: string[]): number {
+  if (files[0] === '--deadline') {
+    console.log(deadlineSummary(files.slice(1).map(cell)));
+    return 0;
+  }
   if (files[0] === '--by-load') {
     // --by-load '<label>=<file>[,<file>...]' ...
     const cells = files.slice(1).map((a) => {
@@ -373,3 +417,198 @@ function main(files: string[]): number {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exit(main(process.argv.slice(2)));
+
+// --- the bridge stress sets (#382)
+
+/** Paired CPU cost per repetition: `panel`'s phase mean less `none`'s in the same repetition (warm-up left out). */
+export function pairedCosts(docs: PerfDoc[], none: string, panel: string): number[] {
+  const out: number[] = [];
+  for (const d of docs) {
+    const p = pool([d], []);
+    const reps = [...new Set(p.full.map((s) => num(s.run)).filter((r): r is number => r !== null && r > WARMUP_REPS))].sort((a, b) => a - b);
+    for (const rep of reps) {
+      const mean = (ph: string) => summarize(p.full.filter((s) => s.phase === ph && s.run === rep).map((s) => num(s.cpuPct))).mean;
+      const a = mean(panel);
+      const b = mean(none);
+      if (a !== null && b !== null) out.push(a - b);
+    }
+  }
+  return out;
+}
+
+/** The page's batches in `phase`: per counted phase (file and repetition), the gaps between them and how many. */
+export function batchStats(docs: PerfDoc[], phase: string): { gaps: number[]; perPhase: number[]; perSecond: number[]; items: number[] } {
+  const gaps: number[] = [];
+  const perPhase: number[] = [];
+  const perSecond: number[] = [];
+  const items: number[] = [];
+  for (const d of docs) {
+    const rows = records(d.batchColumns, d.batches).filter((b) => b.phase === phase);
+    const phases = [...(d.stress?.deadline?.phases ?? []), ...(d.stress?.saturation?.phases ?? [])].filter((r) => r.phase === phase);
+    for (const run of [...new Set(rows.map((b) => num(b.run)))]) {
+      const at = rows.filter((b) => num(b.run) === run).map((b) => num(b.atMs)!).sort((a, b) => a - b);
+      for (let i = 1; i < at.length; i++) gaps.push(at[i]! - at[i - 1]!);
+      perPhase.push(at.length);
+      const ph = phases.find((r) => r.rep === run);
+      if (ph?.startMs !== undefined && ph?.endMs !== undefined && ph.endMs > ph.startMs) perSecond.push((at.length * 1000) / (ph.endMs - ph.startMs));
+    }
+    items.push(...rows.map((b) => num(b.items)).filter((x): x is number => x !== null));
+  }
+  return { gaps, perPhase, perSecond, items };
+}
+
+/** Least-squares slope of y on x; null below two points. */
+export function slope(xs: number[], ys: number[]): number | null {
+  const n = Math.min(xs.length, ys.length);
+  if (n < 2) return null;
+  const mx = xs.slice(0, n).reduce((a, b) => a + b, 0) / n;
+  const my = ys.slice(0, n).reduce((a, b) => a + b, 0) / n;
+  let sxy = 0;
+  let sxx = 0;
+  for (let i = 0; i < n; i++) {
+    sxy += (xs[i]! - mx) * (ys[i]! - my);
+    sxx += (xs[i]! - mx) ** 2;
+  }
+  return sxx === 0 ? null : sxy / sxx;
+}
+
+/** Pings in `phase`: sent, delivered to the page (each once), coalesced away, painted; send → painted; sender lateness. */
+export function pingAccount(docs: PerfDoc[], phase: string) {
+  const p = pool(docs, []);
+  const sent = p.pings.filter((x) => x.phase === phase);
+  const lat = p.latencies.filter((l) => l.phase === phase && l.panel === 'react');
+  const delivered = new Set(lat.filter((l) => (num(l.stage1Ms) ?? -1) >= 0).map((l) => `${String(l.sentMs)}`)).size;
+  const painted = lat.filter((l) => (num(l.paintMs) ?? -1) >= 0);
+  const late = sent.map((x) => {
+    const sentMs = num(x.sentMs);
+    const dueMs = num(x.dueMs);
+    return sentMs !== null && dueMs !== null ? sentMs - dueMs : null;
+  });
+  return { sent: sent.length, delivered, coalesced: sent.length - delivered, painted, late: summarize(late) };
+}
+
+/** One row per deadline cell (#382 item 4): cadence, send → painted, CPU against no panel in the same cell, batches. */
+export function deadlineSummary(cells: { label: string; docs: PerfDoc[] }[]): string {
+  for (const c of cells) for (const d of c.docs) checkSchema(d, c.label);
+  const rows = cells.map((c) => {
+    const d0 = c.docs[0]!;
+    const dl = d0.stress?.batchTiming?.deadlineMs;
+    const b = batchStats(c.docs, 'deadline-react');
+    const a = pingAccount(c.docs, 'deadline-react');
+    const paint = summarize(a.painted.map((l) => num(l.paintMs)));
+    const cost = summarize(pairedCosts(c.docs, 'deadline-none', 'deadline-react'));
+    const per90 = summarize(b.perSecond.map((x) => x * 90));
+    return [c.label, String(dl ?? '?'), fmt(summarize(b.gaps).mean, 0), fmt(paint.mean), fmt(paint.p50), fmt(paint.p95), String(paint.n),
+      cost.n === 0 ? '' : `${fmt(cost.mean)} ± ${fmt(cost.sd)} (n=${cost.n})`, fmt(per90.mean, 0), fmt(summarize(b.items).mean, 0), `${a.painted.length}/${a.sent}`];
+  });
+  return ['### Batch deadline sweep (React panel; CPU: React phase less the no-panel phase of the same repetition, repetition 1 left out)', '',
+    table(['cell', 'deadline ms', 'cadence ms (mean gap)', 'send → painted mean', 'median', 'p95', 'n', 'TAKX CPU cost (points)', 'batches / 90 s', 'items / batch', 'painted/sent'], rows)].join('\n');
+}
+
+function stressTables(docs: PerfDoc[], p: Pooled): string[] {
+  const out: string[] = [];
+  const st = docs.map((d) => d.stress).filter((x): x is Stress => !!x && Object.keys(x).length > 0);
+  if (st.length === 0) return out;
+  const bt = st[0]!.batchTiming;
+  if (bt) out.push('', `Map item batching in this session: debounce ${String(bt.debounceMs ?? '?')} ms, deadline ${String(bt.deadlineMs ?? '?')} ms (library ${String(bt.libraryDeadlineMs ?? '?')} ms${bt.overridden ? ', set for the session' : ''}).`);
+
+  // Load periods: a period that starts late means the load thread (TAKX's receive path) is behind.
+  const ticks = docs.flatMap((d) => records(d.tickColumns, d.ticks));
+  if (ticks.length > 0) {
+    const late = summarize(ticks.map((t) => (num(t.startMs) ?? 0) - (num(t.dueMs) ?? 0)));
+    const span = summarize(ticks.map((t) => (num(t.endMs) ?? 0) - (num(t.dueMs) ?? 0)));
+    out.push('', '### Load periods (ms; one per move period: how late its first move started, and when its last ended, after it was due)', '');
+    out.push(table(['periods', 'start late mean', 'median', 'p95', 'max', 'end after due mean', 'p95', 'max'],
+      [[String(ticks.length), fmt(late.mean), fmt(late.p50), fmt(late.p95), fmt(late.max), fmt(span.mean), fmt(span.p95), fmt(span.max)]]));
+  }
+
+  for (const prefix of ['deadline', 'saturation'] as const) {
+    if (!st.some((x) => x[prefix])) continue;
+    const none = `${prefix}-none`;
+    const react = `${prefix}-react`;
+    out.push('', `### ${prefix === 'deadline' ? 'Deadline cell' : 'Saturation'}: React panel vs no panel (CPU leaves out repetition 1 as warm-up)`, '');
+    const rows = [none, react].map((ph) => [ph, ...stat(summarize(settledCpu(p, ph))), fmt(summarize(p.full.filter((s) => s.phase === ph).map((s) => num(s.edtLagMs))).max, 0)]);
+    out.push(table(['phase', ...STAT_HEAD, 'EDT lag max ms'], rows));
+    const cost = pairedCosts(docs, none, react);
+    const b = batchStats(docs, react);
+    const a = pingAccount(docs, react);
+    const paint = summarize(a.painted.map((l) => num(l.paintMs)));
+    out.push('', `CPU cost of the React panel, paired by repetition: ${pm(cost)}. Batches the page received: ${pm(b.perPhase, 0)} per phase, ` +
+      `${pm(b.perSecond, 2)} per second, cadence (gap) ${fmt(summarize(b.gaps).mean, 0)} ms mean (median ${fmt(summarize(b.gaps).p50, 0)}, p95 ${fmt(summarize(b.gaps).p95, 0)}), ` +
+      `${fmt(summarize(b.items).mean, 0)} items per batch.`);
+    out.push('', '#### Probe pings (React phases)', '');
+    out.push(table(['sent', 'delivered to the page', 'coalesced away', 'painted', 'send → painted mean', 'median', 'p95', 'max', 'sd', 'sent late mean ms', 'max'],
+      [[String(a.sent), String(a.delivered), String(a.coalesced), String(a.painted.length), fmt(paint.mean), fmt(paint.p50), fmt(paint.p95), fmt(paint.max), fmt(paint.sd), fmt(a.late.mean), fmt(a.late.max)]]));
+    // The trend within each phase: falling latency in seconds is a backlog upstream draining (atak-reactive's tell).
+    const trend: string[][] = [];
+    for (const d of docs) {
+      for (const ph of (d.stress?.[prefix]?.phases ?? []).filter((r) => r.phase === react)) {
+        const ls = records(d.latencyColumns, d.latencies).filter((l) => l.phase === react && l.panel === 'react' && num(l.run) === ph.rep && (num(l.paintMs) ?? -1) >= 0)
+          .sort((x, y) => (num(x.sentMs) ?? 0) - (num(y.sentMs) ?? 0));
+        const ys = ls.map((l) => num(l.paintMs)!);
+        const xs = ls.map((l) => ((num(l.sentMs) ?? 0) - (ph.startMs ?? 0)) / 1000);
+        const third = Math.max(1, Math.floor(ys.length / 3));
+        trend.push([String(ph.rep), String(ys.length), fmt(summarize(ys.slice(0, third)).mean), fmt(summarize(ys.slice(-third)).mean), fmt(slope(xs, ys), 1), fmt(summarize(ys).max)]);
+      }
+    }
+    if (trend.length > 0) {
+      out.push('', '#### Send → painted over each React phase (ms)', '');
+      out.push(table(['rep', 'painted', 'first third mean', 'last third mean', 'slope ms per s', 'max'], trend));
+    }
+  }
+
+  const soak = st.find((x) => x.soak)?.soak;
+  if (soak) {
+    const cps = soak.checkpoints ?? [];
+    out.push('', `### Soak: ${fmt(((soak.endMs ?? 0) - (soak.startMs ?? 0)) / 1000, 0)} s with the React panel open (checkpoints after a full GC)`, '');
+    out.push(table(['at s', 'heap after GC MB', 'RSS outside the heap MB', 'RSS MB', 'pings painted since the last', 'page answered'],
+      cps.map((c) => [fmt(num(c.atS), 0), fmt(num(c.heapAfterGcMb)), fmt(num(c.nonHeapRssMb)), fmt(num(c.rssMb)), String(c.painted ?? ''), String(c.pageAnswered ?? '')])));
+    // Least squares over the checkpoints that have the reading (a missing /proc read is left out, never read as 0).
+    const sl = (k: string, all: boolean) => {
+      const pts = (all ? cps : cps.slice(1)).filter((c) => num(c[k]) !== null);
+      return fmt(slope(pts.map((c) => (num(c.atS) ?? 0) / 60), pts.map((c) => num(c[k])!)), 2);
+    };
+    const soakCpu = summarize(p.full.filter((s) => s.phase === 'soak').map((s) => num(s.cpuPct)));
+    const lag = summarize(p.full.filter((s) => s.phase === 'soak').map((s) => num(s.edtLagMs)));
+    const a = pingAccount(docs, 'soak');
+    const paint = summarize(a.painted.map((l) => num(l.paintMs)));
+    const b = batchStats(docs, 'soak');
+    const ends = (k: string) => {
+      const v = cps.map((c) => num(c[k])).filter((x): x is number => x !== null);
+      return v.length < 2 ? '' : `${fmt(v[0])} → ${fmt(v[v.length - 1])} MB, median ${fmt(summarize(v).p50)}`;
+    };
+    out.push('', `Trend (least squares, MB per minute): heap after GC ${sl('heapAfterGcMb', true)} (${sl('heapAfterGcMb', false)} without the first checkpoint), ` +
+      `RSS outside the heap ${sl('nonHeapRssMb', true)} (${sl('nonHeapRssMb', false)}). First → last checkpoint: heap ${ends('heapAfterGcMb')}; RSS outside the heap ${ends('nonHeapRssMb')}. TAKX CPU in the soak ${fmt(soakCpu.mean)} % (sd ${fmt(soakCpu.sd)}, n=${soakCpu.n}); ` +
+      `EDT lag mean ${fmt(lag.mean)} ms, p95 ${fmt(lag.p95, 0)}, max ${fmt(lag.max, 0)}. Pings ${a.painted.length}/${a.sent} painted, send → painted mean ${fmt(paint.mean)} ms (p95 ${fmt(paint.p95)}, max ${fmt(paint.max)}). ` +
+      `${b.perPhase.reduce((x, y) => x + y, 0)} batches, cadence ${fmt(summarize(b.gaps).mean, 0)} ms.`);
+  }
+
+  const hidden = st.filter((x) => x.hidden).map((x) => x.hidden!);
+  if (hidden.length > 0) {
+    out.push('', '### Hidden panel under load (CPU leaves out repetition 1 as warm-up)', '');
+    out.push(table(['phase', ...STAT_HEAD], ['hidden-none', 'hidden-subscribed'].map((ph) => [ph, ...stat(summarize(settledCpu(p, ph)))])));
+    out.push('', `CPU cost of keeping the hook mounted while the panel is collapsed, paired by repetition: ${pm(pairedCosts(docs, 'hidden-none', 'hidden-subscribed'))}.`);
+    out.push('', '#### On reopen', '');
+    out.push(table(['rep', 'events emitted while hidden', 'arrived', 'in order', 'dropped while paused', 'first event after show ms', 'last event after show ms', 'store equals the map after show ms', 'store whole'],
+      hidden.flatMap((h) => h.reopen ?? []).map((r) => [String(r.rep), String(r.ticksEmitted), String(r.ticksReceived), String(r.inOrder), String(r.droppedWhilePaused),
+        fmt(num(r.firstTickAfterShownMs), 0), fmt(num(r.lastTickAfterShownMs), 0), fmt(num(r.storeWholeAfterShownMs), 0), String(r.storeWhole)])));
+  }
+
+  const bulk = st.flatMap((x) => x.bulk ?? []);
+  if (bulk.length > 0) {
+    out.push('', '### Bulk removal (every load item removed in one EDT task)', '');
+    out.push(table(['rep', 'items', 'removed by TAKX', 'remove call ms', 'first batch after ms', 'list empty after ms', 'batches', 'with removals', 'uids removed', 'left on the map', 'store equals the map'],
+      bulk.map((r) => [String(r.rep), String(r.items), String(r.removed), fmt(num(r.removeCallMs), 0), fmt(num(r.firstBatchMs), 0), fmt(num(r.timeToEmptyMs), 0),
+        String(r.batches), String(r.removalBatches), String(r.removedItems), String(r.takxLeft), String(r.storeWhole)])));
+    const t = summarize(bulk.map((r) => num(r.timeToEmptyMs)));
+    out.push('', `List empty after the removal started: mean ${fmt(t.mean, 0)} ms, median ${fmt(t.p50, 0)}, max ${fmt(t.max, 0)} (n=${t.n}).`);
+  }
+
+  const reload = st.find((x) => x.reload)?.reload;
+  if (reload) {
+    out.push('', `### Page reloads while subscribed: stream start count ${String(reload.countUnsubscribed)} unsubscribed, ${String(reload.countSubscribed)} subscribed, ${String(reload.countAfterUnsubscribe)} after the last unmount`, '');
+    out.push(table(['reload', 'page loads', 'count right after the reload', 'count with the hook mounted again', 'collecting', 'batches in 3 s'],
+      (reload.reloads ?? []).map((r) => [String(r.reload), String(r.injections), String(r.countAfterReload), String(r.countSubscribed), String(r.active), String(r.batches)])));
+  }
+  return out;
+}

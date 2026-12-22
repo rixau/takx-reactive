@@ -21,15 +21,29 @@ import java.util.Map;
  * @param settleMs  quiet time after the GC before a measured comparison phase ({@code SETTLE_MS})
  * @param leakRssMb RSS growth between the last two scenario runs that counts as a leak if it doesn't level off
  *                  ({@code LEAK_RSS_MB})
+ * @param deadlineMs the map item stream's batch deadline for this session ({@code DEADLINE_MS}, #382); 0 keeps the
+ *                  library's ({@code BatchTiming.MAP_ITEMS}). Applied only by the perf check sets
+ *                  ({@link DeadlineOverride}), so only in a perf build
+ * @param spread    fraction of each move period the items' moves are spread over ({@code SPREAD}, #382): 0 moves
+ *                  every item in one burst (0.1.0's load), 0.8 spreads them over 80 % of the period as atak-reactive's
+ *                  {@code cot-load.py} does, a continuous feed for the batcher
+ * @param soakMs    length of the soak ({@code SOAK_MS}, at least a minute)
+ * @param soakCheckMs interval of the soak's memory and liveness checkpoints ({@code SOAK_CHECK_MS})
+ * @param hiddenEvents plugin events emitted to the hidden panel in each hidden phase ({@code HIDDEN_EVENTS}); kept
+ *                  below the runtime's default paused queue (256), so none may be dropped
+ * @param reloads   page reloads while subscribed ({@code RELOADS})
+ * @param bulkReps  create-then-remove-all repetitions ({@code BULK_REPS})
  */
 public record PerfConfig(int items, double hz, long phaseMs, long churnMs, long compareMs, long pingMs, long sampleMs,
-        int runs, int roundTrips, int compareReps, long settleMs, double leakRssMb)
+        int runs, int roundTrips, int compareReps, long settleMs, double leakRssMb, long deadlineMs, double spread,
+        long soakMs, long soakCheckMs, int hiddenEvents, int reloads, int bulkReps)
 {
     public static final String ENV_PREFIX = "TAKX_REACTIVE_PERF_";
 
     public static PerfConfig defaults()
     {
-        return new PerfConfig(100, 1, 5_000, 10_000, 15_000, 1_000, 1_000, 3, 50, 2, 2_000, 128);
+        return new PerfConfig(100, 1, 5_000, 10_000, 15_000, 1_000, 1_000, 3, 50, 2, 2_000, 128, 0, 0, 300_000, 60_000, 200,
+                3, 5);
     }
 
     public static PerfConfig from(Map<String, String> env)
@@ -47,7 +61,20 @@ public record PerfConfig(int items, double hz, long phaseMs, long churnMs, long 
                 (int) clamp(num(env, "ROUND_TRIPS", d.roundTrips), 1, 1_000),
                 (int) clamp(num(env, "COMPARE_REPS", d.compareReps), 1, 10),
                 (long) clamp(num(env, "SETTLE_MS", d.settleMs), 0, 60_000),
-                clamp(num(env, "LEAK_RSS_MB", d.leakRssMb), 1, 100_000));
+                clamp(num(env, "LEAK_RSS_MB", d.leakRssMb), 1, 100_000),
+                deadline(num(env, "DEADLINE_MS", d.deadlineMs)),
+                clamp(num(env, "SPREAD", d.spread), 0, 0.95),
+                (long) clamp(num(env, "SOAK_MS", d.soakMs), 60_000, 1_800_000),
+                (long) clamp(num(env, "SOAK_CHECK_MS", d.soakCheckMs), 10_000, 600_000),
+                (int) clamp(num(env, "HIDDEN_EVENTS", d.hiddenEvents), 0, 250),
+                (int) clamp(num(env, "RELOADS", d.reloads), 1, 10),
+                (int) clamp(num(env, "BULK_REPS", d.bulkReps), 1, 20));
+    }
+
+    /** 0 (the library's deadline), else 100 ms (the debounce: a deadline may not come before it) to 5 s. */
+    private static long deadline(double v)
+    {
+        return v <= 0 ? 0 : (long) clamp(v, 100, 5_000);
     }
 
     private static double num(Map<String, String> env, String name, double dflt)
@@ -94,6 +121,13 @@ public record PerfConfig(int items, double hz, long phaseMs, long churnMs, long 
         m.put("compareReps", compareReps);
         m.put("settleMs", settleMs);
         m.put("leakRssMb", leakRssMb);
+        m.put("deadlineMs", deadlineMs);
+        m.put("spread", spread);
+        m.put("soakMs", soakMs);
+        m.put("soakCheckMs", soakCheckMs);
+        m.put("hiddenEvents", hiddenEvents);
+        m.put("reloads", reloads);
+        m.put("bulkReps", bulkReps);
         return m;
     }
 
