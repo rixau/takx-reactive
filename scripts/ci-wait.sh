@@ -240,7 +240,8 @@ while :; do
       if [ "$head" != "$SHA" ]; then
         [ -n "$SHA" ] && log "PR #$TARGET's head moved from ${SHA:0:7} to ${head:0:7}: waiting for the new head's checks"
         [ -z "$SHA" ] && log "PR #$TARGET in $REPO, head ${head:0:7}"
-        SHA=$head SHA_SINCE=$(date +%s) LAST=''
+        # A new head has no full poll yet: a deadline cut-off reports it, not the old head's checks (#397).
+        SHA=$head SHA_SINCE=$(date +%s) LAST='' STATE='' RUNNING='' WHAT="PR #$TARGET (${head:0:7})"
       fi
       collect_sha "$SHA"; WHAT="PR #$TARGET (${SHA:0:7})" ;;
     sha) SHA=$TARGET; collect_sha "$SHA"; WHAT="commit ${SHA:0:7}" ;;

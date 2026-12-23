@@ -204,6 +204,16 @@ if run 0 --pr 12 "${FAST[@]}" --timeout 20 && has "head moved from aaaaaaa to bb
   ok "a push during the wait moves it to the new head"
 else bad "PR head moves"; fi
 
+# The new head's first poll cut off at the deadline: no stale list from the old head (#397 review).
+fresh; pull "$A" > "$WORK/gh/pull.1"; pull "$B" > "$WORK/gh/pull.3"
+checks "$A" "old-build:in_progress::501" > "$WORK/gh/checks-aaaaaaa.1"
+runs "$A" "Test:in_progress::700" > "$WORK/gh/runs-aaaaaaa.1"; : > "$WORK/gh/checks-bbbbbbb.1.hang"
+if CT=30 run 2 --pr 12 "${FAST[@]}" --timeout 5 && has "head moved from aaaaaaa to bbbbbbb" \
+  && has "PR #12 (bbbbbbb): timed out after 5s: gh api repos/o/r/commits/$B/check-runs?filter=latest&per_page=100 was cut off" \
+  && ! has "still running: Test, old-build:" && [ "$TOOK" -le 7 ]; then
+  ok "the head moves, then the new head's first poll is cut off: reports the new head, not the old one's checks (${TOOK}s)"
+else bad "head moves, then cut off (took ${TOOK:-?}s)"; fi
+
 # --- API errors ----------------------------------------------------------------------------------------------------
 fresh; echo "gh: Server Error (HTTP 502)" > "$WORK/gh/runs-aaaaaaa.1.err"
 runs "$A" "Test:completed:success:700" > "$WORK/gh/runs-aaaaaaa.2"
