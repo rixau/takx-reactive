@@ -153,8 +153,9 @@ if run 2 --sha "$A" "${FAST[@]}" --timeout 3 && has "timed out after 3s" && has 
   ok "never finishing: exit 2 at --timeout (${TOOK}s for --timeout 3)"
 else bad "never finishing (took ${TOOK:-?}s)"; fi
 
-# The same, with the race forced (#397): the third poll's check-runs call is still in flight when the deadline hits.
-fresh; checks "$A" "build:in_progress::501" > "$WORK/gh/checks-aaaaaaa.1"; : > "$WORK/gh/checks-aaaaaaa.3.hang"
+# The same, with the race forced (#397): every check-runs call after the first hangs, so the poll that straddles the
+# deadline is the one cut off.
+fresh; checks "$A" "build:in_progress::501" > "$WORK/gh/checks-aaaaaaa.1"; : > "$WORK/gh/checks-aaaaaaa.2.hang"
 runs "$A" "Test:in_progress::700" > "$WORK/gh/runs-aaaaaaa.1"
 if CT=30 run 2 --sha "$A" "${FAST[@]}" --timeout 3 && has "timed out after 3s" && has "still running: Test, build" \
   && has "check-runs?filter=latest&per_page=100 was cut off at the deadline" && [ "$TOOK" -le 5 ]; then
