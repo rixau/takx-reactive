@@ -153,6 +153,15 @@ if run 2 --sha "$A" "${FAST[@]}" --timeout 3 && has "timed out after 3s" && has 
   ok "never finishing: exit 2 at --timeout (${TOOK}s for --timeout 3)"
 else bad "never finishing (took ${TOOK:-?}s)"; fi
 
+# The same, with the race forced (#397): every check-runs call after the first hangs, so the poll that straddles the
+# deadline is the one cut off.
+fresh; checks "$A" "build:in_progress::501" > "$WORK/gh/checks-aaaaaaa.1"; : > "$WORK/gh/checks-aaaaaaa.2.hang"
+runs "$A" "Test:in_progress::700" > "$WORK/gh/runs-aaaaaaa.1"
+if CT=30 run 2 --sha "$A" "${FAST[@]}" --timeout 3 && has "timed out after 3s" && has "still running: Test, build" \
+  && has "check-runs?filter=latest&per_page=100 was cut off at the deadline" && [ "$TOOK" -le 5 ]; then
+  ok "never finishing, last poll cut off at the deadline: exit 2, still says what was running (${TOOK}s)"
+else bad "never finishing, poll cut off (took ${TOOK:-?}s)"; fi
+
 fresh; checks "$A" "build:in_progress::501" > "$WORK/gh/checks-aaaaaaa.1"
 if run 2 --sha "$A" -R o/r --timeout 2 && [ "$TOOK" -le 6 ]; then
   ok "the deadline cuts the poll interval short (default 30s interval, --timeout 2: ${TOOK}s)"
@@ -195,6 +204,16 @@ if run 0 --pr 12 "${FAST[@]}" --timeout 20 && has "head moved from aaaaaaa to bb
   ok "a push during the wait moves it to the new head"
 else bad "PR head moves"; fi
 
+# The new head's first poll cut off at the deadline: no stale list from the old head (#397 review).
+fresh; pull "$A" > "$WORK/gh/pull.1"; pull "$B" > "$WORK/gh/pull.3"
+checks "$A" "old-build:in_progress::501" > "$WORK/gh/checks-aaaaaaa.1"
+runs "$A" "Test:in_progress::700" > "$WORK/gh/runs-aaaaaaa.1"; : > "$WORK/gh/checks-bbbbbbb.1.hang"
+if CT=30 run 2 --pr 12 "${FAST[@]}" --timeout 5 && has "head moved from aaaaaaa to bbbbbbb" \
+  && has "PR #12 (bbbbbbb): timed out after 5s: gh api repos/o/r/commits/$B/check-runs?filter=latest&per_page=100 was cut off" \
+  && ! has "still running: Test, old-build:" && [ "$TOOK" -le 7 ]; then
+  ok "the head moves, then the new head's first poll is cut off: reports the new head, not the old one's checks (${TOOK}s)"
+else bad "head moves, then cut off (took ${TOOK:-?}s)"; fi
+
 # --- API errors ----------------------------------------------------------------------------------------------------
 fresh; echo "gh: Server Error (HTTP 502)" > "$WORK/gh/runs-aaaaaaa.1.err"
 runs "$A" "Test:completed:success:700" > "$WORK/gh/runs-aaaaaaa.2"
@@ -230,7 +249,7 @@ else bad "non-JSON answer"; fi
 # --- the deadline bounds every call (#368 review) -----------------------------------------------------------------
 fresh; checks "$A" "build:in_progress::501" > "$WORK/gh/checks-aaaaaaa.1"
 runs "$A" "Test:in_progress::700" > "$WORK/gh/runs-aaaaaaa.1"; : > "$WORK/gh/runs-aaaaaaa.2.hang"
-if CT=30 run 2 --sha "$A" "${FAST[@]}" --timeout 3 && has "timed out after 3s with 0/2 finished" \
+if CT=30 run 2 --sha "$A" "${FAST[@]}" --timeout 3 && has "timed out after 3s with 0/2 finished, 0 failed; still running: Test, build" \
   && has "actions/runs?head_sha=$A&per_page=100 was cut off at the deadline" && [ "$TOOK" -le 5 ]; then
   ok "a call that hangs near the deadline is capped by the time left, not CI_WAIT_CALL_TIMEOUT: exit 2 (${TOOK}s for --timeout 3)"
 else bad "call capped by the time left (took ${TOOK:-?}s)"; fi

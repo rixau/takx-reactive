@@ -73,8 +73,9 @@ DEADLINE=$((START + TIMEOUT))
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/ci-wait.XXXXXX") || exit 3
 trap 'rm -rf "$WORK"' EXIT
 log() { echo "[ci-wait +$(( $(date +%s) - START ))s] $*"; }
-WHAT="--$MODE $TARGET" STATE=''
-timed_out() { log "$WHAT: timed out after ${TIMEOUT}s${STATE:+ with $STATE}: $1"; exit 2; }
+WHAT="--$MODE $TARGET" STATE='' RUNNING=''
+# A deadline that cuts a poll short reports the last full poll, as the normal timeout does (#397).
+timed_out() { log "$WHAT: timed out after ${TIMEOUT}s${STATE:+ with $STATE; still running: ${RUNNING:-none}}: $1"; exit 2; }
 
 # gh_capped <out> <err> <gh args...>: gh, capped by CI_WAIT_CALL_TIMEOUT and by the time left (SIGKILL KILL_AFTER s
 # after the cap). Never starts after the deadline (returns 124). CUT=1 when the deadline, not the per-call cap, set it.
@@ -239,7 +240,8 @@ while :; do
       if [ "$head" != "$SHA" ]; then
         [ -n "$SHA" ] && log "PR #$TARGET's head moved from ${SHA:0:7} to ${head:0:7}: waiting for the new head's checks"
         [ -z "$SHA" ] && log "PR #$TARGET in $REPO, head ${head:0:7}"
-        SHA=$head SHA_SINCE=$(date +%s) LAST=''
+        # A new head has no full poll yet: a deadline cut-off reports it, not the old head's checks (#397).
+        SHA=$head SHA_SINCE=$(date +%s) LAST='' STATE='' RUNNING='' WHAT="PR #$TARGET (${head:0:7})"
       fi
       collect_sha "$SHA"; WHAT="PR #$TARGET (${SHA:0:7})" ;;
     sha) SHA=$TARGET; collect_sha "$SHA"; WHAT="commit ${SHA:0:7}" ;;
@@ -261,7 +263,7 @@ while :; do
     exit 1
   fi
 
-  state="$done_n/$total finished, $failed_n failed"; STATE=$state
+  state="$done_n/$total finished, $failed_n failed"; STATE=$state RUNNING=$pending
   if [ "$state" != "$LAST" ]; then
     if [ "$total" -eq 0 ]; then log "$WHAT: no checks yet (waiting up to ${GRACE}s for the first)"
     else log "$WHAT: $state; running: $pending"; fi
