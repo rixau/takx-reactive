@@ -142,8 +142,9 @@ Every ping was painted in every cell (91–94 per cell).
   buys 71–74 ms over 300 ms at both loads; 300 ms buys 77–91 ms over 500 ms.
 - **The cost can't be read on this display.** Every CPU difference is within about one standard deviation of 0. The
   batches the page handles go up 1.6–1.8× from 300 to 150 ms, which is what would cost WebKit time on a quiet machine.
-- **300 ms holds for TAKX**, on the same reasoning atak-reactive used (#41 there): 150 ms would halve the batch size and
-  double the batch rate for a quarter less latency, and nothing measured here argues for changing it.
+- **300 ms holds for TAKX**, on the same reasoning atak-reactive used (#41 there): 150 ms would cut the batch size by
+  38–45 % and raise the batch rate 1.6–1.8× for a quarter less latency, and nothing measured here argues for changing
+  it.
 
 ### Item 5: saturation
 
@@ -155,8 +156,9 @@ panel:
 | 500 @ 1 Hz | 93 / 93 / 0 / 93 | 290 | 457 | 571 | −2.5 to +2.6 | 4 / 302 ms | 168 | 335 ms | +65 ± 34 (n=3) |
 | 2000 @ 1 Hz | 92 / 92 / 0 / 92 | 311 | 462 | 497 | −1.8 to +0.8 | 3 / 140 ms | 669 | 333 ms | +128 ± 28 (n=3) |
 
-**No backlog formed.** Every move period started on time and finished within 790 ms of its start on average (the
-moves take 800 ms by design), every ping reached the page and was painted, and latency was flat within each phase:
+**No backlog formed.** Move periods started on time on average (4 and 3 ms late at 500 and 2000 items, p95 12 and
+7 ms), though the latest started 302 ms late at 500 items and 140 ms late at 2000; they finished within 790 ms of their
+start on average (the moves take 800 ms by design), every ping reached the page and was painted, and latency was flat within each phase:
 not "seconds and falling", which is what a queue upstream looks like. Feeding CoT into TAKX's receive entry in
 process, TAKX ingests 2000 position updates a second on this machine. The cost that does scale is the React panel's:
 its batches carry every moved item and the page re-renders the whole unvirtualized list, +65 points at 500 items and
@@ -173,9 +175,11 @@ its batches carry every moved item and the page re-renders the whole unvirtualiz
 | pings painted since the last | | 47 | 47 | 47 | 48 | 47 | 41 |
 
 - **The heap stays flat**: +0.3 MB per minute by least squares, within a 3 MB band.
-- **RSS outside the heap is noisy, with no clear trend**: it went up and back down twice; one reading failed (left
-  out, never counted as 0). Total RSS grew 2.7 → 9.4 GB, which is the Java heap's committed size growing under
-  allocation (`-Xmx` is 23 GB), not live data: the heap after a GC didn't move.
+- **RSS outside the heap is noisy, and not shown flat**: it went up and back down twice; one reading failed (left
+  out, never counted as 0). The least-squares slope over the six readings is +168 MB per minute, driven by a single
+  3446 MB reading at 308 s; without that reading it is +21 MB per minute. Six minutes can't tell a slow growth from
+  noise. Total RSS grew 2.7 → 9.4 GB, which is the Java heap's committed size growing under allocation (`-Xmx` is
+  23 GB), not live data: the heap after a GC didn't move.
 - **No hang**: the page answered at every checkpoint, 271 of 271 pings were painted (mean 296 ms, max 542), 1084
   batches arrived at 334 ms cadence, and the EDT lagged at most 46 ms.
 
@@ -229,20 +233,20 @@ What can be compared is how each figure moves with the load and the settings.
 | | atak-reactive | TAKX 0.3.0 | Same shape? |
 |---|---|---|---|
 | Send → painted, quiet (React vs native) | 146 vs 128 ms (+18) | 164 vs 111 ms (+53; desktop 0.1.0 +73) | Both pay the 100 ms debounce; TAKX's WebView hop (WebKit → JavaFX → Swing paint) costs 50–70 ms more than Android's compositor |
-| Latency vs load, React − native | +12, +35, −28 ms at 100, 250, 500 | +68, +83, +84 ms (median) at 100, 250, 500 | No. On Android the gap stays small and React wins at 500 (rebinding a `ListView` on the main thread costs more); in TAKX the `JTable` paints only its visible rows and stays at ~105 ms while React grows. Different native controls, different loads (atak-reactive's continuous at a 500 ms deadline, TAKX's in bursts) |
-| Deadline sweep, latency at 500 / 300 / 150 ms (100 @ 1 Hz) | 337 / 225 / 144 | 367 / 290 / 216 | Yes: the same fall, 193 ms there and 151 ms here over the sweep, with TAKX ~65 ms higher at each step (the WebView hop above) |
+| Latency vs load, React − native | mean +12, +35, −28 ms; median +11, +36, −3 ms at 100, 250, 500 | mean +81, +112, +116 ms; median +68, +83, +84 ms at 100, 250, 500 | No. On Android the gap stays small and React wins at 500 (rebinding a `ListView` on the main thread costs more); in TAKX the `JTable` paints only its visible rows and stays at ~105 ms while React grows. Different native controls, different loads (atak-reactive's continuous at a 500 ms deadline, TAKX's in bursts) |
+| Deadline sweep, latency at 500 / 300 / 150 ms (100 @ 1 Hz) | 337 / 225 / 144 | 367 / 290 / 216 | Yes: the same fall, 193 ms there and 151 ms here over the sweep. TAKX is 30, 65 and 72 ms higher at 500, 300 and 150 ms: the gap is not constant, and widens as the deadline shrinks |
 | Deadline sweep, cadence | 0.48 / 0.32 / 0.16 s | 0.50 / 0.33 / 0.21 s | Yes: the timer paces delivery in both. TAKX's 150 ms cell is slower because each period's last fifth is quiet |
 | Deadline sweep, CPU | ATAK +3.3, +8.8, +10.7; renderer 4.0, 5.0, 8.3 % | +26.6, +9.9, −10.2 ± 17–43 | Not comparable: TAKX's figure includes WebKit and can't be resolved on Xvfb. atak-reactive resolved the renderer's share because it is a separate process |
 | Saturation, 500 items @ 1 Hz | Emulator ingest fell behind: 21–30 s latencies, falling; ~¼ of pings coalesced away | No backlog at 500 or 2000 @ 1 Hz; 0 coalesced; flat latency | No: this is the host's ingest, not the bridge. Both bridges flushed on schedule (0.66 s there, 0.33 s here) |
-| Soak at 500 items | 5.5 min: renderer 57–69 MB, no trend, no ANR | 6 min: heap after GC flat (+0.3 MB/min), RSS outside the heap noisy, no hang, every ping painted | Yes |
+| Soak at 500 items | 5.5 min: renderer 57–69 MB, no trend, no ANR | 6 min: heap after GC flat (+0.3 MB/min), RSS outside the heap noisy (+168 MB/min by least squares, +21 without its one 3446 MB reading), no hang, every ping painted | Heap and hang: yes. RSS outside the heap: not shown flat (see item 6) |
 | Hidden panel, 500 items | 248 % vs 250 % (below noise) | +7 ± 47 points (below noise); backlog whole on reopen | Yes; TAKX also checks the backlog (atak-reactive didn't measure it) |
 | Churn − unsubscribed (the library's cost on a busy map) | ATAK +24.5 / +7.7 points (two runs; "under ~25"); renderer +1.4 / +1.5 | +18 points (0.3.0, Xvfb); +22 / +32 (0.1.0, desktop) | Same order: under ~30 points of one core at 100–200 items. TAKX's figure includes WebKit's share, which atak-reactive's ATAK figure doesn't |
 | Bulk removal | rows disappear | 501 uids in one batch, list empty in ~0.8 s | Yes |
 | Renderer / page rebuilt while subscribed | fresh bridge, no refcount drift | page reload: count 1 after every remount, 0 after the last unmount | Equivalent case only (see item 10) |
 
-**Where they differ, and why.** (1) TAKX's React panel is slower than its native control by a steady 50–85 ms where
-atak-reactive's is at parity: the desktop WebView reaches the screen through JavaFX and a Swing paint, Android's
-through its own compositor, and TAKX's native control is a cheaper `JTable`. (2) TAKX's ingest didn't saturate where the
+**Where they differ, and why.** (1) TAKX's React panel is slower than its native control by 57–84 ms by median (53–116
+by mean) where atak-reactive's is at parity: the desktop WebView reaches the screen through JavaFX and a Swing paint,
+Android's through its own compositor, and TAKX's native control is a cheaper `JTable`. (2) TAKX's ingest didn't saturate where the
 emulator's did: the load enters in process and the desktop is faster. (3) CPU: atak-reactive could separate the
 renderer's cost because it runs in its own process; TAKX's includes WebKit and, on Xvfb, sits on top of a software-
 rendered globe, so only large costs (the React list at 500–2000 items) show.
