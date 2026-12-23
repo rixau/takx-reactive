@@ -124,7 +124,10 @@ final class ThreadDumps
         }
         parts.add("EDT " + describe(edt));
         parts.add("JavaFX thread " + describe(fx));
-        if (also != null) parts.add("thread " + (other != null ? describe(other) : also.getName() + " not running"));
+        if (also != null)
+        {
+            parts.add("thread " + (other != null ? describe(other) : FrameRedaction.thread(also.getName()) + " not running"));
+        }
         return String.join("; ", parts);
     }
 
@@ -136,9 +139,11 @@ final class ThreadDumps
     static String describe(ThreadInfo t)
     {
         if (t == null) return "not running";
-        final StringBuilder b = new StringBuilder(t.getThreadName()).append(' ').append(t.getThreadState());
+        // Goes into the results file: thread names, locks and frames are redacted (#389).
+        final StringBuilder b = new StringBuilder(FrameRedaction.thread(t.getThreadName())).append(' ')
+                .append(t.getThreadState());
         if (t.getLockName() != null) b.append(" on ").append(FrameRedaction.lock(t.getLockName()));
-        if (t.getLockOwnerName() != null) b.append(" held by ").append(t.getLockOwnerName());
+        if (t.getLockOwnerName() != null) b.append(" held by ").append(FrameRedaction.thread(t.getLockOwnerName()));
         return b.append(frames(t.getStackTrace())).toString();
     }
 
@@ -154,7 +159,7 @@ final class ThreadDumps
         {
             if (i > 0 && isJdk(s[i].getClassName())) continue;
             b.append(shown == 0 ? " at " : " < ").append(FrameRedaction.allowed(s[i])
-                    ? s[i].getClassName() + "." + s[i].getMethodName() : FrameRedaction.FRAME);
+                    ? s[i].getClassName() + "." + FrameRedaction.method(s[i]) : FrameRedaction.FRAME);
             shown++;
         }
         return b.toString();

@@ -2,6 +2,8 @@ package dev.atakreactive.takx.example.perf;
 
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Proxy;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -93,5 +95,39 @@ class FrameRedactionTest
         assertEquals("dev.atakreactive.takx.X@1", FrameRedaction.lock("dev.atakreactive.takx.X@1"));
         assertEquals(FrameRedaction.LOCK, FrameRedaction.lock("org.example.madeup.Lock@1a2b"));
         assertEquals(FrameRedaction.LOCK, FrameRedaction.lock("[Lorg.example.madeup.Lock;@1a2b"));
+    }
+
+    /** A made-up interface; its method name must not survive in a proxy's frame. */
+    public interface MadeUpService
+    {
+        StackTraceElement[] madeUpSecretMethod();
+    }
+
+    /** #389: a dynamic proxy's frame (module and package {@code jdk.proxyN}) names the interface's method: redacted. */
+    @Test
+    void aDynamicProxysMethodNameIsRedacted()
+    {
+        final MadeUpService p = (MadeUpService) Proxy.newProxyInstance(MadeUpService.class.getClassLoader(),
+                new Class<?>[] {MadeUpService.class}, (proxy, m, args) -> Thread.currentThread().getStackTrace());
+        StackTraceElement frame = null;
+        for (StackTraceElement e : p.madeUpSecretMethod())
+        {
+            if (e.getClassName().contains("$Proxy") && e.getMethodName().equals("madeUpSecretMethod"))
+            {
+                frame = e;
+                break;
+            }
+        }
+        assertTrue(frame != null && frame.toString().contains("madeUpSecretMethod"), String.valueOf(frame));
+        final String s = FrameRedaction.frame(frame);
+        assertFalse(s.contains("madeUpSecretMethod"), s);
+        assertTrue(s.contains(frame.getClassName() + "." + FrameRedaction.PROXY_METHOD + "("), s);
+        assertFalse(PerfSampler.top(new StackTraceElement[] {frame}, 1).contains("madeUpSecretMethod"));
+        // Synthetic: the shape an older JDK or a non-public interface gives.
+        final StackTraceElement old = f(null, null, null, "com.sun.proxy.$Proxy4", "madeUpSecretMethod");
+        assertFalse(FrameRedaction.frame(old).contains("madeUpSecretMethod"), FrameRedaction.frame(old));
+        final StackTraceElement mod = f(null, "jdk.proxy2", null, "jdk.proxy2.$Proxy7", "madeUpSecretMethod");
+        assertEquals("jdk.proxy2/jdk.proxy2.$Proxy7." + FrameRedaction.PROXY_METHOD + "($Proxy7.java:42)",
+                FrameRedaction.frame(mod));
     }
 }

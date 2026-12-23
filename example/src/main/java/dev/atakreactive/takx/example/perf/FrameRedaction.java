@@ -21,6 +21,24 @@ public final class FrameRedaction
     public static final String MODULE = "[a TAKX module, redacted by #140]";
     /** What a lock whose class is redacted reads as. */
     public static final String LOCK = "[a TAKX lock, redacted by #140]";
+    /** What a dynamic proxy's method reads as: it is the proxied interface's method, which can be anyone's (#389). */
+    public static final String PROXY_METHOD = "[a proxied method, redacted by #140]";
+    /** What a thread name outside {@link #allowedThread} reads as: a thread can be named after anything (#389). */
+    public static final String THREAD = "[a TAKX thread, redacted by #140]";
+
+    /**
+     * Thread names the JDK, AWT/Swing and JavaFX give their threads, the JDK's defaults, and this repo's own
+     * ({@code takx-reactive-...}).
+     */
+    private static final java.util.regex.Pattern THREADS = java.util.regex.Pattern.compile(String.join("|",
+            "main", "Reference Handler", "Finalizer", "Signal Dispatcher", "Common-Cleaner", "Attach Listener",
+            "Notification Thread", "DestroyJavaVM", "Thread-\\d+", "pool-\\d+-thread-\\d+",
+            "ForkJoinPool\\.commonPool-worker-\\d+", "ForkJoinPool-\\d+-worker-\\d+", "process reaper",
+            "AWT-EventQueue-\\d+", "AWT-Shutdown", "AWT-XAWT", "AWT-Windows", "AWT-AppKit", "Java2D Disposer",
+            "Java2D Queue Flusher", "TimerQueue", "Image Fetcher \\d+", "Swing-Shell",
+            "JavaFX Application Thread", "JavaFX-Launcher", "QuantumRenderer-\\d+", "InvokeLaterDispatcher",
+            "Prism Font Disposer", "Disposer", "JFXMedia Player EventQueueThread",
+            "takx-reactive-[A-Za-z0-9-]+"));
 
     private static final String[] ALWAYS = {"java.", "jdk.", "javafx.", "com.sun.javafx.", "com.sun.webkit.",
             "com.sun.glass.", "com.sun.prism.", "com.sun.scenario.", "com.sun.marlin.", "com.sun.pisces.",
@@ -62,6 +80,31 @@ public final class FrameRedaction
         return loader.substring(dot + 1).startsWith(REPO);
     }
 
+    /** {@code thread} if it is a JDK, AWT, JavaFX or takx-reactive thread name, else {@link #THREAD}. */
+    public static String thread(String thread)
+    {
+        if (thread == null) return null;
+        return THREADS.matcher(thread).matches() ? thread : THREAD;
+    }
+
+    /**
+     * A dynamic proxy's class ({@code jdk.proxyN.$ProxyM}, or {@code $ProxyM} in any package): its methods are those of
+     * the interfaces it implements.
+     */
+    static boolean proxy(StackTraceElement e)
+    {
+        final String c = e.getClassName();
+        final String m = e.getModuleName();
+        return c.startsWith("jdk.proxy") || c.substring(c.lastIndexOf('.') + 1).startsWith("$Proxy")
+                || (m != null && m.startsWith("jdk.proxy"));
+    }
+
+    /** {@code e}'s method name, or {@link #PROXY_METHOD} for a dynamic proxy's. */
+    public static String method(StackTraceElement e)
+    {
+        return proxy(e) ? PROXY_METHOD : e.getMethodName();
+    }
+
     /** {@code e} as {@link StackTraceElement#toString} writes it, or {@link #FRAME}, with loader and module redacted. */
     public static String frame(StackTraceElement e)
     {
@@ -69,8 +112,9 @@ public final class FrameRedaction
         final String s = e.toString();
         final String tail = e.getClassName() + "." + e.getMethodName() + "(";
         final int at = s.indexOf(tail);
+        final String head = e.getClassName() + "." + method(e) + "(";
         // Not in the form expected: the frame without any prefix.
-        if (at < 0) return tail + location(e) + ")";
+        if (at < 0) return head + location(e) + ")";
         String prefix = s.substring(0, at);
         final StringBuilder b = new StringBuilder();
         final String loader = e.getClassLoaderName();
@@ -85,7 +129,7 @@ public final class FrameRedaction
             final String m = e.getModuleName();
             b.append(m != null && jdkModule(m) && prefix.endsWith("/") ? prefix : MODULE + "/");
         }
-        return b.append(s, at, s.length()).toString();
+        return b.append(head).append(s, at + tail.length(), s.length()).toString();
     }
 
     private static String location(StackTraceElement e)
