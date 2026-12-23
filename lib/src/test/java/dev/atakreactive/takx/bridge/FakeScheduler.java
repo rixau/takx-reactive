@@ -10,8 +10,13 @@ final class FakeScheduler implements Batcher.Scheduler
     private final List<Task> tasks = new ArrayList<>();
     private long now;
     private long seq;
+    /**
+     * If set, runs once, on the cancelling thread, at the start of the next {@link Batcher.Cancellable#cancel} (a
+     * batch swap cancels its timers inside the {@link Batcher}'s lock, so another thread can be made to act there).
+     */
+    volatile Runnable onNextCancel;
 
-    private static final class Task implements Batcher.Cancellable
+    private final class Task implements Batcher.Cancellable
     {
         final long at;
         final long order;
@@ -28,6 +33,12 @@ final class FakeScheduler implements Batcher.Scheduler
         @Override
         public void cancel()
         {
+            final Runnable hook = onNextCancel;
+            if (hook != null)
+            {
+                onNextCancel = null;
+                hook.run();
+            }
             cancelled = true;
         }
     }
