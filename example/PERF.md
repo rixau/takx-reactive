@@ -12,7 +12,7 @@ atak-reactive's Perf tab and head-to-head (rixau/atak-reactive#36, #40). Decisio
 | The common "painted" point for both panels | `perf/PaintClock.java` |
 | Load generator: CoT into TAKX's receive path, items created and moved at a set rate, a `LAT-<ms>` probe | `perf/PerfLoad.java` |
 | Sampler: TAKX's CPU, heap, RSS and EDT lag per phase; the EDT-never-waits-on-JavaFX watch | `perf/PerfSampler.java` |
-| Bridge stress cases (#382): deadline sweep, saturation, soak, hidden panel, bulk removal, page reloads | `src/main/java/.../PerfStress.java`, `perf/DeadlineOverride.java`, `perf/StreamProbe.java`, the `perf-*` handlers at the end of `web/src/perf/scenario.ts` |
+| Bridge stress cases (#382): deadline sweep, saturation, soak, hidden panel, bulk removal, page reloads | `src/main/java/.../PerfStress.java`, `perf/DeadlineOverride.java`, `perf/SessionDeadline.java`, `perf/PingAccount.java`, `perf/StreamProbe.java`, the `perf-*` handlers at the end of `web/src/perf/scenario.ts` |
 | Headless driver and the raw JSON | `src/main/java/.../PerfChecks.java` |
 | JSON to Markdown tables | `web/scripts/perf-table.ts` |
 
@@ -64,14 +64,14 @@ Run them with `TAKX_REACTIVE_STEP_LIMIT_MS` above the set's length (one check ru
 
 | Set | Item | What it does | Phases |
 |---|---|---|---|
-| `perf-deadline` | 4 | The React panel against no panel, order alternating, under `ITEMS` at `HZ` spread over `SPREAD`, with `DEADLINE_MS` for the session. The page counts every `mapItemsChanged` batch in the React phase (`batches` rows). One session per cell; `--deadline` makes the sweep's table | `deadline-none`, `deadline-react` |
-| `perf-saturation` | 5 | The same, at a load TAKX can't keep up with (500 @ 1 Hz). Every probe ping sent in a React phase is delivered to the page once or coalesced away; each ping's due time and each move period's lateness (`ticks` rows) show a backlog forming upstream of the bridge | `saturation-none`, `saturation-react` |
+| `perf-deadline` | 4 | The React panel against no panel, order alternating, under `ITEMS` at `HZ` spread over `SPREAD`, with `DEADLINE_MS` for the session. The page counts every `mapItemsChanged` batch in the React phase (`batches` rows), and every probe ping sent in it must be painted (while `DEADLINE_MS` is below `PING_MS`; at a longer deadline, none may be lost). One session per cell; `--deadline` makes the sweep's table | `deadline-none`, `deadline-react` |
+| `perf-saturation` | 5 | The same, at a load TAKX can't keep up with (500 @ 1 Hz). Every probe ping sent in a React phase is delivered to the page once or coalesced away, and the set fails on any lost one (`pingsLost`); each ping's due time and each move period's lateness (`ticks` rows) show a backlog forming upstream of the bridge | `saturation-none`, `saturation-react` |
 | `perf-soak` | 6 | The React panel open and subscribed under churn for `SOAK_MS`; every `SOAK_CHECK_MS` a checkpoint (full GC, heap, RSS outside the heap, the page answering, pings painted since the last) | `soak` |
 | `perf-hidden` | 7 | The panel collapsed under load, with the hook unmounted (`hidden-none`) and mounted (`hidden-subscribed`, the stream keeps collecting and dropping batches), order alternating. While hidden, Java emits `HIDDEN_EVENTS` plugin events; on reopen (load stopped first, so the map holds still) every one must arrive in order with none dropped, and the list's store must equal TAKX's map | `hidden-none`, `hidden-subscribed` |
 | `perf-bulk` | 8 | `BULK_REPS` times: create `ITEMS` (+ the probe), list them all, then delete every one in one EDT task; the list must empty, TAKX must hold none, and the page's whole store must equal the map | `bulk-remove` |
 | `perf-reload` | 10 | The page reloaded `RELOADS` times while subscribed under load: the map item stream's start count (read from the bridge) must be the same with the hook mounted after every reload, and back to the unsubscribed count after the last unmount | none (transitions only) |
 
-Each set's check proves its data is whole (see the checks in `PerfStress.java`). Item 9 of #382, concurrent
+Each set's check proves its data is whole (see the checks in `PerfStress.java`). A probe ping that didn't reach the page counts as coalesced only on evidence (#390): the delivered pings just before and after it came in consecutive page batches, so it sat in the later one's batch and was replaced there; any other is lost (`PingAccount.java`). Item 9 of #382, concurrent
 mutation, is a unit test (`lib/src/test/.../MapItemsConcurrencyTest.java`), not a session.
 
 ```sh

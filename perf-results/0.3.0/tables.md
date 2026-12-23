@@ -274,9 +274,9 @@ CPU cost of the React panel, paired by repetition: -10.2 ± 42.9 (n=7). Batches 
 
 #### Probe pings (React phases)
 
-| sent | delivered to the page | coalesced away | painted | send → painted mean | median | p95 | max | sd | sent late mean ms | max |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 93 | 93 | 0 | 93 | 216 | 213 | 323 | 355 | 65.8 | 3.2 | 6 |
+| sent | delivered to the page | coalesced away | lost | painted | send → painted mean | median | p95 | max | sd | sent late mean ms | max |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 93 | 93 | 0 (sent − delivered: file from before #390) | not counted (file from before #390) | 93 | 216 | 213 | 323 | 355 | 65.8 | 3.2 | 6 |
 
 #### Send → painted over each React phase (ms)
 
@@ -316,9 +316,9 @@ CPU cost of the React panel, paired by repetition: 9.9 ± 16.6 (n=7). Batches th
 
 #### Probe pings (React phases)
 
-| sent | delivered to the page | coalesced away | painted | send → painted mean | median | p95 | max | sd | sent late mean ms | max |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 92 | 92 | 0 | 92 | 290 | 279 | 461 | 498 | 105.3 | 2.1 | 4 |
+| sent | delivered to the page | coalesced away | lost | painted | send → painted mean | median | p95 | max | sd | sent late mean ms | max |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 92 | 92 | 0 (sent − delivered: file from before #390) | not counted (file from before #390) | 92 | 290 | 279 | 461 | 498 | 105.3 | 2.1 | 4 |
 
 #### Send → painted over each React phase (ms)
 
@@ -358,9 +358,9 @@ CPU cost of the React panel, paired by repetition: 26.6 ± 26.8 (n=7). Batches t
 
 #### Probe pings (React phases)
 
-| sent | delivered to the page | coalesced away | painted | send → painted mean | median | p95 | max | sd | sent late mean ms | max |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 91 | 91 | 0 | 91 | 367.1 | 316 | 662 | 684 | 161.3 | 5.1 | 8 |
+| sent | delivered to the page | coalesced away | lost | painted | send → painted mean | median | p95 | max | sd | sent late mean ms | max |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 91 | 91 | 0 (sent − delivered: file from before #390) | not counted (file from before #390) | 91 | 367.1 | 316 | 662 | 684 | 161.3 | 5.1 | 8 |
 
 #### Send → painted over each React phase (ms)
 
@@ -400,9 +400,9 @@ CPU cost of the React panel, paired by repetition: 19 ± 15.8 (n=7). Batches the
 
 #### Probe pings (React phases)
 
-| sent | delivered to the page | coalesced away | painted | send → painted mean | median | p95 | max | sd | sent late mean ms | max |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 91 | 91 | 0 | 91 | 221.6 | 222 | 323 | 391 | 58.4 | 2.1 | 5 |
+| sent | delivered to the page | coalesced away | lost | painted | send → painted mean | median | p95 | max | sd | sent late mean ms | max |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 91 | 91 | 0 (sent − delivered: file from before #390) | not counted (file from before #390) | 91 | 221.6 | 222 | 323 | 391 | 58.4 | 2.1 | 5 |
 
 #### Send → painted over each React phase (ms)
 
@@ -442,9 +442,9 @@ CPU cost of the React panel, paired by repetition: 14.1 ± 6.8 (n=7). Batches th
 
 #### Probe pings (React phases)
 
-| sent | delivered to the page | coalesced away | painted | send → painted mean | median | p95 | max | sd | sent late mean ms | max |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 94 | 94 | 0 | 94 | 293 | 281 | 453 | 498 | 104.5 | 5.8 | 9 |
+| sent | delivered to the page | coalesced away | lost | painted | send → painted mean | median | p95 | max | sd | sent late mean ms | max |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 94 | 94 | 0 (sent − delivered: file from before #390) | not counted (file from before #390) | 94 | 293 | 281 | 453 | 498 | 104.5 | 5.8 | 9 |
 
 #### Send → painted over each React phase (ms)
 
@@ -484,9 +484,9 @@ CPU cost of the React panel, paired by repetition: -0.5 ± 39.5 (n=7). Batches t
 
 #### Probe pings (React phases)
 
-| sent | delivered to the page | coalesced away | painted | send → painted mean | median | p95 | max | sd | sent late mean ms | max |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 91 | 91 | 0 | 91 | 384.2 | 345 | 651 | 1011 | 184.8 | 2.5 | 18 |
+| sent | delivered to the page | coalesced away | lost | painted | send → painted mean | median | p95 | max | sd | sent late mean ms | max |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 91 | 91 | 0 (sent − delivered: file from before #390) | not counted (file from before #390) | 91 | 384.2 | 345 | 651 | 1011 | 184.8 | 2.5 | 18 |
 
 #### Send → painted over each React phase (ms)
 
@@ -528,9 +528,9 @@ CPU cost of the React panel, paired by repetition: 65.3 ± 33.5 (n=3). Batches t
 
 #### Probe pings (React phases)
 
-| sent | delivered to the page | coalesced away | painted | send → painted mean | median | p95 | max | sd | sent late mean ms | max |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 93 | 93 | 0 | 93 | 290.1 | 270 | 457 | 571 | 98.5 | 2.2 | 6 |
+| sent | delivered to the page | coalesced away | lost | painted | send → painted mean | median | p95 | max | sd | sent late mean ms | max |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 93 | 93 | 0 (sent − delivered: file from before #390) | not counted (file from before #390) | 93 | 290.1 | 270 | 457 | 571 | 98.5 | 2.2 | 6 |
 
 #### Send → painted over each React phase (ms)
 
@@ -568,9 +568,9 @@ CPU cost of the React panel, paired by repetition: 128.2 ± 27.8 (n=3). Batches 
 
 #### Probe pings (React phases)
 
-| sent | delivered to the page | coalesced away | painted | send → painted mean | median | p95 | max | sd | sent late mean ms | max |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 92 | 92 | 0 | 92 | 310.8 | 309 | 462 | 497 | 102 | 1.5 | 9 |
+| sent | delivered to the page | coalesced away | lost | painted | send → painted mean | median | p95 | max | sd | sent late mean ms | max |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 92 | 92 | 0 (sent − delivered: file from before #390) | not counted (file from before #390) | 92 | 310.8 | 309 | 462 | 497 | 102 | 1.5 | 9 |
 
 #### Send → painted over each React phase (ms)
 
