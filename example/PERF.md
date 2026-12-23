@@ -126,3 +126,11 @@ The numbers live in `<session out>/perf/perf-run<k>.json` (schema `takx-reactive
 samples, pings with their due time, the page's batches, the load's move periods, round-trip samples, settled memory
 readings, and what the stress sets recorded under `stress`) and every table is derived from those rows. `perf-table.ts`
 also reads 0.1.0's `takx-reactive-perf/2` files.
+
+**Stack frames are redacted when written** (#389). The EDT stacks under `threading` (`firstEdtFxWait`,
+`firstEdtFxInternalWait`) and the watchdog's thread summary in the results file keep only JDK, JavaFX/WebKit and
+takx-reactive frames (`FrameRedaction`, an allow-list); any other frame reads `[a TAKX frame, redacted by #140]`, and a
+class loader or module name in front of a kept frame that isn't the JDK's or this repo's reads `[a TAKX loader, ...]`
+or `[a TAKX module, ...]`. So a session's JSON passes `scripts/check-takx-leaks.sh` as written, with no hand edits.
+`javax.*`, `sun.*` and `com.sun.*` frames count as the JDK's only inside a JDK module. The full thread dumps the
+watchdog writes to the session directory (`threads-*.txt`) are not redacted: keep them out of `perf-results/`.
