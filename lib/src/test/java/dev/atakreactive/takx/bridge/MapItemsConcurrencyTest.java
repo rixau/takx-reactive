@@ -34,8 +34,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * The three races that can break that are forced, one interleaving each, with the fakes' hooks and latches, so each
  * test fails on every run if its guard is gone (#391 has the mutation results):
  * <ul>
- * <li>an update that passed the on-map check and is being serialized when the item is removed: the removal must wait
- * for it ({@code MapItemsDomain}'s change lock), or the update is delivered after the removal and re-adds the item;</li>
+ * <li>an update that passed the on-map check, paused right after the check or while being serialized, when the item is
+ * removed: the removal must wait for it ({@code MapItemsDomain}'s change lock, which holds the check, the
+ * serialization and the append), or the update is delivered after the removal and re-adds the item;</li>
  * <li>a change enqueued while a batch is swapped out, from another thread inside the swap and on the flushing thread
  * right after it: it must land, whole, in the next batch ({@code Batcher}'s atomic swap), or it is lost;</li>
  * <li>a change notified after its item left the map: it must be dropped (the on-map check, BHV-MI-25), or it re-adds
@@ -102,6 +103,65 @@ class MapItemsConcurrencyTest
         remover.start();
         awaitBlockedOnOrDone(remover, changeLock(r));
         // Whatever reached the stream so far is flushed and delivered: without the lock, the removal alone.
+        deliverInto(r, store);
+
+        release.countDown();
+        join(updater);
+        join(remover);
+        if (failure.get() != null) throw new AssertionError("a thread failed", failure.get());
+        deliverInto(r, store);
+
+        assertStoreIsTheMap(r, store);
+        assertFalse(store.containsKey("m"), "m was removed");
+    }
+
+    /**
+     * Update checked (on the map), then removal, then update appended: the on-map check and the append are one step
+     * under the change lock, so the removal can't slip in between and flush first (review round 2 on PR #396).
+     */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void aRemovalCannotLandBetweenAnUpdatesOnMapCheckAndItsAppend() throws Exception
+    {
+        final MapItemsRig r = new MapItemsRig();
+        final FakeMapItemsHost.State m = r.host.marker("m", 38.0, -77.0, "A");
+        r.host.marker("k", 38.1, -77.1, "K");
+        final Map<String, Object> store = startAndSeed(r);
+
+        final CountDownLatch checked = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+        final AtomicReference<Throwable> failure = new AtomicReference<>();
+        final Thread updater = new Thread(() -> {
+            try
+            {
+                m.title = "B";
+                r.host.change(m);
+            } catch (Throwable e)
+            {
+                failure.compareAndSet(null, e);
+            }
+        }, "updater");
+        r.host.afterIsOnMap = () -> {
+            if (Thread.currentThread() != updater) return;
+            r.host.afterIsOnMap = null;
+            checked.countDown(); // the update has seen m on the map
+            awaitOrFail(release, failure);
+        };
+        updater.start();
+        assertTrue(checked.await(WAIT_MS, TimeUnit.MILLISECONDS), "the update reached its on-map check");
+
+        final Thread remover = new Thread(() -> {
+            try
+            {
+                r.host.disappear(m);
+            } catch (Throwable e)
+            {
+                failure.compareAndSet(null, e);
+            }
+        }, "remover");
+        remover.start();
+        awaitBlockedOnOrDone(remover, changeLock(r));
+        // Without the check under the lock, the removal is appended now and flushed alone.
         deliverInto(r, store);
 
         release.countDown();

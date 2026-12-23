@@ -59,6 +59,8 @@ final class FakeMapItemsHost implements MapItemsHost
     final List<State> items = new CopyOnWriteArrayList<>();
     /** If set, runs inside read() (to hold a serialization open while another thread acts). */
     volatile Runnable duringRead;
+    /** If set, runs in isOnMap() after the answer is known (to hold a checked change open while another thread acts). */
+    volatile Runnable afterIsOnMap;
     final List<ItemListener> itemListeners = new CopyOnWriteArrayList<>();
     final List<SelectionListener> selectionListeners = new CopyOnWriteArrayList<>();
     final List<String> calls = new CopyOnWriteArrayList<>();
@@ -203,8 +205,18 @@ final class FakeMapItemsHost implements MapItemsHost
     @Override
     public boolean isOnMap(MapItem item)
     {
-        for (State s : items) if (s.proxy == item) return s.onMap;
-        return false;
+        boolean on = false;
+        for (State s : items)
+        {
+            if (s.proxy == item)
+            {
+                on = s.onMap;
+                break;
+            }
+        }
+        final Runnable r = afterIsOnMap;
+        if (r != null) r.run();
+        return on;
     }
 
     @Override
