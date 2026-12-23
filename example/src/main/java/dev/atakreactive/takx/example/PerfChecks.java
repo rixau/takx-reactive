@@ -101,7 +101,6 @@ final class PerfChecks
         final boolean scenarioToo = !SET_COMPARE.equals(set) && !stressSet;
         final boolean compareToo = !SET_SCENARIO.equals(set) && !stressSet;
         stress = new PerfStress(this, b);
-        long restoreDeadline = -1;
         try
         {
             hc.check("perf-page-shown", () -> {
@@ -124,12 +123,10 @@ final class PerfChecks
             if (stressSet)
             {
                 // The deadline override (DEADLINE_MS) applies to every stress set, so each records the timing it ran with.
-                final long[] restore = {-1};
                 hc.check("perf-batch-timing", () -> {
-                    restore[0] = stress.applyDeadline(cfg);
+                    stress.applyDeadline(cfg);
                     return "map item batching for this session: " + stress.out.get("batchTiming");
                 });
-                restoreDeadline = restore[0];
                 switch (set)
                 {
                     case PerfStress.SET_DEADLINE -> hc.check(set, () -> stress.reactVsNone(p, s, cfg, "deadline"));
@@ -150,15 +147,12 @@ final class PerfChecks
             });
         } finally
         {
-            if (restoreDeadline > 0)
+            try
             {
-                try
-                {
-                    dev.atakreactive.takx.example.perf.DeadlineOverride.set(restoreDeadline);
-                } catch (ReflectiveOperationException | RuntimeException e)
-                {
-                    ExamplePlugin.log.warn("[example] could not restore the map item batch deadline", e);
-                }
+                stress.restoreDeadline(); // whatever applyDeadline set, even if its own check failed (#390)
+            } catch (Exception e)
+            {
+                ExamplePlugin.log.warn("[example] could not restore the map item batch deadline", e);
             }
             s.phase(0, PerfSession.DONE);
             final Path out = write(s, cfg);

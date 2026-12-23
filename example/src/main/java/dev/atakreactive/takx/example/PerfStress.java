@@ -7,6 +7,8 @@ import dev.atakreactive.takx.example.perf.PerfLoad;
 import dev.atakreactive.takx.example.perf.PerfSampler;
 import dev.atakreactive.takx.example.perf.PerfSession;
 import dev.atakreactive.takx.example.perf.PerfStats;
+import dev.atakreactive.takx.example.perf.PingAccount;
+import dev.atakreactive.takx.example.perf.SessionDeadline;
 import dev.atakreactive.takx.example.perf.StreamProbe;
 import dev.atakreactive.takx.runtime.Json;
 import dev.atakreactive.takx.runtime.ReactivePanel;
@@ -162,14 +164,12 @@ final class PerfStress
             rec.put("removed", load.remove());
             pc.setShown(p, true);
         }
-        // The data is whole: every react phase got batches and painted pings (saturation: some), and every ping sent
-        // in a react phase is either delivered to the page once or coalesced away.
+        // The data is whole: every react phase got batches, no ping was reported twice or for another phase, and every
+        // ping sent in a react phase was delivered to the page or coalesced away on evidence (#390, PingAccount).
         final String react = prefix + "-react";
         final List<PerfSession.Ping> sent = s.pings().stream().filter(x -> x.phase().equals(react)).toList();
         final List<PerfSession.Latency> lat = s.latencies().stream()
                 .filter(l -> l.phase().equals(react) && l.panel().equals("react")).toList();
-        final long delivered = lat.stream().filter(l -> l.stage1Ms() >= 0).map(PerfSession.Latency::sentMs).distinct().count();
-        final long painted = lat.stream().filter(l -> l.paintMs() >= 0).count();
         expect(lat.stream().map(PerfSession.Latency::sentMs).distinct().count() == lat.size(), "a ping was reported twice");
         expect(lat.stream().allMatch(l -> sent.stream().anyMatch(x -> x.sentMs() == l.sentMs())),
                 "a latency sample for a ping not sent in " + react);
@@ -181,24 +181,31 @@ final class PerfStress
             {
                 if (r.get("phase").equals(react)) expect(((Number) r.get("batches")).intValue() > 0, "rep " + r.get("rep") + ": no batches");
             }
-            expect(cfg.pingMs() == 0 || painted > 0, "the React panel painted none of " + sent.size() + " pings");
-        } else
-        {
-            expect(cfg.pingMs() == 0 || delivered > 0, "no ping reached the page in " + react + " (" + sent.size() + " sent)");
         }
-        rec.put("pingsSent", sent.size());
-        rec.put("pingsDelivered", delivered);
-        rec.put("pingsCoalesced", sent.size() - delivered);
-        rec.put("pingsPainted", painted);
+        final PingAccount.Result pings = PingAccount.of(sent, lat);
+        PingAccount.check(prefix, react, pings, sessionDeadlineMs(), cfg.pingMs());
+        final long delivered = pings.delivered();
+        final long painted = pings.painted();
+        rec.put("pingsSent", pings.sent());
+        rec.put("pingsDelivered", pings.delivered());
+        rec.put("pingsCoalesced", pings.coalesced());
+        rec.put("pingsLost", pings.lost());
+        rec.put("pingsPainted", pings.painted());
         final double gapMs = cadence(s, react);
         final PerfStats.Summary paint = PerfStats.summarize(lat.stream().filter(l -> l.paintMs() >= 0).map(PerfSession.Latency::paintMs).toList());
         final List<PerfLoad.Tick> ticks = load.ticks();
         final PerfStats.Summary late = PerfStats.summarize(ticks.stream().map(t -> t.startMs() - t.dueMs()).toList());
         return cfg.items() + " items at " + cfg.hz() + " Hz, spread " + cfg.spread() + ", deadline " + deadlineText(cfg) + "; "
                 + cfg.compareReps() + " reps x " + cfg.compareMs() / 1000 + " s per panel; react: " + batches + " batches, cadence "
-                + PerfStats.fmt(gapMs) + " ms; pings " + sent.size() + " sent, " + delivered + " delivered, " + (sent.size() - delivered)
-                + " coalesced, " + painted + " painted, send->painted ms " + paint.text() + "; load periods " + ticks.size()
+                + PerfStats.fmt(gapMs) + " ms; pings " + sent.size() + " sent, " + delivered + " delivered, " + pings.coalesced()
+                + " coalesced, " + pings.lost() + " lost, " + painted + " painted, send->painted ms " + paint.text() + "; load periods " + ticks.size()
                 + ", start late ms " + late.text();
+    }
+
+    /** The map item stream's deadline this session ran with, as {@link #applyDeadline} read it; 0 if unknown. */
+    private long sessionDeadlineMs()
+    {
+        return out.get("batchTiming") instanceof Map<?, ?> t && t.get("deadlineMs") instanceof Number n ? n.longValue() : 0;
     }
 
     /** Mean gap between the page's batches within each counted phase of {@code phase}, pooled. */
@@ -224,27 +231,22 @@ final class PerfStress
         return cfg.deadlineMs() > 0 ? cfg.deadlineMs() + " ms (set for the session)" : "the library's";
     }
 
+    /** The session's deadline override; undone by {@link #restoreDeadline} (#390). */
+    final SessionDeadline deadline = new SessionDeadline(new SessionDeadline.Reflective());
+
     /**
      * Applies {@code DEADLINE_MS} (perf build only: this class is reached only from the perf check sets) and records
-     * the stream's timing for the JSON. Returns the deadline to restore, or -1.
+     * the stream's timing for the JSON. Whatever it set, {@link #restoreDeadline} undoes, even when its check failed.
      */
-    long applyDeadline(PerfConfig cfg) throws Exception
+    void applyDeadline(PerfConfig cfg) throws Exception
     {
-        final long[] before = DeadlineOverride.read();
-        final Map<String, Object> t = new LinkedHashMap<>();
-        t.put("debounceMs", before[0]);
-        t.put("libraryDeadlineMs", before[1]);
-        long restore = -1;
-        if (cfg.deadlineMs() > 0)
-        {
-            restore = DeadlineOverride.set(cfg.deadlineMs());
-            final long now = DeadlineOverride.read()[1];
-            expect(now == cfg.deadlineMs(), "the deadline override did not take: " + now + " ms");
-        }
-        t.put("deadlineMs", DeadlineOverride.read()[1]);
-        t.put("overridden", cfg.deadlineMs() > 0);
-        out.put("batchTiming", t);
-        return restore;
+        out.put("batchTiming", deadline.apply(cfg.deadlineMs()));
+    }
+
+    /** Puts back the deadline {@link #applyDeadline} replaced, if it set one. */
+    void restoreDeadline() throws Exception
+    {
+        deadline.restore();
     }
 
     // --- item 6: the soak
