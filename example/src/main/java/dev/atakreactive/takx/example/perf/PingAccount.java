@@ -17,6 +17,10 @@ import java.util.TreeMap;
  * one thread, in order), and no batch flushed in between, so it sat in the batch that carried {@code j} and was
  * replaced there. Anything else (batches flushed between {@code h} and {@code j}, no delivered ping after it, none
  * before it in the run) is <b>lost</b>.
+ * <p>
+ * Only the phase's own pings are judged, but their neighbours are looked for among all the run's pings (review round 2
+ * on #395): the first ping of a phase may be coalesced into the second while the one before it was delivered in the
+ * phase before (a {@code ~settle-...} transition), and the last into the first ping of the {@code ~drain-...} after it.
  */
 public final class PingAccount
 {
@@ -30,30 +34,39 @@ public final class PingAccount
     }
 
     /**
-     * Accounts for {@code pings} (the ones sent in one phase) from the React panel's {@code samples} of them. A sample
-     * with {@code stage1Ms >= 0} means the ping reached the page; {@code paintMs >= 0}, that it was painted.
+     * Accounts for the pings sent in {@code phase}, from all the session's {@code pings} and the React panel's
+     * {@code samples} of them (every phase: the neighbours may be outside it). A sample with {@code stage1Ms >= 0} means
+     * the ping reached the page; {@code paintMs >= 0}, that it was painted.
      */
-    public static Result of(Collection<PerfSession.Ping> pings, Collection<PerfSession.Latency> samples)
+    public static Result of(String phase, Collection<PerfSession.Ping> pings, Collection<PerfSession.Latency> samples)
     {
-        // run -> sent ms -> the page's batch count when it was delivered, or null (not delivered)
+        // run -> sent ms -> the page's batch count when it was delivered, or null (not delivered); and the judged ones
         final Map<Integer, TreeMap<Long, Long>> byRun = new TreeMap<>();
-        for (PerfSession.Ping p : pings) byRun.computeIfAbsent(p.run(), k -> new TreeMap<>()).put(p.sentMs(), null);
+        final Map<Integer, java.util.Set<Long>> judged = new TreeMap<>();
+        for (PerfSession.Ping p : pings)
+        {
+            byRun.computeIfAbsent(p.run(), k -> new TreeMap<>()).put(p.sentMs(), null);
+            if (p.phase().equals(phase)) judged.computeIfAbsent(p.run(), k -> new java.util.HashSet<>()).add(p.sentMs());
+        }
         int painted = 0;
         for (PerfSession.Latency l : samples)
         {
             final TreeMap<Long, Long> run = byRun.get(l.run());
             if (run == null || !run.containsKey(l.sentMs())) continue;
             if (l.stage1Ms() >= 0) run.put(l.sentMs(), l.batches());
-            if (l.paintMs() >= 0) painted++;
+            if (l.paintMs() >= 0 && judged.getOrDefault(l.run(), java.util.Set.of()).contains(l.sentMs())) painted++;
         }
         int sent = 0;
         int delivered = 0;
         int coalesced = 0;
         final List<Long> lost = new ArrayList<>();
-        for (TreeMap<Long, Long> run : byRun.values())
+        for (Map.Entry<Integer, TreeMap<Long, Long>> r : byRun.entrySet())
         {
+            final TreeMap<Long, Long> run = r.getValue();
+            final java.util.Set<Long> mine = judged.getOrDefault(r.getKey(), java.util.Set.of());
             for (Map.Entry<Long, Long> e : run.entrySet())
             {
+                if (!mine.contains(e.getKey())) continue;
                 sent++;
                 if (e.getValue() != null)
                 {

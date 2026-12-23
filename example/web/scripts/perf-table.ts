@@ -472,7 +472,12 @@ export function slope(xs: number[], ys: number[]): number | null {
   return sxx === 0 ? null : sxy / sxx;
 }
 
-/** Pings in `phase`: sent, delivered to the page (each once), coalesced away, painted; send → painted; sender lateness. */
+/**
+ * Pings in `phase`: sent, delivered to the page (each once), coalesced away, lost, painted; send → painted; sender
+ * lateness. Coalesced and lost are the session's own counts (`pingsCoalesced`, `pingsLost`, #390: coalescing counted on
+ * evidence) when every file has them; a file from before #390 has only sent − delivered, which can't tell a lost ping
+ * from a coalesced one, so then `counted` is false and `lost` null.
+ */
 export function pingAccount(docs: PerfDoc[], phase: string) {
   const p = pool(docs, []);
   const sent = p.pings.filter((x) => x.phase === phase);
@@ -484,7 +489,19 @@ export function pingAccount(docs: PerfDoc[], phase: string) {
     const dueMs = num(x.dueMs);
     return sentMs !== null && dueMs !== null ? sentMs - dueMs : null;
   });
-  return { sent: sent.length, delivered, coalesced: sent.length - delivered, painted, late: summarize(late) };
+  const prefix = phase.endsWith('-react') ? phase.slice(0, -'-react'.length) : null;
+  const recs = docs.map((d) => (prefix === 'deadline' || prefix === 'saturation' ? d.stress?.[prefix] : undefined));
+  const counted = recs.length > 0 && recs.every((r) => typeof r?.pingsLost === 'number' && typeof r?.pingsCoalesced === 'number');
+  const total = (k: string) => recs.reduce((a, r) => a + (r?.[k] as number), 0);
+  return {
+    sent: sent.length,
+    delivered,
+    coalesced: counted ? total('pingsCoalesced') : sent.length - delivered,
+    lost: counted ? total('pingsLost') : null,
+    counted,
+    painted,
+    late: summarize(late),
+  };
 }
 
 /** One row per deadline cell (#382 item 4): cadence, send → painted, CPU against no panel in the same cell, batches. */
@@ -537,8 +554,10 @@ function stressTables(docs: PerfDoc[], p: Pooled): string[] {
       `${pm(b.perSecond, 2)} per second, cadence (gap) ${fmt(summarize(b.gaps).mean, 0)} ms mean (median ${fmt(summarize(b.gaps).p50, 0)}, p95 ${fmt(summarize(b.gaps).p95, 0)}), ` +
       `${fmt(summarize(b.items).mean, 0)} items per batch.`);
     out.push('', '#### Probe pings (React phases)', '');
-    out.push(table(['sent', 'delivered to the page', 'coalesced away', 'painted', 'send → painted mean', 'median', 'p95', 'max', 'sd', 'sent late mean ms', 'max'],
-      [[String(a.sent), String(a.delivered), String(a.coalesced), String(a.painted.length), fmt(paint.mean), fmt(paint.p50), fmt(paint.p95), fmt(paint.max), fmt(paint.sd), fmt(a.late.mean), fmt(a.late.max)]]));
+    out.push(table(['sent', 'delivered to the page', 'coalesced away', 'lost', 'painted', 'send → painted mean', 'median', 'p95', 'max', 'sd', 'sent late mean ms', 'max'],
+      [[String(a.sent), String(a.delivered), a.counted ? String(a.coalesced) : `${a.coalesced} (sent − delivered: file from before #390)`,
+        a.lost === null ? 'not counted (file from before #390)' : String(a.lost), String(a.painted.length), fmt(paint.mean), fmt(paint.p50), fmt(paint.p95),
+        fmt(paint.max), fmt(paint.sd), fmt(a.late.mean), fmt(a.late.max)]]));
     // The trend within each phase: falling latency in seconds is a backlog upstream draining (atak-reactive's tell).
     const trend: string[][] = [];
     for (const d of docs) {

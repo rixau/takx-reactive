@@ -206,17 +206,32 @@ test('stress: paired CPU cost, batch cadence and the ping account come from the 
   const a = pingAccount([stressDoc], 'deadline-react');
   assert.equal(a.sent, 3);
   assert.equal(a.delivered, 2);
-  assert.equal(a.coalesced, 1, 'the ping that never reached the page was coalesced away');
+  assert.equal(a.coalesced, 1, 'a file from before #390: sent - delivered');
+  assert.equal(a.counted, false);
+  assert.equal(a.lost, null, 'a file from before #390 does not count lost pings');
   assert.equal(a.late.mean, 20 / 3);
   assert.equal(slope([0, 1, 2], [10, 8, 6]), -2);
   assert.equal(slope([1], [1]), null);
+});
+
+test('stress: the ping account uses the session\'s counted coalesced and lost pings (#390)', () => {
+  // The same rows, as a session after #390 wrote them: of the 1 ping that didn't reach the page, PingAccount found no
+  // evidence of coalescing, so it is lost, not "sent - delivered" coalesced.
+  const counted: PerfDoc = { ...stressDoc, stress: { ...stressDoc.stress, deadline: { ...stressDoc.stress!.deadline, pingsCoalesced: 0, pingsLost: 1 } } };
+  const a = pingAccount([counted], 'deadline-react');
+  assert.equal(a.counted, true);
+  assert.equal(a.coalesced, 0);
+  assert.equal(a.lost, 1);
+  assert.match(tables(counted, ['s']), /\| 3 \| 2 \| 0 \| 1 \| 2 \| 150 \| 100 \| 200 \| 200 \| 70\.7 \| 6\.7 \| 10 \|/);
+  // Pooled with a file that lacks the counts, the pool falls back to sent - delivered, labelled.
+  assert.equal(pingAccount([counted, stressDoc], 'deadline-react').counted, false);
 });
 
 test('stress: per-file tables and the deadline summary', () => {
   const md = tables(stressDoc, ['s']);
   assert.match(md, /deadline 150 ms \(library 300 ms, set for the session\)/);
   assert.match(md, /\| 2 \| 10 \| 5 \| 15 \| 15 \| 800 \| 800 \| 800 \|/); // load periods
-  assert.match(md, /\| 3 \| 2 \| 1 \| 2 \| 150 \| 100 \| 200 \| 200 \| 70\.7 \| 6\.7 \| 10 \|/); // pings
+  assert.match(md, /\| 3 \| 2 \| 1 \(sent − delivered: file from before #390\) \| not counted \(file from before #390\) \| 2 \| 150 \| 100 \| 200 \| 200 \| 70\.7 \| 6\.7 \| 10 \|/); // pings
   assert.match(md, /CPU cost of the React panel, paired by repetition: 8 ± 2\.8 \(n=2\)/);
   const sum = deadlineSummary([{ label: '150 @ 100', docs: [stressDoc] }]);
   assert.match(sum, /\| 150 @ 100 \| 150 \| 450 \| 150 \| 100 \| 200 \| 2 \| 8 ± 2\.8 \(n=2\) \| 20 \| 25 \| 2\/3 \|/);

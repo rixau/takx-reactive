@@ -182,7 +182,9 @@ final class PerfStress
                 if (r.get("phase").equals(react)) expect(((Number) r.get("batches")).intValue() > 0, "rep " + r.get("rep") + ": no batches");
             }
         }
-        final PingAccount.Result pings = PingAccount.of(sent, lat);
+        // Judged on the phase's pings; their neighbours may be in the transitions around it (#390 review round 2).
+        final PingAccount.Result pings = PingAccount.of(react, s.pings(),
+                s.latencies().stream().filter(l -> l.panel().equals("react")).toList());
         PingAccount.check(prefix, react, pings, sessionDeadlineMs(), cfg.pingMs());
         final long delivered = pings.delivered();
         final long painted = pings.painted();
